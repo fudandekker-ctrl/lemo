@@ -1103,6 +1103,88 @@ void local_relation_service_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void empty_relation_service_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    heap.invoke([&](PlanningOwnerAccess &) {
+        auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        OptimizerServices::Arguments args;
+        args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
+        OptimizerSettings settings;
+        settings.services=make<OptimizerServices>(std::move(args));
+        auto batch=make<BatchProbe>(std::move(settings))->local_relation_early_batch();
+        auto rule=batch.rules.at(1);
+        auto left=make<Project>(Project::ProjectList{make<Alias>(literal(7),"a")},make<OneRowRelation>());
+        auto b=make<AttributeReference>("b",duckdb::LogicalType::INTEGER,false);
+        auto empty=make<LocalRelation>(LogicalPlan::Attributes{b});
+        auto inner=make<Join>(left,empty,make<Inner>());
+        auto result=cast<const LocalRelation>(rule->apply(inner));
+        check(result && result->max_rows()==0 && result->output().size()==2,
+            "actual empty propagation without Cast supports paths that need no typed NULL");
+        auto outer=make<Join>(left,empty,make<LeftOuter>());
+        bool rejected=false;
+        try { rule->apply(outer); }
+        catch(const std::logic_error &error) {
+            rejected=std::string(error.what())=="native Cast binding is not configured";
+        }
+        check(rejected,"actual empty propagation rejects a missing Cast only when typed NULL is required");
+        check(cast<const LocalRelation>(rule->apply(inner))->max_rows()==0,
+            "missing Cast failure leaves the rule usable on its supported path");
+    });
+    heap.collect();
+    std::weak_ptr<duckdb::Connection> connection_lifetime;
+    auto owner_root=heap.export_root([&](PlanningOwnerAccess &access) {
+        auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        connection_lifetime=connection.get();
+        OptimizerServices::Arguments args;
+        args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+        args.cast=CastSupport::CastFactory::make(access,Captures(qualify_native(connection)),
+            [](PlanningOwnerAccess &access,const Captures &captures,Expression::Ptr child,duckdb::LogicalType type) {
+                return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_cast(
+                    NodeFactory<Cast>::make(access,std::move(child),std::move(type)));
+            });
+        args.alias_projection.candidate_limit=7;
+        args.alias_projection.empty_to_null_ordering_compatible=true;
+        OptimizerSettings settings;
+        settings.services=make<OptimizerServices>(std::move(args));
+        return make<BatchProbe>(std::move(settings));
+    });
+    heap.collect();
+    check(!connection_lifetime.expired(),"query service retains the Cast callback captures across frames");
+    auto rule_root=heap.export_root([&](PlanningOwnerAccess &access) {
+        return access.borrow(owner_root)->local_relation_early_batch().rules.at(1);
+    });
+    owner_root={};
+    heap.collect();
+    check(!connection_lifetime.expired(),"empty propagation rule alone retains the native callback capture");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        auto left=make<Project>(Project::ProjectList{make<Alias>(literal(7),"a")},make<OneRowRelation>());
+        auto b=make<AttributeReference>("b",duckdb::LogicalType::INTEGER,false);
+        auto empty=make<LocalRelation>(LogicalPlan::Attributes{b});
+        auto outer=make<Join>(left,empty,make<LeftOuter>());
+        auto projected=cast<const Project>(access.borrow(rule_root)->apply(outer));
+        check(projected && projected->child()==left && projected->project_list().size()==2,
+            "actual retained rule replaces empty outer side with a projection over the preserved side");
+        check(projected->output().at(0)->expr_id()==left->output().at(0)->expr_id() &&
+            projected->output().at(1)->expr_id()==b->expr_id() && projected->output().at(1)->name()=="b",
+            "outer NULL projection preserves both output identities and the empty-side name");
+        auto alias=cast<const Alias>(projected->project_list()[1]);
+        auto bound=alias ? cast<const Cast>(alias->child()) : PlanningBorrow<const Cast>{};
+        auto null_value=bound ? cast<const Literal>(bound->child()) : PlanningBorrow<const Literal>{};
+        check(bound && bound->mode()==CastMode::Native && bound->resolved() && bound->binding_matches_input() &&
+            bound->data_type()==duckdb::LogicalType::INTEGER && null_value && null_value->value().IsNull(),
+            "retained callback binds an actual native INTEGER Cast of NULL");
+        auto value=lemo::CatalystExpressionCompiler(*connection_lifetime.lock(),AttributeSeq({})).evaluate_constant(bound);
+        check(value.type()==duckdb::LogicalType::INTEGER && value.IsNull(),"native bound NULL evaluates with its target type");
+        check(projected->projection_options().candidate_limit==7 &&
+            !projected->projection_options().empty_to_null_ordering_compatible,
+            "actual batch preserves the nondefault projection limit and the rule's conservative ordering override");
+    });
+    rule_root={};
+    heap.collect();
+    check(connection_lifetime.expired(),"final rule root releases the Cast callback and its native capture");
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1128,7 +1210,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 13) {
+        if (scenario == 14) {
+            empty_relation_service_ownership(heap);
+        } else if (scenario == 13) {
             local_relation_service_ownership(heap);
         } else if (scenario == 12) {
             retained_callback(heap);
@@ -1249,6 +1333,13 @@ TEST(CatalystOptimizerFramework, RetainedCallbackAcrossCollection) {
 
 TEST(CatalystOptimizerFramework, LocalRelationServiceOwnershipAcrossCollection) {
     const int status = run_contract(13);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, EmptyRelationServiceOwnershipAcrossCollection) {
+    const int status = run_contract(14);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

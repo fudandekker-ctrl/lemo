@@ -265,6 +265,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S58>::read(access, fields_.get<58>());
     }
+    CastSupport::CastFactory cast_factory() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S23>::read(access, fields_.get<23>());
+    }
+    AliasProjectionOptions alias_projection() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S24>::read(access, fields_.get<24>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),
