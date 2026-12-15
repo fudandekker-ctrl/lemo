@@ -536,6 +536,14 @@ void native_batch_assembly() {
     catch (const UnsupportedOptimizerPath &) { missing_services = true; }
     check(missing_services, "native LocalRelation group must not fabricate evaluator");
     unconfigured->check_missing();
+    OptimizerSettings missing_evaluator_settings;
+    missing_evaluator_settings.services=make<OptimizerServices>(OptimizerServices::Arguments{});
+    bool missing_evaluator=false;
+    try { make<BatchProbe>(missing_evaluator_settings)->local_relation_early_batch(); }
+    catch(const std::invalid_argument &error) {
+        missing_evaluator=std::string(error.what())=="LocalRelation conversion requires native evaluator";
+    }
+    check(missing_evaluator,"configured services without an evaluator preserve the rule preparation error");
     duckdb::DuckDB database(nullptr);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
     OptimizerServices::Arguments service_args;
@@ -1031,6 +1039,70 @@ void cte_stats() {
     check(updated_scalar && cast<const CTERelationRef>(updated_scalar->plan())->stats_opt().has_value(), "CTE stats map explicitly crosses expression subquery boundary");
     check(update->apply(ref1) == ref1, "statistics map is fresh for every apply");
 }
+void local_relation_service_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const bool materialize : {false,true}) {
+        std::weak_ptr<duckdb::Connection> connection_lifetime;
+        auto owner_root=heap.export_root([&](PlanningOwnerAccess &) {
+            auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            connection_lifetime=connection.get();
+            OptimizerServices::Arguments args;
+            args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
+            args.materialize_nonempty_zero_column_relations=materialize;
+            OptimizerSettings settings;
+            settings.services=make<OptimizerServices>(std::move(args));
+            return make<BatchProbe>(std::move(settings));
+        });
+        heap.collect();
+        check(!connection_lifetime.expired(),"query service retains the native evaluator across frames");
+        auto rule_root=heap.export_root([&](PlanningOwnerAccess &access) {
+            const auto batch=access.borrow(owner_root)->local_relation_early_batch();
+            check(batch.name=="LocalRelation early" && batch.rules.size()==3 &&
+                batch.strategy.kind==Optimizer::Strategy::Kind::FixedPoint,
+                "on-demand local assembly preserves the actual batch contract");
+            return batch.rules.at(0);
+        });
+        owner_root={};
+        heap.collect();
+        check(!connection_lifetime.expired(),"assembled local rule alone retains its native evaluator");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto input_connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto result=input_connection.get()->Query("SELECT 7::INTEGER AS a UNION ALL SELECT 11::INTEGER");
+            check(!result->HasError(),"fixed local input query succeeds");
+            std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
+            std::vector<std::reference_wrapper<duckdb::DataChunk>> refs;
+            while(auto chunk=result->Fetch()) { refs.emplace_back(*chunk); chunks.push_back(std::move(chunk)); }
+            auto data=lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(
+                input_connection,result->GetTypes(),refs));
+            auto a=make<AttributeReference>("a",duckdb::LogicalType::INTEGER,false);
+            auto input=make<LocalRelation>(LogicalPlan::Attributes{a},data);
+            auto rule=access.borrow(rule_root);
+            auto projected=cast<const LocalRelation>(rule->apply(make<Project>(Project::ProjectList{
+                make<Alias>(literal(42),"answer")},input)));
+            check(projected && projected->output().size()==1 && projected->output().at(0)->name()=="answer",
+                "retained actual rule invokes native projection with the requested output");
+            std::vector<int32_t> values;
+            lemo::native_local_relation_data(*projected->data())->for_each_chunk([&](const duckdb::DataChunk &chunk) {
+                for(duckdb::idx_t row=0;row<chunk.size();++row)
+                    values.push_back(chunk.GetValue(0,row).GetValue<int32_t>());
+            });
+            check(values==std::vector<int32_t>({42,42}),"native evaluator preserves both input rows and the fixed projection value");
+            auto empty_project=make<Project>(Project::ProjectList{},input);
+            auto empty_result=rule->apply(empty_project);
+            if(materialize) {
+                auto local=cast<const LocalRelation>(empty_result);
+                check(local && local->output().empty() && local->data()->row_count()==2,
+                    "enabled zero-column materialization preserves multiplicity");
+            } else {
+                check(empty_result==empty_project,"disabled zero-column materialization retains the original legal plan");
+            }
+        });
+        rule_root={};
+        heap.collect();
+        check(connection_lifetime.expired(),"final rule release frees its native evaluator connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1056,7 +1128,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 12) {
+        if (scenario == 13) {
+            local_relation_service_ownership(heap);
+        } else if (scenario == 12) {
             retained_callback(heap);
         } else {
             heap.invoke([scenario](PlanningOwnerAccess &) {
@@ -1168,6 +1242,13 @@ TEST(CatalystOptimizerFramework, CteStats) {
 
 TEST(CatalystOptimizerFramework, RetainedCallbackAcrossCollection) {
     const int status = run_contract(12);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, LocalRelationServiceOwnershipAcrossCollection) {
+    const int status = run_contract(13);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

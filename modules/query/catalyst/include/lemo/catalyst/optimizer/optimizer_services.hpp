@@ -257,6 +257,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S19>::read(access, fields_.get<19>());
     }
+    PlanningBorrow<const LocalRelationEvaluator> local_relations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S22>::read(access, fields_.get<22>());
+    }
+    bool materialize_nonempty_zero_column_relations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S58>::read(access, fields_.get<58>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),
