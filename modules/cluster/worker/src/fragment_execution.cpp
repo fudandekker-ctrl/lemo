@@ -180,10 +180,14 @@ public:
         }
         if (!rows.empty()) flush();
     }
-    std::vector<OutputFile> finish(std::vector<std::string> *hashes) {
+    std::vector<OutputFile> finish(std::vector<std::string> *hashes,
+                                   std::vector<MaterializedShuffleBlock> *blocks) {
         if(!next_) (void)for_key(Key(fields_.size()));
         if (active_) close();
-        if(hashes)for(const auto &file:outputs_)hashes->push_back(file.sha256);
+        for (const auto &file : outputs_) {
+            if (hashes) hashes->push_back(file.sha256);
+            if (blocks) blocks->push_back({file.path, 0, file.bytes, false, file.sha256});
+        }
         return std::move(outputs_);
     }
 private:
@@ -863,7 +867,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto query_end = now();
     executor.check_stopped();
     std::vector<OutputFile> result;
-    if(partition_writer)result=partition_writer->finish(hashes);
+    if(partition_writer)result=partition_writer->finish(hashes, blocks);
     else if (native_storage) result = finish_native_storage(executor, port, temporary, committed, staging, staging_path,
         *database, leaves.at(port.port).output_schema, hashes, blocks);
     else if (native_copy) result=finish_native_shuffle_copy(executor,port,copy_directory,temporary,committed,copy_receipts,hashes,blocks);

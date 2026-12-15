@@ -102,7 +102,7 @@ flowchart TD
 | [ShuffleManager / Resolver](../../../modules/query/runtime/master/src/query/shuffle_manager.cpp) | 查询级布局登记及 Active→Retiring→Released；按 Exchange 校验生产者/桶，解析完整块。Manager 不保存第二份选中输出，不执行远端删除 |
 | [OutputTracker](../../../modules/query/runtime/master/src/query/output_tracker.cpp) | 保存已选完整 Attempt、Worker 归属、逻辑块位置/字节/摘要及派生统计。Worker 成功、存储路径存在均不能自行登记为有效选择 |
 | [StageOutputTracker](../../../modules/query/runtime/master/src/query/stage_outputs.cpp) / [Coordinator](../../../modules/query/runtime/master/src/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。`StageOutputTracker::input` 通过 `ShuffleBlockResolver::block` 逐块解析。 |
-| [Worker Writer](../../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [物化存储](../../../modules/cluster/worker/src/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间；开启受管输出时使用不可变字节句柄及其驻留store。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
+| [Worker Writer](../../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [物化存储](../../../modules/cluster/worker/src/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 仅校验 Writer 提供的完整摘要和 block receipts，返回与 manifest 同序的位置索引；分区表 Writer 也交付 receipts，不再由发布层扫描普通文件重建，Direct 保留文件，Consolidated 使用容器区间；开启受管输出时使用不可变字节句柄及其驻留store。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
 | [ShuffleReader / ReadBudget / Cache](../../../modules/cluster/worker/src/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
 | [通用 transport](../../../modules/foundation/transport/src/server.cpp) | 根据服务端 artifact key 提供受管字节、整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
 

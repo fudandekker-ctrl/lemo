@@ -70,6 +70,11 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     validate_result_layout(spec,manifest);const auto write_seconds=seconds(write_start);
     const auto publication_start=Clock::now();
     const auto blocks=materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,written_blocks);
+    // Publication requires complete Writer receipts in either storage mode.
+    bool missing_receipts_rejected = false;
+    try { (void)materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,{}); }
+    catch (const std::exception &) { missing_receipts_rejected = true; }
+    require(missing_receipts_rejected,"publication reconstructed missing Writer receipts");
     if(policy==MaterializedShuffleMode::Consolidated) {
         for(const auto &output:manifest.outputs)require(!fs::exists(output.path),"Consolidated wrote duplicate bucket files");
         const auto rejects_receipts=[&](std::vector<MaterializedShuffleBlock> invalid) {
