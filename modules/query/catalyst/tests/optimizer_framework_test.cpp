@@ -1946,6 +1946,125 @@ void column_pruning_operator_options(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void conditional_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (int mode : {0, 1, 2}) {
+        std::weak_ptr<duckdb::Connection> retained_connection;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer.SimplifyConditionals";
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.collapse_project.constant_evaluator = args.constant_evaluator;
+            if (mode != 2) {
+                using EqualityCaptures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>, bool>;
+                args.collapse_project.null_safe_equality = SimplifyConditionals::EqualityFactory::make(access,
+                    EqualityCaptures{qualify_native(connection), mode == 1},
+                    [](PlanningOwnerAccess &owner, const EqualityCaptures &stored, const Expression::Ptr &left,
+                        const Expression::Ptr &right) -> PlanningBorrow<const EqualNullSafe> {
+                        if (std::get<1>(stored)) throw std::runtime_error("conditional binding fault");
+                        return owner.cast<const EqualNullSafe>(lemo::CatalystExpressionCompiler(
+                            *std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(
+                                NodeFactory<EqualNullSafe>::make(owner, left, right)));
+                    });
+            }
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling conditional consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "conditional rule honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(retained_connection.expired() == (mode == 2) && unrelated_connection.expired(),
+            "conditional rule retains only its actual equality callback dependency");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto predicate = make<AttributeReference>("p", duckdb::LogicalType::BOOLEAN);
+            auto nonnullable = make<AttributeReference>("q", duckdb::LogicalType::BOOLEAN, false);
+            auto truth = Literal::true_literal();
+            auto falsity = Literal::false_literal();
+            const auto rewritten = [&](const Expression::Ptr &expression) {
+                auto result = cast<const Project>(rule->apply(project(expression)));
+                return cast<const Alias>(result->project_list()[0])->child();
+            };
+            check(rewritten(make<If>(nonnullable, truth, falsity)) == nonnullable,
+                "nonnullable condition requires no equality callback even when missing or faulty");
+            if (mode != 0) {
+                bool rejected = false;
+                try { rewritten(make<If>(predicate, truth, falsity)); }
+                catch (const std::exception &error) {
+                    rejected = std::string(error.what()) == (mode == 1 ? "conditional binding fault" :
+                        "SimplifyConditionals requires native NULL-safe equality binding");
+                }
+                check(rejected, "conditional callback failure and missing dependency retain original errors");
+                return;
+            }
+            auto connection = retained_connection.lock();
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({predicate}));
+            duckdb::DataChunk input;
+            input.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::BOOLEAN});
+            input.SetChildCardinality(3);
+            input.data[0].SetValue(0, duckdb::Value::BOOLEAN(true));
+            input.data[0].SetValue(1, duckdb::Value::BOOLEAN(false));
+            input.data[0].SetValue(2, duckdb::Value(duckdb::LogicalType::BOOLEAN));
+            for (bool negate : {false, true}) {
+                auto expression = rewritten(make<If>(predicate, negate ? falsity : truth, negate ? truth : falsity));
+                auto inverse = cast<const Not>(expression);
+                check(!negate || bool(inverse), "reverse IF retains the expected negation");
+                auto comparison = cast<const EqualNullSafe>(negate ? inverse->child() : expression);
+                check(comparison && comparison->binding_matches_input() && comparison->left() == predicate &&
+                    cast<const Literal>(comparison->right())->value() == duckdb::Value::BOOLEAN(true),
+                    "retained callback produces bound NULL-safe equality with original operands after GC");
+                auto native = compiler.compile(expression);
+                duckdb::DataChunk output;
+                output.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::BOOLEAN});
+                connection->context->RunFunctionInTransaction([&] {
+                    duckdb::ExpressionExecutor executor(*connection->context, *native);
+                    executor.Execute(input, output);
+                });
+                check(output.size() == 3, "conditional native result preserves input cardinality");
+                for (duckdb::idx_t i = 0; i < 3; ++i) {
+                    check(output.GetValue(0, i) == duckdb::Value::BOOLEAN(negate ? i != 0 : i == 0),
+                        "TRUE/FALSE/NULL match independently specified IF truth table");
+                }
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last conditional rule root releases its equality callback connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1971,7 +2090,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 22) {
+        if (scenario == 23) {
+            conditional_operator_ownership(heap);
+        } else if (scenario == 22) {
             column_pruning_operator_options(heap);
         } else if (scenario == 21) {
             window_operator_backend(heap);
@@ -2168,4 +2289,8 @@ TEST(CatalystOptimizerFramework, OperatorWindowBackendOwnsOnlyRequiredConnection
 
 TEST(CatalystOptimizerFramework, OperatorColumnPruningSnapshotSurvivesGC) {
     EXPECT_EQ(run_contract(22), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorConditionalEqualityOwnershipAndFailure) {
+    EXPECT_EQ(run_contract(23), 0);
 }

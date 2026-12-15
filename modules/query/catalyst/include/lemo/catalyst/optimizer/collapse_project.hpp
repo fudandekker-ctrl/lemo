@@ -66,6 +66,9 @@ template<> struct FieldCodec<CollapseProjectOptions> {
 };
 template<> struct FieldRead<CollapseProjectOptionsStored> {
     using Local = CollapseProjectOptions;
+    static SimplifyConditionals::EqualityFactory null_safe_equality(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
+        return FieldRead<typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored>::read(access, value.fields_.get<3>());
+    }
     static Local read(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
         value.pin_into(access);
         return {value.fields_.get<0>(),

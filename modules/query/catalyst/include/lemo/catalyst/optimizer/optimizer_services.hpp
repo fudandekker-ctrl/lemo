@@ -273,6 +273,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S24>::read(access, fields_.get<24>());
     }
+    SimplifyConditionals::EqualityFactory conditional_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::null_safe_equality(access, fields_.get<20>());
+    }
     CollapseProjectOptions collapse_project() const {
         auto access = CurrentAccess::get();
         return FieldRead<S20>::read(access, fields_.get<20>());

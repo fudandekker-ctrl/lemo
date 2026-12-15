@@ -213,7 +213,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, service_context()->associative_arithmetic()); });
     append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, services().like_simplification); }(); });
     append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, service_context()->predicate_comparisons()); }(); });
-    append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, services().collapse_project.null_safe_equality); }(); });
+    append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, service_context()->conditional_equality()); }(); });
     append("PushFoldableIntoBranches", [&] { auto access = CurrentAccess::get(); return NodeFactory<PushFoldableIntoBranches>::make(access); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceNullWithFalseInPredicate>::make(access); }(); });
