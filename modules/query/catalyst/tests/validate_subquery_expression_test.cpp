@@ -50,11 +50,6 @@ template<class F>void error(F action,const std::string &condition,const std::str
     }
     throw std::runtime_error("expected validation error: "+condition);
 }
-class Counter final:public lemo::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
-public:Counter(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
-private:mutable PlanningFields<int> fields_;
-};
 const std::string category="UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.";
 auto literal(int value){return make_node<Literal>(duckdb::Value::INTEGER(value));}
 auto alias(Expr expression,const std::string &name="result"){return make_node<Alias>(std::move(expression),name);}
@@ -163,8 +158,6 @@ void scalar_contracts() {
     error([&]{make_node<ValidateSubqueryExpression>(strict)->apply(f.host(still_invalid),still_invalid);},category+"NON_CORRELATED_COLUMNS_IN_GROUP_BY");
     auto unsafe=make_node<ScalarSubquery>(grouped(false),Expression::Children{f.a});
     error([&]{make_node<ValidateSubqueryExpression>(strict)->apply(f.host(unsafe),unsafe);},category+"NON_CORRELATED_COLUMNS_IN_GROUP_BY");
-    auto legacy=strict;legacy.legacy_scalar_group_by_non_equality=true;auto warnings=make_node<Counter>();auto access=CurrentAccess::get();legacy.warning_sink=PlanningClosure<void(const std::string &)>::make(access,warnings,[](PlanningOwnerAccess &,const PlanningBorrow<const Counter> &counter,const std::string &){counter->increment();});
-    make_node<ValidateSubqueryExpression>(legacy)->apply(f.host(unsafe),unsafe);check(warnings->value()==1,"legacy acceptance warns when nonlegacy would reject");
     auto constant_condition=make_node<And>(make_node<EqualTo>(f.b,literal(1)),make_node<IsNotNull>(f.reference()));
     auto constant_query=make_node<Aggregate>(Expression::Children{f.b},Aggregate::AggregateList{alias(aggregate(f.b))},make_node<Filter>(constant_condition,f.inner));
     auto constant_scalar=make_node<ScalarSubquery>(constant_query,Expression::Children{f.a});

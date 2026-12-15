@@ -83,19 +83,6 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const PlanningBorrow<co
                     for (const auto &e : aggregate->expressions()) has_aggregate = has_aggregate || AggregateExpression::contains_aggregate(*e);
                     if (!has_aggregate) fail("MUST_AGGREGATE_CORRELATED_SCALAR_SUBQUERY",expr->origin());
                     auto invalid = SubExprUtils::non_equivalent_groupby_cols(*query,*aggregate,settings_value().allow_group_by_column_equal_to_constant);
-                    if (settings_value().legacy_scalar_group_by_non_equality) {
-                        const auto groups = AttributeSet::from_expressions(aggregate->grouping_expressions());
-                        Expression::Children refs;
-                        for (const auto &e : scalar->outer_attrs()) { const auto attributes=e->references(); for (const auto &a : attributes.iterator()) refs.push_back(a); }
-                        LogicalPlan::Attributes correlated;
-                        for (const auto &e : SubExprUtils::get_correlated_predicates(*query)) { const auto attributes=e->references(); for (const auto &a : attributes.iterator()) {
-                            if (std::none_of(refs.begin(),refs.end(),[&](const auto &r){return r->fast_equals(*a);})) correlated.push_back(a);
-                        }}
-                        const auto legacy = groups.difference(AttributeSet::from_expressions(Expression::Children(correlated.begin(),correlated.end())));
-                        if (!invalid.empty() && legacy.empty() && settings_value().warning_sink) settings_value().warning_sink("Using legacy scalar subquery group-by correlation behavior; query may return wrong results");
-                        const auto legacy_attributes = legacy.iterator();
-                        invalid = ExpressionSet(Expression::Children(legacy_attributes.begin(), legacy_attributes.end()));
-                    }
                     if (!invalid.empty()) {
                         std::string names;
                         for (const auto &e : invalid.iterator()) {

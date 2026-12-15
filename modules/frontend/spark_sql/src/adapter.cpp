@@ -354,7 +354,6 @@ constexpr SessionSetting session_settings[] = {
     {"spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", &SessionOptions::allow_qualified_count_star, false},
     {"spark.sql.orderByOrdinal", &SessionOptions::order_by_ordinal, true},
     {"spark.sql.chunkBase64String.enabled", &SessionOptions::chunk_base64_string, true},
-    {"spark.sql.legacy.lpadRpadAlwaysReturnString", &SessionOptions::legacy_pad_binary_as_string, false},
     {"spark.sql.function.concatBinaryAsString", &SessionOptions::concat_binary_as_string, false},
     {"spark.sql.defaultColumn.useNullsForMissingDefaultValues",
      &SessionOptions::use_nulls_for_missing_insert_columns, true},
@@ -2769,7 +2768,6 @@ private:
                 name == "REPLACE" ? "replace" : like ? "like" : "length";
             if (pad) {
                 result.scalar_function = name == "LPAD" ? "lpad" : "rpad";
-                result.binary_as_string = options_.legacy_pad_binary_as_string.value_or(false);
             }
             if (name == "REPEAT") result.scalar_function = "repeat";
             if (name == "SPACE") result.scalar_function = "space";
@@ -5535,7 +5533,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const auto is_binary = [&](const Expression &value) {
                 return !is_void(value) && value->type.kind == TypeKind::Blob;
             };
-            const bool binary = is_padding && !projection.binary_as_string && is_binary(source) &&
+            const bool binary = is_padding && is_binary(source) &&
                 (projection.arguments.size() == 2 || is_binary(pad));
             const auto as_text = [&](Expression value) {
                 if (binary) {

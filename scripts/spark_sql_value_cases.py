@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from spark_sql_cli_assertions import verify_cli_batches
+from spark_sql_session_cases import check_cli_failure
 
 
 def date_timestamp_common_type(binary, settings, db):
@@ -1278,15 +1279,17 @@ def padding(binary, settings, db):
          "(3, X'AABB', 4, CAST(NULL AS BINARY)) AS t(k,b,n,p) ORDER BY k; "
          "SELECT LPAD('abc', 5, X'57'), LPAD(X'57', 5, 'abc'), "
          "RPAD('abc', 5, X'57'), RPAD(X'57', 5, 'abc'); "
-         "SET spark.sql.legacy.lpadRpadAlwaysReturnString=true; "
-         "SELECT LPAD(X'57', 3), RPAD(X'C3A9', 2), TYPEOF(LPAD(X'57', 3)); "
-         "RESET spark.sql.legacy.lpadRpadAlwaysReturnString; SELECT TYPEOF(LPAD(X'57', 3))"],
+         "SELECT HEX(LPAD(X'57', 3)), HEX(RPAD(X'C3A9', 2)), "
+         "TYPEOF(LPAD(X'57', 3)), TYPEOF(RPAD(X'C3A9', 2))"],
         env=settings, capture_output=True, text=True, timeout=30)
     assert binary_padding.returncode == 0 and binary_padding.stdout.splitlines() == [
         "000000AABB\tAABB000000\t1F2E1F2E1FAA\tAA1F2E1F2E1F\tAABB\tAABBCC\tbinary\t\t" + r"\N",
         "FFAABB", "AA", r"\N", "WWabc\tabcaW\tabcWW\tWabca",
-        "spark.sql.legacy.lpadRpadAlwaysReturnString\ttrue", "  W\té \tstring", "binary",
+        "000057\tC3A9\tbinary\tbinary",
     ], (binary_padding.stdout, binary_padding.stderr)
+    key = "spark.sql.legacy.lpadRpadAlwaysReturnString"
+    for statement in (f"SET {key}", f"SET {key}=true", f"SET {key}=false", f"RESET {key}"):
+        check_cli_failure(binary, settings, statement, [], "unsupported Spark SQL session setting")
 
 
 def substring(binary, settings, db):

@@ -36,7 +36,7 @@ PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-
 
 init 只执行一次，复制构建模块、初始化 PG 数据目录、记录模块摘要和连接配置；start 常驻启动并首次安装函数/FDW，后续不重建。bind 通过 PG 原生函数读取 master 的固定来源 Schema，再创建空的 Foreign Table 映射，不导入业务数据。`status`/`stop` 管理该实例。普通查询不调用此 Python 工具、不启动子 PG。
 
-Catalog 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --master-catalog-table orders=CATALOG_NAME --master-extension-directory /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
+旧 Catalog RPC 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --master-catalog-table orders=CATALOG_NAME --master-extension-directory /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。Metadata 服务使用 `--master-metadata-endpoint ENDPOINT`，与旧 Catalog endpoint 互斥；受管内表须使用 Metadata。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
 ## 构建前端及模块边界
 
@@ -214,7 +214,7 @@ STRING 转 BINARY 保留原始 UTF-8 字节，支持字符串表达式和列值�
 `SUBSTR` 和 `SUBSTRING` 对 BINARY 输入按字节截取并返回 BINARY，保留 NUL 和非 UTF-8 字节。
 `POSITION(needle IN value)` 和 `LOCATE(needle, value[, start])` 返回从 1 起算的字符位置，未找到时返回 0。POSITION 也接受逗号参数。显式提供 NULL 起点时返回 0。
 `LPAD` 和 `RPAD` 支持字符串的左侧或右侧补齐，默认补 ASCII 空格。空填充串仍可截短原字符串。`REPEAT` 重复给定字符串，`SPACE` 生成给定数量的 ASCII 空格，非正次数返回空字符串。
-两种填充函数也支持 BINARY 源值及 BINARY 填充值，按字节计长，默认填充零字节。当前经十六进制文本使用原有 INT 长度接口，请求长度放大两倍后须在 INT 范围内。STRING/BINARY 混用或开启 `spark.sql.legacy.lpadRpadAlwaysReturnString` 时，合法 UTF-8 二进制值转换为 STRING 后填充；无效 UTF-8 的兼容行为仍待接入。
+两种填充函数也支持 BINARY 源值及 BINARY 填充值，按字节计长，默认填充零字节。当前经十六进制文本使用原有 INT 长度接口，请求长度放大两倍后须在 INT 范围内。STRING/BINARY 混用时，合法 UTF-8 二进制值转换为 STRING 后填充；无效 UTF-8 的兼容行为仍待接入。旧配置 `spark.sql.legacy.lpadRpadAlwaysReturnString` 已移除，SET 和 RESET 不再接受该键。
 `ASCII` 返回首个 Unicode 码点，空字符串返回 0。`CHR`（别名 `CHAR`）将非负整数的低八位解释为字符，负值返回空字符串。两者传播 NULL。
 `STARTSWITH`、`ENDSWITH` 和 `CONTAINS` 按默认二进制排序规则匹配字符串前缀、后缀和子串。空查找字符串匹配任意非 NULL 字符串，任一参数为 NULL 时返回 NULL。
 `INSTR(string, substring)` 按默认二进制排序规则查找子串，返回从 1 起算的字符位置，未找到返回 0。`REPLACE(string, search[, replacement])` 替换所有匹配的子串，省略 replacement 时删除匹配项。两者接受字符串参数并传播 NULL。
