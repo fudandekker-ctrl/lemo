@@ -82,7 +82,7 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
             task.inputs.back().parquet_read_schema = schema;
             bool mixed_rejected = false;
             try { execute_task(task, &executor, mode); }
-            catch (const std::invalid_argument &error) {
+            catch (const std::runtime_error &error) {
                 mixed_rejected = std::string(error.what()).find("mixed file read contracts") != std::string::npos;
             }
             require(mixed_rejected, "Worker accepted mixed read contracts on one port");
