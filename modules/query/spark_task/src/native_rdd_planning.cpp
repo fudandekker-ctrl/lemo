@@ -525,7 +525,18 @@ NativeAggregatePhaseBinding::Ptr NativeAggregatePlanningRDD::phase_binding() con
 NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeAggregatePhaseBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = clone_native_region(node);
+    execution::SparkPlan::Ptr region;
+    if (const auto source = access.cast<const execution::aggregate::HashAggregateExec>(node);
+            source && !binding->is_sort_aggregate() && binding->distinct_role() == NativeCountDistinctRole::None) {
+        // Check the caller before borrowing the certificate's detached children.
+        // Only the execution root is fresh: the certificate never executes its
+        // subtree, whose structural parameters are immutable after preparation.
+        binding->validate(*source, parent->region()->output(), native_rdd_task_output_schema(*parent));
+        const auto frozen = binding->actual_plan();
+        region = frozen->make_copy(frozen->children().to_vector());
+    } else {
+        region = clone_native_region(node);
+    }
     auto hash = access.cast<const execution::aggregate::HashAggregateExec>(region);
     auto sort = access.cast<const execution::aggregate::SortAggregateExec>(region);
     require(hash || sort, "native aggregate RDD requires its actual same-query phase owner");

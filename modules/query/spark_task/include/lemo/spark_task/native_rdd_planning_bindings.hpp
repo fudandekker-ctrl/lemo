@@ -287,6 +287,7 @@ class NativeAggregatePlanningRDD;
 // functions over the complete deduplicated argument set, not just COUNT.
 enum class NativeCountDistinctRole { None, LocalKeys, GlobalKeys, PartialCount, FinalCount };
 class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
+    friend class NativeAggregatePlanningRDD;
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
