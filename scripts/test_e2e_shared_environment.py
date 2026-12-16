@@ -157,6 +157,7 @@ class SharedSelection(unittest.TestCase):
             ('native-query-protocol', 'portal_suspension_and_resume'),
             ('native-query-ordering', 'range_sort'),
             ('native-query-aggregates', 'global_count_state_plans'),
+            ('native-query-aggregates', 'joined_grouped_topk'),
             ('native-query-grouping-sets', 'grouping_protocol_description'),
             ('native-query-window-values', 'window_values_portal_description'),
             ('native-query', 'cached_join_plan'),

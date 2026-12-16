@@ -50,6 +50,24 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
             native_advanced_check(join_count, actual=[[str(value) for value in row] for row in rows])
 
+    def check_joined_grouped_topk():
+        """PG -> Worker composition; fixed duplicate/NULL inputs and tied counts."""
+        body = ('SELECT l.user_id,count(*) AS n FROM business.native_values l '
+                'JOIN business.native_values r ON l.user_id=r.user_id '
+                'GROUP BY l.user_id '
+                'ORDER BY n DESC,l.user_id ASC NULLS LAST LIMIT 3')
+        # E2E requires the public native/no-fallback path. Join selection and
+        # Sort+Limit fusion may vary; do not freeze optimizer Stage topology.
+        plan = distributed_explain(body)
+        (root / 'joined-grouped-topk-plan.txt').write_text(plan)
+        rows = query(body)
+        # The existing fixed fixture has four non-NULL keys. The self join
+        # multiplies duplicate occurrences; the limit cuts a count tie.
+        assert len(rows) == 3, (body, rows)
+        native_advanced_check(body, actual=rows)
+        ordering = [(-int(count), int(user_id)) for user_id, count in rows]
+        assert ordering == sorted(ordering), (body, rows)
+
     def check_final_cast_overflow_demand():
         count_bound = root / 'complete-count.bound'
         count_options = ['--native-query', count_bound, '--partitions', '2']
@@ -338,6 +356,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     checks = {
         'global_count_state_plans': check_global_count_state_plans,
         'joined_count_state_plans': check_joined_count_state_plans,
+        'joined_grouped_topk': check_joined_grouped_topk,
         'final_cast_overflow_demand': check_final_cast_overflow_demand,
         'closed_grouping_source_safety': check_closed_grouping_source_safety,
         'closed_grouping_hash_join_safety': check_closed_grouping_hash_join_safety,
