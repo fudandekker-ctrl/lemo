@@ -1678,7 +1678,9 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
     }
     for (const bool custom_storage : {false, true}) {
         const auto name = custom_storage ? "inputless-custom" : "inputless-default";
-        auto leaf_session = make<Session>(directory.path/name);
+        // Direct execution and Task replay both publish real output artifacts.
+        // Keep their attempt directories independent.
+        auto leaf_session = make<Session>(directory.path/(std::string(name)+"-direct"));
         auto logical = make<c::Project>(c::Project::ProjectList{
             make<c::Alias>(make<c::Literal>(d::Value(int64_t(17))), "answer")}, make<c::OneRowRelation>());
         auto leaf_query = make<e::QueryExecution>(leaf_session, logical);
@@ -1692,7 +1694,9 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         const auto expected_compilations = custom_storage ? 2 : 1;
         check(leaf_session->trace()->compilations == expected_compilations &&
             leaf_session->trace()->executors == 0 && leaf_session->trace()->leases == 0,
-            "inputless handoff recompiled an equivalent contract or reused an explicit storage override");
+            ("inputless handoff recompiled an equivalent contract or reused an explicit storage override: custom_storage=" +
+             std::to_string(custom_storage) + " compilations=" + std::to_string(leaf_session->trace()->compilations.load()) +
+             " expected=" + std::to_string(expected_compilations)).c_str());
         check(e::export_execution_rdd(leaf_wrapper) == leaf_wrapper->sql_core() &&
             leaf_session->trace()->compilations == expected_compilations,
             "inputless handoff did not publish the original sealed core");
