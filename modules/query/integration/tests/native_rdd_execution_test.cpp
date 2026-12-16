@@ -1,3 +1,5 @@
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <array>
 #include <chrono>
@@ -279,7 +281,7 @@ class Session final : public e::QueryExecutionSession {
         typename c::FieldCodec<NativeFixedSplitProvider>::Stored, c::QualifiedNative<NativePlanningConnection>>;
     using GCArgs = Stored;
     static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root,
-            std::optional<int32_t> leaf_parallelism = {}, std::shared_ptr<d::DuckDB> database = {}) {
+            std::optional<int32_t> leaf_parallelism = {}, std::shared_ptr<d::DuckDB> database = {}, bool fixed_environment = false) {
         if (!database) database = fixture_planning_database();
         auto connection = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(*database));
         auto conf = c::NativeSQLConfLease::create(); configure_exclusions(conf.get());
@@ -287,7 +289,11 @@ class Session final : public e::QueryExecutionSession {
         auto catalog = make<MetadataCatalog>();
         auto manager = make<c::CatalogManager>(make<Plugin>(), catalog);
         auto services = Services::create(root, std::move(database));
-        auto backend = make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        // Production query-bound wrapper; compile-only tests do not require
+        // this wrapper to expose the underlying task execution provider.
+        auto attachment = NativePlanningServicesAttachment::from(c::qualify_native(services));
+        if (fixed_environment) attachment = attachment.with_environment(*connection.get());
+        auto backend = make<NativeSparkPlanRDDBackend>(std::move(attachment));
         NativeReadSessionOptions options; options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
         options.planner.leaf_node_default_parallelism = leaf_parallelism;
         auto actual = NativeReadSession::create(access, connection, manager, make<Hints>(), conf,
@@ -1590,6 +1596,86 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         auto thread_context=util::ThreadContext::bind_root();
         test::initialize_planner_conf();
 
+    for (int shape = 0; shape < 4; ++shape) for (const bool custom_storage : {false, true}) {
+        const auto name = "fixed-handoff-" + std::to_string(shape) + (custom_storage ? "-custom" : "-default");
+        auto fixed_session = make<Session>(directory.path/name, std::optional<int32_t>{},
+            std::shared_ptr<d::DuckDB>{}, true);
+        auto active = fixed_session->activate_query();
+        auto base_query = make<e::QueryExecution>(fixed_session, source_only(fixed_session, fixed));
+        auto base_wrapper = cast<e::SQLPlanningRDD>(base_query->to_rdd());
+        auto source = cast<NativeDataSourcePlanningRDD>(base_wrapper->sql_rdd());
+        check(bool(source), "fixed handoff requires its actual Scan RDD");
+        e::PlanningRDD::Ptr view = source;
+        const auto attributes = source->region()->output();
+        if (shape == 2 || shape == 3) {
+            view = fixed_session->native_backend()->filter(
+                make<e::FilterExec>(make<c::IsNotNull>(attributes[0]), source->region()), source);
+        }
+        if (shape == 1 || shape == 3) {
+            e::ProjectExec::NamedList projection;
+            for (const auto &attribute : view->region()->output()) projection.push_back(make<c::Alias>(attribute, "duplicate"));
+            view = fixed_session->native_backend()->project(make<e::ProjectExec>(projection, view->region()), view);
+        }
+        auto root = cast<NativeBatchPlanningRDD>(view);
+        auto wrapper = make<e::SQLPlanningRDD>(view, *fixed_session->conf());
+        check(has_native_fixed_binding_environment(*root->services()), "fixed handoff did not install frozen production services");
+        auto storage = prepare_native_rdd_output_schema(*root);
+        if (custom_storage) storage[0].name = "explicit_fixed_output";
+        check(fixed_session->trace()->compilations == 0, "fixed planning compiled before EP lowering");
+        auto lowered = lower_native_rdd_execution(wrapper, {p::PlanId(200 + uint32_t(shape)*2 + custom_storage),0},
+            p::SessionId(210 + uint32_t(shape)*2 + custom_storage), storage);
+        const auto count = custom_storage ? 2 : 1;
+        check(fixed_session->trace()->compilations == count && fixed_session->splits()->value == 1 &&
+            fixed_session->trace()->executors == 0 && fixed_session->trace()->leases == 0 &&
+            fixed_session->trace()->resolutions == 0,
+            "fixed EP/sealing lost exact reuse or performed execution, location resolution or another split");
+        check(e::export_execution_rdd(wrapper) == wrapper->sql_core() && fixed_session->trace()->compilations == count,
+            "fixed repeat export recompiled or replaced its actual core");
+        const auto partitions = source->source_partitions();
+        const auto &tasks = lowered.query.stages.front().tasks;
+        check(lowered.query.stages.size() == 1 && tasks.size() == partitions.size(), "fixed handoff changed its source domain");
+        for (size_t i = 0; i < partitions.size(); ++i) {
+            const auto part = partitions[i];
+            const auto located = native_fixed_uri_input(*part, 1).resolve_locations([](const std::string &uri) { return uri; });
+            const auto &slices = part->partition().slices;
+            check(tasks[i].inputs.size() == slices.size() && located.locations.size() == slices.size() &&
+                located.ranges.size() == slices.size() && located.port == 1, "fixed handoff changed URI/range multiplicity or port");
+            for (size_t j = 0; j < slices.size(); ++j) {
+                const auto &original = part->input()->ranges().at(slices[j].range);
+                const auto uri = p::fixed_source_uri(original.location);
+                const auto rows = slices[j].rows ? slices[j].rows : original.rows;
+                const auto expected_range = rows ? std::optional<ParquetReadRange>(ParquetReadRange{rows->begin, rows->end}) : std::nullopt;
+                check(!tasks[i].inputs[j].producer && tasks[i].inputs[j].uri == uri && tasks[i].inputs[j].range == expected_range &&
+                    located.locations[j] == uri && located.ranges[j] == expected_range,
+                    "fixed handoff changed an exact selected URI/range occurrence");
+            }
+        }
+        {
+            NativeRDDCompilationReuseScope scope;
+            const auto compiled = compile_native_rdd_region(*root);
+            NativeRDDRegionSelection selection{root,{}};
+            for (const auto &input : root->task_inputs()) selection.inputs.push_back({input.boundary,input.owner});
+            check(selection.inputs.size() == 1, "fixed reuse fixture lost its single actual source cutoff");
+            NativeRDDCompiledRegion found;
+            check(compiled.source_port == 1 && NativeRDDCompilationReuseScope::find_compilation(selection, compiled.output_layout->storage_schema(), found) &&
+                found.computation == compiled.computation, "actual fixed source compilation did not publish its exact reusable artifact");
+            auto changed = selection; changed.inputs[0].role = NativeRDDRegionInputRole::SourceComputationOutput;
+            check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
+                "fixed reuse accepted another input role");
+            changed = selection; changed.inputs[0].storage_schema = prepare_native_rdd_output_schema(*source);
+            check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
+                "fixed reuse ignored an independent storage declaration");
+        }
+        Rows expected;
+        for (unsigned file : {0U,1U,0U}) for (unsigned i = 0; i < 5000; ++i) {
+            if ((shape == 2 || shape == 3) && i % 17 == 0) continue;
+            expected.push_back((i % 17 ? std::to_string(i + file*5000) : "NULL") + "|" +
+                (i % 3 ? std::to_string(i*10) : "NULL"));
+        }
+        std::sort(expected.begin(), expected.end());
+        checks.push_back({std::move(lowered),directory.path/name,std::move(expected),0,
+            "fixed Scan/Project/Filter handoff changed NULLs, duplicates or selected source coverage"});
+    }
     for (const bool custom_storage : {false, true}) {
         const auto name = custom_storage ? "inputless-custom" : "inputless-default";
         auto leaf_session = make<Session>(directory.path/name);

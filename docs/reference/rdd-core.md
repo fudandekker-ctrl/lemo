@@ -546,6 +546,14 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定依据为 DuckDB 2.0.0 归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection::Interrupt/~Connection`、`ClientContext::Interrupt/InterruptCheck/Destroy` 和 `test/api/test_api.cpp` 的运行中中断及连接/数据库退出用例。保留逐连接中断与原生资源析构机制；弱作用域句柄及会话订阅是 Lemo 查询生命周期适配，不新增取消权威。已有 `native_rdd_layout_reuse` UT 注册入口补充取消拒绝、原生检查点、独立会话隔离、异常退出撤销、请求释放和迟到取消用例源码；`native_read_planning` 的独立查询 owner 场景在真实编译配置回调抛出中断，区分原查询已取消与未取消的异常交接。该场景验证出口分类，不替代真实 RDD 编译期间中断的整合运行。本增量未编译或运行，取消延迟、CPU/内存收益及完整 AQE/Worker 交接仍未验证。
 
+### 固定源编译交接的断言范围
+
+`native_rdd_execution` 的 `actual_ep` 夹具使用现有 Session/真实 RDD backend、生产 `with_environment` 包装及编译服务计数，覆盖 Scan、Project、Filter 及 Project/Filter 链各自的默认/不同显式输出布局。默认契约预期 EP 与封存共一次编译；不同显式布局预期两次独立编译，重复 export 不新增编译。冻结包装仅供规划，夹具不据此声明包装提供 TaskServices 或直接执行 core；结果仍由原 Worker EP 路径独立验收。
+
+编译阶段检查无 executor、租约、URI 定位和重复 split；逐个核对固定分区的原始 slice/来源 occurrence 与 EP 输入、直接输入描述中的 URI/range/端口。实际编译产物另在新词法作用域核对精确命中，改变输入角色或独立存储声明必须未命中；未命中不代表该改写后的 selection 是可执行域。NULL/重复文件出现次数和完整 Worker 行袋以固定输入生成规则独立核对。既有非冻结 provider 与不同布局用例保留，不放宽生产复用准入。
+
+本项仅增加测试夹具可选装配和断言源码，生产复用机制未修改；未编译、未运行，不表示真实命中率、租约退出或总体性能已经验证。
+
 ### 无外部输入的编译产物交接
 
 EP 编码成功后，仅对实际结果 root、无 selected 输入/端口/来源、无内部 phase/marker/keyed 角色的唯一完整区域，在同次 owner frame 内保留已认证编译产物。EP 和 Shuffle 读取策略校验成功后，原 GraphCompiler 经封存端私有入口交接；不在 RDD 上登记候选、不新增缓存或 Task 协议，也不跳过原封存。
