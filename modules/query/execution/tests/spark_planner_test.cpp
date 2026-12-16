@@ -491,23 +491,6 @@ TEST(SparkPlanner, DefaultScanPlanning) {
     });
 }
 
-TEST(SparkPlanner, PythonUdtfStrategyContract) {
-    lemo::test::physical::owner_run([] {
-    });
-}
-
-TEST(SparkPlanner, PythonBatchMapStrategyContract) {
-    lemo::test::physical::owner_run([] {
-
-    });
-}
-
-TEST(SparkPlanner, RArrowBatchStrategyContract) {
-    lemo::test::physical::owner_run([] {
-
-    });
-}
-
 TEST(SparkPlanner, CursorLifetime) {
     cursor_lifetime();
 }

@@ -19,7 +19,6 @@
 #pragma once
 #include "lemo/execution/detail/batch_pp_fields.hpp"
 #include "lemo/execution/datasources/v2/v2_existing_table_write_exec.hpp"
-#include "lemo/execution/datasources/v2/row_level_writing_tasks.hpp"
 #include "lemo/catalyst/connector/write/delta_write.hpp"
 namespace lemo::execution::datasources::v2 {
 class AppendDataExec final : public V2ExistingTableWriteExec {
@@ -250,7 +249,6 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
 
     Ptr query() const override { return UnaryExecNode::child(); }
-    AnyWritingSparkTask::Ptr writing_task() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children children) const override {
@@ -299,7 +297,7 @@ class WriteDeltaExec final : public V2ExistingTableWriteExec {
     }
 public:
     WriteDeltaExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.base), args.session, std::move(args.existing)), fields_(std::move(args.fields)), writing_task_(std::make_tuple(std::optional<catalyst::QualifiedNative<NativeWritingTaskLease>>{})) {}
+        : Shape(access, std::move(args.base), args.session, std::move(args.existing)), fields_(std::move(args.fields)) {}
     PlanningBorrow<const UnitFunction0> refresh_cache() const override { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field0>::read(access, fields_.get<0>()); }
     const catalyst::WriteDeltaProjections & projections() const { auto access = catalyst::CurrentAccess::get(); return fields_.get<1>().get(); }
     catalyst::connector::Write::Ptr write() const override { return prepared_write(); }
@@ -322,10 +320,9 @@ public:
             {"projections", batch_pp_detail::json(projections())},
             {"write", batch_pp_detail::json(delta_write())}};
     }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); writing_task_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
 
     Ptr query() const override { return UnaryExecNode::child(); }
-    AnyWritingSparkTask::Ptr writing_task() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children children) const override {
@@ -351,6 +348,5 @@ protected:
 
 private:
     Fields fields_;
-    mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<NativeWritingTaskLease>>> writing_task_;
 };
 } // namespace lemo::execution::datasources::v2

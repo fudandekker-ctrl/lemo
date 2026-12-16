@@ -1430,13 +1430,9 @@ V1 fallback 所需 `catalyst/connector/write/v1_write.hpp` 与 `connector/metric
 
 StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.cpp` 与原 TableCatalog/CatalogV2Util 同归 `lemo_catalyst_analysis`；StagedTable/TransformArray 描述头沿原 Catalyst 受管目录类型。`execution/datasources/v2/atomic_replace_table_exec` 与 DataSourceV2Utils 的单个 commitMetrics 方法归 `lemo_spark_execution`，只沿原 Session/SQLMetrics/Catalyst 依赖，无新库、表提交权威或数据 codec；见 [目录 owner](catalyst-catalog.md#staging-table-definition) 与 [PP owner](spark-plan.md#atomic-replace-table-definition)。
 
-`execution/datasources/v2/v2_create_table_as_select_base_exec`、`create_table_as_select_exec` 归既有 `lemo_spark_execution`，仅沿原 LeafV2Command/Session/Catalyst 目录与受管 LogicalPlan 依赖；父 helper 仍 mock，无新模块或提交职责。源字段、签名和未实现执行边界见 [CTAS owner](spark-plan.md#create-table-as-select-definition)。
 
-`execution/datasources/v2/atomic_create_table_as_select_exec` 归 `lemo_spark_execution`，复用既有 CTAS 基类和 commitMetrics helper；`catalyst/catalog/table.hpp` 的 Ptr 仅命名原受管 Table 引用域，供既有 callback/夹具使用，无布局/依赖变化。定义、eager 顺序和执行缺口见 [原子 CTAS owner](spark-plan.md#atomic-create-table-as-select-definition)。
 
-`execution/datasources/v2/replace_table_as_select_exec` 归既有 `lemo_spark_execution`，复用 CTAS 父类及 InvalidateTableCacheFunction3，只有原 Catalyst/Session/目录依赖；无新提交阶段或回滚权威。字段、普通替换失败边界与 mock 范围见 [RTAS owner](spark-plan.md#replace-table-as-select-definition)。
 
-`execution/datasources/v2/atomic_replace_table_as_select_exec` 归既有 `lemo_spark_execution`，只复用 CTAS 父类、staging 目录、commitMetrics 与 InvalidateTableCacheFunction3；无新库、协议或提交权威。八字段、eager 指标及运行 mock 范围见 [原子 RTAS owner](spark-plan.md#atomic-replace-table-as-select-definition)。
 
 
 `catalyst/connector/write/physical_write_info.hpp` 与 `physical_write_info_impl.hpp` 沿 LogicalWriteInfo 同归 Catalyst 描述层，复用 PlanningHeapObject/PlanningFields，无新增依赖；它们是写入 PP 的必要元数据抽象，见[接口 owner](catalyst-catalog.md#physical-write-info-definition)。未引入 Task 数据类型、codec 或提交权威。
@@ -1486,18 +1482,15 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 `catalyst/connector/write/batch_write.hpp` 与 `writer_commit_message_array.hpp` 同归既有 Catalyst connector/write 层，前者为受管接口，后者仅为 transient runtime 消息数组引用，不存入规划图、不提供编码或新增模块依赖；见 [BatchWrite owner](catalyst-catalog.md#batch-write-definition)。DataWriterFactory 接口见下条，实际 writer/提交执行归后续已有执行接缝。
 
-`execution/datasources/v2/stream_writer_commit_progress.hpp` 归 `lemo_spark_execution` 的 V2 写描述层，复用既有规划字段/受管根，不新增模块依赖；它不是 PP、stream runtime 或提交服务，见 [进度定义 owner](spark-plan.md#stream-writer-commit-progress-definition)。
 
 `catalyst/connector/write/data_writer_factory.hpp` 同归既有 Catalyst connector/write，提供 transient runtime 工厂接口及 DataWriter/InternalRow 名义返回域，无规划图字段、NativeQualification、行表示、新模块或传输依赖；见 [DataWriterFactory owner](catalyst-catalog.md#data-writer-factory-definition)。
 
 
 `catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
 
-`execution/datasources/v2/data_writing_spark_task_result.hpp` 归现有 `lemo_spark_execution` 的 V2 写结果定义；仅消费既有 Catalyst connector/write runtime 消息，不新增模块依赖、规划根、NativeQualification、行编码或 Task/提交协议。`connector/write/writer_commit_message.hpp` 的虚对象观察仍归 Catalyst connector/write，保留 provider 决定消息相等/hash 的职责；结果与限制见 [结果 owner](spark-plan.md#data-writing-spark-task-result-definition) 和 [消息 observer owner](catalyst-catalog.md#writer-commit-message-observation)。
 
-`execution/datasources/v2/writing_spark_task.hpp` 与 `data_writing_spark_task.hpp` 归现有 `lemo_spark_execution`，只提供 source bounded runtime 接口、通配视图与单例，run/write 明确 mock。复用已有 RDD Iterator/TaskContext、SQLMetric 及结果/工厂类型，无新依赖、规划根或 Task/提交协议。`catalyst/connector/write/data_writer_runtime_fwd.hpp` 归既有 Catalyst connector/write，集中 factory 既有前置域及专用名义 JavaIterator；不依赖 execution、不实现行表示/迭代/serde，不注册 NativeQualification。合同与缺口见 [WritingSparkTask owner](spark-plan.md#writing-spark-task-definition)。
 
-`execution/datasources/v2/v2_table_write_exec.hpp` 归既有 `lemo_spark_execution` 的 V2 抽象节点层，复用已批准 V2CommandExecNode<UnaryExecNode>、Catalyst BatchWrite、进度描述、SQLMetricMapLease 和 runtime 默认 task 视图；不新增依赖、根/Session/提交权威或 Task wire。唯一 query 沿现有 prepared child，optional progress 与 lazy metrics 按既有字段闭包 Trace；定义/语言适配与 writeWithV2 mock 范围见 [V2TableWriteExec owner](spark-plan.md#v2-table-write-definition)。
+`execution/datasources/v2/v2_table_write_exec.hpp` 归既有 `lemo_spark_execution` 的 V2 抽象节点层，复用已批准 V2CommandExecNode<UnaryExecNode>、Catalyst BatchWrite、SQLMetricMapLease；不新增依赖、根/Session/提交权威或 Task wire。唯一 query 沿现有 prepared child，lazy metrics 按既有字段闭包 Trace；定义/语言适配与 writeWithV2 mock 范围见 [V2TableWriteExec owner](spark-plan.md#v2-table-write-definition)。
 
 `execution/datasources/v2/v2_existing_table_write_exec.hpp` 归既有 `lemo_spark_execution`，继承 V2TableWriteExec，消费现有 Catalyst Write/CustomMetric 和 UnitFunction0。源 write 字段为单一 Member，eager metric 通过既有封闭 lease 准备/Trace；run 只补 source try/finally/refresh 控制流，真实写入及 postDriverMetrics 仍 mock。无新模块、Task/metric 跨域资格、协议、提交或恢复权威，见 [ExistingTableWrite owner](spark-plan.md#v2-existing-table-write-definition)。
 
