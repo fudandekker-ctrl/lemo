@@ -610,7 +610,7 @@ struct NetworkCoordinator::Impl {
 
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
-                request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                request.spec = bases.at(task.native_variant)->bind_without_inputs(task, identity, "/network/output");
                 request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
@@ -624,7 +624,6 @@ struct NetworkCoordinator::Impl {
                 const auto &inputs=common->inputs();
                 auto *entry=reuse?common->prepare(task,request.spec):nullptr;
                 const auto description=entry?entry->description:nullptr;
-                request.spec.inputs.clear();
                 std::set<uint32_t> pruned_inputs;
                 ShuffleMetadataRegistry::WorkerLocations preferred_shuffle_workers;
                 std::vector<ShuffleMetadataRegistry::WorkerLocations> paired_workers;
