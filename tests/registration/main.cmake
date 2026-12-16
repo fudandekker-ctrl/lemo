@@ -852,7 +852,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-types)
     set_tests_properties(pg_native_query_types_protocol PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_aggregates --subcases
-      global_count_state_plans joined_count_state_plans joined_grouped_topk final_cast_overflow_demand closed_grouping_source_safety closed_grouping_hash_join_safety
+      global_count_state_plans joined_count_state_plans joined_grouped_topk joined_grouped_topk_aqe_off joined_grouped_topk_states_off joined_grouped_topk_aqe_and_states_off final_cast_overflow_demand closed_grouping_source_safety closed_grouping_hash_join_safety
       closed_grouping_broadcast_and_nested_loop_safety expanded_grouping_state_execution mixed_global_sum_and_distinct cached_statistical_function_permissions
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-aggregates)
     set_tests_properties(pg_native_query_aggregates PROPERTIES TIMEOUT 180)
