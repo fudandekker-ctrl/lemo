@@ -34,7 +34,8 @@ void validate_adaptive_shuffle_read_policy(const ExecutionPlan &plan,
         // Original-definition validation already checked the computation and
         // complete inputs. Here verify the frozen read contract's coordinates.
         for (const auto &read : *permitted) {
-            require(read.id > 0 && read.revision == 0 && read.inputs.size() == (source_join ? 2u : 1u) &&
+            require(read.id > 0 && read.revision == 0 && (source_join ? read.inputs.size() == 2 :
+                    source_only ? (read.inputs.size() == 1 || read.inputs.size() == 2) : read.inputs.size() == 1) &&
                 read.buckets > 1 && read.tasks.size() == read.buckets &&
                 read.boundaries.size() == read.tasks.size() + 1,
                 "unsupported original adaptive read domain");

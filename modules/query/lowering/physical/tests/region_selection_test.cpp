@@ -90,6 +90,40 @@ TEST(PhysicalCore, AggregateCoalesceLayoutRejectsGlobalAndOrderedComputations) {
     EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
 }
 
+lemo::NativeTaskRegion join_read_region() {
+    using namespace lemo;
+    auto region=aggregate_read_region();
+    auto &join=region.nodes.front();
+    join.fragment.format_version=2;
+    join.fragment.partitioning.scope=NativePartitionScope::HashJoin;
+    join.fragment.sources.push_back({2,"right",join.fragment.sources.front().schema});
+    join.inputs={{1,0,1,{},{}},{2,0,2,{},{}}};
+    return region;
+}
+TEST(PhysicalCore, JoinCoalesceLayoutAcceptsAlignedInputsAndLocalPartialContinuation) {
+    const auto region=join_read_region();
+    EXPECT_TRUE(lemo::coalescible_join_region(region));
+    EXPECT_TRUE(lemo::coalescible_join_fragment(region.nodes.front().fragment));
+}
+TEST(PhysicalCore, JoinCoalesceLayoutRejectsSharedAliasedAndForeignInputDomains) {
+    auto region=join_read_region();region.nodes[0].shared=true;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[0].inputs[1].external=1;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[2].inputs[0].external=3;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.outputs.push_back({1,1});
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+}
+TEST(PhysicalCore, JoinCoalesceLayoutRejectsGlobalOrderedAndAdditionalJoins) {
+    auto region=join_read_region();region.nodes.back().fragment.partitioning.scope=lemo::NativePartitionScope::Single;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[1].fragment.format_version=66;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes.back().fragment.partitioning.scope=lemo::NativePartitionScope::HashJoin;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+}
+
 TEST(PhysicalCore, RegionSelectionRequiresOneFinalTaskForEveryProducerOccurrence) {
     auto graph=narrow_graph(); const auto evidence=proofs(graph);
     auto selected=pc::plan_execution_regions(graph,evidence);

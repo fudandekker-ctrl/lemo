@@ -4,6 +4,7 @@
 #include "input_analysis.hpp"
 #include "computation_records.hpp"
 #include "../native_rdd_execution_internal.hpp"
+#include "../source_join_coalescing.hpp"
 #include "../range_compilation_reuse.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -244,13 +245,27 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         auto analysis = analyze_physical_shuffle_reads(lowered.execution, stage);
         if (analysis.groups.size() != 1) continue;
         const auto &group = analysis.groups.front();
-        if (stage.id == lowered.execution.result_stage && group.inputs.size() == 2 &&
+        if (group.inputs.size() == 2 &&
                 group.tasks.size() > 1 && group.tasks.size() == stage.tasks.size()) {
             auto input = root;
             auto access = e::CurrentAccess::get();
-            while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
-                if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
-                input = narrow->parent();
+            const bool intermediate = stage.id != lowered.execution.result_stage;
+            if (intermediate) {
+                if (stage.table_output || !stage.native_variants.empty() || stage.exchanges.size() != 1 ||
+                        stage.exchanges.front().kind != ExchangeKind::Hash) continue;
+                const auto writer = actual_shuffle_bindings.find(stage.exchanges.front().id);
+                if (writer == actual_shuffle_bindings.end() || !writer->second.reader) continue;
+                input = writer->second.reader->parent();
+                const auto region = checked_stage_computation(stage,0)->region();
+                if (region ? !coalescible_join_region(*region) : !coalescible_join_fragment(*stage.native_fragment)) continue;
+            }
+            if (!coalescible_source_join(access,input->region(),intermediate)) continue;
+            for (;;) {
+                if (const auto aggregate = access.cast<const NativeAggregatePlanningRDD>(input)) input = aggregate->parent();
+                else if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+                    if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
+                    input = narrow->parent();
+                } else break;
             }
             const auto join = access.cast<const NativeJoinPlanningRDD>(input);
             if (join && access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) &&

@@ -46,6 +46,10 @@ private:
     mutable size_t rewrites_ = 0;
 };
 
+bool dual_join_loss(PgAqeScenario scenario) {
+    return scenario == PgAqeScenario::DualJoinLossFirst || scenario == PgAqeScenario::DualJoinLossSecond;
+}
+
 struct Recovery {
     fs::path root;
     PgAqeScenario scenario = PgAqeScenario::ShuffleLoss;
@@ -64,6 +68,33 @@ struct Recovery {
     size_t result_preparations = 0;
     std::optional<bool> direct_join_receipt;
     bool direct_join_prepared = false;
+    std::optional<uint32_t> dual_middle;
+    std::set<uint32_t> dual_inputs;
+
+    void lose_dual_input(const ExecutionPlanSnapshot &installed) {
+        if (removed) return;
+        for (const auto &middle : installed.plan().stages) {
+            if (middle.id == installed.plan().result_stage || middle.shuffle_reads.size() != 1 ||
+                    middle.shuffle_reads[0].inputs.size() != 2 || middle.shuffle_reads[0].revision != 1) continue;
+            const auto &inputs = middle.shuffle_reads[0].inputs;
+            const auto side = scenario == PgAqeScenario::DualJoinLossFirst ? 0u : 1u;
+            uint32_t victim=0;
+            for (size_t i=0;i<inputs.size();++i)
+                for (const auto &producer : installed.plan().stages)
+                    for (const auto &exchange : producer.exchanges) if (exchange.id == inputs[i].exchange) {
+                        dual_inputs.insert(producer.id);
+                        if (i==side) victim=producer.id;
+                    }
+            require(dual_inputs.size()==2 && selected.count(victim),"dual Join needs both current selected input domains");
+            for (const auto &manifest : selected.at(victim)->blocks.producers)
+                for (const auto &file : manifest->outputs) {
+                    if (!file.rows || !file.bytes || !remove_worker_output(*manifest,file)) continue;
+                    removed=manifest->identity;dual_middle=middle.id;
+                    return;
+                }
+            throw std::runtime_error("dual Join input has no nonempty selected Worker file");
+        }
+    }
 
     void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
         const auto ready = root / "aqe-post-install-ready";
@@ -268,7 +299,12 @@ public:
             throw physical::InvalidPhysicalPlan("fixture injected source adoption failure");
         }
         next_->finish(access, controller, base, proposed, installed);
-        if (recovery_->scenario == PgAqeScenario::DirectJoin) {
+        if (dual_join_loss(recovery_->scenario)) {
+            if (installed) {
+                recovery_->installed_result = proposed;
+                recovery_->lose_dual_input(*proposed);
+            }
+        } else if (recovery_->scenario == PgAqeScenario::DirectJoin) {
             if (installed) recovery_->installed_result = proposed;
         } else if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
             if (installed) recovery_->report_installed_branches(*base, *proposed);
@@ -311,7 +347,7 @@ public:
                 recovery->lose_result(*current);
             });
         }
-        if (recovery_->scenario == PgAqeScenario::ShuffleLoss) {
+        if (recovery_->scenario == PgAqeScenario::ShuffleLoss || dual_join_loss(recovery_->scenario)) {
             coordinator.attach_observed_materialization([recovery = recovery_](AdaptiveMaterializationObserver &observer,
                     const std::shared_ptr<const Materialization> &current) {
                 if (!recovery->original_invalidation || recovery->replayed ||
@@ -394,6 +430,30 @@ public:
             "cancelled PG graph published a result");
         require(recovery_->scenario != PgAqeScenario::SourceAdoptionFailure,
             "failed source adoption published a result");
+        if (dual_join_loss(recovery_->scenario)) {
+            require(recovery_->removed && recovery_->dual_middle && recovery_->replayed,
+                "dual Join recovery must select a replacement and reject a stale invalidation");
+            const auto &lost=*recovery_->removed;
+            size_t map_retries=0, selected_middle=0;
+            bool fetched=false,repaired=false;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id=attempt.identity;
+                if (id.query_id!=coordinator.query_id()) continue;
+                fetched |= id.stage_id==*recovery_->dual_middle && attempt.state=="fetch_failed";
+                selected_middle += id.stage_id==*recovery_->dual_middle && attempt.state=="selected";
+                if (!recovery_->dual_inputs.count(id.stage_id) || !id.attempt_id) continue;
+                ++map_retries;
+                repaired |= id.stage_id==lost.stage_id && id.task_id==lost.task_id &&
+                    id.attempt_id==lost.attempt_id+1 && attempt.state=="selected";
+            }
+            require(fetched && repaired && map_retries==1 && selected_middle==1,
+                "dual Join must restore both aligned reads and retry only the missing upstream map");
+            std::cout << "PG_DUAL_JOIN_RECOVERY query=" << coordinator.query_id()
+                << " middle=" << *recovery_->dual_middle << " lost_source=" << lost.stage_id
+                << " map_retries=" << map_retries << " stale_ignored=" << recovery_->replayed
+                << " selected_middle=" << selected_middle << std::endl;
+            return result;
+        }
         if (recovery_->scenario == PgAqeScenario::DirectJoin) {
             require(recovery_->direct_join_prepared && recovery_->direct_join_receipt && recovery_->installed_result,
                 "direct Join did not finish its post-materialization decision and install the source graph");
@@ -580,7 +640,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
     NativeReadPlanningApplication application(runtime, context);
     auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &, const PlanningCheck &check) {
         const bool direct_join = scenario == PgAqeScenario::DirectJoin;
-        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join, !direct_join);
+        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join || dual_join_loss(scenario), !direct_join);
         // NativeReadSession reads these thresholds from the query SQLConf.
         // Keep the shared Shuffle readers eligible for the fixture's rewrite.
         preparation.conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
@@ -590,8 +650,10 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
         recovery->scenario = scenario;
         auto configure = [production = std::move(preparation.configure), recovery](e::PlanningOwnerAccess &access) {
             auto options = production(access);
-            if (recovery->scenario == PgAqeScenario::DirectJoin) {
+            if (recovery->scenario == PgAqeScenario::DirectJoin || dual_join_loss(recovery->scenario)) {
                 options.source_coalesced_aqe = true;
+                if (dual_join_loss(recovery->scenario))
+                    options.session.planner.join_selection.requested_strategy=e::RequestedJoinStrategy::Shuffle;
             } else {
                 auto rule = c::NodeFactory<RewriteSharedBranches>::make(access);
                 options.session.adaptive_rules = c::NodeFactory<e::adaptive::AdaptiveRulesHolder>::make(access,

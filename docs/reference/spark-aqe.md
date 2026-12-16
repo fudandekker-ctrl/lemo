@@ -114,7 +114,11 @@ native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本�
 
 单输入中间融合聚合沿用 Spark 4.0.1 `newQueryStage` 对 Exchange child 运行 coalesce 的机制，选择策略与 partition specs 不变。native 适配允许已校验的封闭线性 format 2/3 聚合区域：一个直接消费当前物化的 grouped HashAggregate Final，上方接确定性的 Project/Filter 与 grouped Partial。区域不得共享、多输入、多输出、携带独立计算域或全局/有序边界；source driver 重新核对实际 PP 的阶段、函数确定性与非 distinct/非顺序依赖资格。布局证明不解码或合并聚合状态，计算继续由 DuckDB 执行。
 
-中间读取合并保留原输出 Hash Exchange 的键与桶数，仅缩减生产 Task 域，并沿既有安装流程重绑唯一完整 map 消费者。物化 Attempt/generation、未启动前沿和候选拒绝不变；中间双输入 Join、额外消费者及不满足证明的融合区域继续保守跳过。普通 PG 多层聚合用例要求中间及末端均实际缩减，不再只证明末端合并。布局 UT 拒绝共享/外部输入混入/多输出/独立计算域及全局或有序计算；实际语义由 PG 与独立 DuckDB 全行袋对照。
+中间读取合并保留原输出 Hash Exchange 的键与桶数，仅缩减生产 Task 域，并沿既有安装流程重绑唯一完整 map 消费者。物化 Attempt/generation、未启动前沿和候选拒绝不变；额外消费者及不满足证明的融合区域继续保守跳过；中间双输入 Join 的独立范围见下段。普通 PG 多层聚合用例要求中间及末端均实际缩减，不再只证明末端合并。布局 UT 拒绝共享/外部输入混入/多输出/独立计算域及全局或有序计算；实际语义由 PG 与独立 DuckDB 全行袋对照。
+
+中间双输入 ShuffledHashJoin 复用 Spark 的同组 coalesce 选择。两侧必须是不同生产者的完整 requirements Hash 读取，实际 reducer 数与共同连续区间一致，并同时核对选中 Attempt/generation；同一共享生产者、混合 skew/local read、表写入或未证明的域保守跳过。支持现有直接 HashJoin 片段，及其后接确定性 Project/Filter、非 distinct 且非顺序依赖 grouped Partial 的封闭线性区域。不会增加 Join 策略或改变原输出 Hash Exchange 的键、桶数和 Schema。
+
+读取合同、安装登记与恢复使用同一消费者的完整输入 Exchange 集合。恢复逐侧匹配已认证 Exchange、拒绝重复/外来输入，并重放同一已安装区间；任何一侧补算不授权重新选择区间或撤销另一侧当前物化。下游仍沿原完整 map 域修复路径消费缩减后的生产者。`pg_resident_join_aggregate_loss_first/second` 通过真实 PG、双 Worker 和原 source driver，在安装后分别移除两侧某个已选非空 Shuffle 文件；核对 FetchFailed、仅丢失的上游 map 补算一次、中间 Task 最终选中及完整 DuckDB 行袋。旧 Attempt 失效通知由测试夹具在替代物化发布后重放，确认不撤销新物化。故障夹具不注入重规划规则；正常 `join_aggregate_on` 独立使用普通生产 master。
 
 普通 PG SQL 的多层覆盖使用 `pg_resident_multi_hash_on/off/coalesce_off` 与 `pg_resident_join_aggregate_on/off/coalesce_off` 六个独立 E2E 入口。前者是按 user_id 计数再按计数分组；后者为显式 Shuffle 策略下的等值 Join，再按不同于连接键的 amount 分组。使用正式 master、PG Portal 与双注册 Worker，不注入规划扩展或候选。每个入口包含 normal/nulls/empty 三条 SQL，固定来源含重复文件 occurrence、重复行和 NULL，完整行袋由独立 DuckDB 查询对照。
 

@@ -9,11 +9,13 @@ from test_pg_custom_scan import packet
 
 
 def run_composition(client, db, scan, root, endpoint, case):
-    enabled = case.endswith('-on')
+    loss = '-loss-' in case
+    enabled = case.endswith('-on') or loss
     joined = case.startswith('spark-join-aggregate-')
     evidence = []
-    for variant, predicate in [('normal', 'TRUE'), ('nulls', 'amount IS NULL'),
-                               ('empty', 'user_id=987654321::bigint')]:
+    variants = [('normal', 'TRUE')] if loss else [('normal', 'TRUE'), ('nulls', 'amount IS NULL'),
+                                                         ('empty', 'user_id=987654321::bigint')]
+    for variant, predicate in variants:
         source = '(SELECT user_id,amount FROM business.orders WHERE ' + predicate + ')'
         if joined:
             sql = ('SELECT l.amount,count(*) AS n FROM ' + source + ' l JOIN business.orders r '
@@ -71,13 +73,15 @@ def run_composition(client, db, scan, root, endpoint, case):
                 assert revisions, (sql, observation.events)
                 reductions = [event for event in revisions if event['tasks_after'] < event['tasks_before']]
                 assert reductions, (sql, revisions)
-                if not joined:
-                    intermediate = {parent for parents in shuffle_parents.values() for parent in parents
-                                    if shuffle_parents[parent]}
-                    assert intermediate, shuffle_parents
-                    for stage in intermediate:
-                        assert effective.get(stage, original[stage]) < original[stage], (original, effective, revisions)
-                        assert any(event['stage_id'] == stage for event in reductions), revisions
+                # AQE may legally replace the unstarted intermediate Stage.
+                # Match installed current consumers, rather than stale initial IDs.
+                result_stage = int(next(line.split()[1] for line in plan.splitlines()
+                                        if line.startswith('result_stage ')))
+                intermediate = [event for event in reductions if not event.get('graph_replacement')
+                                and event['consumer_stage'] != result_stage]
+                assert intermediate, (original, effective, revisions)
+                for event in intermediate:
+                    assert effective.get(event['consumer_stage']) == event['tasks_after'], (effective, event)
                 latest = {event['stage_id']: event for event in reductions}
                 for stage, event in latest.items():
                     assert effective.get(stage) == event['tasks_after'], (effective, event)
@@ -95,6 +99,15 @@ def run_composition(client, db, scan, root, endpoint, case):
                 'rows': len(rows), 'original_tasks': original, 'selected_tasks': effective,
                 'shuffle_parents': {stage: sorted(parents) for stage, parents in shuffle_parents.items()},
                 'source_revisions': revisions}
+        if loss:
+            import re
+            internal = revisions[0]['query_id']
+            proof = re.search(r'PG_DUAL_JOIN_RECOVERY query=' + re.escape(internal) +
+                              r' middle=(\d+) lost_source=(\d+) map_retries=1 stale_ignored=1 selected_middle=1',
+                              (root / 'coordinator.log').read_text())
+            assert proof and effective.get(int(proof[1])) == 1, (proof, effective)
+            item['recovery_middle'] = int(proof[1])
+            item['lost_source'] = int(proof[2])
         evidence.append(item)
         print('PG_COMPOSITION_AQE ' + json.dumps(item, sort_keys=True), flush=True)
         # Keep the real Portal live until all execution observations are checked.

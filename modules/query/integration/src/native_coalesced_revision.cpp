@@ -1,4 +1,5 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
+#include "source_join_coalescing.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
@@ -333,14 +334,15 @@ public:
             if (boundaries.size() < 2 || boundaries.back() != buckets) return std::vector<uint32_t>{};
             return boundaries;
         };
-        if (reads.size() == 2 && !intermediate &&
-                access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,provisional))) {
+        auto join_computation = intermediate ? provisional->children().front() : provisional;
+        if (reads.size() == 2 && coalescible_source_join(access,join_computation,intermediate)) {
             std::vector<uint32_t> boundaries;
             std::vector<std::shared_ptr<const Materialization>> sources;
             for (const auto &read : reads) {
                 const auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
                 if (!source_stage || !source_stage->is_materialized()) return reject();
                 const auto binding = controller->registry()->binding_for(source_stage->shuffle());
+                if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
                 const auto interval = coalesced_boundaries(read->partition_specs(),binding.buckets);
                 if (interval.empty() || (!boundaries.empty() && interval != boundaries)) return reject();
                 boundaries = interval;
