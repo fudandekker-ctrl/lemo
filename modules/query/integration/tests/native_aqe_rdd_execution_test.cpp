@@ -635,6 +635,34 @@ private:
 };
 // A real Session extension injects a fresh Exchange or a genuine rule failure
 // after source Stages exist. Initial preparation remains untouched.
+// Adapter contract fixture: provide two legal complete reducer layouts via
+// the existing stage optimizer extension, independent of size-policy choice.
+class DistinctSharedReadRule final : public c::Rule<e::SparkPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DistinctSharedReadRule>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DistinctSharedReadRule(e::PlanningOwnerAccess &access,GCArgs &&) noexcept
+        : Rule(access,std::string("native.fixture.distinctSharedRead"),true) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        if (!plan->exists([&](const Ptr &node) { return bool(access.cast<const e::FilterExec>(node)); })) return plan;
+        size_t reads=0;
+        plan->foreach([&](const Ptr &node) { reads+=bool(access.cast<const e::adaptive::AQEShuffleReadExec>(node)); });
+        if (reads!=1) return plan;
+        return plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
+            auto read=access.cast<const e::adaptive::AQEShuffleReadExec>(node);
+            auto stage=read?access.cast<const e::adaptive::ShuffleQueryStageExec>(read->child()):e::PlanningBorrow<const e::adaptive::ShuffleQueryStageExec>{};
+            if (!stage || stage->shuffle()->output_partitioning()->num_partitions()!=4) return {};
+            const auto stats=stage->map_stats();
+            check(stats && stats->bytes_by_partition_id().size()==4,"distinct layout needs actual four-bucket statistics");
+            const auto &bytes=stats->bytes_by_partition_id();
+            e::PartitionSpecs specs{std::make_shared<const e::CoalescedPartitionSpec>(0,2,bytes[0]+bytes[1]),
+                std::make_shared<const e::CoalescedPartitionSpec>(2,4,bytes[2]+bytes[3])};
+            return make<e::adaptive::AQEShuffleReadExec>(stage,std::move(specs));
+        });
+    }
+};
 class ReplanBoundaryRule final : public c::Rule<e::SparkPlan> {
     struct GCArgs {};
     friend struct c::NodeFactory<ReplanBoundaryRule>;
@@ -2060,6 +2088,8 @@ void source_shared_alias_boundaries(e::PlanningOwnerAccess &access,const NativeR
 struct CoalescedDriverFacts {
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
+    bool verify_distinct_reads=false;
+    size_t distinct_read_checks=0;
     bool final=false;
     bool reject_broadcast=false;
     bool reject_skew_join=false;
@@ -2207,8 +2237,10 @@ public:
                 pending_graph_=result->decision.snapshot;
                 return result;
             }
-            check((result->decision.rule==AdaptiveRule::LocalRead ? result->decision.task_groups.empty() :
-                    result->decision.task_groups.size()==1) && result->sources.size()==1 && result->changed_computations.empty(),
+            const auto &proposed=result->decision.snapshot->plan().stages;
+            const auto consumer=std::find_if(proposed.begin(),proposed.end(),[&](const auto &value) { return value.id==stage; });
+            check(consumer!=proposed.end() && (result->decision.rule==AdaptiveRule::LocalRead ? result->decision.task_groups.empty() :
+                    result->decision.task_groups.size()==consumer->tasks.size()) && result->sources.size()==1 && result->changed_computations.empty(),
                 "ordinary source coalescing changed computation or selected-source authority");
             for(const auto &producer:base->plan().stages)if(std::find(result->decision.revised_stages.begin(),
                     result->decision.revised_stages.end(),producer.id)==result->decision.revised_stages.end()) {
@@ -2241,7 +2273,28 @@ public:
             facts_->graph_left_strategies.push_back(left_hash ? Strategy::HashBuildLeft :
                 left_merge ? Strategy::SortMerge : Strategy::Other);
         }
+        const auto intermediate=controller->provisional_shuffle_plan();
         next_->finish(access,controller,base,proposed,installed);
+        if (installed && !installing_graph && intermediate && facts_->verify_distinct_reads) {
+            const auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(intermediate);
+            check(bool(exchange),"installed intermediate must retain its actual Exchange");
+            const auto consumer=controller->registry()->binding_for(exchange).producer_stage;
+            intermediate->foreach([&](const auto &node) {
+                const auto read=access.cast<const e::adaptive::AQEShuffleReadExec>(node);
+                if (!read) return;
+                const auto stage=access.cast<const e::adaptive::ShuffleQueryStageExec>(read->child());
+                if (!stage || stage->shuffle()->output_partitioning()->num_partitions()!=4) return;
+                check(controller->registry()->admits_intermediate_read(read,consumer),"own installed interval must be admitted");
+                e::PartitionSpecs wrong;
+                if (read->partition_specs().size()==1) wrong={std::make_shared<const e::CoalescedPartitionSpec>(0,2),
+                    std::make_shared<const e::CoalescedPartitionSpec>(2,4)};
+                else wrong={std::make_shared<const e::CoalescedPartitionSpec>(0,4)};
+                auto swapped=make<e::adaptive::AQEShuffleReadExec>(stage,std::move(wrong));
+                check(!controller->registry()->admits_intermediate_read(swapped,consumer),"another consumer layout must not authorize this read");
+                check(!controller->registry()->admits_intermediate_read(read,facts_->result_stage),"foreign consumer must not authorize this read");
+                ++facts_->distinct_read_checks;
+            });
+        }
         if (installing_graph) facts_->graph_installations.push_back(proposed);
         pending_graph_.reset();
         if(installed) {
@@ -2535,7 +2588,7 @@ private:
 
 void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
-        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false,bool hash_dag=false,bool shared_graph_loss=false,bool after_sibling=false) {
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false,bool hash_dag=false,bool shared_graph_loss=false,bool after_sibling=false,bool different_intervals=false) {
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
@@ -2562,6 +2615,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         } timing{std::getenv("LEMO_AQE_CHAIN_TIMING") != nullptr, hash_cuts, mode,
                  coalesce_earlier, partial_earlier, sort_final};
         auto facts=std::make_shared<CoalescedDriverFacts>();
+        facts->verify_distinct_reads=different_intervals;
         std::optional<NativeRDDExecution> execution;
         std::shared_ptr<const ResultActionFactory> factory;
         std::weak_ptr<NativePlanningRuntime> runtime_probe;
@@ -2598,7 +2652,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 options.preparations.exchange_reuse=true;
                 auto rewrite=make<ReplanBoundaryRule>();rewrite->mode(4);
                 options.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
-                    e::adaptive::AdaptiveRulesHolder::PhysicalRules{rewrite});
+                    e::adaptive::AdaptiveRulesHolder::PhysicalRules{rewrite},e::adaptive::AdaptiveRulesHolder::LogicalRules{},
+                    different_intervals?e::adaptive::AdaptiveRulesHolder::PhysicalRules{make<DistinctSharedReadRule>()}:
+                        e::adaptive::AdaptiveRulesHolder::PhysicalRules{});
             }
             sql::internal::SQLConf::ExistingScope active_conf(conf);
             auto query=test::scan_query_fixture("orders",fixed);
@@ -2951,7 +3007,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
             return true; // An empty reducer has no payload to remove; try the next Task.
         };
-        const auto suffix=(loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode))+(after_sibling?"-after-sibling":"");
+        const auto suffix=(loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode))+(after_sibling?"-after-sibling":"")+(different_intervals?"-different-intervals":"");
         test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(hash_dag?"dag-":"")+(sort_final?"sorted-":"")+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
         std::future<bool> cancellation;
         struct StopCancellation {
@@ -3032,13 +3088,21 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 }
                 check(publications==2 && selected==1 && attempts==2,"shared generation invalidation must rebuild the completed sibling exactly once");
             }
+            std::set<size_t> installed_sizes;
+            std::set<std::vector<uint32_t>> installed_boundaries;
             for (auto branch : new_branches) {
                 const auto &stages = facts->admitted->plan().stages;
                 const auto installed = std::find_if(stages.begin(),stages.end(),[&](const auto &stage) { return stage.id == branch; });
                 check(installed != stages.end() && installed->shuffle_reads.size() == 1 &&
-                    installed->shuffle_reads.front().revision == 1 && installed->tasks.size() == 1,
+                    installed->shuffle_reads.front().revision == 1 &&
+                    (installed->tasks.size() == 1 || (different_intervals && installed->tasks.size() == 2)),
                     "both shared-input consumers must install their own coalesced read");
+                installed_sizes.insert(installed->tasks.size());
+                installed_boundaries.insert(installed->shuffle_reads.front().boundaries);
             }
+            if (different_intervals) check(facts->distinct_read_checks>=2 && installed_sizes==std::set<size_t>{1,2} &&
+                installed_boundaries==std::set<std::vector<uint32_t>>{{0,4},{0,2,4}},
+                "shared consumers must retain distinct one- and two-interval layouts after recovery");
             std::cout<<"SOURCE_SHARED_GRAPH_RECOVERY map_retries="<<map_retries
                 <<" selected_branches="<<selected_branches.size()<<'\n';
             return;
@@ -4528,6 +4592,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
                 {directory.path/"graph-worker-a",first.incarnation()},{directory.path/"graph-worker-b",second.incarnation()}};
             source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true);
             source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true,true);
+            source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true,false,true);
             return;
         }
         if(!graph_loss) {
