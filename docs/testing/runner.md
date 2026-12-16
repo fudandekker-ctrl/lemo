@@ -279,7 +279,7 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 ## resident 专项的夹具与公共检查
 
-Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 COUNT 与 BIGINT SUM/MIN/MAX 单独/混合聚合，覆盖全 NULL 分组、空输入及重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
+Spark source AQE 的正式 PG 聚焦入口使用 `--tests pg_resident_direct_join_aqe pg_resident_shared_aqe_rejection pg_resident_shared_branches_aqe_off pg_resident_shared_aqe_recovery`，分别核对双输入读取合并、共享图拒绝后继续、AQE 关闭与共享 Shuffle 丢失恢复。使用当前已注册入口，不将脚本内部保留的旧 case 名直接作为 runner 可选承诺。多层 Hash 聚合及 coalesce 子开关对照由 `native_aqe_source_drivers` 补充；这些 IT 不替代全部 PG 聚合形状的 E2E。适用边界与历史证据见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
 
 `--tests pg_resident --case spark-ordered-region` 只运行一条 PG 自连接聚合，检查 Spark 执行计划中有序 Inner Join Region 的 Task86 能力和 DuckDB 完整行袋。
 

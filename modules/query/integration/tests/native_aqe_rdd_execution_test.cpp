@@ -2716,7 +2716,11 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 auto independent_request=PlanningRequestContext::capture(context,conf);
                 check(bool(session->make_source_hash_result_action(independent_execution,equivalent_query,independent_request)),
                     "independent equivalent cuts must retain legal execution when source reuse is disabled");
+                check(session->supports_source_hash_result_action(independent_execution,equivalent_query),
+                    "automatic admission must accept independent cuts when source reuse is disabled");
                 conf->set_conf_string("spark.sql.exchange.reuse","true");
+                check(!session->supports_source_hash_result_action(independent_execution,equivalent_query),
+                    "automatic admission must retain ordinary execution for unsupported independent equivalent cuts");
                 bool rejected=false;
                 try {
                     (void)session->make_source_hash_result_action(independent_execution,equivalent_query,
@@ -2775,6 +2779,10 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             auto foreign=*execution;foreign.result_plan={};
             rejects([&] { (void)session->make_source_chained_hash_result_action(foreign,qe,request); });
             rejects([&] { (void)session->make_source_hash_result_action(foreign,qe,request); });
+            bool broken_identity=false;
+            try { (void)session->supports_source_hash_result_action(foreign,qe); }
+            catch (const std::invalid_argument &) { broken_identity=true; }
+            check(broken_identity,"automatic admission must not swallow a broken lowering proof");
             auto other=session->execute_plan(logical);
             rejects([&] { (void)session->make_source_chained_hash_result_action(*execution,other,request); });
             rejects([&] { (void)session->make_source_hash_result_action(*execution,other,request); });
@@ -3392,7 +3400,7 @@ private:
     c::PlanningFields<Connection,bool> fields_;
 };
 void source_chained_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
-        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,bool graph_only=false,bool graph_loss=false) {
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,bool graph_only=false,bool graph_loss=false,bool automatic=false) {
     check(!NativeReadPlanningConfiguration{}.source_coalesced_aqe,"application source mode must remain opt-in");
     for(int mode=graph_only?5:0;mode<(graph_loss?6:graph_only?7:5);++mode) {
         auto runtime=NativePlanningRuntime::create_native_safe();
@@ -3423,7 +3431,8 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &) {
-            NativeReadPlanningConfiguration value;value.source_coalesced_aqe=mode!=1;
+            NativeReadPlanningConfiguration value;value.source_coalesced_aqe=!automatic && mode!=1;
+            value.source_single_hash_aqe=automatic && mode!=1;
             if(mode>=5) {
                 auto rewrite=make<ReplanBoundaryRule>();rewrite->mode(4);
                 value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
@@ -3470,7 +3479,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
                 }
             throw std::runtime_error("no retained Shuffle payload at new Stage dispatch");
         };
-        test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)),workers,options,hooks);
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)+(automatic?"-automatic":"-explicit")),workers,options,hooks);
         auto result=execute_source_action(coordinator,execution.query);
         if(graph_loss) {
             check(removed && replacement_stage,"new graph did not dispatch before fault injection");
@@ -4427,6 +4436,7 @@ void run_source_cases(const Directory &directory, const TableDefinition &fixed, 
     if (part == AqeFixturePart::SourceDrivers) {
         source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,5,false,false,false,false,true);
         source_chained_application_entry(directory,fixed,source,oracle,workers);
+        source_chained_application_entry(directory,fixed,source,oracle,workers,false,false,true);
         source_result_driver(directory,fixed,source,oracle,workers,heap);
         source_coalesced_driver(directory,fixed,source,oracle,workers,heap);
         source_chained_result_driver(directory,fixed,source,oracle,workers,heap);
