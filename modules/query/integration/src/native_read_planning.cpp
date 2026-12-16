@@ -1125,13 +1125,34 @@ template<class Action> decltype(auto) native_read_errors(Action &&action, const 
 util::CallSite capture_native_stack() {
 #if defined(__unix__) || defined(__APPLE__)
     void *frames[64];
-    const auto count = ::backtrace(frames, 64);
+    int count;
+    {
+        StartupTrace timing("master", "call_site.backtrace");
+        count = ::backtrace(frames, 64);
+    }
     if (count <= 0) throw std::runtime_error("native call-site stack capture failed");
+    StartupTrace timing("master", "call_site.symbolize_format");
+#if defined(__APPLE__)
+    // Apple Libc-1725.40.4 / 1103367a8dc1949a6f77e8f2d1ba16b24e803c7a,
+    // gen/backtrace.c and tests/backtrace.c: UUID + __TEXT-relative offset
+    // retains symbolication identity without per-frame symbol-table searches.
+    // Detailed query trace explicitly requests the original symbol text.
+    const bool detailed = lemo_query_trace_enabled();
+    image_offset images[64]{};
+    if (!detailed) ::backtrace_image_offsets(frames, images, count);
+#endif
     std::ostringstream stack;
     std::string first;
     for (int i = 1; i < count; ++i) {
         Dl_info info{};
         std::ostringstream frame;
+#if defined(__APPLE__)
+        if (!detailed && !::uuid_is_null(images[i].uuid)) {
+            uuid_string_t uuid;
+            ::uuid_unparse_lower(images[i].uuid, uuid);
+            frame << "image_uuid=" << uuid << " image_offset=0x" << std::hex << images[i].offset << ' ';
+        } else
+#endif
         if (::dladdr(frames[i], &info)) {
             if (info.dli_fname) frame << info.dli_fname << ' ';
             if (info.dli_sname) frame << info.dli_sname << ' ';
@@ -1271,7 +1292,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         if (table_write && query_conf->adaptive_execution_enabled())
             throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
         NativePlanningCancellationScope native_cancellation(check_cancelled);
-        const auto request = PlanningRequestContext::capture(context_, query_conf);
+        const auto request = [&] {
+            StartupTrace timing("master", "spark_read.request_capture");
+            return PlanningRequestContext::capture(context_, query_conf);
+        }();
         auto trace_parent = current_rpc_trace_parent();
         if (trace_parent.empty()) trace_parent = new_rpc_trace_parent();
         // Spark QueryExecution progresses independently across queries. cppgc
@@ -1279,10 +1303,14 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         // compilation boundary rather than serializing all application plans.
         // Declare the host before its roots: roots withdraw before the local
         // facade goes away. Escaping observers/futures retain the same Control.
-        const auto planning_heap = planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        const auto planning_heap = [&] {
+            StartupTrace timing("master", "spark_read.owner_setup");
+            return planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        }();
         NativeReadPlanningRoots query_roots;
         const auto &roots = planning_heap_ ? roots_ : query_roots;
         if (!planning_heap_) {
+            StartupTrace timing("master", "spark_read.roots_setup");
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 query_roots.catalog = access.export_root(make_bound_native_read_catalog(access));
                 query_roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));

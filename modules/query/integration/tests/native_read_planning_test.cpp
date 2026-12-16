@@ -55,6 +55,13 @@
 #include <chrono>
 #include "../../../../tests/native_query_fixture.hpp"
 #include <iostream>
+#include <sstream>
+#include "lemo/common/query_trace.h"
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/loader.h>
+#include <uuid/uuid.h>
+#endif
 namespace {
 using namespace lemo;
 namespace c = catalyst;
@@ -2143,6 +2150,56 @@ void contracts() {
     check(split_count() == before && !util::ThreadContext::is_bound(), "cancellation identity survives without planning or scope leaks");
 
 }
+void native_call_site_metadata() {
+#if defined(__APPLE__)
+    struct RestoreTrace {
+        int previous = lemo_query_trace_exchange(0);
+        ~RestoreTrace() { lemo_query_trace_exchange(previous); }
+    } restore;
+    const auto site = native_read_stack_call_site_capture()();
+    std::istringstream lines(site.long_form);
+    std::string line;
+    unsigned checked = 0;
+    while (std::getline(lines, line)) {
+        if (line.find("image_uuid=") != 0) continue; // Unmapped frames retain the original fallback.
+        std::istringstream frame(line);
+        std::string uuid_text, offset_text, pc_text;
+        frame >> uuid_text >> offset_text >> pc_text;
+        const auto pc = std::stoull(pc_text, nullptr, 16);
+        const auto offset = std::stoull(offset_text.substr(std::string("image_offset=").size()), nullptr, 16);
+        Dl_info info{};
+        check(::dladdr(reinterpret_cast<void *>(pc), &info) && info.dli_fbase,
+            "captured frame belongs to an actual loaded image");
+        check(pc - reinterpret_cast<uintptr_t>(info.dli_fbase) == offset,
+            "compact offset retains the actual caller address independently of ASLR");
+        const auto *header = static_cast<const mach_header_64 *>(info.dli_fbase);
+        check(header->magic == MH_MAGIC_64, "test host has a native 64-bit image");
+        const auto *command = reinterpret_cast<const load_command *>(header + 1);
+        bool found = false;
+        for (uint32_t i = 0; i < header->ncmds; ++i) {
+            if (command->cmd == LC_UUID) {
+                const auto *identity = reinterpret_cast<const uuid_command *>(command);
+                uuid_string_t expected;
+                ::uuid_unparse_lower(identity->uuid, expected);
+                check(uuid_text == std::string("image_uuid=") + expected,
+                    "compact identity matches the actual Mach-O UUID");
+                found = true;
+                break;
+            }
+            command = reinterpret_cast<const load_command *>(reinterpret_cast<const char *>(command) + command->cmdsize);
+        }
+        check(found, "captured image contains its durable UUID identity");
+        ++checked;
+    }
+    check(checked > 0 && site.short_form == site.long_form.substr(0, site.long_form.find('\n')),
+        "compact short form retains the first actual caller frame");
+    lemo_query_trace_exchange(1);
+    const auto detailed = native_read_stack_call_site_capture()();
+    check(!detailed.short_form.empty() && !detailed.long_form.empty() &&
+        detailed.long_form.find("image_uuid=") == std::string::npos,
+        "explicit trace retains the original detailed native provenance");
+#endif
+}
 } // namespace
 int main(int argc,char **argv) {
     try {
@@ -2162,6 +2219,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");
+        native_call_site_metadata();
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
         sql_job_stage_identity_contract();
