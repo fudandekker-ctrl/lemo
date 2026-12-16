@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "../src/shuffle_input_filesystem.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include <cstring>
 
 namespace {
@@ -106,6 +107,28 @@ TEST(ShuffleInputRoutes, FirstFailureRetainsIdentityAndBoundedDiagnostic) {
     EXPECT_EQ(task.shuffle_failure()->snapshot, identity.snapshot);
     task.request_stop();
     EXPECT_THROW(task.check_stopped(), lemo::Cancelled);
+}
+TEST(ShuffleInputRoutes, ForeignFetchFailureDoesNotCorruptCurrentHandleIdentity) {
+    auto store = std::make_shared<ShuffleInputStore>(0, "worker");
+    auto block = std::make_shared<ShuffleInputBlock>();
+    block->bytes = 1;
+    unsigned failures = 0;
+    block->read_failed = [&](const auto &) { ++failures; };
+    block->read_at = [](void *, int64_t, uint64_t) {
+        throw lemo::ShuffleFetchFailure(7, "another prefetched input failed");
+    };
+    const auto path = store->register_block(block);
+    auto fs = shuffle_input_file_system(store);
+    auto file = fs->OpenFile(path, duckdb::FileFlags::FILE_FLAGS_READ);
+    ASSERT_TRUE(file);
+    char data = '?';
+    try { fs->Read(*file, &data, 1, 0); FAIL() << "expected fetch failure"; }
+    catch (const lemo::ShuffleFetchFailure &error) { EXPECT_EQ(error.input, 7u); }
+    EXPECT_EQ(failures, 0u);
+    EXPECT_EQ(data, '?');
+    // Ordinary local handle failures still report the current input.
+    EXPECT_THROW(fs->Read(*file, &data, 1, 1), std::runtime_error);
+    EXPECT_EQ(failures, 1u);
 }
 }
 int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

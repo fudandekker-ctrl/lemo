@@ -1399,9 +1399,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
             for(const auto &input:pending_inputs) {
                 const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
-                input.second->await_ready=[weak,index,failed=input.second->read_failed] {
+                input.second->await_ready=[weak,index] {
                     auto read=weak.lock();if(!read)throw Cancelled();
-                    try {read->wait(index);} catch (const ShuffleFetchFailure &error) {if(failed)failed(error.what());throw;}
+                    // The window can report a different prefetched input's
+                    // failure. finish_inputs routes that original identity.
+                    read->wait(index);
                 };
                 input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
                     auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
@@ -1411,16 +1413,17 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 const auto index=alias.first,physical=alias.second;
                 const auto backing=runtime_inputs->block(physical);
                 auto input=std::make_shared<worker_detail::ShuffleInputBlock>(*backing);
-                input->await_ready=[backing,index,weak_inputs] {
+                input->await_ready=[backing,index,physical,weak_inputs] {
                     try {if(backing->await_ready)backing->await_ready();}
                     catch(const ShuffleFetchFailure &error){
+                        if(error.input!=physical)throw;
                         if(auto inputs=weak_inputs.lock())inputs->record_failure(index,error.what());
                         throw ShuffleFetchFailure(index,error.what());
                     }
                 };
-                if(backing->read_at)input->read_at=[backing,index](void *buffer,int64_t bytes,uint64_t offset) {
+                if(backing->read_at)input->read_at=[backing,index,physical](void *buffer,int64_t bytes,uint64_t offset) {
                     try {backing->read_at(buffer,bytes,offset);}
-                    catch(const ShuffleFetchFailure &error){throw ShuffleFetchFailure(index,error.what());}
+                    catch(const ShuffleFetchFailure &error){if(error.input!=physical)throw;throw ShuffleFetchFailure(index,error.what());}
                 };
                 input->read_failed=[weak_inputs,index](const std::string &message) {
                     if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);

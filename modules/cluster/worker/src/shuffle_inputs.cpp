@@ -1,4 +1,5 @@
 #include "shuffle_input_filesystem.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include "lemo/common/query_trace.h"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/async_log.hpp"
@@ -154,6 +155,9 @@ public:
         } catch(const Cancelled &) {throw;}
         catch(const std::bad_alloc &) {throw;}
         catch(const ShuffleStagingError &) {throw;}
+        // A window-wide failure already names its actual selected input;
+        // recording it against this logical handle would revoke another map.
+        catch(const ShuffleFetchFailure &) {throw;}
         catch(const std::exception &error) {if(block.read_failed)block.read_failed(error.what());throw;}
         if(handle.trace){handle.read_ns+=handle.stamp()-begin;handle.read_bytes+=static_cast<uint64_t>(bytes);}
 

@@ -8,10 +8,12 @@ namespace lemo {
 class WindowFetchFixture {
 public:
     inline static std::atomic<unsigned> downloads{0};
-    std::shared_ptr<void> fetch(uint32_t, const RemoteFile &source, const std::filesystem::path &destination,
-        const CancellationContext &check, ShuffleReadBudget &budget, const std::string &) {
+    std::shared_ptr<void> fetch(const ShuffleReadRequest &request,
+        const CancellationContext &check, ShuffleReadBudget &budget) {
+        const auto &source = request.source;
+        const auto &destination = request.destination;
         check(); auto permit = budget.reserve_read(check); ++downloads;
-        if (source.key == "fail") throw ShuffleFetchFailure(0, "injected fetch failure");
+        if (source.key == "fail") throw ShuffleFetchFailure(request.input, "injected fetch failure");
         std::ofstream out(destination, std::ios::binary); out << source.key; out.close();
         if (!out) throw std::runtime_error("fixture write failed"); check(); return permit;
     }
@@ -79,6 +81,15 @@ TEST_F(ShuffleWindowUnit, InvalidDescriptorDuplicateAndCapacityRefuseBeforeFetch
     EXPECT_THROW((lemo::worker_detail::ShuffleReadWindow({request(0), request(0)}, budget, 3, {})), std::invalid_argument);
     EXPECT_THROW((lemo::worker_detail::ShuffleReadWindow({request(0)}, budget, 2, {})), lemo::worker_detail::ShuffleStagingError);
     EXPECT_EQ(lemo::WindowFetchFixture::downloads, 0u);
+}
+TEST_F(ShuffleWindowUnit, WindowFailureKeepsOriginalInputWhenAnotherBlockIsRequested) {
+    lemo::ShuffleReadBudget budget(7);
+    lemo::worker_detail::ShuffleReadWindow window({request(0), request(7, "fail")}, budget, 7, {});
+    EXPECT_THROW(window.finish(), lemo::ShuffleFetchFailure);
+    char text = '?';
+    try { window.read(0, &text, 1, 0); FAIL() << "expected original fetch failure"; }
+    catch (const lemo::ShuffleFetchFailure &error) { EXPECT_EQ(error.input, 7u); }
+    EXPECT_EQ(text, '?');
 }
 }
 int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

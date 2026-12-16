@@ -3033,7 +3033,13 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         }
         if(mode<3)check(facts->proposals==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->installed==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->results==1 && facts->submitted==1 &&
             facts->rejected==(hash_dag?(merged?3U:mode==2?4U:1U):(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U)) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
-            "chained source action must consume its receipt, submit one Result and publish actual native completion");
+            ("chained source action must consume its receipt, submit one Result and publish actual native completion: mode=" + std::to_string(mode) +
+             " loss_mode=" + std::to_string(loss_mode) + " jobs=" + std::to_string(facts->jobs) +
+             " proposals=" + std::to_string(facts->proposals) + " installed=" + std::to_string(facts->installed) +
+             " results=" + std::to_string(facts->results) + " submitted=" + std::to_string(facts->submitted) +
+             " rejected=" + std::to_string(facts->rejected) + " closed=" + std::to_string(facts->closed) +
+             " generations=" + std::to_string(facts->generations.size()) + " cuts=" + std::to_string(hash_cuts) +
+             " final=" + std::to_string(facts->final) + " error=" + std::to_string(bool(facts->error))).c_str());
         if(!loss_workers.empty()) {
             check(removed.size()==(loss_mode==7?hash_cuts:loss_mode==1?2U:1U),"chained recovery did not remove the intended selected payloads");
             for(size_t index=0;index<removed.size();++index) {
