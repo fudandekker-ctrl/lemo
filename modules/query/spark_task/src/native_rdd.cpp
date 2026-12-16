@@ -14,7 +14,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
@@ -30,6 +30,7 @@
 #include "lemo/rdd/dependency.hpp"
 #include <climits>
 #include <algorithm>
+#include <type_traits>
 namespace lemo {
 namespace e = execution;
 namespace c = catalyst;
@@ -311,7 +312,6 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     auto actual=actual_input_regions(node,{parent});
-    NativeNarrowPlanningRDD::validate_input(actual, parent, sort_binding, limit_binding, services(), context());
     auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, actual, parent, services_attachment(), sort_binding, limit_binding);
     (void)native_expand_input(*result);
     return result;
@@ -341,7 +341,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::Pla
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::eval_native_scalar(
-        e::PlanningBorrow<const e::python::NativeScalarEvalExec> node, BatchRDDPtr input) const {
+        e::PlanningBorrow<const e::native_scalar::NativeScalarEvalExec> node, BatchRDDPtr input) const {
     require(bool(native_project_view(node)), "scalar Eval requires its qualified native projection view");
     return narrow(node, input);
 }
@@ -375,7 +375,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
         "native global Sort requires its already prepared OrderedDistribution");
     auto session = services()->open_compile_session();
     require(bool(session), "native Sort metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, native_rdd_task_output_schema(*parent));
+    auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, prepare_native_rdd_output_layout(parent));
     return narrow(node, input, binding);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchange(
@@ -430,7 +430,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     }
     require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
-    const auto schema = native_rdd_task_output_schema(*parent);
+    const auto schema = prepare_native_rdd_output_schema(*parent);
     if (ordinary_round_robin) {
         const auto attributes = parent->region()->output();
         require(!schema.empty() && schema.size() == attributes.size() &&
@@ -460,7 +460,7 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
         (node->child()->fast_equals(*parent->region()) || node->child()->execute()==parent) &&
         same_attributes(node->output(),parent->region()->output()),
         "native BroadcastExchange requires its actual same-query hashed/identity build child");
-    NativeBroadcastBuild value(parent->native_core(),native_rdd_task_output_schema(*parent));
+    NativeBroadcastBuild value(parent->native_core(),prepare_native_rdd_output_schema(*parent));
     return e::NativeBroadcastPayload::make(c::qualify_native(std::move(value)));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nested_loop_join(
@@ -474,7 +474,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
     require(build && declaration.parent()==build->native_core() &&
-        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast declaration changed its actual build");
     NativeBatchPlanningRDD::Ptr complete=build;
     if(build->get_num_partitions()==0) {
         // Existing Coalesce(1) supplies one typed empty partition for an empty
@@ -483,7 +483,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
         auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
         auto groups=coalescer()->coalesce(1,*build->partitions());
         complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
-        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+        declaration=NativeBroadcastBuild(complete->native_core(),prepare_native_rdd_output_schema(*complete));
     }
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
         std::move(declaration),services_attachment());
@@ -502,7 +502,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
     require(build && declaration.parent()==build->native_core() &&
-        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast declaration changed its actual build");
     NativeBatchPlanningRDD::Ptr complete=build;
     if(build->get_num_partitions()==0) {
         // Existing Coalesce(1) supplies one typed empty partition for an empty
@@ -511,7 +511,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
         auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
         auto groups=coalescer()->coalesce(1,*build->partitions());
         complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
-        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+        declaration=NativeBroadcastBuild(complete->native_core(),prepare_native_rdd_output_schema(*complete));
     }
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
         std::move(declaration),services_attachment());
@@ -536,32 +536,43 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
         l->services() == services() && r->services() == services(), "native Join backend requires actual same-query Hash Shuffle RDDs");
     return c::NodeFactory<NativeJoinPlanningRDD>::make(access, node, l, r, services_attachment());
 }
+namespace {
+// Share preparation, not aggregate semantics: typed phase binding still owns
+// Hash/Sort qualification, and Sort retains its pre/post binding restrictions.
+template<class Aggregate>
+NativeBatchPlanningRDD::Ptr prepare_aggregate_rdd(e::PlanningBorrow<const Aggregate> node,
+        e::PlanningRDD::Ptr input, const NativePlanningServicesAttachment &services,
+        const char *parent_error, const char *session_error) {
+    auto access = e::CurrentAccess::get();
+    auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node = actual_input_regions(node, {parent});
+    constexpr bool is_sort = std::is_same_v<Aggregate, e::aggregate::SortAggregateExec>;
+    if constexpr (is_sort) require_non_expand_parent(parent, true);
+    // Consume the actual computed parent and its certified storage layout.
+    require(node && parent && parent->context() == services.context() && parent->services() == services.get(), parent_error);
+    auto session = services.get()->open_compile_session();
+    require(bool(session), session_error);
+    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node,
+        parent, prepare_native_rdd_output_layout(parent));
+    if constexpr (is_sort) {
+        if (native_expand_in_local_lineage(*parent))
+            require(binding->phase() == c::AggregateMode::Partial,
+                "Generate SortAggregate requires its native Partial phase");
+    }
+    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services, binding);
+}
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate(
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
-    auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    node=actual_input_regions(node,{parent});
-    // Aggregation consumes the actual computed parent through its certified
-    // layout. Inputless recipes remain independent producer computations,
-    // including their private row carrier when business columns are empty.
-    require(node && parent && parent->context() == context() && parent->services() == services(),
-        "native aggregate backend requires its actual same-query parent RDD");
-    auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
-    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
+    return prepare_aggregate_rdd(node, input, services_attachment(),
+        "native aggregate backend requires its actual same-query parent RDD",
+        "native aggregate metadata compile session unavailable");
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate(
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
-    auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    node=actual_input_regions(node,{parent});
-    require_non_expand_parent(parent, true);
-    require(node && parent && parent->context() == context() && parent->services() == services(),
-        "native Sort aggregate backend requires its actual same-query parent RDD");
-    auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
-    if (native_expand_in_local_lineage(*parent))
-        require(binding->phase() == c::AggregateMode::Partial,
-            "Generate SortAggregate requires its native Partial phase");
-    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
+    return prepare_aggregate_rdd(node, input, services_attachment(),
+        "native Sort aggregate backend requires its actual same-query parent RDD",
+        "native Sort aggregate metadata compile session unavailable");
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
         e::PlanningBorrow<const e::CollectLimitExec> node, BatchRDDPtr input) const {
@@ -665,7 +676,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
                 if (sort) {
                     require(bool(narrow->sort_binding()), "Cartesian Sort input lost its native binding");
                     narrow->sort_binding()->validate(*sort, narrow->parent()->region()->output(),
-                        native_rdd_task_output_schema(*narrow->parent()));
+                        prepare_native_rdd_output_schema(*narrow->parent()));
                 } else {
                     require(bool(narrow->limit_binding()), "Cartesian Limit input lost its phase binding");
                     narrow->limit_binding()->validate(*limit, *narrow->parent());

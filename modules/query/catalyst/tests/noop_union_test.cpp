@@ -10,7 +10,7 @@
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 namespace {
 namespace c=lemo::catalyst;namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;

@@ -245,7 +245,7 @@ NativeRDDRegionSelection window_consumer_selection(NativeBatchPlanningRDD::Ptr r
         check(narrow && node->children().size()==1,"Window consumer fixture lost actual lineage");
         node=node->children()[0];current=narrow->parent();
     }
-    return {root,{{node,window,native_rdd_task_output_schema(*window),NativeRDDRegionInputRole::Boundary}}};
+    return {root,{{node,window,prepare_native_rdd_output_schema(*window),NativeRDDRegionInputRole::Boundary}}};
 }
 void retain_layout_for_release(e::PlanningHeapHost &heap,std::vector<std::function<void()>> &after_owner,
         std::vector<e::PlanningRoot<const NativeRDDOutputLayout>> &layout_roots,
@@ -281,7 +281,7 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
         auto selection=window_consumer_selection(root,window);
         auto compiled=compile_native_rdd_region(selection);
         check(compiled.output_layout->owner()==root && compiled.computation->fragment().sources.size()==1 &&
-            compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*window) &&
+            compiled.computation->fragment().sources[0].schema==prepare_native_rdd_output_schema(*window) &&
             !compiled.computation->fragment().window,
             "Window consumer lost complete common cut or recomputed Window");
         rejects([&]{compiled.output_layout->validate(*window,compiled.computation->fragment().output_schema);},"actual RDD owner");
@@ -348,7 +348,7 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
     auto empty_compiled=compile_native_rdd_region(window_consumer_selection(empty,window));
     check(empty_compiled.output_layout->owner()==empty && empty_compiled.output_layout->business_to_storage().empty() &&
         empty_compiled.output_layout->row_carrier_ordinal() && empty->get_num_partitions()==1 &&
-        empty_compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*window),
+        empty_compiled.computation->fragment().sources[0].schema==prepare_native_rdd_output_schema(*window),
         "zero-column Window Project lost actual root row-domain proof or complete input");
     auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
         test::native_rdd::make<c::Alias>(c::Rand::from_seed(19),"random")},window->region());
@@ -357,7 +357,7 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
     const auto limited = test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(limit, direct));
     check(limited && *limited->partitions() == *window->partitions() &&
           bool(compile_native_rdd_region(NativeRDDRegionSelection{limited, {{
-              limited->region()->children()[0], direct, native_rdd_task_output_schema(*direct)}}}).computation),
+              limited->region()->children()[0], direct, prepare_native_rdd_output_schema(*direct)}}}).computation),
         "Window LocalLimit keeps its actual computed input and partition domain");
     auto sorted=test::native_rdd::make<e::SortExec>(built.plan->order_spec(),false,window->region());
     const auto sorted_result = test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(sorted, window));
@@ -648,7 +648,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
                 fragment.output_schema.size()==3 && fragment.output_schema.back().type.kind==TypeKind::BigInt && !fragment.output_schema.back().nullable,
                 "Window lost its existing Single format8 capability or actual root layout");
             const auto request=NativeRDDRegionSelection{rdd,{{rdd->region()->children()[0],parent,
-                native_rdd_task_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
+                prepare_native_rdd_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
             check(compile_native_rdd_region(request).computation->fragment().window,"explicit Window cutoff failed");
             auto restored=restore_native_task_plan(oracle,fragment);native_shape(*restored.root);
             const auto order="key "+std::string(descending?"DESC":"ASC")+(first?" NULLS FIRST":" NULLS LAST");

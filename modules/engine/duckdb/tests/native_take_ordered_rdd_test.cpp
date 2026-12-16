@@ -141,8 +141,8 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             final->phase_binding()->count()==std::optional<uint64_t>{3} && final->phase_binding()->skip()==2,
             "TakeOrdered candidate/final bounds normalized incorrectly");
         check(candidate->phase_binding()->input_ordinals()==std::vector<uint32_t>{0,1},"TakeOrdered actual key slots changed");
-        const auto candidate_layout=native_rdd_output_layout(candidate),shuffle_layout=native_rdd_output_layout(shuffle),
-            final_layout=native_rdd_output_layout(final);
+        const auto candidate_layout=prepare_native_rdd_output_layout(candidate),shuffle_layout=prepare_native_rdd_output_layout(shuffle),
+            final_layout=prepare_native_rdd_output_layout(final);
         check(candidate_layout->business_attributes().size()==2 && shuffle_layout->business_attributes().size()==2 &&
             candidate_layout->business_attributes().at(0)->fast_equals(*columns.at(0)) &&
             candidate_layout->business_attributes().at(1)->fast_equals(*columns.at(1)) &&
@@ -229,7 +229,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         auto identity_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(identity_node,source));
         auto identity_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(identity_final->parent());
         auto identity_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(identity_shuffle->parent());
-        check(native_rdd_output_layout(identity_candidate)->business_attributes().size()==identity_candidate->region()->output().size(),
+        check(prepare_native_rdd_output_layout(identity_candidate)->business_attributes().size()==identity_candidate->region()->output().size(),
             "identity Candidate refusal fixture lost matching visible width");
         rejects([&]{backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{columns.at(0),columns.at(1)},
             identity_candidate->region()),identity_candidate);},"actual Final phase");
@@ -279,7 +279,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{refined,{{refined->region()->children()[0],identity_final,{}}}});},
             "consumer ordering requires");
         (void)compile_native_rdd_region(NativeRDDRegionSelection{refined,{{refined->region()->children()[0],identity_final,
-            native_rdd_task_output_schema(*identity_final),NativeRDDRegionInputRole::OrderedLocalInput}}});
+            prepare_native_rdd_output_schema(*identity_final),NativeRDDRegionInputRole::OrderedLocalInput}}});
         auto partial_order=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
             e::ProjectExec::NamedList{visible.at(0)},identity_final->region()),identity_final));
         check(!native_ordered_local_input_mapping(*partial_order) && !partial_order->region()->output_ordering().empty(),
@@ -359,8 +359,8 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(1,
             identity_reader->region()),identity_reader);},"actual internal Single Shuffle");
         // Old ordinary/Collect output contracts still equal their actual PP output.
-        check(native_rdd_output_layout(source)->business_attributes().size()==source->region()->output().size() &&
-            native_rdd_output_layout(collect)->business_attributes().size()==collect->region()->output().size(),
+        check(prepare_native_rdd_output_layout(source)->business_attributes().size()==source->region()->output().size() &&
+            prepare_native_rdd_output_layout(collect)->business_attributes().size()==collect->region()->output().size(),
             "TakeOrdered weakened ordinary output contracts");
     });
     heap.collect();heap.close();

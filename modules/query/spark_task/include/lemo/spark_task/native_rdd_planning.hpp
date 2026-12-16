@@ -476,7 +476,11 @@ struct NativeRDDRegionInput {
     NativeBatchPlanningRDD::Ptr owner;
     std::optional<Schema> storage_schema;
     NativeRDDRegionInputRole role = NativeRDDRegionInputRole::Boundary;
+    // Producer-prepared business layout, when already available. The schema
+    // above remains the independent boundary declaration and is checked.
+    execution::PlanningBorrow<const NativeRDDOutputLayout> prepared_layout;
 };
+execution::PlanningBorrow<const NativeRDDOutputLayout> prepare_native_rdd_input_layout(const NativeRDDRegionInput &);
 struct NativeRDDRegionSelection {
     NativeBatchPlanningRDD::Ptr root;
     std::vector<NativeRDDRegionInput> inputs;
@@ -487,24 +491,27 @@ struct NativeRDDCompiledRegion {
     std::vector<NativeRDDTaskPortBinding> ports;
     NativeRDDOutputLayout::Ptr output_layout;
 };
-Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
+// Explicit owned-value preparation for protocol/core handoffs. If a layout is
+// already available, read its schema instead of preparing another output.
+Schema prepare_native_rdd_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 // Keep lossless payload projections out of the scalar partition recipe.
 execution::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const NativeBatchPlanningRDD &);
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,
-    const Schema &input_storage, const std::optional<Schema> &output_storage = {});
+    const NativeRDDRegionInput &input, const std::optional<Schema> &output_storage = {});
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &);
 // The body always retains Format82's single typed-input/nonempty STRUCT proof.
 // A zero-business-output body exposes only a private marker schema and has no
 // public output_layout; only its ordinary output consumer signs that layout.
-NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &, const Schema &input_storage,
+NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &, const NativeRDDRegionInput &input,
     const std::optional<Schema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &,
     const std::optional<Schema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &, const NativeRDDRegionInput &,
+    const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &, const Schema &, bool hash_lineage);

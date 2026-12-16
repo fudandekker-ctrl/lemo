@@ -30,7 +30,7 @@
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
 #include "lemo/catalyst/optimizer/inject_runtime_filter.hpp"
 #include "lemo/catalyst/optimizer/merge_scalar_subqueries.hpp"
-#include "lemo/catalyst/optimizer/extract_python_udf_from_join_condition.hpp"
+#include "lemo/catalyst/optimizer/extract_native_scalar_udf_from_join_condition.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
@@ -44,7 +44,7 @@
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "lemo/execution/datasources/v2/optimize_metadata_only_delete_from_table.hpp"
 #include "lemo/execution/query_execution.hpp"
-#include "lemo/execution/python/extract_python_udfs.hpp"
+#include "lemo/execution/native_scalar/extract_native_scalar_udfs.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
 #include "lemo/execution/dynamicpruning/row_level_operation_runtime_group_filtering.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
@@ -92,7 +92,7 @@ std::vector<SparkOptimizer::Batch> SparkOptimizer::default_batches() const {
         optimize_metadata_only_query_batch(), partition_pruning_batch(),
         inject_runtime_filter_batch(), merge_scalar_subqueries_batch(),
         pushdown_partition_pruning_filters_batch(), cleanup_partition_pruning_filters_batch(),
-        post_hoc_optimization_batches(), extract_python_udfs_batch(),
+        post_hoc_optimization_batches(), extract_native_scalar_udfs_batch(),
         infer_window_group_limit_batch(), user_provided_optimizers_batch(),
         replace_cte_with_repartition_batch()});
     // Match the source empty-group filtering after removing only proven
@@ -105,10 +105,10 @@ std::vector<SparkOptimizer::Batch> SparkOptimizer::default_batches() const {
 std::vector<std::string> SparkOptimizer::non_excludable_rules() const {
     auto result = Optimizer::non_excludable_rules();
     const std::vector<std::string> additional{
-        "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition",
-        "org.apache.spark.sql.execution.python.ExtractPythonUDFFromAggregate",
-        "org.apache.spark.sql.execution.python.ExtractGroupingPythonUDFFromAggregate",
-        "org.apache.spark.sql.execution.python.ExtractPythonUDFs",
+        "org.apache.spark.sql.catalyst.optimizer.ExtractNativeScalarUDFFromJoinCondition",
+        "org.apache.spark.sql.execution.native_scalar.ExtractNativeScalarUDFFromAggregate",
+        "org.apache.spark.sql.execution.native_scalar.ExtractGroupingNativeScalarUDFFromAggregate",
+        "org.apache.spark.sql.execution.native_scalar.ExtractNativeScalarUDFs",
         "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanPartitioningAndOrdering",
@@ -163,16 +163,14 @@ SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() 
         catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, service_context()->predicate_comparisons()),
         catalyst::NodeFactory<catalyst::PruneFilters>::make(access, service_context()->prune_filters())}};
 }
-SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
+SparkOptimizer::Batch SparkOptimizer::extract_native_scalar_udfs_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    const auto session = QueryExecutionSession::active_session();
-    return {"Extract Python UDFs", once, {
-        catalyst::NodeFactory<catalyst::ExtractPythonUDFFromJoinCondition>::make(access),
+    return {"Extract Native Scalar UDFs", once, {
+        catalyst::NodeFactory<catalyst::ExtractNativeScalarUDFFromJoinCondition>::make(access),
         catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, service_context()->cross_join_enabled()),
-        catalyst::NodeFactory<python::ExtractPythonUDFFromAggregate>::make(access),
-        catalyst::NodeFactory<python::ExtractGroupingPythonUDFFromAggregate>::make(access),
-        catalyst::NodeFactory<python::ExtractPythonUDFs>::make(access,
-            session ? session->python_udf_type_support() : PlanningBorrow<const python::PythonUDFTypeSupport>{}),
+        catalyst::NodeFactory<native_scalar::ExtractNativeScalarUDFFromAggregate>::make(access),
+        catalyst::NodeFactory<native_scalar::ExtractGroupingNativeScalarUDFFromAggregate>::make(access),
+        catalyst::NodeFactory<native_scalar::ExtractNativeScalarUDFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, service_context()->column_pruning()),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons()),

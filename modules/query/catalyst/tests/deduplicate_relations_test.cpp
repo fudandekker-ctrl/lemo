@@ -21,7 +21,6 @@
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/lateral_subquery.hpp"
@@ -71,7 +70,6 @@ void collector() {
         make_node<Aggregate>(Expression::Children{}, Names{x,x}, input),
         make_node<SerializeFromObject>(Names{x}, input),
         make_node<Window>(Names{x}, Expression::Children{}, SortOrder::Ordering{}, input),
-        make_node<AttachDistributedSequence>(x->to_attribute(), input),
         make_node<Expand>(Expand::Projections{{a,make_node<Literal>(d::Value(1))}}, LogicalPlan::Attributes{a,x->to_attribute()}, input)
     };
     for (const auto &right : producers) {

@@ -138,7 +138,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             sorted->sort_binding()->orders().size()==1 && sorted->sort_binding()->orders()[0]->native_binding() &&
             sorted->sort_binding()->input_ordinals()==std::vector<std::optional<uint32_t>>{0} && services->compilations==1,
             "Sort certificate did not bind actual metadata separately while retaining unchanged prepared identity");
-        sorted->sort_binding()->validate(*plan,source->region()->output(),native_rdd_task_output_schema(*source));
+        sorted->sort_binding()->validate(*plan,source->region()->output(),prepare_native_rdd_output_schema(*source));
         auto dependency=std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(sorted->dependencies()->front());
         check(dependency && dependency->rdd()==source->core() && dependency->get_parents(1)==std::vector<int32_t>{1},"Sort lost original OneToOne dependency");
         for(size_t i=0;i<source->partitions()->size();++i)
@@ -151,7 +151,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             "local Sort lost the existing partition-local Order capability");
         check(compiled.computation && compiled.ports.size()==1 && compiled.source_port==1 && splits.value()==1 && services->compilations==2,
             "Sort did not compile as one native Task input or resplit source");
-        const auto source_output=native_rdd_task_output_schema(*source);
+        const auto source_output=prepare_native_rdd_output_schema(*source);
         const auto source_cut=compile_native_rdd_region(NativeRDDRegionSelection{sorted,{{sorted->region()->children()[0],source,
             source_output,NativeRDDRegionInputRole::SourceComputationOutput}}});
         check(source_cut.computation && source_cut.computation->fragment().sources[0].schema==source_output,
@@ -195,13 +195,13 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         auto join=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(join_plan,left,right));
         auto join_sort_plan=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{order(services,join_plan->output())},false,join_plan);
         auto join_sort=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(join_sort_plan,join));
-        NativeRDDRegionSelection selected{join_sort,{{join_sort->region()->children()[0],join,native_rdd_task_output_schema(*join)}}};
+        NativeRDDRegionSelection selected{join_sort,{{join_sort->region()->children()[0],join,prepare_native_rdd_output_schema(*join)}}};
         auto cut=compile_native_rdd_region(selected);
         check(cut.ports.size()==1 && join_sort->task_inputs().size()==2 && join_sort->partitions()->at(0)==join->partitions()->at(0),
             "Sort over Join lost actual multi-leaf lineage or recompiled Join cutoff");
         auto local_plan=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{join_sort_plan->output()[0]},join_sort_plan);
         auto local=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(local_plan,join_sort));
-        NativeRDDRegionSelection above_sort{local,{{local->region()->children()[0],join_sort,native_rdd_task_output_schema(*join_sort)}}};
+        NativeRDDRegionSelection above_sort{local,{{local->region()->children()[0],join_sort,prepare_native_rdd_output_schema(*join_sort)}}};
         check(compile_native_rdd_region(above_sort).ports.size()==1,"Local did not bind the actual Sort output cutoff");
         auto filter_plan=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(scan->output()[0]),scan);
         auto filter=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(filter_plan,source));
@@ -211,7 +211,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         rejects([&]{compile_native_rdd_region(arbitrary);},"selected Sort region boundary");
         auto filter_sort_plan=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{order(services,filter_plan->output())},false,filter_plan);
         auto filter_sort=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(filter_sort_plan,filter));
-        NativeRDDRegionSelection sort_parent{filter_sort,{{filter_sort->region()->children()[0],filter,native_rdd_task_output_schema(*filter)}}};
+        NativeRDDRegionSelection sort_parent{filter_sort,{{filter_sort->region()->children()[0],filter,prepare_native_rdd_output_schema(*filter)}}};
         check(compile_native_rdd_region(sort_parent).ports.size()==1,"Sort could not bind its actual immediate narrow parent");
         auto text_key=test::native_rdd::make<c::SortOrder>(scan->output()[1],c::SortDirection::ascending());
         auto text_sort=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{text_key},false,scan);

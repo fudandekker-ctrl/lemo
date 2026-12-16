@@ -336,7 +336,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 
 [永久规则](../../modules/query/catalyst/include/lemo/catalyst/analysis/deduplicate_relations.hpp)及[实现](../../modules/query/catalyst/src/analysis/deduplicate_relations.cpp)对应固定 Spark 4.0.1 `DeduplicateRelations.scala:1–510`，全文已核读。第一阶段按实际节点类及原始 `exprId.id` 分桶，依次更新 children、嵌入 SubqueryExpression，再更新重复输出；streaming 子树保持原引用。第二阶段按源 childrenResolved/noMissingInput 门禁处理 Join/LateralJoin/Intersect/Except 与非 by-name Union。collector 在可更新输出的生产者处停止，使用结构键 last-wins 映射及 transformUpWithNewOutput 传播位置输出映射；找不到生产者时保持冲突，交后续分析检查拒绝，不能宣称成功。Union 的投影去重是源专有分支，不用作通用去重替代，也不引入 Gather。
 
-当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、AttachDistributedSequence、Generate、Expand、Window。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
+当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、Generate、Expand、Window。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
 
 源码测试依据：已核读 AnalysisSuite:1463–1498/1640–1742/1751–1775 的重复子树、嵌套子查询、CTE重复属性/Alias；DataFrameSelfJoinSuite:34–74/352–369 的自连接及 tags。它们是 Analyzer/查询组合测试，未运行 JVM suite，不冒称独立 helper 的上游测试。[本地聚焦测试](../../modules/query/catalyst/tests/deduplicate_relations_test.cpp)验证规则本体与嵌套类型映射，不证明完整 Analyzer 或 SQL 生产链。
 
@@ -729,11 +729,11 @@ isRenaming 保留源逐位置条件：semanticEquals，或上层 Alias(Attribute
 
 原生异常资格：被引用 producer 除 deterministic 外还须 nonthrowing，单次引用、廉价 foldable 与 alwaysInline 都不能绕过。原下层 Project 必求值的坏 CAST 内联到上层未选中的 If/CaseWhen 后可能不再求值；引用次数只能判断成本，不能证明异常义务不变。当前新增结构保护和原生两段 Project/直接 If 的独立对照案例，尚未编译/运行。此限制不扩大到未引用输出的裁剪，也不修改仅重命名跨 Limit/Repartition/Sample 的原路径；后者没有把表达式移过 wrapper。 固定 DuckDB v2.0.0 的 `projection_pullup.cpp:280–294` 与 `projection_placement.cpp:282–287/759–764` 同样将 IsVolatile/CanThrow 作为表达式移动门禁；`execute_case.cpp:35–88` 为分支选择的独立依据，均从项目固定归档核读。
 
-后端差异：本轮补齐 Spark PythonUDF 的专门廉价分支与 `spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr`（默认 true）配置：开启时递归检查全部参数，关闭时源 PythonUDF 描述为廉价。泛化原生调用仍不获得此例外；该源码成本判断不表示 Python 执行或 ExtractPythonUDFs 已获得资格。集合探测实际使用前述原生异常/等式兼容门禁，证明不足时维持原投影，不能通过强制单 task 补偿。
+后端差异：NativeScalarUDF 保留源标量 UDF 的专门廉价分支与 `spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr`（默认 true）配置：开启时递归检查全部参数，关闭时该标量描述为廉价。泛化原生调用仍不获得此例外；该源码成本判断不授予普通表达式或未绑定函数执行资格。集合探测实际使用前述原生异常/等式兼容门禁，证明不足时维持原投影，不能通过强制单 task 补偿。
 
 依赖 AliasHelper 的 trimAliases 已按固定源码校正：CreateNamedStruct 中直接携带非空 metadata 的 Alias 整个子树保持原引用，不再继续裁剪其内部 Alias；普通节点和 metadata 为空的 Alias 仍按原规则裁剪。[AliasHelper 测试](../../modules/query/catalyst/tests/alias_helper_test.cpp)保留嵌套子树反例。
 
-[collapse_project_test.cpp](../../modules/engine/duckdb/tests/collapse_project_test.cpp)覆盖引用计数/同 ExprId 不同结构分组、强制内联/非确定性门禁、独立投影、重复昂贵访问、集合真实简化和共享 visitor、四种 wrapper、Aggregate/相关子查询、输出身份/metadata/名称、规则排除及两段原生批次与合并后的逐值对照。[OperationHelper/PhysicalOperation/ScanOperation](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation)已接入；完整 Optimizer/Analyzer、扫描策略和生产 LP/Task 接线仍待闭合；测试不代表 Spark PythonUDF 或集群执行已迁入。
+[collapse_project_test.cpp](../../modules/engine/duckdb/tests/collapse_project_test.cpp)覆盖引用计数/同 ExprId 不同结构分组、强制内联/非确定性门禁、独立投影、重复昂贵访问、集合真实简化和共享 visitor、四种 wrapper、Aggregate/相关子查询、输出身份/metadata/名称、规则排除及两段原生批次与合并后的逐值对照。[OperationHelper/PhysicalOperation/ScanOperation](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation)已接入；完整 Optimizer/Analyzer、扫描策略和生产 LP/Task 接线仍待闭合；测试不代表任意 Python 用户代码或集群执行已验收。
 
 ## SimplifyExtractValueOps
 
@@ -1235,13 +1235,13 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 
 [接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后单独普通 transformUp 清理 Project→Filter→Project；不将清理合并为同一方向遍历。
 
-当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；未引用的 AttachDistributedSequence 删除；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
+当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
 
 属性需求集合按 ExprId；Expand 与 Union 中源码 Seq.contains 的位置成员判断仍用完整结构身份。Expand 不单独剪 output 而漏改每一行 projection；Union 从第一 child 的剪后输出决定各分支相同位置，不能按不同分支 ExprId 查找。Generate 先用 project references − produced + generator references 剪孩子，再在**新孩子**上按 generator references − project references 重算 unrequiredChildIndex。分组键、Join condition、Sort key、MergeRows 的隐式 row ID 等必要引用不能随上层输出删除。WithCTE 定义保持完整，仅剪主 plan。
 
 pruned_child 保留输出次序，仅在存在多余列时插 Project；新节点使用已有查询快照并清除失效的 Empty2Null 排序证明。清理仅删除孩子输出的子集、全 AttributeReference 的内层 Project；条件中子查询 output 与底层 child.output 有交集时保留。Alias 即使复用相同 ExprId 也不属于 AttributeReference-only 清理目标。
 
-本轮补齐 FlatMapGroupsInPandas 永久逻辑描述及按 references 裁剪孩子的分支（输出属于 producedAttributes）；另补 Project(UpdateEventTimeWatermarkColumn) 的明确不裁剪分支。[水位永久节点/原Analyzer批清理](#eliminate-event-time-watermark)继续复用。两项均为源码树改写，不开放 Pandas 或流式执行。未使用 nodeName 无操作占位。AttachDistributedSequence 元信息已移植，但 internal distributed_sequence_id/Scala 内部调用、pandas API 和序号执行仍未接通，不能声称该执行域已获支持。Python/流式未迁部分不计作源 object 无差异移植。
+本轮补齐 FlatMapGroupsInPandas 永久逻辑描述及按 references 裁剪孩子的分支（输出属于 producedAttributes）；另补 Project(UpdateEventTimeWatermarkColumn) 的明确不裁剪分支。[水位永久节点/原Analyzer批清理](#eliminate-event-time-watermark)继续复用。两项均为源码树改写，不开放 Pandas 或流式执行。未使用 nodeName 无操作占位。AttachDistributedSequence 及其专属裁剪分支已按范围删除。Python/流式未迁部分不计作源 object 无差异移植。
 
 实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改本规则；collector `a839e60a7` 首轮集中构建及本项实际运行通过（同上述union-columns-r1报告），原45处check、3处rejects及全部字符串预期保留。
 
@@ -3320,7 +3320,7 @@ Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorre
 **保留边界及原待办：**
 
 - 本批测试中的Window函数和INTEGER hash/default-literal provider是明确的描述/资格夹具，未证明生产hash路由、窗口行计算或完整Task；生产provider缺失仍由既有helper明确拒绝，不默认支持任意类型。更多key/函数/复杂scalar分支留[表达式owner](catalyst-expressions.md)及[Join策略owner](spark-plan.md)，后续须有真实native资格与交接验证。
-- native批处理白名单沿用已有适配，不复制Python/JVM执行器；BatchEvalPython/ArrowEvalPython能力没有因此迁入。窗口/Generate等真实Task lowering由各原owner维护，不以本规则结构测试证明数据行语义闭合。
+- native批处理白名单沿用已有适配，不复制Python/JVM执行器；原 BatchEvalPython/ArrowEvalPython 已收敛为 NativeScalarEval，其资格沿原生标量 owner。窗口/Generate等真实Task lowering由各原owner维护，不以本规则结构测试证明数据行语义闭合。
 - 本批没有新增需要自造计算的类型分支；shared_ptr、typed extractor/枚举代替Scala pattern match/Enumeration，guard失败继续后续case、进入body返回原节点即停止该次匹配，保留原职责/机制。
 - 两Rule已退出未迁列表；[默认Optimizer原组装待办](#optimizer-framework)仍未闭合，保持完整组显式拒绝，不用partial列表或noop。此限定规则组合不升级整个Optimizer为模块闭合或生产集成闭合。
 
@@ -3433,7 +3433,7 @@ a = NULL, b = 1
 **模式、覆盖与必要组合：**
 
 - 复用现有[BinaryArithmetic native适配](catalyst-expressions.md#binaryarithmetic--add--subtract--multiply)，当前服务只绑定ANSI，legacy/TRY明确拒绝；不在规划层模拟旧算术。原分析器检查直接相邻的LocalLimit/Offset之和，但递归改写新形成的嵌套Add不保证无溢出，因此仍保留DuckDB实际错误。其它模式及函数/类型分支归原表达式owner，完成须有native支持与对应资格/错误测试。
-- Python BatchEvalPython/ArrowEvalPython节点不在当前已接native batch描述/执行域，四个源分支未宣称支持；前端/native lowering对未支持域拒绝，不能靠类名返回假计划或普通算子物化凑通。后续描述/native UDF替代及交接沿原表达式/物理owner核实，属于原目标内必要范围时仍须补齐。
+- 原 BatchEvalPython/ArrowEvalPython 已收敛为唯一 NativeScalarEval；LocalLimit 与谓词下推识别统一节点，实际绑定/Task 资格沿[标量 owner](spark-plan.md#native-scalar-eval)，不扩大前端支持域。
 - 原Suite同时运行EliminateSubqueryAliases、EliminateLimits、ConstantFolding、BooleanSimplification。本批不冒称已复刻其全部最终合并Limit形状；[EliminateLimits](#eliminate-limits)已迁，Union下推后叠LocalLimit已有真实合并/保留组合；Offset/sort等原suite全部最终形状仍待完整组合验证。该规则退出未迁清单，默认Operator Optimization仍有其它必要项并继续拒绝；[RewriteSubquery原七规则组](#remove-redundant-aliases)现已装配，不能据此声称完整默认Optimizer或生产接线完成。
 
 
@@ -3859,11 +3859,11 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 | earlyScanPushDownRules / preCBORules | 原虚方法已覆盖；native read profile在原位置装真实V2规则，非read默认仍拒绝 | SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan；preCBO的OptimizeMetadataOnlyDeleteFromTable |
 | defaultBatches / flattenBatches | 源顺序：preOptimizationBatches→完整父批次→Optimize Metadata Only Query→PartitionPruning→InjectRuntimeFilter→MergeScalarSubqueries→Pushdown Filters from PartitionPruning→Cleanup filters that cannot be pushed down→postHocOptimizationBatches→Extract Python UDFs→Infer window group limit→User Provided Optimizers→Replace CTE with Repartition。未齐时不返回部分可执行列表 | 父Operator Optimization等仍拒绝；core必要组及各自规则未齐。保护不是移植完成，也不能因排除某规则而跳过必要装配 |
 | preOptimizationBatches / postHocOptimizationBatches | 沿源定义两个virtual扩展，默认Nil合法；前者在FinishAnalysis之前，后者在Extract Python UDFs/窗口/用户规则之前 | 没有新增“替换父批次”或caller供应规则表接缝；未来SessionStateBuilder沿源使用这些原接口 |
-| nonExcludableRules | 父原清单后追加源9个完整ruleName；ExtractPythonUDFFromJoinCondition属于catalyst.optimizer，另外三个Python规则属于execution.python；规则排除仍由父唯一处理 | 九个追加规则当前大多尚未实现，名称保护不等于规则已安装；ExtractPythonUDTFs/V1Writes不擅自加为不可排除 |
+| nonExcludableRules | 父原清单后追加源9个完整ruleName；ExtractNativeScalarUDFFromJoinCondition 属于 catalyst.optimizer，另外三个标量规则属于 execution.native_scalar；规则排除仍由父唯一处理 | 九个追加规则当前大多尚未实现，名称保护不等于规则已安装；ExtractPythonUDTFs/V1Writes不擅自加为不可排除 |
 | Pushdown Filters from PartitionPruning | 完整原FixedPoint批次使用真实PushDownPredicates和同一OptimizerServices谓词比较配置，[实际夹具](../../modules/query/execution/tests/spark_optimizer_test.cpp)经RuleExecutor将Filter下推Project | 尚无真实PartitionPruning producer，不冒称数据源分区裁剪/扫描闭合 |
 | User Provided Optimizers / ExperimentalMethods | 完整原FixedPoint批次每次装配读取当前extraOptimizations；真实RemoveNoopOperators、排除机制及空列表由同一RuleExecutor消费 | 默认其它批次未齐，测试仅用源允许的defaultBatches子类覆盖选择上述完整原组，不作为生产默认回退 |
 
-[ExperimentalMethods接口](../../modules/query/execution/include/lemo/execution/experimental_methods.hpp)/[实现](../../modules/query/execution/src/experimental_methods.cpp)保留源`sql.ExperimentalMethods`命名空间与两项独立volatile Seq，但文件及链接归SQL execution组合层，不能让低层SQL configuration反向依赖Catalyst/物理策略。C++用拥有的不可变shared序列发布，clone复制序列容器且共享原Rule/Strategy对象身份，保留顺序/重复项；后续列表替换互不影响，不是规则对象深拷贝、两字段联合原子快照或规则内部线程安全保证。发布交换后在锁外释放旧拥有引用。extraStrategies已按原优先级接入七项已迁默认策略，完整其他策略族与生产Session仍留[Planner owner](spark-plan.md)。
+[ExperimentalMethods接口](../../modules/query/execution/include/lemo/execution/experimental_methods.hpp)/[实现](../../modules/query/execution/src/experimental_methods.cpp)继续归 SQL execution 组合层，保留两项独立受管规则/策略列表。读取接口公开；两个 setter 私有，仅 clone 的类内复制和[测试访问夹具](../../tests/experimental_methods_access.hpp)可调用。替换仍先验证/准备 Member 容器再交换，沿原规划堆 owner 串行发布；不增加锁、线程安全承诺或两字段联合原子快照。clone 复制列表容器、共享 Rule/Strategy 身份，保留顺序与重复项及后续替换独立性。生产入口创建空列表，现有测试的动态注入改经具名友元夹具，优化器批次和策略读取顺序不变。此变更只收紧源码访问边界，未编译、未运行测试，不声明运行验收。
 
 上游测试实际对应：`SessionStateSuite.scala:104–132`验证holder分离、extraOptimizations继承及双向替换独立，未断言策略深拷贝/并发；`classic/SQLContextSuite.scala:80–84`仅断言配置的用户规则出现在optimizer.batches，不声称它验证了多次替换执行；`OptimizerRuleExclusionSuite.scala:31–55,83–115`使用SimpleTestOptimizer/自定义Optimizer，并非SparkOptimizer九项追加清单专项。固定归档的Scala测试检索未找到pre/postOptimization hook或完整SparkOptimizer批次序列的直接断言；这不等于无间接覆盖，未运行JVM suite。
 

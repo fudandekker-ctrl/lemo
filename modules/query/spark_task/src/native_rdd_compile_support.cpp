@@ -82,8 +82,8 @@ void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd) 
     require(actual && rdd.phase_binding() && rdd.phase_binding()->scope()==NativeTakeOrderedScope::Final,
         "native TopK computed output requires its actual Final phase");
     rdd.phase_binding()->validate(*actual,*rdd.parent());
-    const auto layout=native_rdd_output_layout(rdd.self());
-    layout->validate(rdd,native_rdd_task_output_schema(rdd));
+    const auto layout=prepare_native_rdd_output_layout(rdd.self());
+    layout->validate_owner(rdd);
     require(same_attributes(layout->business_attributes(),actual->output()),
         "native TopK Final output differs from its actual physical output");
 }
@@ -102,8 +102,8 @@ void qualify_native_collection_final_output(const NativeBatchPlanningRDD &rdd) {
             "native Tail computed output requires its actual Final phase");
         tail->phase_binding()->validate(*actual, *tail->parent());
     } else throw std::invalid_argument("native collection output requires an actual Collect or Tail RDD");
-    const auto layout = native_rdd_output_layout(rdd.self());
-    layout->validate(rdd, native_rdd_task_output_schema(rdd));
+    const auto layout = prepare_native_rdd_output_layout(rdd.self());
+    layout->validate_owner(rdd);
     require(rdd.get_num_partitions() == 1 && same_attributes(layout->business_attributes(), rdd.region()->output()),
         "native collection Final output differs from its actual public singleton result");
 }

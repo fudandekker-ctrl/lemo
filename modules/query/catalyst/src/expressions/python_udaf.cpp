@@ -76,19 +76,4 @@ size_t PythonUDAF::parameter_hash() const {
     return std::hash<std::string>{}(name()) ^ data_type().Hash() ^ type_annotations_hash(type_annotations()) ^
         size_t(udf_deterministic()) ^ result_id().hash_code() ^ (fn ? fn->hash_code() : 0);
 }
-PrettyPythonUDF::GCArgs PrettyPythonUDF::prepare(PlanningOwnerAccess &access, std::string name, AnnotatedType type, Children children) {
-    return {capture_origin(), Fields(std::make_tuple(std::move(name), qualify_native(std::move(type)), store_children(access, children)))};
-}
-std::string PrettyPythonUDF::sql(bool distinct) const { return render(name(), children(), distinct ? "(DISTINCT " : "("); }
-std::string PrettyPythonUDF::to_agg_string(bool distinct) const { return render(name(), children(), distinct ? "(distinct " : "("); }
-std::string PrettyPythonUDF::simple_string(int32_t) const { return to_agg_string(false); }
-Expression::Ptr PrettyPythonUDF::copy_with_children(Children children) const {
-    auto access = CurrentAccess::get();
-    return NodeFactory<PrettyPythonUDF>::make(access, name(), result_type(), std::move(children));
-}
-bool PrettyPythonUDF::same_parameters(const Expression &expression) const {
-    const auto &other = static_cast<const PrettyPythonUDF &>(expression);
-    return name() == other.name() && result_type() == other.result_type();
-}
-size_t PrettyPythonUDF::parameter_hash() const { return std::hash<std::string>{}(name()) ^ data_type().Hash() ^ type_annotations_hash(type_annotations()); }
 } // namespace lemo::catalyst

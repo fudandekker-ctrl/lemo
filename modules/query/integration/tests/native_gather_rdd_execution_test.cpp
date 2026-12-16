@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
@@ -301,7 +302,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     rejects([&]{native->source_rdd();}, "Shuffle fixed source");
     const auto &source=shuffle->parent()->source_rdd();
     check(source->get_num_partitions()==3 && splits->value==1,"toRDD did not consume exactly three original source occurrences once");
-    check(shuffle->input_schema()==native_rdd_task_output_schema(*shuffle->parent()),"Gather input schema drifted from producer output");
+    check(shuffle->input_schema()==prepare_native_rdd_output_schema(*shuffle->parent()),"Gather input schema drifted from producer output");
     const Schema storage=outer_project?Schema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}}:
         Schema{{101,"pg_value",{},true},{109,"pg_key",{},true}};
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(80),0},p::SessionId(81),storage);
@@ -1031,7 +1032,7 @@ Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third
     auto extension=make<PostCBOHashHint>(enabled && !unknown?
         std::set<std::string>{"cbo_b","cbo_c"}:std::set<std::string>{"cbo_a","cbo_b"});
     auto experimental=make<sql::ExperimentalMethods>();
-    experimental->set_extra_optimizations({extension});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {extension});
     NativeReadSessionOptions options;
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     options.preparations.requirements.num_shuffle_partitions=4;

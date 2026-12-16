@@ -42,7 +42,6 @@ public:
     }
     catalyst::PartitioningPtr output_partitioning() const override;
     catalyst::AttributeSet references() const override;
-    bool need_copy_result() const { return true; }
     std::string node_name() const override { return "ReplicateRows"; }
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }

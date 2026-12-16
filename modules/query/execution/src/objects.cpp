@@ -41,20 +41,6 @@ bool DeserializeToObjectExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const DeserializeToObjectExec &>(plan);
     return deserializer()->fast_equals(*other.deserializer()) && output_obj_attr()->fast_equals(*other.output_obj_attr());
 }
-CodegenSupport::Ptr DeserializeToObjectExec::child_codegen() const {
-    auto access = c::CurrentAccess::get();
-    auto role = access.cast<const CodegenSupport>(child());
-    if (!role) throw std::bad_cast();
-    return role;
-}
-CodegenSupport::InputRDDs DeserializeToObjectExec::input_rdds() const { return child_codegen()->input_rdds(); }
-std::string DeserializeToObjectExec::do_produce(Context &context) const {
-    auto access = c::CurrentAccess::get();
-    return child_codegen()->produce(context, access.cast<const CodegenSupport>(self()));
-}
-std::string DeserializeToObjectExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
-    throw std::logic_error("DeserializeToObjectExec doConsume is not implemented (definition-only translation)");
-}
 PlanningRDD::Ptr DeserializeToObjectExec::do_execute() const {
     auto backend = rdd_backend();
     auto result = backend->deserialize_to_object(local_self<DeserializeToObjectExec>(), child()->execute());

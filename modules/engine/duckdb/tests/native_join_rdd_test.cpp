@@ -186,7 +186,7 @@ void exercise(const TableDefinition &fixed) {
         auto narrow=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,join));
         check(narrow && narrow->task_inputs().size()==2 && narrow->partitions()->at(0)==parts->at(0),
             "narrow above Join lost real two-input lineage");
-        const auto join_schema=native_rdd_task_output_schema(*join);
+        const auto join_schema=prepare_native_rdd_output_schema(*join);
         NativeRDDRegionSelection local{narrow,{{narrow->region()->children()[0],join,join_schema}}};
         auto local_fragment=compile_native_rdd_region(local);
         check(local_fragment.computation->fragment().sources.size()==1 && local_fragment.ports.size()==1 &&
@@ -358,8 +358,8 @@ void exercise(const TableDefinition &fixed) {
             } catch (const std::exception &error) {
                 throw std::runtime_error(std::string("compile Project above Window Join: ") + error.what());
             }
-            NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,native_rdd_task_output_schema(*window_left)},
-                {inputs.at(1).boundary,window_right,native_rdd_task_output_schema(*window_right)}}};
+            NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,prepare_native_rdd_output_schema(*window_left)},
+                {inputs.at(1).boundary,window_right,prepare_native_rdd_output_schema(*window_right)}}};
             rejects([&]{compile_native_rdd_region(invalid);},"actual owner/physical child");
         }
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);

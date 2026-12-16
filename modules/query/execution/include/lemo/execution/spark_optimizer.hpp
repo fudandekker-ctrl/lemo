@@ -56,7 +56,7 @@ protected:
     Batch merge_scalar_subqueries_batch() const;
     Batch pushdown_partition_pruning_filters_batch() const;
     Batch cleanup_partition_pruning_filters_batch() const;
-    Batch extract_python_udfs_batch() const;
+    Batch extract_native_scalar_udfs_batch() const;
     Batch infer_window_group_limit_batch() const;
     Batch user_provided_optimizers_batch() const;
     Batch replace_cte_with_repartition_batch() const;

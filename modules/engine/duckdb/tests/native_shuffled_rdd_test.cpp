@@ -285,7 +285,7 @@ void exercise(const TableDefinition &fixed) {
         auto coalesced = std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(wide->partitioner());
         check(coalesced && coalesced->parent() == wide->dependency()->partitioner() &&
             coalesced->num_partitions() == 1 && coalesced->get_partition(std::any{}) == 0,"coalesced parent partitioner differs");
-        check(wide->input_schema() == native_rdd_task_output_schema(*source),"sealed producer schema drifted");
+        check(wide->input_schema() == prepare_native_rdd_output_schema(*source),"sealed producer schema drifted");
         rejects([&] { wide->source_rdd(); },"no fixed source");
         rejects([&] { wide->scan_boundary(); },"no Scan");
         auto projected = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{

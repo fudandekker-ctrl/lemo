@@ -19,8 +19,6 @@
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/execution/datasources/v2/partition_execs.hpp"
-#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
-#include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -79,22 +77,6 @@ PlanningRDD::Ptr GenerateExec::do_execute() const {
 }
 }
 namespace lemo::execution::datasources::v2 {
-AnyWritingSparkTask::Ptr ReplaceDataExec::writing_task() const {
-    const auto &projection = projections();
-    if (projection.metadata_projection)
-        return std::make_shared<const DataAndMetadataWritingSparkTask>(projection.row_projection, *projection.metadata_projection);
-    return DataWritingSparkTask::instance();
-}
-AnyWritingSparkTask::Ptr WriteDeltaExec::writing_task() const {
-    auto &cached = writing_task_.get<0>();
-    if (!cached) cached.emplace(catalyst::qualify_native(NativeWritingTaskLease::delta(projections())));
-    return cached->get().get();
-}
-CollectedPlanResult::Ptr WriteToDataSourceV2Exec::run() const {
-    const auto rows = write_with_v2(batch_write());
-    refresh_cache()->apply();
-    return rows;
-}
 namespace {
 std::string partition_table_name(PlanningBorrow<const catalyst::SupportsPartitionManagement> table) {
     auto actual = catalyst::CurrentAccess::get().cast<const catalyst::Table>(table);

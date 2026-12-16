@@ -21,8 +21,9 @@
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
-#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
+#include "lemo/catalyst/expressions/pretty_function_expression.hpp"
 
 namespace lemo::catalyst {
 std::string non_sql_expression_sql(const Expression::Ptr &expression) {
@@ -30,8 +31,8 @@ std::string non_sql_expression_sql(const Expression::Ptr &expression) {
         auto access = CurrentAccess::get();
         if (auto attribute = access.cast<const Attribute>(node)) return NodeFactory<PrettyAttribute>::make(access, *attribute);
         if (auto alias = access.cast<const Alias>(node)) return NodeFactory<PrettyAttribute>::make(access, alias->sql(), alias->data_type());
-        if (auto function = dynamic_cast<const PythonFuncExpression *>(&*node))
-            return NodeFactory<PrettyPythonUDF>::make(access, function->name(), AnnotatedType{node->data_type(), node->type_annotations()},
+        if (auto function = dynamic_cast<const NativeFunctionExpression *>(&*node))
+            return NodeFactory<PrettyFunctionExpression>::make(access, function->name(), AnnotatedType{node->data_type(), node->type_annotations()},
                 Expression::Children(node->children().begin(), node->children().end()));
         return {};
     });
@@ -60,7 +61,7 @@ Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
         }
         if (const auto cast = access.cast<const Cast>(e); cast && !cast->get_tag_value(Cast::user_specified_cast))
             return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(cast->child()), cast->data_type());
-        if (const auto udf = access.cast<const PythonUDF>(e))
+        if (const auto udf = access.cast<const NativeScalarUDF>(e))
             return NodeFactory<PrettyAttribute>::make(access, udf->sql(), udf->data_type());
         if (const auto udaf = access.cast<const PythonUDAF>(e))
             return NodeFactory<PrettyAttribute>::make(access, udaf->sql(), udaf->data_type());

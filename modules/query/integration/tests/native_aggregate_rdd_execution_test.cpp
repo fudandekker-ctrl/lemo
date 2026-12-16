@@ -526,7 +526,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
             const auto wrong = make<e::aggregate::HashAggregateExec>(swapped.required_child_distribution_expressions,
                 swapped.is_streaming,swapped.num_shuffle_partitions,swapped.grouping_expressions,swapped.aggregate_expressions,
                 swapped.aggregate_attributes,swapped.initial_input_buffer_offset,swapped.result_expressions,swapped.child,actual->native_support());
-            rejects([&] { make<NativeAggregatePhaseBinding>(*connection,wrong,global->parent(),native_rdd_task_output_schema(*global->parent())); });
+            rejects([&] { make<NativeAggregatePhaseBinding>(*connection,wrong,global->parent(),prepare_native_rdd_output_layout(global->parent())); });
         }
         if (mixed_distinct) {
             auto incomplete = partial->phase_binding()->request();
@@ -582,8 +582,10 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
         const auto ordinary = make<e::aggregate::HashAggregateExec>(request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,
             request.aggregate_attributes,request.initial_input_buffer_offset,request.result_expressions,request.child,support);
-        const auto ordinary_binding = make<NativeAggregatePhaseBinding>(*connection,ordinary,partial->parent(),
-            native_rdd_task_output_schema(*partial->parent()));
+        const auto prepared_input = prepare_native_rdd_output_layout(partial->parent());
+        const auto ordinary_binding = make<NativeAggregatePhaseBinding>(*connection,ordinary,partial->parent(),prepared_input);
+        check(ordinary_binding->input_layout() == prepared_input && ordinary_binding->input_layout()->is_default_storage(),
+            "aggregate binding reconstructed or changed its prepared default input contract");
         check(ordinary_binding->phase() == c::AggregateMode::Partial && !ordinary_binding->prepared_distinct_input(),
             "ordinary VARCHAR grouping or COUNT(DOUBLE) was rejected or misclassified by the optional DISTINCT gate");
     }
@@ -614,7 +616,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
             partial_node->with_new_children({local_keys->region()}));
         rejects([&] {
             make<NativeAggregatePhaseBinding>(*connection, unprepared, local_keys,
-                native_rdd_task_output_schema(*local_keys));
+                prepare_native_rdd_output_layout(local_keys));
         });
         check(partial->phase_binding()->states().size() == (ordinary_count_size+1) &&
             final->phase_binding()->states().size() == partial->phase_binding()->states().size(),
@@ -641,7 +643,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
                     wrong.is_streaming,wrong.num_shuffle_partitions,wrong.grouping_expressions,wrong.aggregate_expressions,
                     wrong.aggregate_attributes,wrong.initial_input_buffer_offset,wrong.result_expressions,wrong.child,actual->native_support());
                 rejects([&] { make<NativeAggregatePhaseBinding>(*connection,reordered,global_keys->parent(),
-                    native_rdd_task_output_schema(*global_keys->parent())); });
+                    prepare_native_rdd_output_layout(global_keys->parent())); });
                 if (ordinary_count_size >= 3) {
                     const size_t left = ordinary_count_size-2, right = ordinary_count_size-1;
                     check(global_keys->phase_binding()->states()[left]->equals(*global_keys->phase_binding()->states()[right]),
@@ -659,7 +661,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
                             joint.is_streaming,joint.num_shuffle_partitions,joint.grouping_expressions,joint.aggregate_expressions,
                             joint.aggregate_attributes,joint.initial_input_buffer_offset,joint.result_expressions,joint.child,current->native_support());
                         rejects([&] { make<NativeAggregatePhaseBinding>(*connection,swapped,owner->parent(),
-                            native_rdd_task_output_schema(*owner->parent())); });
+                            prepare_native_rdd_output_layout(owner->parent())); });
                     }
                 }
             }
@@ -1124,7 +1126,7 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
             Borrow<NativeAggregatePhaseBinding> candidate;
             try {
                 candidate=make<NativeAggregatePhaseBinding>(*connection,node,partial->parent(),
-                    native_rdd_task_output_schema(*partial->parent()));
+                    prepare_native_rdd_output_layout(partial->parent()));
             } catch (const std::invalid_argument &) { return; }
             check(candidate && !candidate->multi_distinct_count_upper(),
                 "mutated gid filter or grouping cannot retain the original singleton certificate");
@@ -1189,7 +1191,7 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
             changed.is_streaming,changed.num_shuffle_partitions,changed.grouping_expressions,changed.aggregate_expressions,
             changed.aggregate_attributes,changed.initial_input_buffer_offset,changed.result_expressions,changed.child,support);
         const auto filtered=make<NativeAggregatePhaseBinding>(*connection,node,partial->parent(),
-            native_rdd_task_output_schema(*partial->parent()));
+            prepare_native_rdd_output_layout(partial->parent()));
         check(filtered->grouping_representatives().at(representative)>=changed.grouping_expressions.size(),
             "filtered First must not receive the actual Partial grouping representative certificate");
     }

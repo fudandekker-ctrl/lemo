@@ -46,7 +46,7 @@ NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanni
             plan.root = std::move(business);
         }
         plan.root=compile_native_take_ordered(connection,binding,std::move(plan.root),binder->GenerateTableIndex());
-        auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+        auto layout=prepare_native_rdd_output_layout(rdd.self(),storage_schema);
         const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
         plan.root->ResolveOperatorTypes();plan.types=plan.root->types;plan.names.clear();
         for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
@@ -66,7 +66,8 @@ NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanni
     require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),
         "native TakeOrdered cutoff belongs to another query");
     const auto &binding=*rdd.phase_binding();binding.validate(*actual,*rdd.parent());
-    auto schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);binding.input_layout()->validate(*input.owner,schema);
+    const auto prepared_input=prepare_native_rdd_input_layout(input);
+    const auto &schema=prepared_input->storage_schema();binding.input_layout()->validate(*input.owner,schema);
     NativeTaskSource source;source.port=1;source.identity="__native_take_ordered_computed_input";source.schema=schema;
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native TakeOrdered compile session unavailable");
     auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
@@ -75,7 +76,7 @@ NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanni
         NativeInputProjection::columns(binding.input_layout()->business_to_storage()));
     plan.root=compile_native_take_ordered(connection,binding,std::move(plan.root),binder->GenerateTableIndex());
     const auto row_domain=retain_native_row_domains(plan.root,*binder);
-    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    auto layout=(prepare_native_rdd_output_layout(rdd.self(),storage_schema));
     layout->validate_native(rdd,*plan.root,row_domain);plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     auto output=layout->storage_schema();for(const auto &field:output)plan.names.emplace_back(field.name);
     auto fragment=binding.orders().empty()?
@@ -95,7 +96,7 @@ NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledPlannin
         selection.inputs[0].boundary==rdd.region() && selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,
         "native TakeOrdered Shuffle requires its exact actual read boundary");
     rdd.handle()->validate(rdd.dependency());
-    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    auto layout=(prepare_native_rdd_output_layout(rdd.self(),storage_schema));
     layout->validate(rdd,rdd.input_schema());
     require(!selection.inputs[0].storage_schema || *selection.inputs[0].storage_schema==rdd.input_schema(),
         "native TakeOrdered Shuffle cannot replace its sealed producer schema");
@@ -138,7 +139,7 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRD
         }
         plan.root=compile_native_collect_limit(*rdd.phase_binding(),std::move(plan.root));
         plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
-        auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+        auto layout=prepare_native_rdd_output_layout(rdd.self(),storage_schema);
         const auto proof=retain_native_row_domains(plan.root,*binder);
         layout->validate_native(rdd,*plan.root,proof);
         // Collect preserves the already authenticated complete positional layout.
@@ -159,7 +160,8 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRD
         "native Collect requires its actual computed output input role");
     require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),"native Collect cutoff belongs to another query");
     rdd.phase_binding()->validate(*node,*rdd.parent());
-    auto schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
+    const auto prepared_input=prepare_native_rdd_input_layout(input);
+    const auto &schema=prepared_input->storage_schema();
     rdd.phase_binding()->input_layout()->validate(*input.owner,schema);
     NativeTaskSource source;source.port=1;source.identity="__native_collect_computed_input";source.schema=schema;
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native Collect compile session unavailable");
@@ -169,7 +171,7 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRD
         NativeInputProjection::columns(rdd.phase_binding()->input_layout()->business_to_storage()));
     plan.root=compile_native_collect_limit(*rdd.phase_binding(),std::move(plan.root));
     const auto row_domain=retain_native_row_domains(plan.root,*binder);
-    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    auto layout=(prepare_native_rdd_output_layout(rdd.self(),storage_schema));
     layout->validate_native(rdd,*plan.root,row_domain);plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     auto output=layout->storage_schema();for(const auto &field:output)plan.names.emplace_back(field.name);
     auto fragment=rdd.phase_binding()->scope()==NativeCollectLimitScope::Candidate?

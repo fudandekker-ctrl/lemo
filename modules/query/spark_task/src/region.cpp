@@ -2,7 +2,7 @@
 #include "lemo/spark_task/full_outer_join.hpp"
 #include "lemo/spark_task/replicate_rows.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/spark_task/join.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -211,7 +211,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
         bool resolved_wrapper = false;
-        if (const auto eval = c::CurrentAccess::get().cast<const e::python::NativeScalarEvalExec>(node))
+        if (const auto eval = c::CurrentAccess::get().cast<const e::native_scalar::NativeScalarEvalExec>(node))
             native = compile_native_scalar_eval(connection, eval, std::move(native), allocate);
         else if (project && projects_merge_target_id(*project)) {
             const auto window = allocate();

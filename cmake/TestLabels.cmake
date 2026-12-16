@@ -90,7 +90,7 @@ lemo_label_tests(ut
   catalyst_eliminate_limits
   catalyst_eliminate_offsets
   catalyst_optimize_join_condition
-  catalyst_extract_python_join_condition
+  catalyst_extract_native_scalar_join_condition
   catalyst_merge_scalar_subqueries
   catalyst_rewrite_distinct_contract
   catalyst_runtime_filter_optional
@@ -1201,7 +1201,7 @@ lemo_label_tests(plan
   catalyst_eliminate_limits
   catalyst_eliminate_offsets
   catalyst_optimize_join_condition
-  catalyst_extract_python_join_condition
+  catalyst_extract_native_scalar_join_condition
   catalyst_merge_scalar_subqueries
   catalyst_rewrite_distinct_contract
   catalyst_runtime_filter_optional

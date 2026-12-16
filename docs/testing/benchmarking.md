@@ -66,6 +66,9 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 `native_region_clone` 仅在 trace 开启时记录一次公开 `clone_native_region` 调用及其递归：`copy_calls` 是已成功返回的 `make_copy` 次数，不是整次编译的 heap 分配量；`retained_boundaries` 是保留实际身份并停止向下复制的边界出现次数。`source_plan_ids` 按访问顺序保留至多 256 个输入 PP 的 ID（可重复），`ids_truncated` 标识是否截断；这些 ID 属于本次调用看到的输入，不能追溯此前已生成副本的原始祖先。按查询 trace/时间窗去重输入 ID 可观察重复访问，截断或日志缺失时不能声称完整覆盖。`begin_unix_ns` / `duration_ns` 包含递归复制和计数，排除该条日志组装与写出；多调用区间先核对重叠再汇总，不与包含它的 `to_rdd` / 编译阶段相加。失败记录 `completed=0` 和已经完成的部分计数，不能混入成功复制总量。关闭 trace 走不收集 ID/计数/时钟的分支；复制策略、Metrics/AQE/带指标 Generate 的保留身份规则不变。此记录不进入 Task 协议、计划校验、缓存、回放或恢复决策。
 
+`native_region.layout_prepare` 计时覆盖默认/显式输出值的资格与取值准备，既用于受管 layout 构造，也用于独立 schema 值准备，不等同于 layout 对象分配次数；`native_region.output_layout` 对应显式受管布局准备入口。字段读取和已准备对象传递不会重新进入这两个准备入口。编译复用命中仍核验输入布局与独立声明，不以计数下降证明运行资格或总体加速。
+
+
 `native_region.*` 的 `startup_timing` 另覆盖 output layout 构造/校验，以及 Sort、CollectLimit、TopK、Aggregate、Window 绑定证书校验。它们是嵌套的本地墙钟区间，可能互相包含；先按 trace 及查询窗口关联，再核对重叠，不将累计校验耗时直接加到编译时间，也不据校验耗时判定可删除正确性检查。
 
 `rule_executor_timing` 沿用相同 trace 开关。原生读取编译入口在既有 captured request 作用域内安装词法观察回调；Catalyst 只产出标准库纯数据，不依赖日志、进程配置或服务。进入的每次 `RuleExecutor::execute` 结束仅输出一条汇总，不逐规则写日志。未安装观察回调的其他调用入口不输出该记录。`executor` 标识执行器；`begin_steady_ns`、`begin_unix_ns` 和 `duration_ns` 给出本次词法执行窗口（不含本条汇总组装/写出）。`apply_ns` / `apply_calls` 包括普通规则 apply 和 testing 模式 Once 幂等重放；`compare_ns` / `compare_calls` 包括有效改写判断、每轮收敛比较及幂等结果比较；`validate_ns` / `validate_calls` 包括启用的初始 full 校验及有效改写后的 full/lightweight 校验。PlanChangeLogger 自己的比较、规则批次准备、配置、计量记账和日志不归入这三项；剩余墙钟不能直接归某一项。

@@ -122,7 +122,7 @@ void one_row_limits() {
         "empty-order OneRow TopK lost its zero-field slice/project semantics");
     auto united=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
         test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{seed->region(),seed->region()}),{seed,seed}));
-    check(united->get_num_partitions()==2 && native_rdd_output_layout(united)->business_attributes().empty(),
+    check(united->get_num_partitions()==2 && prepare_native_rdd_output_layout(united)->business_attributes().empty(),
         "zero-column Union collapsed repeated singleton branch occurrences");
     for(size_t branch=0;branch<2;++branch) {
         auto code=compile_native_union_branch(*united,branch);
@@ -180,7 +180,7 @@ void rdd_layout(const TableDefinition &fixed) {
     auto source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
     auto project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
     auto zero=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(project,source));
-    const auto layout=native_rdd_output_layout(zero);
+    const auto layout=prepare_native_rdd_output_layout(zero);
     check(layout->owner()==zero && layout->business_attributes().empty() && layout->business_to_storage().empty() &&
         layout->row_carrier_ordinal()==std::optional<uint32_t>{0} && layout->storage_schema().size()==1,
         "zero-column RDD has no actual-owner/private row-domain layout");
@@ -192,12 +192,12 @@ void rdd_layout(const TableDefinition &fixed) {
     auto other=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(project,source));
     rejects([&]{layout->validate(*other,layout->storage_schema());},"actual RDD owner/physical schema");
     auto invalid=layout->storage_schema();invalid[0].nullable=true;
-    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
     invalid=layout->storage_schema();invalid[0].type={TypeKind::Integer};
-    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
     invalid=layout->storage_schema();invalid[0].id=2;
-    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
-    rejects([&]{native_rdd_output_layout(source,layout->storage_schema());},"width differs");
+    rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    rejects([&]{prepare_native_rdd_output_layout(source,layout->storage_schema());},"width differs");
     auto code=compile_native_rdd_region(*zero);
     check(code.output_layout && code.output_layout->owner()==zero && code.computation->fragment().output_schema==layout->storage_schema() &&
         splits.value()==1,"zero-column output was not genuinely compiled/sealed without re-splitting Source");

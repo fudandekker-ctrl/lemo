@@ -17,11 +17,11 @@
 // Apache Spark 4.0.1 debug/package.scala:232-305, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/debug/debug_column_metrics.hpp"
 namespace lemo::execution::debug {
-class DebugExec final : public CodegenSupportNode<UnaryExecNode> {
-    using Shape = CodegenSupportNode<UnaryExecNode>;
+class DebugExec final : public UnaryExecNode {
+    using Shape = UnaryExecNode;
     using Fields = catalyst::PlanningFields<cppgc::Member<const detail::ColumnMetricsScope>,
         catalyst::QualifiedNative<TupleCountLease>, int32_t, cppgc::Member<const DebugColumnStatsArray>>;
     struct GCArgs { GCBase base; Fields fields; };
@@ -42,9 +42,6 @@ public:
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     bool supports_columnar() const override { return child()->supports_columnar(); }
-    InputRDDs input_rdds() const override;
-    std::string do_produce(Context &) const override;
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::any do_execute_broadcast() const override;
     PlanningRDD::Ptr do_execute_columnar() const override;
     std::string node_name() const override { return "Debug"; }
@@ -62,7 +59,6 @@ protected:
     PlanningRDD::Ptr do_execute() const override;
 private:
     detail::ColumnMetricsScope::Ptr scope() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
-    CodegenSupport::Ptr child_codegen() const;
     Fields fields_;
 };
 } // namespace lemo::execution::debug

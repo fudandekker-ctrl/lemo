@@ -128,7 +128,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
             candidate->phase_binding()->actual()->fast_equals(*topk) && parent->get_num_partitions()>1,
             "native TopK Gather lost its actual candidate origin/domain");
         candidate->phase_binding()->validate(*topk,*candidate->parent());
-        const auto candidate_layout=native_rdd_output_layout(candidate);
+        const auto candidate_layout=prepare_native_rdd_output_layout(candidate);
         candidate_layout->validate(*candidate,shuffle->input_schema());
         require(same_attributes(candidate_layout->business_attributes(),topk->child()->output()),
             "native TopK Gather must retain the entire actual child output");
@@ -151,7 +151,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     } else require(physical && physical->children().size() == 1 &&
         (shuffle->range_binding() || physical->children()[0]->fast_equals(*parent->region())) && same_attributes(physical->output(), parent->region()->output()),
         "native Shuffle does not match its selected physical Exchange");
-    require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
+    require(shuffle->input_schema() == prepare_native_rdd_output_schema(*parent),
         "native Shuffle input schema differs from its producer output");
     const auto partitioning = tail ? tail->output_partitioning() : topk ? topk->output_partitioning() : collect ? collect->output_partitioning() : physical->output_partitioning();
     const auto single = e::CurrentAccess::get().cast<const c::SinglePartition>(partitioning);
@@ -305,7 +305,7 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> aggregate_shuffle_reader(cons
         require(e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()) &&
             same_attributes(narrow->region()->output(),narrow->parent()->region()->output()) &&
             *narrow->region()->output_partitioning()==*narrow->parent()->region()->output_partitioning() &&
-            native_rdd_task_output_schema(*narrow)==native_rdd_task_output_schema(*narrow->parent()),
+            prepare_native_rdd_output_schema(*narrow)==prepare_native_rdd_output_schema(*narrow->parent()),
             "native Final requires exact ordering-only Shuffle wrappers");
         current=narrow->parent();
     }
@@ -321,7 +321,7 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
     const auto node=aggregate->region();
     require(node && node->children().size()==1 && node->children()[0]->fast_equals(*aggregate->parent()->region()) &&
         same_attributes(node->children()[0]->output(),aggregate->parent()->region()->output()),"native Aggregate differs from actual selected phase child");
-    const auto schema=native_rdd_task_output_schema(*aggregate->parent());
+    const auto schema=prepare_native_rdd_output_schema(*aggregate->parent());
     if(const auto hash=e::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node))
         binding->validate(*hash,aggregate->parent()->region()->output(),schema);
     else {
@@ -454,7 +454,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(physical);
                         sort && (find_native_partition_input(*current) || find_native_one_row_input(*current))) {
                     require(bool(narrow->sort_binding()),"source Sort lost its actual binding");
-                    narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
+                    narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),prepare_native_rdd_output_schema(*narrow->parent()));
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
                 }
                 if(e::CurrentAccess::get().cast<const e::SortExec>(physical) ||
@@ -651,8 +651,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if(current!=topk) {
                 require(topk->phase_binding()->scope()==NativeTakeOrderedScope::Final,
                     "native TopK consumers require the actual Final phase");
-                const auto layout=native_rdd_output_layout(topk);
-                layout->validate(*topk,native_rdd_task_output_schema(*topk));
+                const auto layout=prepare_native_rdd_output_layout(topk);
+                layout->validate_owner(*topk);
                 require(same_attributes(layout->business_attributes(),actual->output()),
                     "native TopK Final cutoff differs from its actual physical output");
                 if (!current->region()->output_ordering().empty())

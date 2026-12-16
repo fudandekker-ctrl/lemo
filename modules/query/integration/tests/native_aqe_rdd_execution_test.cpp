@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "file_backed_aqe_fixture.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
@@ -2623,7 +2624,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             logical=make<c::Aggregate>(c::LogicalPlan::Expressions{grouping},c::Aggregate::AggregateList{
                 grouping,make<c::Alias>(result_function->to_aggregate_expression(),"row_count")},logical);
             auto experimental=make<sql::ExperimentalMethods>();e::PlanningBorrow<const SortedInnerFinal> sorted_rule;
-            if(shared_graph_loss)experimental->set_extra_optimizations({make<SharedFixtureScan>()});
+            if(shared_graph_loss)lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<SharedFixtureScan>()});
             if(sort_final) {
                 sorted_rule=make<SortedInnerFinal>(*inner_value);
                 options.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
@@ -2635,7 +2636,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             if(sort_final) {
                 auto prepared=sorted_rule->apply(session->execute_plan(inner)->executed_plan());
                 e::validate_native_batch_preparation_output(prepared,options.preparations);
-                experimental->set_extra_strategies({make<SortedInnerStrategy>(*inner_value,prepared)});
+                lemo::test::ExperimentalMethodsAccess::set_extra_strategies(experimental, {make<SortedInnerStrategy>(*inner_value,prepared)});
             }
             timing.next("initial_lowering");
             auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
@@ -2681,9 +2682,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 });
                 // BatchScan canonicalization uses the actual Batch identity.
                 // Share the scan while leaving both Exchange writers independent.
-                experimental->set_extra_optimizations({make<SharedFixtureScan>(false)});
+                lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<SharedFixtureScan>(false)});
                 auto equivalent_query=session->execute_plan(equivalent);auto independent=equivalent_query->to_rdd();
-                experimental->set_extra_optimizations({});
+                lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {});
                 auto independent_execution=lower_native_rdd_execution(independent,{p::PlanId(431),0},p::SessionId(432),{},access.dispatcher());
                 check(independent_execution.query.stages.size()==5,"equivalent source cuts must retain distinct lowering-issued producers");
                 auto independent_request=PlanningRequestContext::capture(context,conf);
@@ -3179,7 +3180,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     host->invoke([&](e::PlanningOwnerAccess &access) {
         auto thread=util::ThreadContext::bind_root();
         auto experimental=make<sql::ExperimentalMethods>();
-        experimental->set_extra_optimizations({make<SourceRebalanceInput>(nested,round_robin)});
+        lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<SourceRebalanceInput>(nested,round_robin)});
         roots.catalog=access.export_root(make_bound_native_read_catalog(access));
         roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
         roots.experimental=access.export_root(experimental);
@@ -3377,7 +3378,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
             auto thread=util::ThreadContext::bind_root();
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
             auto experimental=make<sql::ExperimentalMethods>();
-            experimental->set_extra_optimizations({make<PreparedChainedApplicationInput>(connection,mode==6)});
+            lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<PreparedChainedApplicationInput>(connection,mode==6)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
             roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
             roots.experimental=access.export_root(experimental);roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
@@ -3610,7 +3611,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     host->invoke([&](e::PlanningOwnerAccess &access) {
         auto thread=util::ThreadContext::bind_root();
         auto experimental=make<sql::ExperimentalMethods>();
-        experimental->set_extra_optimizations({make<ExplicitJoinFixture>(*kind)});
+        lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<ExplicitJoinFixture>(*kind)});
         roots.catalog=access.export_root(make_bound_native_read_catalog(access));
         roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
         roots.experimental=access.export_root(experimental);

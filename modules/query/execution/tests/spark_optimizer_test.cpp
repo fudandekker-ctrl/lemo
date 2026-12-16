@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/spark_planner.hpp"
@@ -63,7 +64,7 @@ public:
     using SparkOptimizer::inject_runtime_filter_batch;
     using SparkOptimizer::merge_scalar_subqueries_batch;
     using SparkOptimizer::cleanup_partition_pruning_filters_batch;
-    using SparkOptimizer::extract_python_udfs_batch;
+    using SparkOptimizer::extract_native_scalar_udfs_batch;
     using SparkOptimizer::infer_window_group_limit_batch;
     using SparkOptimizer::replace_cte_with_repartition_batch;
 private:
@@ -73,15 +74,15 @@ void clone_and_live_consumer() {
     auto methods = make<s::ExperimentalMethods>();
     auto first = make<Strategy>(), second = make<Strategy>();
     auto rule = make<c::RemoveNoopOperators>();
-    methods->set_extra_strategies({first, second, first});
-    methods->set_extra_optimizations({rule, rule});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(methods, {first, second, first});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(methods, {rule, rule});
     auto fork = methods->clone();
     check(fork != methods && fork->extra_strategies() == methods->extra_strategies() &&
         fork->extra_optimizations() == methods->extra_optimizations(), "clone preserves order, duplicates and item identities");
-    fork->set_extra_strategies({second}); fork->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(fork, {second}); lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(fork, {});
     check(methods->extra_strategies().size() == 3 && methods->extra_optimizations().size() == 2,
         "fork changes do not mutate original volatile sequences");
-    methods->set_extra_strategies({first});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(methods, {first});
     check(fork->extra_strategies() == s::ExperimentalMethods::Strategies{second}, "original later updates do not mutate fork");
     auto one = make<c::OneRowRelation>();
     auto project = make<c::Project>(c::Project::ProjectList{}, one);
@@ -93,10 +94,10 @@ void clone_and_live_consumer() {
     check(batch.name == "User Provided Optimizers" && batch.strategy.max_iterations == 7 && batch.rules.size() == 2,
         "source user batch uses optimizer fixed point and current ordered sequence");
     check(optimizer->execute(project) == one, "actual RuleExecutor consumes source user batch and real RemoveNoopOperators");
-    methods->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(methods, {});
     check(optimizer->execute(project) == project && batch.rules.size() == 2,
         "subsequent assembly reads latest list while existing batch keeps immutable snapshot");
-    fork->set_extra_optimizations({rule});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(fork, {rule});
     auto forked = make<Host>(fork, settings, Host::Selection::User);
     check(forked->execute(project) == one && optimizer->execute(project) == project, "cloned optimizer state remains independent");
     const auto configuration = lemo::sql::internal::SQLConf::get();
@@ -183,33 +184,33 @@ void original_pushdown_and_guards() {
     assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
-    const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_python_udfs_batch(); }();
+    const auto native_scalar_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_native_scalar_udfs_batch(); }();
     check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 && shared_batch_trace.values_expression.calls == 0,
-        "Python extraction has no full-service reads after Cartesian policy migration");
+        "native scalar extraction has no full-service reads after Cartesian policy migration");
     auto unused_column = make<c::AttributeReference>("unused", duckdb::LogicalType::INTEGER);
     auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
     auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
     auto wide_sort = make<c::Sort>(c::SortOrder::Ordering{make<c::SortOrder>(kept_column, c::SortDirection::ascending())}, false, wide_leaf);
-    auto trimmed = cast<const c::Project>(python_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
+    auto trimmed = cast<const c::Project>(native_scalar_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
     auto trimmed_sort = trimmed ? cast<const c::Sort>(trimmed->child()) : e::PlanningBorrow<const c::Sort>{};
     auto trim = trimmed_sort ? cast<const c::Project>(trimmed_sort->child()) : e::PlanningBorrow<const c::Project>{};
     check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
         trim->projection_options().candidate_limit == 17 && !trim->projection_options().empty_to_null_ordering_compatible,
-        "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
-    assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
-        ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
-        ep+"python.ExtractPythonUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
+        "actual native scalar extraction ColumnPruning keeps nondefault configuration and ordering override");
+    assert_names(native_scalar_batch.rules, {cp+"ExtractNativeScalarUDFFromJoinCondition",cp+"CheckCartesianProducts",
+        ep+"native_scalar.ExtractNativeScalarUDFFromAggregate",ep+"native_scalar.ExtractGroupingNativeScalarUDFFromAggregate",
+        ep+"native_scalar.ExtractNativeScalarUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
     auto key=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
     auto aggregate=make<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key},leaf);
     auto count=make<c::Literal>(duckdb::Value::INTEGER(1));
-    auto limited=cast<c::GlobalLimit>(python_batch.rules.at(6)->apply(c::Limit::apply(count,aggregate)));
+    auto limited=cast<c::GlobalLimit>(native_scalar_batch.rules.at(6)->apply(c::Limit::apply(count,aggregate)));
     const auto pair=limited ? c::Limit::unapply(*limited) : std::nullopt;
     auto projection=pair ? cast<c::Project>(pair->second) : e::PlanningBorrow<const c::Project>{};
     check(projection && projection->projection_options().candidate_limit==7 &&
         !projection->projection_options().empty_to_null_ordering_compatible,
-        "post-Python LimitPushDown uses supplied options without changing its group-only rewrite");
+        "post-native-scalar LimitPushDown uses supplied options without changing its group-only rewrite");
     rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
     c::OptimizerServices::Arguments invalid_window;
     invalid_window.window_group_limit.threshold=-2;
@@ -238,7 +239,7 @@ void original_pushdown_and_guards() {
     auto base_rules = full->lemo::catalyst::Optimizer::non_excludable_rules();
     check(protected_rules.size() == base_rules.size() + 9 &&
         std::equal(base_rules.begin(), base_rules.end(), protected_rules.begin()) &&
-        protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition" &&
+        protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractNativeScalarUDFFromJoinCondition" &&
         protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "source nine non-excludable additions preserve base and full rule identity");
 }
 // Spark 4.0.1 BooleanSimplificationSuite's DeMorgan law and
@@ -263,7 +264,7 @@ void simple_configuration_across_collection() {
                 c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
                 auto batch = [&] {
                     c::OptimizerAssemblyTrace trace;
-                    return cte ? optimizer->replace_cte_with_repartition_batch() : optimizer->extract_python_udfs_batch();
+                    return cte ? optimizer->replace_cte_with_repartition_batch() : optimizer->extract_native_scalar_udfs_batch();
                 }();
                 check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
                     shared_batch_trace.values_expression.calls == 0,
@@ -283,7 +284,7 @@ void simple_configuration_across_collection() {
                         make<c::Inner>(), std::nullopt, c::JoinHint{});
                     bool rejected = false;
                     try { rule->apply(join); } catch (const c::CartesianProductError &) { rejected = true; }
-                    check(rejected == !enabled, "actual Python batch check preserves Cartesian switch after GC");
+                    check(rejected == !enabled, "actual native scalar batch check preserves Cartesian switch after GC");
                 } else {
                     auto definition = make<c::CTERelationDef>(leaf);
                     auto reference = make<c::CTERelationRef>(definition->id(), definition->resolved(), definition->output(), definition->is_streaming());
@@ -317,7 +318,7 @@ void predicate_options_across_collection(int threshold, size_t selection) {
         args.predicate_comparisons.multi_commutative_op_threshold = 3;
         if (selection == 0) return optimizer->pushdown_partition_pruning_filters_batch().rules.at(0);
         if (selection == 1) return optimizer->cleanup_partition_pruning_filters_batch().rules.at(1);
-        return optimizer->extract_python_udfs_batch().rules.at(7);
+        return optimizer->extract_native_scalar_udfs_batch().rules.at(7);
     });
     host.collect();
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -496,11 +497,11 @@ void publication() {
     auto writer = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto local = access.borrow(methods);
-            local->set_extra_optimizations(i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
+            lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(local, i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
         });
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto local = access.borrow(methods);
-            local->set_extra_strategies(i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
+            lemo::test::ExperimentalMethodsAccess::set_extra_strategies(local, i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
         });
     }});
     auto reader = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {
@@ -569,7 +570,7 @@ INSTANTIATE_TEST_SUITE_P(ScopedDependencies, SparkPredicateOptions,
         std::make_pair(2, size_t(1)), std::make_pair(99, size_t(1)),
         std::make_pair(2, size_t(2)), std::make_pair(99, size_t(2))),
     ([](const testing::TestParamInfo<SparkPredicateOptions::ParamType> &info) {
-        const std::string consumers[] = {"Pushdown", "Cleanup", "PostPython"};
+        const std::string consumers[] = {"Pushdown", "Cleanup", "PostNativeScalar"};
         return consumers[info.param.second] + "Threshold" + std::to_string(info.param.first);
     }));
 

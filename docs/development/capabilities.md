@@ -10,6 +10,8 @@
 
 Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已移除。原生标量、已有 Generate 及通用 TABLE 参数/计划合法性合同保留，不据此承诺任意表函数或 Python UDTF 执行。
 
+原生标量源码模型已收敛为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec，共用既有 DuckDB Task 计算；Python eval type、Batch/Arrow 专属分支及类型分类插件已删除。参数预求值、嵌套依赖、确定性和结果身份校验保留；本次未编译、未运行测试，详见[标量 owner](../reference/spark-plan.md#native-scalar-eval)。
+
 ## 当前 NativeQuery 物理链的支持边界
 
 正常链路为 `PG Query → owned NativeQuery / SourceBinding → Catalyst LP → Spark Optimizer/Planner/物理准备 → RDD/Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。

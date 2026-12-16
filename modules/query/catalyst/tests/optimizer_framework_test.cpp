@@ -960,7 +960,7 @@ void exclusion_and_flattening() {
     check(flat.size() == 3 && flat.at(0).name == "first" && flat.at(1).name == "removed" && flat.at(2).rules.empty(), "one-level typed flatten preserves order and empty batches");
     const auto names = unconfigured->Optimizer::non_excludable_rules();
     check(names.size() == 16 && names.front() == protected_name && names.back() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", "fixed source non-excludable list");
-    check(unconfigured->excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"}), "source Once exemptions");
+    check(unconfigured->excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Native Scalar UDFs", "Infer Filters"}), "source Once exemptions");
     lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "23");
     auto configured=custom({}); const auto fixed = configured->optimizer_fixed_point();
     check(fixed.max_iterations == 23 && !fixed.error_on_exceed && fixed.max_iterations_setting == "spark.sql.optimizer.maxIterations", "optimizer fixed point has its source configuration and defaults");

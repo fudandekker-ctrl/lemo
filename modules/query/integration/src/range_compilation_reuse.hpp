@@ -15,6 +15,8 @@ public:
     NativeRDDCompiledRegion compile(const NativeBatchPlanningRDD::Ptr &root,
         const std::optional<NativeRDDRegionSelection> &selection, const Schema &schema, Compile &&build) {
         auto access = execution::CurrentAccess::get();
+        if (selection) for (const auto &input : selection->inputs)
+            if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
         if (selection && !access.same_identity(selection->root, root)) return build();
         const auto key = access.identity_hash(root);
         if (!recording_ || scope_ == Scope::PreparedExchange) {

@@ -16,11 +16,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/blocking_operator_with_codegen.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 namespace lemo::execution {
-class SortExec final : public BlockingOperatorWithCodegenNode<UnaryExecNode> {
-    using Shape = BlockingOperatorWithCodegenNode<UnaryExecNode>;
+class SortExec final : public UnaryExecNode {
+    using Shape = UnaryExecNode;
     using StoredOrder = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     struct GCArgs { GCBase base; std::tuple<StoredOrder, bool, int32_t, bool, cppgc::Member<const QueryExecutionSession>> fields; };
     struct Prepared { GCArgs args; };
@@ -41,10 +41,7 @@ public:
     catalyst::SortOrder::Ordering output_ordering() const override { return sort_order(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
-    catalyst::AttributeSet used_inputs() const override { return {}; }
-    InputRDDs input_rdds() const override;
     metric::SQLMetricMap metrics() const override;
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string node_name() const override { return "Sort"; }
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -60,7 +57,6 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
-    std::string do_produce(Context &) const override;
 private:
     QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
 

@@ -43,20 +43,6 @@ DebugExec::ColumnMetrics::Ptr DebugExec::make_column_metrics() const {
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<ColumnMetrics>::make(access, scope());
 }
-CodegenSupport::Ptr DebugExec::child_codegen() const {
-    auto role = catalyst::CurrentAccess::get().cast<const CodegenSupport>(child());
-    if (!role) throw std::bad_cast();
-    return role;
-}
-CodegenSupport::InputRDDs DebugExec::input_rdds() const { return child_codegen()->input_rdds(); }
-std::string DebugExec::do_produce(Context &context) const {
-    auto access = catalyst::CurrentAccess::get();
-    return child_codegen()->produce(context, access.cast<const CodegenSupport>(self()));
-}
-std::string DebugExec::do_consume(Context &context, const ExprCodes &input, ExprCode) const {
-    // Source ignores the supplied row and uses consume(ctx, input) default row.
-    return consume(context, input);
-}
 std::any DebugExec::do_execute_broadcast() const { return child()->execute_broadcast_payload(); }
 PlanningRDD::Ptr DebugExec::do_execute_columnar() const { return child()->execute_columnar(); }
 SparkPlan::Ptr DebugExec::copy_with_children(Children children) const {

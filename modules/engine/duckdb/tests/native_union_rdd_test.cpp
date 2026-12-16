@@ -168,7 +168,7 @@ NativeRDDRegionSelection consumer_selection(NativeBatchPlanningRDD::Ptr root,
     }
     check(bool(test::native_rdd::cast<e::UnionExec>(cutoff)) && cutoff->fast_equals(*union_rdd->region()),
         "Union fixture failed to find its whole-root cutoff");
-    return {root,{{cutoff,union_rdd,native_rdd_task_output_schema(*union_rdd)}}};
+    return {root,{{cutoff,union_rdd,prepare_native_rdd_output_schema(*union_rdd)}}};
 }
 void exercise(const TableDefinition &multiple,TableDefinition single,const TableDefinition &nullable_input) {
     e::PlanningHeapHost heap;
@@ -215,13 +215,13 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         const auto inputs=actual->task_inputs();
         check(inputs.size()==3 && inputs.at(0).owner==inputs.at(2).owner && inputs.at(0).boundary==actual->region()->children()[0] &&
             inputs.at(2).boundary==actual->region()->children()[2],"Union lost repeated physical input occurrences");
-        const auto layout=native_rdd_output_layout(actual);layout->validate(*actual,layout->storage_schema());
+        const auto layout=prepare_native_rdd_output_layout(actual);layout->validate(*actual,layout->storage_schema());
         const Schema storage{{101,"published_k",{TypeKind::BigInt},true},{109,"published_v",{TypeKind::BigInt},true}};
         for(size_t side=0;side<actual->parents().size();++side) {
             const auto compiled=compile_native_union_branch(*actual,side,storage);
             check(compiled.computation && compiled.output_layout && compiled.output_layout->owner()==actual &&
                 compiled.computation->fragment().sources.size()==1 &&
-                compiled.computation->fragment().sources.at(0).schema==native_rdd_task_output_schema(*actual->parents().at(side)) &&
+                compiled.computation->fragment().sources.at(0).schema==prepare_native_rdd_output_schema(*actual->parents().at(side)) &&
                 compiled.computation->fragment().output_schema==storage && compiled.source_port==1 && compiled.ports.size()==1 &&
                 compiled.ports.at(0).physical_port==side && compiled.ports.at(0).native_port==1,
                 "Union branch did not preserve exact actual producer input and common output");
@@ -296,7 +296,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
             pf->region()->output().at(1)->name()=="duplicate" && pf->region()->output().at(0)->expr_id()!=pf->region()->output().at(1)->expr_id(),
             "actual Source/PF branches lost source partitions or same-label independent output identities");
         auto pf_branch=compile_native_union_branch(*pf,1);
-        check(pf_branch.computation->fragment().sources.at(0).schema==native_rdd_task_output_schema(*pf->parents().at(1)),
+        check(pf_branch.computation->fragment().sources.at(0).schema==prepare_native_rdd_output_schema(*pf->parents().at(1)),
             "Union Filter branch re-read the raw Source layout instead of its computed output");
         // This Filter is false for every generated input row, but does not turn its
         // two real Source partitions into a zero-partition RDD. Execution is checked
@@ -336,7 +336,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         auto direct_compiled=compile_native_rdd_region(direct_selection);
         check(input_ordinals(direct_compiled)==std::vector<uint32_t>({1,0,1}) &&
             direct_compiled.computation->fragment().sources.size()==1 &&
-            direct_compiled.computation->fragment().sources.at(0).schema==native_rdd_task_output_schema(*actual) &&
+            direct_compiled.computation->fragment().sources.at(0).schema==prepare_native_rdd_output_schema(*actual) &&
             direct_compiled.output_layout->owner()==direct && direct_compiled.output_layout->business_attributes().size()==3,
             "upper Union Project lost actual native input ordinals/root output layout");
         auto consumer_project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
@@ -448,7 +448,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
             "grouped duplicate slots without NULL refinement lost their legal narrow input");
         try {
             (void)compile_native_rdd_region(NativeRDDRegionSelection{grouped_no_refinement,{{
-                grouped_no_refinement->region()->children()[0],grouped,native_rdd_task_output_schema(*grouped)}}});
+                grouped_no_refinement->region()->children()[0],grouped,prepare_native_rdd_output_schema(*grouped)}}});
         } catch (const std::exception &error) {
             throw std::runtime_error(std::string("compile Filter over Coalesce and Union: ") + error.what());
         }

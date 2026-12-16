@@ -5,7 +5,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <core_functions/scalar/date_functions.hpp>
-#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include <duckdb/common/error_data.hpp>
@@ -25,7 +25,7 @@
 #include <duckdb/planner/expression/bound_lambda_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 namespace lemo {
-void qualify_native_scalar_udf(const catalyst::PythonUDF &udf) {
+void qualify_native_scalar_udf(const catalyst::NativeScalarUDF &udf) {
     const auto function = udf.scalar_function();
     if (!function) throw std::invalid_argument("scalar Eval requires its actual native function definition");
     if (!(function->result_type() == udf.result_type()) || function->deterministic() != udf.udf_deterministic())

@@ -415,7 +415,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
     const size_t maps=scenario.single?1:3;
     check(fixed_source && fixed_source->get_num_partitions()==int32_t(maps) && ordinary_split_discoveries==1,
         "Window changed its actual positive source domain or rediscovered input");
-    const auto common_layout=native_rdd_output_layout(window);
+    const auto common_layout=prepare_native_rdd_output_layout(window);
     const auto common_output=actual->output(),root_output=root->region()->output();
     check(common_layout->owner()==window && common_output.size()==2+windows.size() &&
         common_layout->business_attributes().size()==common_output.size(),
@@ -456,11 +456,11 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
             } else if(fragment.window)common_windows.push_back(fragment);
         };
         collect(collect,plan_native_fragment(*window_stage,window_stage->tasks.front()));
-        check(common_windows.size()==1 && common_windows[0].output_schema==native_rdd_task_output_schema(*window) &&
+        check(common_windows.size()==1 && common_windows[0].output_schema==prepare_native_rdd_output_schema(*window) &&
             !common_windows[0].window_frames && !common_windows[0].composition &&
             common_windows[0].partitioning.scope==NativePartitionScope::Single,
             "upper P/F lost its unique complete Single Window computation");
-        check(native_fragment.output_schema==native_rdd_task_output_schema(*root),
+        check(native_fragment.output_schema==prepare_native_rdd_output_schema(*root),
             "upper Window output confused common and final storage layouts");
         // The actual RDD/Task domain is Single; its P/F kernel is still
         // row-local. Only the complete common Window requires Single capability.
@@ -738,12 +738,12 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase & scenario,bo
             (retained_lineage ? !common.output_lineage.empty() : common.output_lineage.empty()) &&
             (retained_lineage || common.format_version==(scenario.tuple?55U:8U)) &&
             common.partitioning.scope==NativePartitionScope::HashWindow &&
-            common.partitioning.keys.size()==partitions.size() && common.output_schema==native_rdd_task_output_schema(*window))) {
+            common.partitioning.keys.size()==partitions.size() && common.output_schema==prepare_native_rdd_output_schema(*window))) {
             throw std::runtime_error("Hash Window capability mismatch: format=" + std::to_string(common.format_version) +
                 " scope=" + std::to_string(unsigned(common.partitioning.scope)) + " frames=" +
                 std::to_string(common.window_frames) + " lineage=" + std::to_string(common.output_lineage.size()) +
                 " keys=" + std::to_string(common.partitioning.keys.size()) + " schema_equal=" +
-                std::to_string(common.output_schema==native_rdd_task_output_schema(*window)));
+                std::to_string(common.output_schema==prepare_native_rdd_output_schema(*window)));
         }
         for(size_t i=0;i<common.partitioning.keys.size();++i)
             check(common.partitioning.keys[i].field==expected_fields[i],"Hash Window native key tuple differs from actual Shuffle fields");

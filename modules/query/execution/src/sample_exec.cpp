@@ -43,18 +43,6 @@ SampleExec::GCArgs SampleExec::prepare(PlanningOwnerAccess &access, double lower
     return {UnaryExecNode::prepare_base(access, child), Fields(std::make_tuple(lower, upper, replacement, seed, access.member(captured.session)))};
 }
 
-CodegenSupport::Ptr SampleExec::child_codegen() const {
-    auto access = catalyst::CurrentAccess::get();
-    auto role = access.cast<const CodegenSupport>(child());
-    if (!role) throw std::bad_cast();
-    return role;
-}
-CodegenSupport::InputRDDs SampleExec::input_rdds() const { return child_codegen()->input_rdds(); }
-bool SampleExec::need_copy_result() const { return child_codegen()->need_copy_result() || with_replacement(); }
-std::string SampleExec::do_produce(Context &context) const {
-    auto access = catalyst::CurrentAccess::get();
-    return child_codegen()->produce(context, access.cast<const CodegenSupport>(self()));
-}
 metric::SQLMetricMap SampleExec::metrics() const {
     auto &cached = metrics_.get<0>();
     if (cached) return cached->get().get();
@@ -107,8 +95,5 @@ PlanningRDD::Ptr SampleExec::do_execute() const {
     auto result = backend->sample(access.cast<const SampleExec>(self()), child()->execute());
     if (!result) throw std::logic_error("Sample RDD backend returned null");
     return result;
-}
-std::string SampleExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
-    throw std::logic_error("SampleExec doConsume is not implemented (definition-only translation)");
 }
 } // namespace lemo::execution

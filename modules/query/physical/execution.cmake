@@ -2,18 +2,14 @@
 lemo_module(lemo_spark_execution
   modules/query/execution/src/batch_pp_definitions.cpp
   modules/query/execution/src/rdd_scan_exec.cpp
-  modules/query/execution/src/python/extract_python_udfs.cpp
+  modules/query/execution/src/native_scalar/extract_native_scalar_udfs.cpp
   modules/query/execution/src/command/v2/drop_variable_exec.cpp
   modules/query/execution/src/command/v2/set_variable_exec.cpp
   modules/query/execution/src/command/v2/create_variable_exec.cpp
-  modules/query/execution/src/codegen_support.cpp
   modules/query/execution/src/debug/debug_exec.cpp
-  modules/query/execution/src/input_rdd_codegen.cpp
-  modules/query/execution/src/input_adapter.cpp
-  modules/query/execution/src/whole_stage_codegen_exec.cpp
   modules/query/execution/src/sample_exec.cpp
-  modules/query/execution/src/python/native_scalar_eval_exec.cpp
-  modules/query/execution/src/python/native_function_evals.cpp
+  modules/query/execution/src/native_scalar/native_scalar_eval_exec.cpp
+  modules/query/execution/src/native_scalar/native_function_evals.cpp
   modules/query/execution/src/cache_manager.cpp
   modules/query/execution/src/optimize_metadata_only_query.cpp
   modules/query/execution/src/columnar/cached_batch_serializer.cpp
@@ -73,8 +69,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/dynamicpruning/cleanup_dynamic_pruning_filters.cpp
   modules/query/execution/src/multi_result_exec.cpp
   modules/query/execution/src/datasources/v2/explain_only_spark_plan.cpp
-  modules/query/execution/src/python/attach_distributed_sequence_exec.cpp
-  modules/query/execution/src/columnar.cpp
   modules/query/execution/src/datasources/v2/show_create_table_exec.cpp
   modules/query/execution/src/datasources/v2/show_tables_extended_exec.cpp
   modules/query/execution/src/datasources/v2/show_tables_exec.cpp
@@ -97,11 +91,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/create_table_exec.cpp
   modules/query/execution/src/datasources/v2/data_source_v2_utils.cpp
   modules/query/execution/src/datasources/v2/atomic_replace_table_exec.cpp
-  modules/query/execution/src/datasources/v2/v2_create_table_as_select_base_exec.cpp
-  modules/query/execution/src/datasources/v2/create_table_as_select_exec.cpp
-  modules/query/execution/src/datasources/v2/replace_table_as_select_exec.cpp
-  modules/query/execution/src/datasources/v2/atomic_replace_table_as_select_exec.cpp
-  modules/query/execution/src/datasources/v2/atomic_create_table_as_select_exec.cpp
   modules/query/execution/src/datasources/v2/replace_table_exec.cpp
   modules/query/execution/src/datasources/v2/create_index_exec.cpp
   modules/query/execution/src/datasources/v2/delete_from_table_exec.cpp

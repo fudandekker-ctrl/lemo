@@ -3,7 +3,6 @@
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
-#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/datasources/v2/push_down_utils.hpp"
@@ -1359,7 +1358,7 @@ public:
 };
 }
 
-TEST(SparkDataSourceV2Scan, ReplacementStrategyRetainsResolvedProjectionsWriteAndDeferredQuery) {
+TEST(SparkDataSourceV2Scan, ReplacementPreparationRetainsProjectionsAndRejectsPhysicalWrite) {
     const auto conf = lemo::test::initialize_planner_conf();
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &access) {
@@ -1381,14 +1380,9 @@ TEST(SparkDataSourceV2Scan, ReplacementStrategyRetainsResolvedProjectionsWriteAn
         EXPECT_TRUE(strategy->apply(replacement).empty());
         const auto prepared = cast<c::ReplaceData>(make<v::WritePreparation>()->apply(replacement)); ASSERT_TRUE(prepared);
         ASSERT_TRUE(prepared->resolved());
-        const auto candidates = strategy->apply(prepared); ASSERT_EQ(candidates.size(), 1u);
-        const auto physical = cast<v::ReplaceDataExec>(candidates[0]); ASSERT_TRUE(physical);
-        EXPECT_EQ(physical->write(), prepared->write());
-        EXPECT_EQ(physical->session(), session);
-        EXPECT_EQ(physical->projections(), replacement->projections());
-        EXPECT_TRUE(physical->refresh_cache());
-        const auto later = cast<e::PlanLater>(physical->query()); ASSERT_TRUE(later);
-        EXPECT_EQ(later->plan(), query);
+        EXPECT_EQ(prepared->projections(), replacement->projections());
+        EXPECT_EQ(prepared->query(), query);
+        EXPECT_THROW(strategy->apply(prepared), e::UnsupportedQueryExecutionPath);
         EXPECT_EQ(operation->calls, 1);
         EXPECT_FALSE(replacement->write());
     });
@@ -1429,14 +1423,7 @@ TEST(SparkDataSourceV2Scan, V2DeltaPreparesResolvedUpdateAndDeleteWithSeparatePr
             EXPECT_TRUE(planned->resolved());
             EXPECT_EQ(planned->query(), query);
             EXPECT_EQ(planned->projections(), delta->projections());
-            const auto candidates = strategy->apply(planned); ASSERT_EQ(candidates.size(), 1u);
-            const auto physical = cast<v::WriteDeltaExec>(candidates[0]); ASSERT_TRUE(physical);
-            EXPECT_EQ(physical->session(), session);
-            EXPECT_EQ(physical->delta_write(), planned->write());
-            EXPECT_EQ(physical->projections(), planned->projections());
-            EXPECT_TRUE(physical->refresh_cache());
-            const auto later = cast<e::PlanLater>(physical->query()); ASSERT_TRUE(later);
-            EXPECT_EQ(later->plan(), query);
+            EXPECT_THROW(strategy->apply(planned), e::UnsupportedQueryExecutionPath);
             EXPECT_EQ(rule->apply(planned), planned);
             EXPECT_EQ(operation->calls, 1);
             operation->mode = 1;

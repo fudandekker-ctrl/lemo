@@ -110,7 +110,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         auto compiled=compile_native_rdd_region(*local);
         check(compiled.computation->fragment().partitioning.scope==NativePartitionScope::RowLocal &&
             compiled.computation->fragment().format_version==39,"positive LocalLimit must use actual local pipeline codec even with a single source");
-        auto source_schema=native_rdd_task_output_schema(*source);
+        auto source_schema=prepare_native_rdd_output_schema(*source);
         auto source_cut=compile_native_rdd_region(NativeRDDRegionSelection{local,{{local->region()->children()[0],source,source_schema,
             NativeRDDRegionInputRole::SourceComputationOutput}}});
         check(source_cut.computation && source_cut.computation->fragment().format_version==39,"Limit actual Source computation output cutoff failed");
@@ -170,7 +170,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         check(complete_code.computation->fragment().partitioning.scope==NativePartitionScope::Single &&
             complete_code.computation->fragment().format_version!=39 && complete_code.computation->fragment().format_version!=40,
             "real Single whole-region Global slice/local take/Sort combination must retain generic complete-domain codec");
-        auto actual_global_cut=compile_native_rdd_region(NativeRDDRegionSelection{another_global,{{another_global->region()->children()[0],global,native_rdd_task_output_schema(*global)}}});
+        auto actual_global_cut=compile_native_rdd_region(NativeRDDRegionSelection{another_global,{{another_global->region()->children()[0],global,prepare_native_rdd_output_schema(*global)}}});
         check(bool(actual_global_cut.computation),"actual preceding Global phase cutoff failed");
         rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(3,source->region()),source);},"physical requirements");
         auto zero_limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(test::native_rdd::make<e::LocalLimitExec>(0,source->region()),source));
@@ -193,7 +193,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         auto zero=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},source->region()),source));
         auto zero_limited=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(
             test::native_rdd::make<e::LocalLimitExec>(2,zero->region()),zero));
-        auto zero_layout=native_rdd_output_layout(zero_limited);
+        auto zero_layout=prepare_native_rdd_output_layout(zero_limited);
         check(zero_layout->business_attributes().empty() && zero_layout->row_carrier_ordinal()==std::optional<uint32_t>{0} &&
             compile_native_rdd_region(*zero_limited).computation,"zero-business Limit lost its actual row domain");
         auto other_services=Services::create(host);auto other=test::native_rdd::backend(other_services);
@@ -209,14 +209,14 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         check(local_order_code.computation->fragment().format_version==39,"valid local Order/one Limit codec combination was rejected");
         auto upper=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(test::native_rdd::make<e::LocalLimitExec>(1,local->region()),local));
         rejects([&]{compile_native_rdd_region(*upper);},"preceding Limit cutoff");
-        auto split_code=compile_native_rdd_region(NativeRDDRegionSelection{upper,{{upper->region()->children()[0],local,native_rdd_task_output_schema(*local)}}});
+        auto split_code=compile_native_rdd_region(NativeRDDRegionSelection{upper,{{upper->region()->children()[0],local,prepare_native_rdd_output_schema(*local)}}});
         check(split_code.computation->fragment().format_version==39,"multiple real local phases could not use their actual computed cutoff");
         auto after_offset=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(test::native_rdd::make<e::LocalLimitExec>(1,offset->region()),offset));
         rejects([&]{compile_native_rdd_region(*after_offset);},"GlobalLimit computed cutoff");
-        auto offset_cut=compile_native_rdd_region(NativeRDDRegionSelection{after_offset,{{after_offset->region()->children()[0],offset,native_rdd_task_output_schema(*offset)}}});
+        auto offset_cut=compile_native_rdd_region(NativeRDDRegionSelection{after_offset,{{after_offset->region()->children()[0],offset,prepare_native_rdd_output_schema(*offset)}}});
         check(offset_cut.computation->fragment().format_version==39,"local phase after real global offset cutoff lost local capability");
         auto substitute=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(local_node,source));
-        rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{upper->region()->children()[0],substitute,native_rdd_task_output_schema(*local)}}});},"actual owner/physical child occurrence");
+        rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{upper->region()->children()[0],substitute,prepare_native_rdd_output_schema(*local)}}});},"actual owner/physical child occurrence");
         check(splits.value()==1,"Limit compilation and foreign-owner checks must not resplit the actual Scan");
     });
     heap.collect();heap.close();

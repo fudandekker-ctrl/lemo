@@ -128,6 +128,6 @@ simple_string / verbose_string / verbose_string_with_suffix / arg_string / verbo
 
 SQLConf 的 `spark.sql.maxPlanStringLength` 沿既有配置模块注册为 BYTE 单位 Long entry，范围 0..2147483632、默认字符串 2147483632，getter 受校验后返回 Int，采用固定源的非负/最大数组长度约束。没有新配置权威或模块边；Catalyst 已公开依赖 SQL 配置模块。SQLConf 注册入口见[配置 owner](catalyst-catalog.md#sqlconf-core-port-map)。
 
-[树定义断言](../../modules/query/catalyst/tests/trees_test.cpp)覆盖普通/inner 树、共享兄弟标记、prefix/indent、base 视图虚派发、callback 片段顺序、mutable functor 不复制、printId/suffix 优先级、完整 signed 字段数、活动 SQLConf 默认值、长度为零/字节单位/越界配置、空列表/空 Boolean、失败残留状态、结构修改 fail-fast、深度回绕和 take-count 与截断谓词的区别。[PP 断言](../../modules/query/execution/tests/spark_plan_test.cpp)增加 AttachDistributedSequence 的负/零/最大预算。这些独立测试及实际消费错误/日志展示的对应夹具通过既有 planner_conf_fixture 安装真实测试 host/SQLConf；不改变 SQLConf 缺 host 的默认拒绝。C++ 均未编译/未执行；静态检查与固定候选独立源码审查单独报告，不据断言源码宣称实际 ABI、重载、渲染或 GC 验证通过。
+[树定义断言](../../modules/query/catalyst/tests/trees_test.cpp)覆盖普通/inner 树、共享兄弟标记、prefix/indent、base 视图虚派发、callback 片段顺序、mutable functor 不复制、printId/suffix 优先级、完整 signed 字段数、活动 SQLConf 默认值、长度为零/字节单位/越界配置、空列表/空 Boolean、失败残留状态、结构修改 fail-fast、深度回绕和 take-count 与截断谓词的区别。序列专属 PP 断言已随节点移除。这些独立测试及实际消费错误/日志展示的对应夹具通过既有 planner_conf_fixture 安装真实测试 host/SQLConf；不改变 SQLConf 缺 host 的默认拒绝。C++ 均未编译/未执行；静态检查与固定候选独立源码审查单独报告，不据断言源码宣称实际 ABI、重载、渲染或 GC 验证通过。
 
 **保留差异和后续范围**：树字符串仍为 UTF-8，长度/截断按字节计，不承诺 JVM UTF-16 的逐字符相同；原生诊断未新增 Spark 日志告警或 Product 反射。每个 LP/表达式/PP 已有的节点字段展示差异不因签名同步而自动关闭，本轮不重写所有节点的完整 argString/formatArg。具体 PP 的源 generateTreeString override、Task-local 计算、代码生成/JIT、广播和执行体仍按各自增量推进；四个自定义 PP、Sort 和 Task metric 的待确认事项均未替换或默认获批。

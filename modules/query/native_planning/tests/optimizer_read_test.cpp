@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
@@ -1115,7 +1116,7 @@ void original_default_chain(Fixture &f) {
         "Optimize One Row Plan", "Check Cartesian Products", "RewriteSubquery", "NormalizeFloatingNumbers",
         "ReplaceUpdateFieldsExpression", "Optimize Metadata Only Query", "PartitionPruning",
         "InjectRuntimeFilter", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
-        "Cleanup filters that cannot be pushed down", "Extract Python UDFs", "Infer window group limit", "Replace CTE with Repartition"};
+        "Cleanup filters that cannot be pushed down", "Extract Native Scalar UDFs", "Infer window group limit", "Replace CTE with Repartition"};
     check(actual == expected, "original nonempty default groups retain complete source order");
     const auto scan_batch = std::find(actual.begin(), actual.end(), "Early Filter and Projection Push-Down") - actual.begin();
     const std::vector<std::string> expected_scan_rules{
@@ -1367,9 +1368,9 @@ void closure_and_guards(Fixture &f) {
     rejects<std::invalid_argument>([&] { optimizer->execute(project(equality->with_native_binding(stale), source)); });
     // Actual extension executes through ExperimentalMethods in the original
     // user batch; post-proof refuses its unsupported output.
-    f.extensions->set_extra_optimizations({node<Escape>()});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(f.extensions, {node<Escape>()});
     rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(plan); });
-    f.extensions->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(f.extensions, {});
     // Explicit exclusion of another optional rule retains a correct conservative
     // plan and all required preparation/proof stages.
     auto excluded = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");

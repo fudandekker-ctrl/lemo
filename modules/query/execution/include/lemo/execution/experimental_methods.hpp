@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/catalyst/trees/planning_fields.hpp"
 #include <vector>
+namespace lemo::test { struct ExperimentalMethodsAccess; }
 namespace lemo::catalyst { class LogicalPlan; template<class> class Rule; }
 namespace lemo::execution { class SparkStrategy; }
 namespace lemo::sql {
@@ -37,12 +38,14 @@ public:
     ExperimentalMethods(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     Strategies extra_strategies() const;
-    void set_extra_strategies(Strategies) const;
     Optimizations extra_optimizations() const;
-    void set_extra_optimizations(Optimizations) const;
     Ptr clone() const;
     void Trace(cppgc::Visitor *) const override;
 private:
+    // Mutable injection is restricted to test fixtures; product consumers read only.
+    friend struct lemo::test::ExperimentalMethodsAccess;
+    void set_extra_strategies(Strategies) const;
+    void set_extra_optimizations(Optimizations) const;
     mutable catalyst::PlanningFields<StoredStrategies, StoredOptimizations> fields_;
 };
 } // namespace lemo::sql

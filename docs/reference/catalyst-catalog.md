@@ -653,7 +653,7 @@ createFactory 失败时源不提交 Spark job；callback 失败视为整个写 j
 
 [现有 runtime marker](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message.hpp)增补 public virtual equals(typed nullable message pointer) 和 hash_code 观察，缺省为原对象身份，null 比较为 false；这两个是 inherited Object 合同的 native 适配，不是声称 Spark marker 定义了新的方法。已有实现类无须新增 pure override，不改变已有写回调、提交选择、对象存储或 wire 数据。typed 比较仅覆盖消息域、hash 数字沿 native size_t；未提供任意 Java Object、JVM Serializable、反射/ABI 或未知 provider 的自动字段等价。provider 选择值比较时仍应同时覆写 hash，并自行保证其相等合同；本适配不反推 FileFormat WriteTaskResult 等现有 provider 的所有 case-class 合同已经迁移。
 
-首个消费者为 [DataWritingSparkTaskResult](spark-plan.md#data-writing-spark-task-result-definition) 的 message 字段相等/hash；数组仍采用[原身份合同](#batch-write-definition)。[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖默认身份/null、独立消息的 provider 值相等及哈希、可变别名/浅复制、异常和引用寿命；C++ 未编译/运行。无新 NativeQualification、规划根/Task 资源权威或传输层。
+原 DataWritingSparkTaskResult 消费者及专属结果测试已[移除](spark-plan.md#data-writing-spark-task-result-definition)。共享消息接口保留，提交消息数组仍采用[原身份合同](#batch-write-definition)；不据此宣称存在正式行写入任务或生产消息比较消费者。
 
 <a id="task-metric-runtime-decision"></a>
 ## 待决：DataWriter 的 CustomTaskMetric 运行期角色
@@ -666,4 +666,4 @@ createFactory 失败时源不提交 Spark job；callback 失败视为整个写 j
 
 最小实施范围是公共观察角色、driver 受管组合及现有 Write/StagedTable/定义断言的必要适配，先不修改 DataWriter 执行或安装 Task provider。随后单独补 currentMetricsValues 的固定长度、mutable、nullable、身份数组域，以及 DataWriter/Closeable/Iterator 的准确接口/default；源 write(metadata, record) 默认只委派 write(record)，writeAll 按 iterator 顺序虚调用 write。行仅为已有名义 InternalRow，不因此开放 SQL 值层、逐行 engine 或 codec。不得提前把 Task 指标接口适配宣称为 writer/PP 运行支持。
 
-替代是保留当前 driver-only 类型，继续将完整 DataWriter 与实际 V2 写执行留为未完成；[V2TableWriteExec](spark-plan.md#v2-table-write-definition) 和 [V2ExistingTableWriteExec](spark-plan.md#v2-existing-table-write-definition) 的抽象定义已独立补齐，实际写入和指标发布仍为 mock。建议方案涉及公共继承/持有合同，按 [架构变更规则](../design/README.md#architecture-change-policy)须先确认；现有 V2CommandExec 单根适配的批准仅覆盖 V2 角色，不自动当作本指标合同已批准。仍不编译；定义、默认分派/身份/生命周期拒绝断言与所有现有调用方需一同静态审查，C++ 与 Task/GC 运行验证另计。
+替代是保留当前 driver-only 类型，继续将完整 DataWriter 与实际 V2 写执行留为未完成；[V2 物理写外壳](spark-plan.md#v2-table-write-definition)已删除，不再以这些占位实现作为指标 runtime 接入目标。建议方案涉及公共继承/持有合同，按 [架构变更规则](../design/README.md#architecture-change-policy)须先确认；现有 V2CommandExec 单根适配的批准仅覆盖 V2 角色，不自动当作本指标合同已批准。仍不编译；定义、默认分派/身份/生命周期拒绝断言与所有现有调用方需一同静态审查，C++ 与 Task/GC 运行验证另计。

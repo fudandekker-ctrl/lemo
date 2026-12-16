@@ -17,14 +17,13 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/spark_plan.hpp"
-#include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/stream_source_aware_spark_plan.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <optional>
 namespace lemo::execution {
-class LocalTableScanExec final : public InputRDDCodegenNode<LeafExecNode>, public StreamSourceAwareSparkPlan {
-    using Shape = InputRDDCodegenNode<LeafExecNode>;
+class LocalTableScanExec final : public LeafExecNode, public StreamSourceAwareSparkPlan {
+    using Shape = LeafExecNode;
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using Stored = std::tuple<std::optional<int32_t>, StoredAttributes,
         cppgc::Member<const catalyst::LocalRelationData>, cppgc::Member<const catalyst::SparkDataStream>>;
@@ -44,13 +43,12 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"rowCount", std::to_string(row_count())}}; }
     void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); metrics_.Trace(v); input_rdd_.Trace(v); }
-    PlanningRDD::Ptr input_rdd() const override;
+    PlanningRDD::Ptr input_rdd() const;
     metric::SQLMetricMap metrics() const override;
     CollectedPlanResult::Ptr execute_collect() const override;
     CollectedPlanResult::Ptr execute_take(int32_t) const override;
     CollectedPlanResult::Ptr execute_tail(int32_t) const override;
 protected:
-    bool create_unsafe_projection() const override { return false; }
     QueryExecutionSession::Ptr copy_context_session() const override {
         return catalyst::CurrentAccess::get().local(metrics_.get<0>());
     }

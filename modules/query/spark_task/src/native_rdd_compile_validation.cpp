@@ -35,10 +35,6 @@ std::vector<NativeRDDTaskInput> NativeBatchPlanningRDD::task_inputs() const {
     Correspondence result;collect_correspondence(local_owner(*this),region(),result,true);return result;
 }
 
-Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &rdd,const std::optional<Schema> &storage_schema) {
-    return native_rdd_output_layout(rdd.self(),storage_schema)->storage_schema();
-}
-
 void NativeBatchPlanningRDD::seal_for_execution() const {
     auto access = e::CurrentAccess::get();
     (void)self();
@@ -154,8 +150,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         require(parent && parent->services() == services && parent->context() == context && !sort_binding && !limit_binding &&
             collector->child()->fast_equals(*parent->region()) && same_attributes(collector->child()->output(), parent->region()->output()),
             "CollectMetrics requires its actual same-query one-to-one parent");
-        const auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        const auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         return; // Kernel qualification is performed by the actual backend.
     }
     if(const auto full=access.cast<const e::joins::FullOuterStageExec>(node)) {
@@ -165,7 +161,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             parent->services()==services && parent->context()==context && !sort_binding && !limit_binding &&
             full->child()->fast_equals(*parent->region()) && same_attributes(full->child()->output(),parent->region()->output()),
             "Full BNLJ phase requires its actual complete Single Shuffle parent");
-        const auto layout=native_rdd_output_layout(parent);layout->validate(*parent,native_rdd_task_output_schema(*parent));
+        const auto layout=prepare_native_rdd_output_layout(parent);layout->validate_owner(*parent);
         require(full->output_ordering().empty() && access.cast<const c::SinglePartition>(full->output_partitioning()),
             "Full BNLJ phase changed its complete Single output domain");
         return;
@@ -177,8 +173,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             !sort_binding && !limit_binding && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "MERGE target ID requires its actual one-to-one input domain");
-        auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         return;
     }
     if (const auto merge = access.cast<const e::datasources::v2::MergeRowsExec>(node)) {
@@ -192,8 +188,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
                 "MergeRows requires complete target row ID groups per Task");
         require(merge->references().subset_of(merge->child()->output_set()),
             "MergeRows action input is outside its child layout");
-        const auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        const auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         return;
     }
     if (parent && has_local_expand(*parent)) {
@@ -220,7 +216,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         require(bool(access.cast<const NativeDataSourcePlanningRDD>(source)) && parent->get_num_partitions() >= 0,
             "Sample input currently requires a fixed scan");
         sample->validate_native_parameters(uint32_t(parent->get_num_partitions()));
-        native_rdd_output_layout(parent)->validate(*parent, native_rdd_task_output_schema(*parent));
+        prepare_native_rdd_output_layout(parent)->validate_owner(*parent);
         return;
     }
     // Keep partition-sensitive consumers on the actual sampled occurrence domain.
@@ -238,8 +234,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "Generate requires its actual complete same-query parent output");
         validate_native_collection_generate(*generate);
-        const auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        const auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         require(generate->output_ordering().empty() &&
             *generate->output_partitioning() == *parent->region()->output_partitioning(),
             "Generate changed its source partitioning or claimed output ordering");
@@ -251,8 +247,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "ReplicateRows requires its actual complete same-query parent output");
-        const auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        const auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         require(replicate->output_ordering().empty() && access.cast<const c::UnknownPartitioning>(replicate->output_partitioning()),
             "ReplicateRows cannot claim source ordering or distribution");
         return;
@@ -277,8 +273,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         if (topk) qualify_take_ordered_final_output(*topk);
         if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
             qualify_native_collection_final_output(*parent);
-        const auto layout = native_rdd_output_layout(parent);
-        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        const auto layout = prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         require(access.cast<const c::UnknownPartitioning>(expand->output_partitioning()) && expand->output_ordering().empty(),
             "Expand must not inherit its seed distribution or ordering");
         const auto output = expand->output();

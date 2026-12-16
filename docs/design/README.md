@@ -37,6 +37,8 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 
 必要的 SQL 语义兼容、分布式路由或无损类型适配仍须保持正确性。采用前说明原生能力为何不足、最小适配边界和替代方案，并提供对应的正确性与性能证据；不因已有自定义标量函数而默认允许新增同类实现。既有遗留路径须明确记录成本与整改方向，不把“必要的边界适配”扩张成单机计算的第二套实现。当前原生列 I/O 与剩余路由适配的源码核对见[聚合状态与性能适配参考](../reference/aggregation.md#native-io-performance-audit)。
 
+Spark/JVM WholeStage 代码生成、produce/consume 协议及专属包装节点不属于产品职责；普通算子直接交给既有 DuckDB Task 编译，保留必要计划属性、指标和原生输入依赖。
+
 生产计算主体保持 C++ master/worker。既有 Java 表格式适配和显式 JVM oracle 各有独立边界，不引入 JVM Spark/Catalyst/JNI 生产执行链路。
 
 <a id="architecture-change-policy"></a>

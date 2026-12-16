@@ -34,7 +34,7 @@ class CollectLimitExec;
 class CollectTailExec;
 class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; class MergeRowsExec; }
-namespace python { class NativeScalarEvalExec; }
+namespace native_scalar { class NativeScalarEvalExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
 // It produces managed owner-local planning views around the actual graph-free
@@ -131,7 +131,7 @@ public:
     // per input in partition order. Table-function execution stays with the
     // existing Generate path, not a Python table-evaluation backend.
     // No successful empty fallback or Python row/socket codec is installed.
-    virtual BatchRDDPtr eval_native_scalar(PlanningBorrow<const python::NativeScalarEvalExec>, BatchRDDPtr) const {
+    virtual BatchRDDPtr eval_native_scalar(PlanningBorrow<const native_scalar::NativeScalarEvalExec>, BatchRDDPtr) const {
         throw std::logic_error("Python scalar Eval requires its qualified native function/RDD backend");
     }
 

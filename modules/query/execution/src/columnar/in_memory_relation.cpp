@@ -1,6 +1,3 @@
-#include "lemo/execution/columnar.hpp"
-#include "lemo/execution/input_adapter.hpp"
-#include "lemo/execution/whole_stage_codegen_exec.hpp"
 // Apache Spark 4.0.1 InMemoryRelation.scala; Apache-2.0.
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/execution/cache_manager.hpp"
@@ -18,12 +15,6 @@ PlanningRDD::Ptr actual_rdd(PlanningRDD::Ptr rdd) {
 SparkPlan::Ptr InMemoryRelation::convert_to_columnar_if_possible(SparkPlan::Ptr plan) {
     if (!plan) throw std::invalid_argument("cache columnar conversion requires an actual plan");
     auto access = c::CurrentAccess::get();
-    if (const auto whole = access.cast<const WholeStageCodegenExec>(plan)) {
-        if (const auto transition = access.cast<const ColumnarToRowTransition>(whole->child()))
-            if (const auto adapter = access.cast<const InputAdapter>(transition->child())) return adapter->child();
-        return plan;
-    }
-    if (const auto transition = access.cast<const ColumnarToRowTransition>(plan)) return transition->child();
     if (const auto adaptive_plan = access.cast<const adaptive::AdaptiveSparkPlanExec>(plan)) return adaptive_plan->with_supports_columnar(true);
     return plan;
 }

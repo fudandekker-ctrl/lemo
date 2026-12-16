@@ -1,11 +1,10 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
-#include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -269,12 +268,12 @@ void assembled_strategy_order() {
     auto first = make<Physical>("experimental"), second = make<Physical>("extension");
     auto user = make_strategy(std::tuple<PP>{first},+[](e::PlanningOwnerAccess &,const std::tuple<PP> &caps,const Strategy &,const LP &)->Candidates{return {std::get<0>(caps)};});
     auto extra = make_strategy(std::tuple<PP>{second},+[](e::PlanningOwnerAccess &,const std::tuple<PP> &caps,const Strategy &,const LP &)->Candidates{return {std::get<0>(caps)};});
-    experimental->set_extra_strategies({user, user}); planner->extra({extra});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(experimental, {user, user}); planner->extra({extra});
     sequence = planner->strategies();
     check(sequence.size() == 13 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
         "experimental then extension then defaults preserves duplicates and order");
     auto old_cursor = planner->plan(local);
-    experimental->set_extra_strategies({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(experimental, {});
     check(old_cursor.next() == first && planner->plan(local).next() == second,
         "new planning reads replaced experimental list while existing cursor retains its sequence");
     planner->extra({});
@@ -489,23 +488,6 @@ TEST(SparkPlanner, ScanProjectionContracts) {
 TEST(SparkPlanner, DefaultScanPlanning) {
     lemo::test::physical::owner_run([] {
         default_scan_planning();
-    });
-}
-
-TEST(SparkPlanner, PythonUdtfStrategyContract) {
-    lemo::test::physical::owner_run([] {
-    });
-}
-
-TEST(SparkPlanner, PythonBatchMapStrategyContract) {
-    lemo::test::physical::owner_run([] {
-
-    });
-}
-
-TEST(SparkPlanner, RArrowBatchStrategyContract) {
-    lemo::test::physical::owner_run([] {
-
     });
 }
 

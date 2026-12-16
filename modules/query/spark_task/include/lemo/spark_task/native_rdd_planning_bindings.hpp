@@ -76,7 +76,15 @@ class NativeBatchPlanningRDD;
 class NativeRDDOutputLayout final : public execution::PlanningHeapObject {
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using Stored = std::tuple<cppgc::Member<const NativeBatchPlanningRDD>, StoredAttributes,
-        catalyst::QualifiedNative<Schema>, std::vector<uint32_t>, std::optional<uint32_t>>;
+        catalyst::QualifiedNative<Schema>, std::vector<uint32_t>, std::optional<uint32_t>, bool>;
+    struct PreparedValues {
+        execution::SparkPlan::Attributes attributes;
+        Schema schema;
+        std::vector<uint32_t> mapping;
+        std::optional<uint32_t> row_carrier;
+        bool default_storage;
+    };
+    static PreparedValues prepare_values(execution::PlanningBorrow<const NativeBatchPlanningRDD>, std::optional<Schema>);
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeRDDOutputLayout>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const NativeBatchPlanningRDD>,
@@ -85,18 +93,24 @@ class NativeRDDOutputLayout final : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const NativeRDDOutputLayout>;
     NativeRDDOutputLayout(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    static Schema prepare_storage_schema(execution::PlanningBorrow<const NativeBatchPlanningRDD>,
+        const std::optional<Schema> & = {});
     execution::PlanningBorrow<const NativeBatchPlanningRDD> owner() const;
     execution::SparkPlan::Attributes business_attributes() const;
     const Schema &storage_schema() const { return std::get<2>(fields_.get<0>()).get(); }
+    bool is_default_storage() const { return std::get<5>(fields_.get<0>()); }
     const std::vector<uint32_t> &business_to_storage() const { return std::get<3>(fields_.get<0>()); }
     const std::optional<uint32_t> &row_carrier_ordinal() const { return std::get<4>(fields_.get<0>()); }
+    void validate_owner(const NativeBatchPlanningRDD &) const;
     void validate(const NativeBatchPlanningRDD &, const Schema &) const;
     void validate_native(const NativeBatchPlanningRDD &, duckdb::LogicalOperator &, const NativeRowDomainBinding &) const;
     void Trace(cppgc::Visitor *) const override;
 private:
     catalyst::PlanningFields<Stored> fields_;
 };
-NativeRDDOutputLayout::Ptr native_rdd_output_layout(execution::PlanningBorrow<const NativeBatchPlanningRDD>,
+// Explicit preparation always creates a qualified layout. Consumers retain and
+// pass that object; reading its fields never prepares another layout.
+NativeRDDOutputLayout::Ptr prepare_native_rdd_output_layout(execution::PlanningBorrow<const NativeBatchPlanningRDD>,
     const std::optional<Schema> & = {});
 
 class NativeHashShuffleBinding final : public execution::PlanningHeapObject {
@@ -127,15 +141,16 @@ class NativeSortBinding final : public execution::PlanningHeapObject {
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     using Stored = std::tuple<StoredAttributes, catalyst::QualifiedNative<Schema>, StoredOrdering, StoredOrdering,
-        std::vector<std::optional<uint32_t>>, bool, int32_t>;
+        std::vector<std::optional<uint32_t>>, bool, int32_t, cppgc::Member<const NativeRDDOutputLayout>>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeSortBinding>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
-        execution::PlanningBorrow<const execution::SortExec>, Schema);
+        execution::PlanningBorrow<const execution::SortExec>, NativeRDDOutputLayout::Ptr);
 public:
     using Ptr = execution::PlanningBorrow<const NativeSortBinding>;
     NativeSortBinding(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
     catalyst::SortOrder::Ordering orders() const;
+    NativeRDDOutputLayout::Ptr input_layout() const;
     const std::vector<std::optional<uint32_t>> &input_ordinals() const { return std::get<4>(fields_.get<0>()); }
     void validate(const execution::SortExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void revalidate(duckdb::Connection &, const execution::SortExec &) const;
@@ -287,6 +302,7 @@ class NativeAggregatePlanningRDD;
 // functions over the complete deduplicated argument set, not just COUNT.
 enum class NativeCountDistinctRole { None, LocalKeys, GlobalKeys, PartialCount, FinalCount };
 class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
+    friend class NativeAggregatePlanningRDD;
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
@@ -305,12 +321,12 @@ class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
     friend struct catalyst::NodeFactory<NativeAggregatePhaseBinding>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
         execution::PlanningBorrow<const execution::aggregate::HashAggregateExec>,
-        execution::PlanningBorrow<const NativeBatchPlanningRDD>, Schema);
+        execution::PlanningBorrow<const NativeBatchPlanningRDD>, NativeRDDOutputLayout::Ptr);
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
         execution::PlanningBorrow<const execution::aggregate::SortAggregateExec>,
-        execution::PlanningBorrow<const NativeBatchPlanningRDD>, Schema);
+        execution::PlanningBorrow<const NativeBatchPlanningRDD>, NativeRDDOutputLayout::Ptr);
     static GCArgs prepare_actual(execution::PlanningOwnerAccess &, duckdb::Connection &, execution::SparkPlan::Ptr,
-        bool, execution::PlanningBorrow<const NativeBatchPlanningRDD>, Schema);
+        bool, execution::PlanningBorrow<const NativeBatchPlanningRDD>, NativeRDDOutputLayout::Ptr);
     static StoredRequest store_request(execution::PlanningOwnerAccess &, const Request &);
     static Request read_request(execution::PlanningOwnerAccess &, const StoredRequest &);
     static void revalidate_prepared(duckdb::Connection &, const execution::SparkPlan &, execution::SparkPlan::Ptr,

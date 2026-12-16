@@ -16,14 +16,13 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include <limits>
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 namespace lemo::catalyst {
 namespace {
 bool contains_structurally(const LogicalPlan::Attributes &attrs, const AttributePtr &attribute) {
@@ -60,8 +59,7 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
                 return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, std::move(projections), output, expand->child()); }()});
             }
         }
-        if (const auto *sequence = dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
-            if (!required.contains(*sequence->sequence_attr())) return project->with_new_children({pruned_child(sequence->child(), required)});
+
     }
     if (const auto *deserializer = dynamic_cast<const DeserializeToObject *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (!deserializer->child()->output_set().subset_of(deserializer->references())) return deserializer->with_new_children({pruned_child(deserializer->child(), deserializer->references())});
