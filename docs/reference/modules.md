@@ -137,6 +137,8 @@ CMake 公开依赖限制和源码检查分别阻止实现重新导出、产品�
 
 RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/src/native_rdd_execution.cpp) 只保留 owner/实际 SQLExecutionRDD 认证、captured SQL 配置作用域和原顺序编排。私有 `src/rdd_graph` 分工如下：
 
+跨 action 的生产者身份由 construction-local `NativeJobStageIds` 持有。查找既有版本时借用 Stage 定义比较，仅忽略外层 Stage ID，保留上游身份、Task/端口、读取域和原生载荷的精确比较；首次登记新版本才复制独立快照。完整计划比较仍包含外层 Stage ID，不因生产者复用而放宽。
+
 | 职责 | 实现及依赖方向 |
 |---|---|
 | 输入分析 | [input_analysis.cpp](../../modules/query/integration/src/rdd_graph/input_analysis.cpp) 的 `lemo_native_rdd_analysis` 读取既有 SQLConf、分析 lineage、来源 occurrence 和 keyed/Window 继承事实 |
@@ -148,7 +150,7 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 
 - [input_analysis.hpp](../../modules/query/integration/src/rdd_graph/input_analysis.hpp) 只拥有输入分析结果，经 [region_records.hpp](../../modules/query/integration/src/rdd_graph/region_records.hpp) 复用原 lineage/occurrence 记录；不包含计算记录、编码选择、聚合状态定义或 Job/observer 附件。
 - [computation_records.hpp](../../modules/query/integration/src/rdd_graph/computation_records.hpp) 只供计算描述和最终组装使用；[encoding_records.hpp](../../modules/query/integration/src/rdd_graph/encoding_records.hpp) 保存原编码选择。
-- [read_domains.hpp](../../modules/query/integration/src/rdd_graph/read_domains.hpp) 只声明读取域操作、引用和计数器借用，不包含完整输入、计算或列事实记录。
+- [read_domains.hpp](../../modules/query/integration/src/rdd_graph/read_domains.hpp) 声明读取域操作、引用和计数器借用，不包含完整输入、计算或列事实记录。每个非空消费端口先绑定一次生产者与 Exchange，局部绑定只保存原 reader 借用及生产者索引；逐分区构造继续核对实际读取区间。两个端口即使共享生产者也分别绑定，零分区不提前登记 writer；绑定不跨 owner frame 或 action 保留。
 - [column_facts.hpp](../../modules/query/integration/src/rdd_graph/column_facts.hpp) 保存原 Hash/排序/状态/Alias 四组事实及其原相对顺序；状态绑定继续是原 PlanningBorrow，仅前置声明完整类型。[column_binding.hpp](../../modules/query/integration/src/rdd_graph/column_binding.hpp) 声明列描述、匹配、投影来源和继承判断，不包含输入分析或计算/附件记录。原 records.hpp 聚合头已移除。
 
 列事实收集归 [column_facts.cpp](../../modules/query/integration/src/rdd_graph/column_facts.cpp)，来源认证及列继承判断归 [column_binding.cpp](../../modules/query/integration/src/rdd_graph/column_binding.cpp)，独立编入 `lemo_native_rdd_columns`；两者没有身份计数器，不分配 ValueId，也不组装图或执行附件。计算描述在原位置收集事实，按原调用位置消费语义判断；所有计数器仍留在图遍历，只有继承失败才分配原下一个 ValueId。storage 槽位、RowWitness/carrier 的组装和编号仍在原 layout_columns 位置，不提前校验或分配。列事实保存在原编译局部 ComputationDescription 内，覆盖最终编码/附件结束，嵌套成员保留原相对析构顺序。

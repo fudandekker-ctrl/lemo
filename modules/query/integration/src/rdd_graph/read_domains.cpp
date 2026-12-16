@@ -82,14 +82,20 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
     exchanges.emplace((shuffle ? &*shuffle : nullptr),id);return id;
 
 }
+ShuffleReadBinding ReadDomainBinder::bind_shuffle_read(
+        const e::PlanningBorrow<const NativeShuffledPlanningRDD> &reader, size_t parent) {
+    return {reader, parent, attach_exchange(reader, parent)};
+}
 void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::ComputationPartition &task,uint32_t port,
-    const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent,uint32_t bucket) {
+    const ShuffleReadBinding &binding,uint32_t bucket) {
+    const auto &shuffle = binding.reader;
+    const auto parent = binding.parent;
     const auto &requested_reads = analysis_.requested_reads;
     auto &read_computations = description_.read_computations;
     auto &graph = description_.graph;
     const auto &outputs = description_.outputs;
 
-    const auto exchange=attach_exchange(shuffle,parent);
+    const auto exchange=binding.exchange;
     if (!bucket && !requested_reads.empty())
         require(read_computations.emplace(std::make_pair(region,port),ReadComputation{computation,port,exchange}).second,
             "source read computation repeats its physical input port");

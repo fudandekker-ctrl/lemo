@@ -21,6 +21,7 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/plan/comparison.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -181,6 +182,34 @@ void sql_job_stage_identity_contract() {
     auto changed=producer;changed.exchanges[0].buckets=3;
     check(ids.producer({7},changed)!=original,"changed partition layout needs another Stage identity");
     check(ids.producer({},producer)!=ids.producer({},producer),"independent Result actions never share task identities");
+    auto another_id=producer;another_id.id=99;
+    check(ids.producer({7},another_id)==original,"outer Stage ID is not producer definition");
+    check(!plan_comparison_detail::Comparison::same(producer,another_id),
+        "full Stage comparison must retain the outer identity");
+    PlanStage detailed=producer;
+    detailed.tasks.emplace_back();
+    detailed.tasks.front().inputs.emplace_back();
+    detailed.tasks.front().inputs.front().producer=ProducerPartition{31,0,0,0};
+    // Comparison-only values; these bytes are not submitted as executable fragments.
+    detailed.native_fragment=NativeTaskFragment{};
+    detailed.native_fragment->payload="identity-contract-primary";
+    detailed.native_variants.push_back(*detailed.native_fragment);
+    detailed.shuffle_reads.emplace_back();
+    const auto definition=ids.producer({7},detailed);
+    const auto retained=detailed;
+    const auto distinct=[&](const PlanStage &different) {
+        check(ids.producer({7},different)!=definition,"changed producer contract must not reuse selected outputs");
+        check(ids.producer({7},retained)==definition,"earlier producer version remains independently owned");
+    };
+    detailed.native_fragment->payload+="-changed";distinct(detailed);
+    detailed=retained;detailed.native_variants.front().payload+="-changed";distinct(detailed);
+    detailed=retained;detailed.tasks.front().inputs.front().producer->stage_id=32;distinct(detailed);
+    detailed=retained;detailed.tasks.front().native_variant=1;distinct(detailed);
+    detailed=retained;detailed.tasks.front().partition_id=2;distinct(detailed);
+    detailed=retained;detailed.tasks.front().inputs.front().producer->port=1;distinct(detailed);
+    detailed=retained;detailed.shuffle_reads.front().revision=1;distinct(detailed);
+    check(ids.producer({},retained,{41})!=ids.producer({},retained,{42}),
+        "Broadcast producer identity must remain distinct");
     check(ids.exchange(7)==producer.exchanges[0].id && ids.exchange(8)!=ids.exchange(7),
         "Exchange routing follows actual source Shuffle identity");
 }
