@@ -18,6 +18,7 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include <algorithm>
 #include <functional>
@@ -68,6 +69,11 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
         if (!visited.insert(&*tree).second) continue;
         // The relation displays the cache builder's separately owned plan.
         if (access.cast<const columnar::InMemoryRelation>(tree)) continue;
+        // An issued native Shuffle Stage executes its fixed read_source,
+        // independently of the new suffix backend. Its historical plan is
+        // not part of the suffix being rebound.
+        if (const auto stage=access.cast<const adaptive::ShuffleQueryStageExec>(tree);
+                stage && stage->read_source()) continue;
         if (const auto node = access.cast<const SparkPlan>(tree)) nodes.push_back(&*node);
         for (const auto &child : tree->inner_children()) pending.push_back(child);
         for (const auto &child : tree->display_children()) pending.push_back(child);

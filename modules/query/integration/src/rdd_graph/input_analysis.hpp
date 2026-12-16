@@ -12,5 +12,5 @@ struct InputAnalysis {
     std::unordered_set<const NativeBatchPlanningRDD *> keyed_sort_inputs, keyed_readers, keyed_finals, keyed_outputs;
 };
 InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRDD> &,
-    const std::vector<NativeRDDPath> &);
+    const std::vector<NativeRDDPath> &, bool capture_occurrences);
 } // namespace lemo::native_rdd_execution_detail

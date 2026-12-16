@@ -219,6 +219,7 @@ public:
             if (current_cuts.count(alias.second)) derived_.get<0>().push_back(alias);
         historical_.get<0>() = before->historical_.get<0>();
         coalesced_stages_.get<0>() = before->coalesced_stages_.get<0>();
+        read_positions_.get<0>() = before->read_positions_.get<0>();
         archived_factories_.get<0>()=before->archived_factories_.get<0>();
         archived_factories_.get<0>().push_back(before->fields_.get<0>());
         fields_.get<10>().swap(parents);
@@ -261,7 +262,7 @@ public:
         }
         derived_.get<0>().swap(derived);
     }
-    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); coalesced_stages_.Trace(v); archived_factories_.Trace(v); v->Trace(admitted_result_); }
+    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); coalesced_stages_.Trace(v); read_positions_.Trace(v); archived_factories_.Trace(v); v->Trace(admitted_result_); }
     std::vector<NativeShuffleQueryStageBinding> bindings() const {
         auto access=e::CurrentAccess::get();auto values=access.local(fields_.get<0>())->bindings();
         for(auto &binding:values) {
@@ -396,6 +397,9 @@ public:
         auto coalesced = coalesced_stages_.get<0>();
         for (auto it = coalesced.begin(); it != coalesced.end();)
             if (!retained.count(it->first)) it = coalesced.erase(it); else ++it;
+        auto positions = read_positions_.get<0>();
+        for (auto it=positions.begin();it!=positions.end();)
+            if (!retained.count(it->first)) it=positions.erase(it); else ++it;
         auto snapshot = c::qualify_native(installed);
         // Validation/allocation precedes publication. Do not replace State or
         // its original digest, runtime/outcome/registration/history objects.
@@ -407,6 +411,7 @@ public:
         derived_.get<0>().swap(derived);
         archived_factories_.get<0>().swap(archives);
         coalesced_stages_.get<0>().swap(coalesced);
+        read_positions_.get<0>().swap(positions);
         required_.swap(required);
         source_graph_ = true;
         admitted_result_ = nullptr;
@@ -609,7 +614,8 @@ public:
         historical_.get<0>().insert(b.exchange_id);
     }
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-            std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr plan) const {
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr plan,
+            const std::map<std::vector<uint32_t>,std::vector<uint32_t>> &read_groups) const {
         auto access = e::CurrentAccess::get();
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
         nd::require(!closed_ && !result_reads_ && exchange &&
@@ -623,8 +629,9 @@ public:
             "intermediate Shuffle must not be submitted before its receipt");
         const auto &stages = proposed->plan().stages;
         auto stage = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == b.producer_stage; });
-        nd::require(stage != stages.end() && stage->shuffle_reads.size() == 1 && stage->shuffle_reads[0].revision == 1 &&
-            !stage->shuffle_reads[0].inputs.empty() && stage->shuffle_reads[0].inputs.size() <= 2 && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
+        nd::require(stage != stages.end() && !stage->shuffle_reads.empty() &&
+            std::any_of(stage->shuffle_reads.begin(),stage->shuffle_reads.end(),
+                [](const auto &group) { return group.revision == 1; }) && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
         std::vector<uint32_t> maps;
         for (const auto &task : stage->tasks) maps.push_back(task.id);
         std::sort(maps.begin(),maps.end());
@@ -632,9 +639,53 @@ public:
         nd::require(maps.size() < old.size() && std::includes(old.begin(),old.end(),maps.begin(),maps.end()),
             "installed intermediate mapper domain is not an original subset");
         std::map<uint32_t,uint32_t> inputs;
-        for (const auto &input : stage->shuffle_reads[0].inputs) {
+        for (const auto &group : stage->shuffle_reads) for (const auto &input : group.inputs)
             ++inputs[input.exchange];
+        ReadPositions positions;
+        std::vector<uint32_t> path;
+        const std::function<void(e::SparkPlan::Ptr)> capture = [&](e::SparkPlan::Ptr node) {
+            if (const auto read=access.cast<const aq::AQEShuffleReadExec>(node)) {
+                const auto source=access.cast<const aq::ShuffleQueryStageExec>(read->child());
+                nd::require(bool(source),"installed occurrence has no actual Shuffle Stage");
+                const auto input=binding(source->shuffle()).exchange_id;
+                std::vector<uint32_t> boundaries;
+                for (const auto &spec : read->partition_specs()) {
+                    const auto *range=dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+                    nd::require(range,"installed occurrence needs complete reducer intervals");
+                    if (boundaries.empty()) boundaries.push_back(uint32_t(range->start_reducer_index));
+                    boundaries.push_back(uint32_t(range->end_reducer_index));
+                }
+                const auto proof=read_groups.find(path);
+                bool matched=false;
+                for (const auto &group : stage->shuffle_reads) {
+                    if (proof!=read_groups.end() && std::find(proof->second.begin(),proof->second.end(),group.id)==proof->second.end()) continue;
+                    if (group.boundaries!=boundaries || std::none_of(group.inputs.begin(),group.inputs.end(),
+                            [&](const auto &port) { return port.exchange==input; })) continue;
+                    matched=true;
+                }
+                nd::require(matched,"installed occurrence differs from its certified native group");
+                positions.emplace(path,std::make_pair(input,std::move(boundaries)));
+                return;
+            }
+            if (access.cast<const aq::QueryStageExec>(node)) return;
+            if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(node)) {
+                capture(broadcast->child());return;
+            }
+            const auto children=node->children();
+            for (size_t i=0;i<children.size();++i) {
+                path.push_back(uint32_t(i));capture(children[i]);path.pop_back();
+            }
+        };
+        capture(plan);
+        if (!read_groups.empty()) {
+            for (const auto &proof : read_groups) nd::require(positions.count(proof.first),
+                "installed native read proof identifies an absent physical occurrence");
         }
+        inputs.clear();
+        for (const auto &position : positions) ++inputs[position.second.first];
+        StoredReadPositions stored;
+        for (auto &position : positions) stored.emplace_back(position.first,position.second.first,std::move(position.second.second));
+        read_positions_.get<0>().emplace(b.producer_stage,std::move(stored));
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
         coalesced_stages_.get<0>().emplace(b.producer_stage,std::move(inputs));
@@ -681,6 +732,16 @@ public:
         }
         return false;
     }
+    static bool matches_boundaries(e::PlanningBorrow<const aq::AQEShuffleReadExec> read,
+            const std::vector<uint32_t> &boundaries) {
+        if (read->partition_specs().size()+1!=boundaries.size()) return false;
+        for (size_t i=0;i<read->partition_specs().size();++i) {
+            const auto *spec=dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
+            if (!spec || spec->start_reducer_index!=int32_t(boundaries[i]) ||
+                    spec->end_reducer_index!=int32_t(boundaries[i+1])) return false;
+        }
+        return true;
+    }
     bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read, std::optional<uint32_t> consumer = {}) const {
         if (read && (read->is_local_read() || read->has_skewed_partition()))
             return matches_rectangular_writer(read,consumer);
@@ -695,16 +756,46 @@ public:
         if (admitted == coalesced_stages_.get<0>().end() || !admitted->second.count(input)) return false;
         auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == admitted->first; });
         if (middle == stages.end()) return false;
-        const auto &group = middle->shuffle_reads.front();
-        if (std::none_of(group.inputs.begin(),group.inputs.end(),[&](const auto &entry) { return entry.exchange == input; }) ||
-                read->partition_specs().size()+1 != group.boundaries.size()) return false;
-        for (size_t i=0;i<read->partition_specs().size();++i) {
-            const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
-            if (!spec || spec->start_reducer_index != int32_t(group.boundaries[i]) ||
-                    spec->end_reducer_index != int32_t(group.boundaries[i+1])) return false;
+        const auto positions=read_positions_.get<0>().find(*consumer);
+        if (positions!=read_positions_.get<0>().end()) {
+            bool found=false,valid=true;
+            std::vector<uint32_t> path;
+            const std::function<void(e::SparkPlan::Ptr)> inspect = [&](e::SparkPlan::Ptr node) {
+                if (node==read) {
+                    const auto position=std::find_if(positions->second.begin(),positions->second.end(),
+                        [&](const auto &value) { return std::get<0>(value)==path; });
+                    found=true;valid &= position!=positions->second.end() && std::get<1>(*position)==input &&
+                        matches_boundaries(read,std::get<2>(*position));
+                    return;
+                }
+                if (access.cast<const aq::QueryStageExec>(node) || access.cast<const aq::AQEShuffleReadExec>(node)) return;
+                if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(node)) {
+                    inspect(broadcast->child());return;
+                }
+                const auto children=node->children();
+                for (size_t i=0;i<children.size();++i) {
+                    path.push_back(uint32_t(i));inspect(children[i]);path.pop_back();
+                }
+            };
+            for (const auto &alias : derived_.get<0>())
+                if (binding(access.local(alias.first)).producer_stage==*consumer) inspect(access.local(alias.first));
+            if (found) return valid;
         }
-        return true;
+        bool matched = false;
+        for (const auto &group : middle->shuffle_reads) {
+            if (std::none_of(group.inputs.begin(),group.inputs.end(),
+                    [&](const auto &entry) { return entry.exchange == input; })) continue;
+            if (read->partition_specs().size()+1 != group.boundaries.size()) return false;
+            for (size_t i=0;i<read->partition_specs().size();++i) {
+                const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
+                if (!spec || spec->start_reducer_index != int32_t(group.boundaries[i]) ||
+                        spec->end_reducer_index != int32_t(group.boundaries[i+1])) return false;
+            }
+            matched = true;
+        }
+        return matched;
     }
+
     bool has_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto b=binding(exchange);
         // An issued cell witnesses the decision already consumed for this
@@ -747,25 +838,46 @@ public:
         auto access = e::CurrentAccess::get();
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == consumer; });
-        const auto &group = middle.shuffle_reads.front();
-        e::PartitionSpecs specs;
-        for (size_t i=1;i<group.boundaries.size();++i)
-            specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
+        std::map<uint32_t,e::PartitionSpecs> layouts;
+        for (const auto &group : middle.shuffle_reads) for (const auto &input : group.inputs) {
+            if (layouts.count(input.exchange)) continue;
+            auto &specs = layouts[input.exchange];
+            for (size_t i=1;i<group.boundaries.size();++i)
+                specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(
+                    int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
+        }
         std::map<uint32_t,uint32_t> reads;
+        std::vector<uint32_t> path{0};
+        const auto positions=read_positions_.get<0>().find(consumer);
         const auto &expected = coalesced_stages_.get<0>().at(consumer);
         const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> restore = [&](e::SparkPlan::Ptr node)->e::SparkPlan::Ptr {
             auto read = access.cast<const aq::AQEShuffleReadExec>(node);
             auto stage = access.cast<const aq::ShuffleQueryStageExec>(read ? read->child() : node);
             if (!stage) {
                 e::SparkPlan::Children children;
-                for (auto nested : node->children()) children.push_back(restore(nested));
+                if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(node))
+                    return node->with_new_children({restore(broadcast->child())});
+                const auto nested=node->children();
+                for (size_t i=0;i<nested.size();++i) {
+                    path.push_back(uint32_t(i));children.push_back(restore(nested[i]));path.pop_back();
+                }
                 return node->with_new_children(std::move(children));
             }
             const auto input = binding(stage->shuffle()).exchange_id;
             nd::require(expected.count(input) && reads[input] < expected.at(input),
                 "admitted intermediate recovery found a foreign or excess read domain");
             ++reads[input];
-            return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,specs);
+            auto specs=layouts.at(input);
+            if (positions!=read_positions_.get<0>().end()) {
+                const auto position=std::find_if(positions->second.begin(),positions->second.end(),
+                    [&](const auto &value) { return std::get<0>(value)==path; });
+                nd::require(position!=positions->second.end() && std::get<1>(*position)==input,
+                    "admitted recovery changed its actual read position or Exchange");
+                specs.clear();const auto &boundaries=std::get<2>(*position);
+                for (size_t i=1;i<boundaries.size();++i) specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(
+                    int32_t(boundaries[i-1]),int32_t(boundaries[i])));
+            }
+            return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,std::move(specs));
         };
         auto restored = restore(child);
         nd::require(reads == expected,"admitted intermediate recovery requires every installed read");
@@ -1107,6 +1219,10 @@ private:
     mutable bool source_graph_ = false;
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot, Parents> fields_;
+    using ReadPositions = std::map<std::vector<uint32_t>,std::pair<uint32_t,std::vector<uint32_t>>>;
+    using StoredReadPositions = std::vector<std::tuple<std::vector<uint32_t>,uint32_t,std::vector<uint32_t>>>;
+    mutable c::PlanningFields<std::map<uint32_t,StoredReadPositions>> read_positions_{
+        std::tuple<std::map<uint32_t,StoredReadPositions>>{}};
     mutable c::PlanningFields<std::map<uint32_t,std::map<uint32_t,uint32_t>>> coalesced_stages_{
         std::tuple<std::map<uint32_t,std::map<uint32_t,uint32_t>>>{}}; // Consumer -> authenticated input Exchange occurrences.
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
@@ -1124,8 +1240,9 @@ bool NativeSourceShuffleStageRegistry::has_admitted_intermediate_input(uint32_t 
     return e::CurrentAccess::get().local(state_)->has_admitted_intermediate_input(exchange_id);
 }
 void NativeSourceShuffleStageRegistry::install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-        std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr exchange) const {
-    e::CurrentAccess::get().local(state_)->install_shuffle_revision(std::move(base),std::move(proposed),exchange);
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr exchange,
+        const std::map<std::vector<uint32_t>,std::vector<uint32_t>> &read_groups) const {
+    e::CurrentAccess::get().local(state_)->install_shuffle_revision(std::move(base),std::move(proposed),exchange,read_groups);
 }
 bool NativeSourceShuffleStageRegistry::admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read, std::optional<uint32_t> consumer) const {
     return e::CurrentAccess::get().local(state_)->admits_intermediate_read(read,consumer);

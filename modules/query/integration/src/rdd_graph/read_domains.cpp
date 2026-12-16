@@ -160,7 +160,10 @@ void NativeRDDGraphCompiler::issue_read_bindings(NativeResultPlanBinding &result
                     "source read occurrence has ambiguous physical input roles");
             }
         }
-        if (!selected) throw e::UnsupportedQueryExecutionPath("source read occurrence has no native Shuffle consumer");
+        if (!selected) {
+            if (!requested.required) continue;
+            throw e::UnsupportedQueryExecutionPath("source read occurrence has no native Shuffle consumer");
+        }
         const auto native_port = native_input_ports.at({selected->computation,selected->port});
         const ReadKey key{selected->computation,native_port};
         auto issued = issued_reads.find(key);
@@ -176,7 +179,10 @@ void NativeRDDGraphCompiler::issue_read_bindings(NativeResultPlanBinding &result
                 inputs.push_back({trace.stage,trace.task,trace.port,trace.origin.partition,port->second->exchange,port->second->read_group,
                     trace.origin.computation,trace.origin.port});
             }
-            if (inputs.empty()) throw e::UnsupportedQueryExecutionPath("source read occurrence has no final native input domain");
+            if (inputs.empty()) {
+                if (!requested.required) continue;
+                throw e::UnsupportedQueryExecutionPath("source read occurrence has no final native input domain");
+            }
             issued = issued_reads.emplace(key,std::make_shared<const std::vector<NativeResultPlanBinding::ReadInput>>(std::move(inputs))).first;
         }
         result_binding.reads_.push_back({requested.path,requested.occurrence,issued->second});

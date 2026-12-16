@@ -123,6 +123,7 @@ public:
     const std::shared_ptr<const ExecutionPlanSnapshot> &base() const { return base_; }
     const std::shared_ptr<const ExecutionPlanSnapshot> &provisional_definition() const { return definition_; }
     const std::vector<Input> &inputs() const { return inputs_; }
+    std::vector<NativeResultPlanBinding::ReadOccurrence> read_occurrences(const NativeSourceReplanPrefix &) const;
     const std::vector<NativeCompiledStage> &compiled_stages() const;
     // frozen_stages come from the existing execution owner, not Task ids or
     // source materialization claims. Their full dependency closure is retained.

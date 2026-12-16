@@ -48,7 +48,8 @@ public:
 // lowering preserves computations/Exchanges, repairs mapper references and delegates installation
 // to existing TaskBase admission. Unsupported families keep the original plan.
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory();
-NativeAdaptiveRevisionDriverFactory make_native_replanning_revision_driver_factory(std::shared_ptr<const NativeJobCompilation>);
+NativeAdaptiveRevisionDriverFactory make_native_replanning_revision_driver_factory(std::shared_ptr<const NativeJobCompilation>,
+    NativeResultPlanBinding = {});
 // Authenticate and submit the original EP computation through the same source
 // Result gate. Produces rejection/no-change receipts, never an EP revision.
 NativeAdaptiveRevisionDriverFactory make_native_conservative_revision_driver_factory();
