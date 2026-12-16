@@ -2240,8 +2240,13 @@ public:
             const auto &proposed=result->decision.snapshot->plan().stages;
             const auto consumer=std::find_if(proposed.begin(),proposed.end(),[&](const auto &value) { return value.id==stage; });
             check(consumer!=proposed.end() && (result->decision.rule==AdaptiveRule::LocalRead ? result->decision.task_groups.empty() :
-                    result->decision.task_groups.size()==consumer->tasks.size()) && result->sources.size()==1 && result->changed_computations.empty(),
+                    result->decision.task_groups.size()==consumer->tasks.size()) && !result->sources.empty() && result->changed_computations.empty(),
                 "ordinary source coalescing changed computation or selected-source authority");
+            std::set<uint32_t> actual_sources, expected_sources;
+            for (const auto &source : result->sources) actual_sources.insert(source->statistics.stage_id);
+            for (const auto &task : consumer->tasks) for (const auto &input : task.inputs)
+                if (input.producer) expected_sources.insert(input.producer->stage_id);
+            check(actual_sources == expected_sources,"source coalescing must fence every actual input producer");
             for(const auto &producer:base->plan().stages)if(std::find(result->decision.revised_stages.begin(),
                     result->decision.revised_stages.end(),producer.id)==result->decision.revised_stages.end()) {
                 const auto &stages=result->decision.snapshot->plan().stages;
@@ -3132,10 +3137,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     "each source decision must follow the latest exact installed snapshot");
             }
         }
-        // Both independent row-local branches may now reduce their mapper
-        // domains before the common two-input Join. The Join's own output
-        // decision remains separately fenced.
-        const size_t dag_middle_merges=hash_dag && coalesce_intermediate && mode==0 ? 2U : 0U;
+        // The common read-group replay admits both independent branches and
+        // the aligned two-input Join, each behind its own submission fence.
+        const size_t dag_middle_merges=hash_dag && coalesce_intermediate && mode==0 ? 3U : 0U;
         if(mode<3)check(facts->proposals==(size_t(merged)+dag_middle_merges+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->installed==(size_t(merged)+dag_middle_merges+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->results==1 && facts->submitted==1 &&
             facts->rejected==(hash_dag?(merged?3U-dag_middle_merges:mode==2?4U:1U):(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U)) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
             ("chained source action must consume its receipt, submit one Result and publish actual native completion: mode=" + std::to_string(mode) +

@@ -10,7 +10,9 @@ def run_cross_join_reuse(client, db, scan, root, endpoint, case, query):
     query('SET lemo.query_partitions=6')
     branch = 'SELECT l.amount AS a,r.amount AS b,count(*) AS n FROM business.orders l JOIN {} r ON l.user_id=r.user_id GROUP BY l.amount,r.amount'
     wrap = lambda text: 'SELECT a,sum(n) AS n FROM (' + text + ') grouped GROUP BY a'
-    sql = wrap(branch.format('business.orders')) + ' UNION ALL ' + wrap(branch.format('(SELECT user_id,amount FROM business.orders WHERE amount%100=0)'))
+    branches = [branch.format('business.orders'), branch.format('(SELECT user_id,amount FROM business.orders WHERE amount%100=0)')]
+    direct = case.startswith('spark-cross-join-direct-')
+    sql = ' UNION ALL '.join(branches if direct else map(wrap, branches))
     expected = [[None if value is None else str(value) for value in row]
                 for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
     previous = set(observe_queries(endpoint))
@@ -54,7 +56,7 @@ def run_cross_join_reuse(client, db, scan, root, endpoint, case, query):
     assert len(joins)==2,plan
     domains=[{(p['producer_stage_id'],p['exchange']) for p in ports} for ports in joins]
     shared=domains[0]&domains[1]
-    assert bool(shared)==(case!='spark-cross-join-reuse-off'),domains
+    assert bool(shared)==(not case.endswith('-reuse-off')),domains
     events=[json.loads(line) for line in observation.events.splitlines() if line.startswith('{')]
     revisions=list(captured.values())
     for event in events:
@@ -72,6 +74,10 @@ def run_cross_join_reuse(client, db, scan, root, endpoint, case, query):
     if case.endswith('-on'):
         assert {len(ids) for ids in candidates.values()}=={1,2},(candidates,selected)
         assert all(ids[0]==0 for ids in candidates.values()),candidates
+        if direct:
+            assert selected[result_stage] == [0, 6], (selected,initial)
+            assert any(not e.get('graph_replacement') and e['consumer_stage']==result_stage and
+                       e['tasks_before']==12 and e['tasks_after']==2 for e in revisions), revisions
         installed=[e for e in revisions if not e.get('graph_replacement') and e['consumer_stage'] in candidates]
         assert {e['tasks_after'] for e in installed}=={1,2},(installed,candidates)
         assert all(len(selected[e['consumer_stage']])==e['tasks_after'] for e in installed),(installed,selected)

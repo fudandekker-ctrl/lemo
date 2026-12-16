@@ -1,16 +1,11 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
-#include "source_join_coalescing.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
-#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
-#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
-#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
-#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/plan/comparison.hpp"
@@ -334,37 +329,7 @@ public:
             if (boundaries.size() < 2 || boundaries.back() != buckets) return std::vector<uint32_t>{};
             return boundaries;
         };
-        auto join_computation = intermediate ? provisional->children().front() : provisional;
-        if (reads.size() == 2 && coalescible_source_join(access,join_computation,intermediate)) {
-            std::vector<uint32_t> boundaries;
-            std::vector<std::shared_ptr<const Materialization>> sources;
-            for (const auto &read : reads) {
-                const auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
-                if (!source_stage || !source_stage->is_materialized()) return reject();
-                const auto binding = controller->registry()->binding_for(source_stage->shuffle());
-                const auto interval = coalesced_boundaries(read->partition_specs(),binding.buckets);
-                if (interval.empty() || (!boundaries.empty() && interval != boundaries)) return reject();
-                boundaries = interval;
-                const auto source = sources_.find(binding.producer_stage);
-                const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
-                require(source != sources_.end() && lineage && lineage->hash_binding(),
-                    "source Join coalescing requires both selected Hash materializations");
-                validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,
-                    int32_t(lineage->parent()->get_num_partitions()),int32_t(binding.buckets));
-                const auto planned = access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute());
-                require(planned && planned->read_core()->original() == lineage->typed_core() &&
-                    planned->read_core()->matches_source(source->second),"source Join read changed selected materialization");
-                planned->read_core()->assert_current();
-                sources.push_back(source->second);
-            }
-            auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*sources[0],boundaries,initial_,sources[1].get());
-            if (!decision) return reject();
-            if (sources[0] == sources[1]) sources.pop_back();
-            pending_ = decision->snapshot;
-            candidate_ = access.export_root(provisional);
-            return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},std::move(sources)});
-        }
-        if (reads.size() != 1) return reject();
+        if (reads.empty()) return reject();
         const auto read = reads.front();
         auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
         if (!source_stage || !source_stage->is_materialized()) return reject();
@@ -375,6 +340,7 @@ public:
         require(source != sources_.end(),"source coalescing lacks its actual completed materialization");
         const auto &specs = read->partition_specs();
         if (read->is_local_read() || read->has_skewed_partition()) {
+            if (reads.size() != 1) return reject();
             if (intermediate) return reject();
             const auto node=terminal_row_local_input(access,provisional);
             const bool broadcast_probe=node!=read;
@@ -410,111 +376,97 @@ public:
             terminal_local_read_ = true;
             return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},{source->second}});
         }
-        const auto boundaries = coalesced_boundaries(specs,binding.buckets);
-        if (boundaries.empty()) return reject();
-        auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
-        require(bool(lineage),"source coalescing lacks its actual original reader");
-        validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,
-            int32_t(lineage->parent()->get_num_partitions()),int32_t(binding.buckets));
-        auto planned_read = access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute());
-        require(planned_read && planned_read->read_core()->original() == lineage->typed_core() &&
-            planned_read->read_core()->matches_source(source->second),"source read does not describe the current selected generation");
-        const auto &groups = base->plan().stages;
-        auto consumer = std::find_if(groups.begin(),groups.end(),[&](const auto &s) { return s.id == stage; });
-        require(consumer != groups.end(),"source Result consumer is absent");
-        if (consumer->shuffle_reads.size() != 1 || consumer->shuffle_reads[0].inputs.size() != 1 ||
-                consumer->shuffle_reads[0].inputs[0].exchange != binding.exchange_id) return reject();
-        const auto region=base->task_base(stage,0)->region();
-        const bool aggregate_region=region && coalescible_aggregate_region(*region);
-        if (intermediate && !aggregate_region && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
-            auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(before);
-            auto node=exchange->child();
-            while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
-                for (const auto &expression:node->expressions()) if (!expression || !expression->deterministic()) return reject();
-                if (node->children().size()!=1) return reject();
-                node=node->children()[0];
-            }
-            if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
+        // Spark has already selected the intervals and validated physical
+        // distribution requirements. Authenticate the actual cuts, then replay
+        // complete native read groups without selecting policy by operator kind.
+        std::map<uint32_t,std::vector<uint32_t>> layouts;
+        std::map<uint32_t,std::shared_ptr<const Materialization>> selected;
+        std::vector<e::PlanningBorrow<const NativeAQEShuffleReadPlanningRDD>> planned;
+        for (const auto &candidate_read : reads) {
+            const auto input_stage = access.cast<const a::ShuffleQueryStageExec>(candidate_read->child());
+            if (!input_stage || !input_stage->is_materialized() || candidate_read->is_local_read() ||
+                    candidate_read->has_skewed_partition()) return reject();
+            const auto input = controller->registry()->binding_for(input_stage->shuffle());
+            auto boundaries = coalesced_boundaries(candidate_read->partition_specs(),input.buckets);
+            if (boundaries.empty()) return reject();
+            const auto inserted = layouts.emplace(input.exchange_id,std::move(boundaries));
+            // Without an occurrence witness, different layouts of one actual
+            // cut must never be collapsed into the same native input contract.
+            if (!inserted.second && inserted.first->second !=
+                    coalesced_boundaries(candidate_read->partition_specs(),input.buckets)) return reject();
+            const auto materialization = sources_.find(input.producer_stage);
+            const auto reader = access.cast<const NativeShuffledPlanningRDD>(input_stage->read_source());
+            require(materialization != sources_.end() && reader,
+                "source coalescing lacks its actual completed reader/materialization");
+            validate_native_aqe_shuffle_reader(input.exchange,reader,input.shuffle_id,
+                int32_t(reader->parent()->get_num_partitions()),int32_t(input.buckets));
+            const auto actual = access.cast<const NativeAQEShuffleReadPlanningRDD>(candidate_read->execute());
+            require(actual && actual->read_core()->original() == reader->typed_core() &&
+                actual->read_core()->matches_source(materialization->second),
+                "source read does not describe the current selected generation");
+            actual->read_core()->assert_current();
+            planned.push_back(actual);
+            selected.emplace(input.producer_stage,materialization->second);
         }
-        const bool sort_region=region && coalescible_sort_final_region(*region);
-        if (intermediate && consumer->native_fragment) {
-            const auto scope=consumer->native_fragment->partitioning.scope;
-            auto output=access.cast<const e::exchange::ShuffleExchangeLike>(before);
-            auto node=output->child();
-            bool deterministic_prefix=true;
-            while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
-                for (const auto &expression:node->expressions())
-                    deterministic_prefix &= expression && expression->deterministic();
-                if (node->children().size()!=1) return reject();
-                node=node->children()[0];
+        std::vector<SourceShuffleReadBoundaries> requests;
+        std::set<uint32_t> consumed;
+        const auto &analysis = base->shuffle_read_analysis(stage);
+        for (const auto &group : analysis.groups) {
+            const std::vector<uint32_t> *layout = nullptr;
+            bool complete = true;
+            for (const auto &input : group.inputs) {
+                const auto found = layouts.find(input.exchange);
+                if (found == layouts.end()) { complete = false; continue; }
+                if (layout && *layout != found->second) return reject();
+                layout = &found->second;
             }
-            const auto hash=access.cast<const e::aggregate::HashAggregateExec>(node);
-            const auto sorted=access.cast<const e::aggregate::SortAggregateExec>(node);
-            // Format 3 can encode Final as a state combine under a scalar
-            // projection. Take the phase from the actual physical aggregate.
-            const bool legacy_final=scope==NativePartitionScope::PartialAggregate && hash && [&] {
-                const auto calls=hash->aggregate_expressions();
-                return std::any_of(calls.begin(),calls.end(),[](const auto &call) {
-                    return call && call->mode()==catalyst::AggregateMode::Final;
-                });
-            }();
-            const auto final_supported = [&](const auto &final, bool ordered) {
-                if (!deterministic_prefix || !final || final->is_streaming() ||
-                        final->grouping_expressions().empty()) return false;
-                const auto calls=final->aggregate_expressions();
-                if (calls.empty()) return false;
-                if (ordered) {
-                    const auto sort=access.cast<const e::SortExec>(final->child());
-                    if (!sort || sort->global() || sort->child()!=source_stage ||
-                            !catalyst::SortOrder::ordering_satisfies(sort->output_ordering(),
-                                final->required_child_ordering().at(0))) return false;
-                    for (const auto &expression:sort->expressions())
-                        if (!expression || !expression->deterministic()) return false;
-                } else if (final->child()!=source_stage) return false;
-                for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return false;
-                for (const auto &call:calls) {
-                    const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
-                        e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
-                    if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||
-                            !call->deterministic() || !function || function->order_dependent()) return false;
-                }
-                return true;
-            };
-            if (aggregate_region) {
-                size_t finals=0,partials=0;
-                for (auto current=output->child(); current!=source_stage;) {
-                    if (current->children().size()!=1) return reject();
-                    for (const auto &expression:current->expressions())
-                        if (!expression || !expression->deterministic()) return reject();
-                    if (auto aggregate=access.cast<const e::aggregate::HashAggregateExec>(current)) {
-                        const auto calls=aggregate->aggregate_expressions();
-                        if (aggregate->is_streaming() || aggregate->grouping_expressions().empty() || calls.empty()) return reject();
-                        for (const auto &call:calls) {
-                            const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
-                                e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
-                            if (!call || call->is_distinct() || !function || function->order_dependent() ||
-                                    (call->mode()!=catalyst::AggregateMode::Final && call->mode()!=catalyst::AggregateMode::Partial)) return reject();
-                        }
-                        const bool final=calls.front()->mode()==catalyst::AggregateMode::Final;
-                        if (!std::all_of(calls.begin(),calls.end(),
-                                [&](const auto &call) { return call->mode()==(final?catalyst::AggregateMode::Final:catalyst::AggregateMode::Partial); })) return reject();
-                        if (final) { if (!final_supported(aggregate,false)) return reject(); ++finals; }
-                        else ++partials;
-                    } else if (!access.cast<const e::ProjectExec>(current) && !access.cast<const e::FilterExec>(current)) return reject();
-                    current=current->children()[0];
-                }
-                if (finals!=1 || !partials) return reject();
-            }
-            if (!aggregate_region && (sort_region ? !final_supported(sorted,true) :
-                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false))) return reject();
+            if (!layout) continue;
+            if (!complete) return reject();
+            requests.push_back({stage,group.id,*layout});
+            for (const auto &input : group.inputs) consumed.insert(input.exchange);
         }
-        auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
-        if (!decision) return reject();
-        planned_read->read_core()->assert_current();
-        pending_ = decision->snapshot;
+        if (consumed.size() != layouts.size()) return reject();
+        std::shared_ptr<const ExecutionPlanValidation> validation;
+        PlanValidationReuse reuse;
+        validate_plan_reusing(base->plan(),job_ ? job_->definition : nullptr,validation,reuse);
+        auto replayed = replay_source_shuffle_read_boundaries(base,requests,validation);
+        if (!replayed || replayed == base) return reject();
+        AdaptiveResultPlan decision;
+        decision.snapshot = replayed;
+        decision.consumer_stage = stage;
+        decision.query_id = base->query();
+        decision.original_plan_sha256 = initial_->sha256();
+        const auto &primary = selected.begin()->second;
+        decision.producer_stage = primary->statistics.stage_id;
+        decision.producer_generation = primary->generation;
+        decision.selected = primary->statistics.selected;
+        for (const auto &previous : base->plan().stages)
+            if (!plan_comparison_detail::Comparison::same(previous,stage_at(replayed->plan(),previous.id)))
+                decision.revised_stages.push_back(previous.id);
+        std::map<uint32_t,std::vector<uint32_t>> members;
+        for (const auto &request : requests) {
+            const auto group = std::find_if(analysis.groups.begin(),analysis.groups.end(),
+                [&](const auto &value) { return value.id == request.group; });
+            for (size_t i=0;i+1<request.boundaries.size();++i) {
+                const auto begin = std::lower_bound(group->boundaries.begin(),group->boundaries.end(),request.boundaries[i]);
+                const auto end = std::lower_bound(group->boundaries.begin(),group->boundaries.end(),request.boundaries[i+1]);
+                auto &ids = members[group->tasks.at(size_t(begin-group->boundaries.begin()))];
+                ids.assign(group->tasks.begin()+(begin-group->boundaries.begin()),
+                    group->tasks.begin()+(end-group->boundaries.begin()));
+            }
+        }
+        for (const auto &task : stage_at(replayed->plan(),stage).tasks) {
+            const auto found = members.find(task.id);
+            decision.task_groups.push_back(found == members.end() ? std::vector<uint32_t>{task.id} : found->second);
+        }
+        for (const auto &actual : planned) actual->read_core()->assert_current();
+        std::vector<std::shared_ptr<const Materialization>> sources;
+        for (const auto &entry : selected) sources.push_back(entry.second);
+        pending_ = replayed;
         candidate_ = access.export_root(provisional);
-        return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},{source->second}});
+        return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(decision),{},std::move(sources)});
     }
+
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
         require(!closed_ && !result_submitted_ && pending_ && base==admitted_ && proposed==pending_ && !receipt_,

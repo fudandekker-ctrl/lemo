@@ -623,8 +623,9 @@ public:
             "intermediate Shuffle must not be submitted before its receipt");
         const auto &stages = proposed->plan().stages;
         auto stage = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == b.producer_stage; });
-        nd::require(stage != stages.end() && stage->shuffle_reads.size() == 1 && stage->shuffle_reads[0].revision == 1 &&
-            !stage->shuffle_reads[0].inputs.empty() && stage->shuffle_reads[0].inputs.size() <= 2 && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
+        nd::require(stage != stages.end() && !stage->shuffle_reads.empty() &&
+            std::any_of(stage->shuffle_reads.begin(),stage->shuffle_reads.end(),
+                [](const auto &group) { return group.revision == 1; }) && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
         std::vector<uint32_t> maps;
         for (const auto &task : stage->tasks) maps.push_back(task.id);
         std::sort(maps.begin(),maps.end());
@@ -632,9 +633,8 @@ public:
         nd::require(maps.size() < old.size() && std::includes(old.begin(),old.end(),maps.begin(),maps.end()),
             "installed intermediate mapper domain is not an original subset");
         std::map<uint32_t,uint32_t> inputs;
-        for (const auto &input : stage->shuffle_reads[0].inputs) {
+        for (const auto &group : stage->shuffle_reads) for (const auto &input : group.inputs)
             ++inputs[input.exchange];
-        }
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
         coalesced_stages_.get<0>().emplace(b.producer_stage,std::move(inputs));
@@ -695,16 +695,21 @@ public:
         if (admitted == coalesced_stages_.get<0>().end() || !admitted->second.count(input)) return false;
         auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == admitted->first; });
         if (middle == stages.end()) return false;
-        const auto &group = middle->shuffle_reads.front();
-        if (std::none_of(group.inputs.begin(),group.inputs.end(),[&](const auto &entry) { return entry.exchange == input; }) ||
-                read->partition_specs().size()+1 != group.boundaries.size()) return false;
-        for (size_t i=0;i<read->partition_specs().size();++i) {
-            const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
-            if (!spec || spec->start_reducer_index != int32_t(group.boundaries[i]) ||
-                    spec->end_reducer_index != int32_t(group.boundaries[i+1])) return false;
+        bool matched = false;
+        for (const auto &group : middle->shuffle_reads) {
+            if (std::none_of(group.inputs.begin(),group.inputs.end(),
+                    [&](const auto &entry) { return entry.exchange == input; })) continue;
+            if (read->partition_specs().size()+1 != group.boundaries.size()) return false;
+            for (size_t i=0;i<read->partition_specs().size();++i) {
+                const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
+                if (!spec || spec->start_reducer_index != int32_t(group.boundaries[i]) ||
+                        spec->end_reducer_index != int32_t(group.boundaries[i+1])) return false;
+            }
+            matched = true;
         }
-        return true;
+        return matched;
     }
+
     bool has_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto b=binding(exchange);
         // An issued cell witnesses the decision already consumed for this
@@ -747,10 +752,14 @@ public:
         auto access = e::CurrentAccess::get();
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == consumer; });
-        const auto &group = middle.shuffle_reads.front();
-        e::PartitionSpecs specs;
-        for (size_t i=1;i<group.boundaries.size();++i)
-            specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
+        std::map<uint32_t,e::PartitionSpecs> layouts;
+        for (const auto &group : middle.shuffle_reads) for (const auto &input : group.inputs) {
+            if (layouts.count(input.exchange)) continue;
+            auto &specs = layouts[input.exchange];
+            for (size_t i=1;i<group.boundaries.size();++i)
+                specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(
+                    int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
+        }
         std::map<uint32_t,uint32_t> reads;
         const auto &expected = coalesced_stages_.get<0>().at(consumer);
         const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> restore = [&](e::SparkPlan::Ptr node)->e::SparkPlan::Ptr {
@@ -765,7 +774,7 @@ public:
             nd::require(expected.count(input) && reads[input] < expected.at(input),
                 "admitted intermediate recovery found a foreign or excess read domain");
             ++reads[input];
-            return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,specs);
+            return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,layouts.at(input));
         };
         auto restored = restore(child);
         nd::require(reads == expected,"admitted intermediate recovery requires every installed read");

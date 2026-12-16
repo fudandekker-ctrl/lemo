@@ -646,7 +646,7 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
-    if case.startswith('spark-cross-join-reuse-'):
+    if case.startswith('spark-cross-join-'):
         from pg_cross_join_reuse import run_cross_join_reuse
         return run_cross_join_reuse(client, db, scan, root, endpoint, case, query)
     if case.startswith(('spark-multi-hash-', 'spark-join-aggregate-')):
