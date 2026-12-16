@@ -139,6 +139,9 @@ PosExplode 位置沿既有原生生成路径保留零基 INTEGER；Map 的 key/v
 <a id="project-filter-native-contract"></a>
 ### Project/Filter 的源角色与原生执行边界
 
+Project → Project 的 native narrow 准备保留独立当前根，复用实际父 RDD 已准备的区域；替换前先验证原孩子的结构和完整输出属性，现有查询依赖、布局及构造后校验仍保留。父区域及其后代仍由实际父 RDD 持有，不为当前 Project 再递归复制；不合并表达式或改变求值阶段。仅匹配真实 ProjectExec，不包括其他 native projection 适配节点。Filter 根及其他窄节点的创建仍走原递归复制路径；父区域中的后代不因此转交执行或关闭责任。该整理尚未编译或运行验证，未证明性能收益。
+
+
 ProjectExec 直接使用 PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>，FilterExec 使用 UnaryExecNode。输出 NULL 性、分布、排序及实际槽位 NULL 证明保留；EXPLAIN 展示实际表达式和输入。代码生成混入角色、inputRDDs/produce/consume 协议已删除。
 
 Filter 的 lazy numOutputRows 沿实际构造 Session/SparkContext 注册，经现有 sealed SQLMetricMapLease 保持同一 cell；异常时不安装缓存。Session 和 metric lease 均 Trace，普通 copy 通过已有 copy_context_session 激活原 Session，复制节点的指标保持冷态且独立，不将运行缓存加入结构 key。**这里只补指标声明与生命周期，Task 输出计数、Attempt 合并和 UI 回传仍未接入**，不能将零值当成运行统计。

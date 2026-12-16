@@ -490,7 +490,20 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding) {
     validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
     require(node && parent, "native narrow RDD requires its real node and parent");
-    auto region = clone_native_region(node);
+    execution::SparkPlan::Ptr region;
+    const auto parent_region = parent->region();
+    if (access.cast<const execution::ProjectExec>(node) &&
+            access.cast<const execution::ProjectExec>(parent_region)) {
+        // Prove the original child before replacing it with the actual parent
+        // region; checking only afterwards would compare the parent to itself.
+        require(node->children().size() == 1 &&
+            node->children()[0]->fast_equals(*parent_region) &&
+            same_attributes(node->children()[0]->output(), parent_region->output()),
+            "native narrow RDD parent does not match the planned physical input");
+        region = node->make_copy({parent_region});
+    } else {
+        region = clone_native_region(node);
+    }
     require(region->children().size() == 1 && (::lemo::is_native_projection(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
         access.cast<const execution::datasources::v2::MergeRowsExec>(region) ||
