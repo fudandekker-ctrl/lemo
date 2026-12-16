@@ -23,7 +23,8 @@ public:
     void set_cluster_registration(const std::string &registration, uint64_t request_sequence = 0);
     using UploadRegistrar = std::function<void(const TableOutput &,const std::string &,const ResultManifest &, const std::string &, uint64_t)>;
     void set_upload_registrar(UploadRegistrar);
-    void set_task_status_callback(std::function<void()> callback);
+    using TaskStatusCallback = std::function<void(const TaskStatusUpdate &)>;
+    TaskStatusCallback set_task_status_callback(TaskStatusCallback callback);
     std::vector<TaskStatusUpdate> task_status_updates(const std::string &registration, size_t maximum = 64);
     void acknowledge_task_status(const std::string &registration, const std::vector<TaskStatusUpdate> &updates);
     void publish(const std::string &key, const std::filesystem::path &file);

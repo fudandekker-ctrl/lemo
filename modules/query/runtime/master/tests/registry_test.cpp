@@ -496,9 +496,19 @@ void cleanup_isolation(const fs::path &root) {
 }
 void worker_status_outbox(const fs::path &root) {
     std::atomic<unsigned> notifications{0};
+    std::mutex notice_mutex;
+    std::vector<TaskStatusUpdate> notices;
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);
     worker.set_cluster_registration("status-generation");worker.confirm_resource_revision(worker.resource_revision(),"status-generation");
-    worker.set_task_status_callback([&]{++notifications;});worker.start();
+    worker.set_task_status_callback([&](const TaskStatusUpdate &update){
+        std::lock_guard<std::mutex> lock(notice_mutex);notices.push_back(update);++notifications;
+    });worker.start();
+    const auto notified = [&](const TaskStatusUpdate &expected) {
+        std::lock_guard<std::mutex> lock(notice_mutex);
+        return std::any_of(notices.begin(),notices.end(),[&](const auto &notice) {
+            return notice.sequence==expected.sequence && notice.identity==expected.identity && notice.state==expected.state;
+        });
+    };
     const auto wait=[&](const auto &predicate) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
@@ -516,12 +526,14 @@ void worker_status_outbox(const fs::path &root) {
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="running";});
     const auto running=worker.task_status_updates(task.registration);
     check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
+    check(notified(running[0]),"running callback lost its actual Attempt identity, sequence or state");
     const auto retained=worker.task_status_updates(task.registration);
     check(retained.size()==1 && retained[0].sequence==running[0].sequence && retained[0].identity==running[0].identity &&
         retained[0].state==running[0].state,"unacknowledged update was not retained");
     client.cancel(worker.incarnation(),task.spec.identity);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="cancelled";});
     const auto terminal=worker.task_status_updates(task.registration);
+    check(notified(terminal[0]),"terminal callback lost its actual Attempt identity, sequence or state");
     check(terminal.size()==1 && terminal[0].sequence>running[0].sequence,"terminal state did not supersede queued/running update");
     worker.acknowledge_task_status(task.registration,running);
     worker.acknowledge_task_status("stale-generation",terminal);
@@ -918,7 +930,7 @@ int main(int argc,char **argv) {
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==lemo::current_task_protocol && inventory.remote_protocol==14 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==lemo::current_task_protocol && inventory.remote_protocol==15 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

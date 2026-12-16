@@ -168,6 +168,8 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
             query('DROP FOREIGN DATA WRAPPER drop_control_fdw')
 
     if case in (None, 'drop_suspended_portal_lock'):
+        previous_drop_clients = catalog_rows(
+            "SELECT operation FROM ice_schema_clients WHERE length(base)=0 ORDER BY operation")
         client.socket.sendall(packet(b'P', ('drop_stmt\0SELECT user_id FROM ' + relation + '\0').encode() + struct.pack('!H', 0)) +
                               packet(b'B', b'drop_portal\0drop_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +
                               packet(b'E', b'drop_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
@@ -185,7 +187,8 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
         client.socket.sendall(packet(b'S'))
         client.read_until(b'Z')
         reads_drained()
-        assert not catalog_rows("SELECT operation FROM ice_schema_clients WHERE length(base)=0")
+        assert catalog_rows("SELECT operation FROM ice_schema_clients WHERE length(base)=0 ORDER BY operation") == previous_drop_clients, \
+            'blocked DROP admitted a new remote operation'
 
     if case in (None, 'drop_abort_before_publication', 'drop_recover_after_gc'):
         aborted = faulted_drop('before')

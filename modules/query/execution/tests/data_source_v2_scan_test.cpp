@@ -3,13 +3,11 @@
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
-#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/datasources/v2/push_down_utils.hpp"
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
 #include "lemo/execution/datasources/v2/write_preparation.hpp"
-#include "lemo/execution/datasources/v2/distribution_and_ordering_utils.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/connector/write/supports_overwrite_v2.hpp"
@@ -1096,153 +1094,6 @@ TEST(SparkDataSourceV2Scan, LegacyFilterMappingRetainsOriginalOccurrencesAndReje
 
 
 namespace {
-class MetadataOnlyWrite final : public c::connector::Write {
-    struct GCArgs {}; friend struct c::NodeFactory<MetadataOnlyWrite>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    MetadataOnlyWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Write(access) {}
-};
-class MetadataOnlyWriteBuilder final : public c::connector::WriteBuilder {
-    struct GCArgs { bool null_write; }; friend struct c::NodeFactory<MetadataOnlyWriteBuilder>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, bool null_write) { return {null_write}; }
-public:
-    MetadataOnlyWriteBuilder(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : WriteBuilder(access), null_write_(args.null_write) {}
-    c::connector::Write::Ptr build() const override { return null_write_ ? c::connector::Write::Ptr{} : make<MetadataOnlyWrite>(); }
-private:
-    bool null_write_;
-};
-class OverwritePlanningBuilder final : public c::connector::WriteBuilder,
-        public c::connector::SupportsOverwriteV2, public c::connector::SupportsDynamicOverwrite {
-    struct GCArgs { int expected; }; friend struct c::NodeFactory<OverwritePlanningBuilder>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, int expected) { return {expected}; }
-public:
-    OverwritePlanningBuilder(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : WriteBuilder(access), expected_(args.expected) {}
-    c::connector::WriteBuilder::Ptr truncate() const override {
-        check(expected_ == 0 || expected_ == 4, "ALWAYS_TRUE uses truncate before overwrite capability");
-        return expected_ == 4 ? c::connector::WriteBuilder::Ptr{} : make<MetadataOnlyWriteBuilder>(false);
-    }
-    bool can_overwrite(const Predicates &predicates) const override {
-        check(predicates.size() == 1 && predicates[0]->name() == "IS_NOT_NULL", "overwrite receives actual translated predicate");
-        return expected_ != 3;
-    }
-    c::connector::WriteBuilder::Ptr overwrite(const Predicates &) const override {
-        check(expected_ == 1, "predicate overwrite chosen explicitly");
-        return make<MetadataOnlyWriteBuilder>(false);
-    }
-    c::connector::WriteBuilder::Ptr overwrite_dynamic_partitions() const override {
-        check(expected_ == 2, "dynamic overwrite chosen explicitly");
-        return make<MetadataOnlyWriteBuilder>(false);
-    }
-    void Trace(cppgc::Visitor *visitor) const override {
-        WriteBuilder::Trace(visitor); c::connector::SupportsOverwriteV2::Trace(visitor);
-        c::connector::SupportsDynamicOverwrite::Trace(visitor);
-    }
-private:
-    int expected_;
-};
-class MetadataWritableTable final : public c::Table, public c::SupportsWrite {
-    struct GCArgs {}; friend struct c::NodeFactory<MetadataWritableTable>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    MetadataWritableTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
-    std::string name() const override { return "metadata-write"; }
-    std::vector<c::Column::Ptr> columns() const override {
-        auto access = c::CurrentAccess::get();
-        return {c::Column::create(access, "key", c::AnnotatedType(d::LogicalType::INTEGER), true)};
-    }
-    c::PlanSchema schema() const override { return {{{"key", d::LogicalType::INTEGER, true, {}, {}}}}; }
-    std::set<c::TableCapability> capabilities() const override { return {c::TableCapability::BATCH_WRITE}; }
-    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr info) const override {
-        ++calls;
-        check(info && info->schema().fields.size() == 1 && info->schema().fields[0].name == "key",
-            "write builder receives actual query schema");
-        if (mode >= 10) return make<OverwritePlanningBuilder>(mode - 10);
-        if (mode == 1) return {};
-        if (mode == 3) throw std::domain_error("fixture write builder failure");
-        return make<MetadataOnlyWriteBuilder>(mode == 2);
-    }
-    void Trace(cppgc::Visitor *visitor) const override { c::Table::Trace(visitor); c::SupportsWrite::Trace(visitor); }
-    mutable int mode = 0, calls = 0;
-};
-}
-
-TEST(SparkDataSourceV2Scan, V2AppendPlanningAttachesActualWriteAndRejectsInvalidProviderResults) {
-    const auto conf = lemo::test::initialize_planner_conf();
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &access) {
-        const auto table = make<MetadataWritableTable>();
-        const auto target = c::DataSourceRelation::create(access, table, {}, {},
-            c::CaseInsensitiveStringMap({{"path", "fixed://output"}}));
-        const auto query = make<c::LocalRelation>(target->output());
-        const auto append = c::AppendData::by_position(target, query, {{"path", "fixed://output"}});
-        const auto rule = make<v::WritePreparation>();
-        const auto planned = cast<c::AppendData>(rule->apply(append)); ASSERT_TRUE(planned);
-        EXPECT_TRUE(cast<MetadataOnlyWrite>(planned->write()));
-        EXPECT_EQ(planned->query(), query);
-        EXPECT_EQ(table->calls, 1);
-        EXPECT_EQ(rule->apply(planned), planned);
-        EXPECT_EQ(table->calls, 1);
-        EXPECT_FALSE(append->write());
-        const auto conflicting = c::AppendData::by_position(target, query, {{"path", "other://output"}});
-        EXPECT_THROW(rule->apply(conflicting), std::logic_error);
-        EXPECT_EQ(table->calls, 1);
-        for (int mode : {1, 2}) {
-            table->mode = mode;
-            EXPECT_THROW(rule->apply(append), std::logic_error);
-        }
-        table->mode = 3;
-        EXPECT_THROW(rule->apply(append), std::domain_error);
-        table->mode = 0;
-        EXPECT_TRUE(cast<c::AppendData>(rule->apply(append))->write());
-        EXPECT_THROW(rule->apply({}), std::invalid_argument);
-    });
-}
-
-
-TEST(SparkDataSourceV2Scan, V2OverwriteSelectsTruncatePredicateOrDynamicCapabilityAndRefusesUnsupported) {
-    const auto conf = lemo::test::initialize_planner_conf();
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &access) {
-        const auto table = make<MetadataWritableTable>();
-        const auto target = c::DataSourceRelation::create(access, table);
-        const auto query = make<c::LocalRelation>(target->output());
-        const auto truth = c::Literal::true_literal();
-        const auto condition = make<c::IsNotNull>(target->output()[0]);
-        const auto truncate = c::OverwriteByExpression::by_position(target, query, truth);
-        const auto filtered = c::OverwriteByExpression::by_position(target, query, condition);
-        const auto dynamic = c::OverwritePartitionsDynamic::by_position(target, query);
-        const auto rule = make<v::WritePreparation>();
-        table->mode = 10;
-        const auto truncated = cast<c::OverwriteByExpression>(rule->apply(truncate)); ASSERT_TRUE(truncated);
-        EXPECT_TRUE(cast<MetadataOnlyWrite>(truncated->write()));
-        EXPECT_EQ(truncated->query(), query);
-        table->mode = 11;
-        const auto overwritten = cast<c::OverwriteByExpression>(rule->apply(filtered)); ASSERT_TRUE(overwritten);
-        EXPECT_TRUE(cast<MetadataOnlyWrite>(overwritten->write()));
-        EXPECT_EQ(overwritten->delete_expr(), condition);
-        table->mode = 12;
-        const auto partitioned = cast<c::OverwritePartitionsDynamic>(rule->apply(dynamic)); ASSERT_TRUE(partitioned);
-        EXPECT_TRUE(cast<MetadataOnlyWrite>(partitioned->write()));
-        EXPECT_EQ(partitioned->query(), query);
-        table->mode = 13;
-        rejects([&] { rule->apply(filtered); }, "_LEGACY_ERROR_TEMP_2245");
-        table->mode = 14;
-        rejects([&] { rule->apply(truncate); }, "write builder configuration returned null");
-        table->mode = 0;
-        rejects([&] { rule->apply(filtered); }, "_LEGACY_ERROR_TEMP_2245");
-        rejects([&] { rule->apply(dynamic); }, "_LEGACY_ERROR_TEMP_2246");
-        EXPECT_FALSE(truncate->write());
-        EXPECT_FALSE(filtered->write());
-        EXPECT_FALSE(dynamic->write());
-    });
-}
-
-namespace {
-c::PlanSchema delta_table_schema() {
-    return {{{"key", d::LogicalType::INTEGER, true, {}, {}}, {"meta", d::LogicalType::VARCHAR, true, {}, {}}}};
-}
-// Supplies only the active Session/SQLConf metadata needed by strategy construction.
-// Every computation/planning entry remains an explicit tripwire.
 class WritePlanningSession final : public e::QueryExecutionSession {
     using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
     friend struct c::NodeFactory<WritePlanningSession>;
@@ -1266,290 +1117,52 @@ public:
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
 };
-class DeltaMetadataTable final : public c::Table, public c::SupportsRowLevelOperations {
-    struct GCArgs {}; friend struct c::NodeFactory<DeltaMetadataTable>;
+class RejectedWriteTable final : public c::Table, public c::SupportsWrite {
+    struct GCArgs {}; friend struct c::NodeFactory<RejectedWriteTable>;
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    DeltaMetadataTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
-    std::string name() const override { return "delta-metadata"; }
-    c::PlanSchema schema() const override { return delta_table_schema(); }
+    RejectedWriteTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
+    std::string name() const override { return "rejected-write"; }
+    c::PlanSchema schema() const override { return {{{"key", d::LogicalType::INTEGER, true, {}, {}}}}; }
     std::vector<c::Column::Ptr> columns() const override {
         auto access = c::CurrentAccess::get();
-        return {c::Column::create(access, "key", c::AnnotatedType(d::LogicalType::INTEGER), true),
-            c::Column::create(access, "meta", c::AnnotatedType(d::LogicalType::VARCHAR), true)};
+        return {c::Column::create(access, "key", c::AnnotatedType(d::LogicalType::INTEGER), true)};
     }
     std::set<c::TableCapability> capabilities() const override { return {c::TableCapability::BATCH_WRITE}; }
-    c::connector::RowLevelOperationBuilder::Ptr new_row_level_operation_builder(c::connector::RowLevelOperationInfo::Ptr) const override {
-        throw std::logic_error("fixture operation is supplied directly, not built by this table");
+    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
+        ++calls; throw std::logic_error("unsupported connector write must not construct a builder");
     }
-    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsRowLevelOperations::Trace(visitor); }
-};
-// Planning metadata only; no batch or row execution implementation.
-class DeltaMetadataWrite final : public c::connector::DeltaWrite {
-    struct GCArgs {}; friend struct c::NodeFactory<DeltaMetadataWrite>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    DeltaMetadataWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : DeltaWrite(access) {}
-};
-class DeltaMetadataBuilder final : public c::connector::DeltaWriteBuilder {
-    struct GCArgs { bool empty; }; friend struct c::NodeFactory<DeltaMetadataBuilder>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, bool empty) { return {empty}; }
-public:
-    DeltaMetadataBuilder(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : DeltaWriteBuilder(access), empty_(args.empty) {}
-    c::connector::DeltaWrite::Ptr build_delta() const override {
-        return empty_ ? c::connector::DeltaWrite::Ptr{} : make<DeltaMetadataWrite>();
-    }
-private:
-    bool empty_;
-};
-class DeltaMetadataOperation final : public c::connector::SupportsDelta {
-    struct GCArgs { bool deleting; }; friend struct c::NodeFactory<DeltaMetadataOperation>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, bool deleting) { return {deleting}; }
-public:
-    DeltaMetadataOperation(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SupportsDelta(access), deleting_(args.deleting) {}
-    Command command() const override { return deleting_ ? Command::DELETE : Command::UPDATE; }
-    e::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
-        throw std::logic_error("delta write preparation must not acquire a scan");
-    }
-    References row_id() const override { return {make<c::connector::FieldReference>(std::vector<std::string>{"key"})}; }
-    References required_metadata_attributes() const override {
-        return {make<c::connector::FieldReference>(std::vector<std::string>{"meta"})};
-    }
-    c::connector::DeltaWriteBuilder::Ptr new_delta_write_builder(c::connector::LogicalWriteInfo::Ptr info) const override {
-        ++calls;
-        const auto schema = delta_table_schema();
-        check(info && !info->query_id().empty(), "actual delta write info has a query id");
-        check(info->schema().fields == (deleting_ ? c::PlanSchema{} : schema).fields, "row schema follows UPDATE versus DELETE");
-        check(info->row_id_schema() && info->row_id_schema()->fields == c::PlanSchema{{schema.fields[0]}}.fields,
-            "row-id schema is preserved separately");
-        check(info->metadata_schema() && info->metadata_schema()->fields == c::PlanSchema{{schema.fields[1]}}.fields,
-            "metadata schema is preserved separately");
-        if (mode == 1) return {};
-        if (mode == 3) throw std::domain_error("delta provider failure");
-        return make<DeltaMetadataBuilder>(mode == 2);
-    }
-    mutable int calls = 0, mode = 0;
-private:
-    bool deleting_;
-};
-}
-
-namespace {
-class GroupMetadataOperation final : public c::connector::RowLevelOperation {
-    struct GCArgs {}; friend struct c::NodeFactory<GroupMetadataOperation>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    GroupMetadataOperation(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : RowLevelOperation(access) {}
-    Command command() const override { return Command::UPDATE; }
-    e::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
-        throw std::logic_error("metadata replacement must not acquire a scan");
-    }
-    References required_metadata_attributes() const override {
-        return {make<c::connector::FieldReference>(std::vector<std::string>{"meta"})};
-    }
-    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr info) const override {
-        ++calls;
-        const auto schema = delta_table_schema();
-        check(info && info->schema().fields == schema.fields && info->metadata_schema() &&
-            info->metadata_schema()->fields == c::PlanSchema{{schema.fields[1]}}.fields && !info->row_id_schema(),
-            "replacement builder receives row and metadata schemas without delta row-id schema");
-        return make<MetadataOnlyWriteBuilder>(false);
-    }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsWrite::Trace(visitor); }
     mutable int calls = 0;
 };
 }
-
-TEST(SparkDataSourceV2Scan, ReplacementStrategyRetainsResolvedProjectionsWriteAndDeferredQuery) {
+TEST(SparkDataSourceV2Scan, ConnectorWritesRemainUnpreparedAndRejectBeforeBuilder) {
     const auto conf = lemo::test::initialize_planner_conf();
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &access) {
         const auto session = make<WritePlanningSession>();
         const auto active = session->activate_query();
-        const auto table = make<DeltaMetadataTable>();
-        const auto original = c::DataSourceRelation::create(access, table);
-        const auto operation = make<GroupMetadataOperation>();
-        const auto target = c::DataSourceRelation::create(access, make<c::connector::RowLevelOperationTable>(table, operation));
-        const auto op = make<c::Alias>(make<c::Literal>(d::Value::INTEGER(c::RowDeltaUtils::WRITE_OPERATION)), c::RowDeltaUtils::OPERATION_COLUMN);
-        const auto query = make<c::Project>(c::Project::ProjectList{op, original->output()[0], original->output()[1], original->output()[1]},
-            make<c::LocalRelation>(original->output()));
-        const auto schema = delta_table_schema();
-        const auto replacement = make<c::ReplaceData>(target, c::Literal::true_literal(), query, original,
-            c::ReplaceDataProjections{c::ProjectingInternalRow(schema, {1, 2}),
-                c::ProjectingInternalRow(c::PlanSchema{{schema.fields[1]}}, {3})}, std::optional<c::Expression::Ptr>{});
-        ASSERT_TRUE(replacement->resolved());
-        const auto strategy = make<v::DataSourceV2Strategy>();
-        EXPECT_TRUE(strategy->apply(replacement).empty());
-        const auto prepared = cast<c::ReplaceData>(make<v::WritePreparation>()->apply(replacement)); ASSERT_TRUE(prepared);
-        ASSERT_TRUE(prepared->resolved());
-        const auto candidates = strategy->apply(prepared); ASSERT_EQ(candidates.size(), 1u);
-        const auto physical = cast<v::ReplaceDataExec>(candidates[0]); ASSERT_TRUE(physical);
-        EXPECT_EQ(physical->write(), prepared->write());
-        EXPECT_EQ(physical->session(), session);
-        EXPECT_EQ(physical->projections(), replacement->projections());
-        EXPECT_TRUE(physical->refresh_cache());
-        const auto later = cast<e::PlanLater>(physical->query()); ASSERT_TRUE(later);
-        EXPECT_EQ(later->plan(), query);
-        EXPECT_EQ(operation->calls, 1);
-        EXPECT_FALSE(replacement->write());
-    });
-}
-
-TEST(SparkDataSourceV2Scan, V2DeltaPreparesResolvedUpdateAndDeleteWithSeparateProjectionSchemas) {
-    const auto conf = lemo::test::initialize_planner_conf();
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &access) {
-        const auto session = make<WritePlanningSession>();
-        const auto active = session->activate_query();
-        const auto strategy = make<v::DataSourceV2Strategy>();
-        const auto table = make<DeltaMetadataTable>();
-        const auto original = c::DataSourceRelation::create(access, table);
-        const auto schema = delta_table_schema();
-        const c::PlanSchema ids{{schema.fields[0]}}, metadata{{schema.fields[1]}};
+        const auto table = make<RejectedWriteTable>();
+        const auto target = c::DataSourceRelation::create(access, table);
+        const auto query = make<c::LocalRelation>(target->output());
         const auto rule = make<v::WritePreparation>();
-        for (const bool deleting : {false, true}) {
-            const auto operation = make<DeltaMetadataOperation>(deleting);
-            const auto wrapped = make<c::connector::RowLevelOperationTable>(table, operation);
-            const auto target = c::DataSourceRelation::create(access, wrapped);
-            const auto key = original->output()[0], meta = original->output()[1];
-            const auto op = make<c::Alias>(make<c::Literal>(d::Value::INTEGER(deleting ?
-                c::RowDeltaUtils::DELETE_OPERATION : c::RowDeltaUtils::UPDATE_OPERATION)), c::RowDeltaUtils::OPERATION_COLUMN);
-            c::Project::ProjectList output{op};
-            if (!deleting) { output.push_back(key); output.push_back(meta); }
-            output.push_back(key); output.push_back(meta);
-            const auto query = make<c::Project>(output, make<c::LocalRelation>(original->output()));
-            std::optional<c::ProjectingInternalRow> row;
-            if (!deleting) row = c::ProjectingInternalRow(schema, {1, 2});
-            const auto delta = make<c::WriteDelta>(target, c::Literal::true_literal(), query, original,
-                c::WriteDeltaProjections{row, c::ProjectingInternalRow(ids, {deleting ? 1 : 3}),
-                    c::ProjectingInternalRow(metadata, {deleting ? 2 : 4})});
-            ASSERT_TRUE(delta->resolved());
-            EXPECT_TRUE(strategy->apply(delta).empty());
-            const auto planned = cast<c::WriteDelta>(rule->apply(delta)); ASSERT_TRUE(planned);
-            EXPECT_TRUE(cast<DeltaMetadataWrite>(planned->write()));
-            EXPECT_TRUE(planned->resolved());
-            EXPECT_EQ(planned->query(), query);
-            EXPECT_EQ(planned->projections(), delta->projections());
-            const auto candidates = strategy->apply(planned); ASSERT_EQ(candidates.size(), 1u);
-            const auto physical = cast<v::WriteDeltaExec>(candidates[0]); ASSERT_TRUE(physical);
-            EXPECT_EQ(physical->session(), session);
-            EXPECT_EQ(physical->delta_write(), planned->write());
-            EXPECT_EQ(physical->projections(), planned->projections());
-            EXPECT_TRUE(physical->refresh_cache());
-            const auto later = cast<e::PlanLater>(physical->query()); ASSERT_TRUE(later);
-            EXPECT_EQ(later->plan(), query);
-            EXPECT_EQ(rule->apply(planned), planned);
-            EXPECT_EQ(operation->calls, 1);
-            operation->mode = 1;
-            rejects([&] { rule->apply(delta); }, "SupportsWrite.newWriteBuilder returned null");
-            operation->mode = 2;
-            rejects([&] { rule->apply(delta); }, "DeltaWriteBuilder.build returned null");
-            operation->mode = 3;
-            EXPECT_THROW(rule->apply(delta), std::domain_error);
-            operation->mode = 0;
-            EXPECT_TRUE(cast<c::WriteDelta>(rule->apply(delta))->write());
-            EXPECT_FALSE(delta->write());
+        const auto strategy = make<v::DataSourceV2Strategy>();
+        const auto schema = table->schema();
+        const auto projection = c::ProjectingInternalRow(schema, {0});
+        const std::vector<c::LogicalPlan::Ptr> commands{
+            c::AppendData::by_position(target, query),
+            c::OverwriteByExpression::by_position(target, query, c::Literal::true_literal()),
+            c::OverwritePartitionsDynamic::by_position(target, query),
+            make<c::ReplaceData>(target, c::Literal::true_literal(), query, target,
+                c::ReplaceDataProjections{projection, {}}, std::optional<c::Expression::Ptr>{}),
+            make<c::WriteDelta>(target, c::Literal::true_literal(), query, target,
+                c::WriteDeltaProjections{{}, projection, {}})};
+        for (const auto &command : commands) {
+            EXPECT_EQ(rule->apply(command), command);
+            EXPECT_THROW(strategy->apply(command), e::UnsupportedQueryExecutionPath);
         }
-    });
-}
-
-namespace {
-class WriteRequirementMetadata final : public c::connector::Write, public c::connector::RequiresDistributionAndOrdering {
-    struct GCArgs { cppgc::Member<const c::connector::Distribution> distribution; int32_t count; int64_t size; bool strict; };
-    friend struct c::NodeFactory<WriteRequirementMetadata>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, c::connector::Distribution::Ptr distribution,
-            int32_t count, int64_t size, bool strict = true) {
-        return {access.member(distribution), count, size, strict};
-    }
-public:
-    WriteRequirementMetadata(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Write(access), distribution_(args.distribution), count_(args.count), size_(args.size), strict_(args.strict) {}
-    c::connector::Distribution::Ptr required_distribution() const override { return c::CurrentAccess::get().local(distribution_); }
-    int32_t required_num_partitions() const override { return count_; }
-    int64_t advisory_partition_size_in_bytes() const override { return size_; }
-    bool distribution_strictly_required() const override { return strict_; }
-    c::connector::OrderedDistribution::Ordering required_ordering() const override { return {}; }
-    void Trace(cppgc::Visitor *visitor) const override {
-        Write::Trace(visitor); c::connector::RequiresDistributionAndOrdering::Trace(visitor); visitor->Trace(distribution_);
-    }
-private:
-    cppgc::Member<const c::connector::Distribution> distribution_;
-    int32_t count_;
-    int64_t size_;
-    bool strict_;
-};
-// Deliberately invalid providers exercise refusal, never successful type coercion.
-class InvalidWriteResolution final : public v::DistributionAndOrderingResolution {
-    struct GCArgs { bool null_rule; }; friend struct c::NodeFactory<InvalidWriteResolution>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, bool null_rule) { return {null_rule}; }
-public:
-    InvalidWriteResolution(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : DistributionAndOrderingResolution(access), null_rule_(args.null_rule) {}
-    Rules type_coercion_rules(bool) const override { ++calls; return null_rule_ ? Rules{e::PlanningBorrow<const c::Rule<c::LogicalPlan>>{}} : Rules{}; }
-    mutable int calls = 0;
-private:
-    bool null_rule_;
-};
-}
-
-TEST(SparkDataSourceV2Scan, WriteDistributionRejectsConflictingOrUnspecifiedPartitionRequirements) {
-    const auto conf = lemo::test::initialize_planner_conf();
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &access) {
-        const auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER);
-        const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
-        const auto unspecified = c::connector::Distributions::unspecified(access);
-        const auto clustered = c::connector::Distributions::clustered(access,
-            c::connector::Expression::Children{make<c::connector::FieldReference>(std::vector<std::string>{"key"})});
-        const auto assert_condition = [&](c::connector::Distribution::Ptr distribution, int32_t count,
-                int64_t size, const std::string &condition) {
-            try {
-                v::DistributionAndOrderingUtils::prepare_query(make<WriteRequirementMetadata>(distribution, count, size), query);
-                FAIL() << "expected invalid write distribution";
-            } catch (const c::AnalysisException &error) {
-                EXPECT_EQ(error.condition, condition);
-            }
-        };
-        assert_condition(clustered, 2, 128, "INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_AND_SIZE");
-        assert_condition(unspecified, 2, 0, "INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION");
-        assert_condition(unspecified, 0, 128, "INVALID_WRITE_DISTRIBUTION.PARTITION_SIZE_WITH_UNSPECIFIED_DISTRIBUTION");
-        // Both positive values on unspecified distribution select the count refusal first.
-        assert_condition(unspecified, 2, 128, "INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION");
-        EXPECT_THROW(v::DistributionAndOrderingUtils::prepare_query(make<WriteRequirementMetadata>(
-            c::connector::Distribution::Ptr{}, 0, 0), query), std::invalid_argument);
-        EXPECT_THROW(v::DistributionAndOrderingUtils::prepare_query(c::connector::Write::Ptr{}, query), std::invalid_argument);
-        EXPECT_THROW(v::DistributionAndOrderingUtils::prepare_query(make<MetadataOnlyWrite>(), c::LogicalPlan::Ptr{}), std::invalid_argument);
-        EXPECT_EQ(query->output()[0], key);
-    });
-}
-
-TEST(SparkDataSourceV2Scan, WriteRequirementsNeverSilentlySubstituteMissingOrInvalidTypeCoercion) {
-    const auto conf = lemo::test::initialize_planner_conf();
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &access) {
-        const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{
-            make<c::AttributeReference>("key", d::LogicalType::INTEGER)});
-        const auto unspecified = c::connector::Distributions::unspecified(access);
-        const auto clustered = c::connector::Distributions::clustered(access,
-            c::connector::Expression::Children{make<c::connector::FieldReference>(std::vector<std::string>{"key"})});
-        // A Write with no requirement role retains its actual query without requesting coercion.
-        EXPECT_EQ(v::DistributionAndOrderingUtils::prepare_query(make<MetadataOnlyWrite>(), query), query);
-        for (const bool strict : {false, true}) {
-            const auto write = make<WriteRequirementMetadata>(clustered, 2, 0, strict);
-            rejects([&] { v::DistributionAndOrderingUtils::prepare_query(write, query); },
-                "write distribution requires the actual type-coercion provider");
-        }
-        const auto write = make<WriteRequirementMetadata>(unspecified, 0, 0);
-        rejects([&] { v::DistributionAndOrderingUtils::prepare_query(write, query); },
-            "write distribution requires the actual type-coercion provider");
-        const auto empty = make<InvalidWriteResolution>(false);
-        rejects([&] { v::DistributionAndOrderingUtils::prepare_query(write, query, {}, empty); },
-            "write type-coercion provider returned no source rules");
-        EXPECT_EQ(empty->calls, 1);
-        const auto null_rule = make<InvalidWriteResolution>(true);
-        rejects([&] { v::DistributionAndOrderingUtils::prepare_query(write, query, {}, null_rule); },
-            "null write type-coercion rule");
-        EXPECT_EQ(null_rule->calls, 1);
-        EXPECT_EQ(query->output().size(), 1u);
+        EXPECT_EQ(table->calls, 0);
+        EXPECT_EQ(rule->apply(query), query);
     });
 }
 

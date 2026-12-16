@@ -42,6 +42,9 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     }
     for(const auto &file:request.files)add(256+file.owner.host.size()+file.fallback.host.size()+file.key.size()+file.fallback_key.size());
     for(const auto &entry:request.input_sha256)add(128+entry.second.size());
+    for (const auto &[index, qualification] : request.input_checks)
+        add(256+qualification.tracker.host.size()+qualification.block.producer.query_id.size()+
+            qualification.block.incarnation.size()+qualification.block.snapshot.size());
     for(const auto &entry:request.broadcast_inputs)add(256+entry.second.size());
     for (const auto &[endpoint,incarnation] : request.preferred_shuffle_workers)
         add(128+endpoint.size()+incarnation.size());

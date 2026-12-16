@@ -184,6 +184,13 @@ wire::ResultLeaseRequest lease_request(const std::string &incarnation, const std
 
 }
 NetworkClient::NetworkClient(Endpoint endpoint, int timeout_ms) : RpcClient(std::move(endpoint), timeout_ms) {}
+ShuffleOutputState NetworkClient::check_shuffle_output(const ShuffleBlockIdentity &block, const CancellationContext &cancelled) {
+    const auto response = WorkerClientRpc::call<wire::ShuffleOutputStatus,wire::Cluster::Stub>(
+        endpoint_,timeout_ms_,protobuf::to_wire(block),&wire::Cluster::Stub::CheckShuffleOutput,
+        transport_detail::RpcClass::Control,cancelled);
+    if (response.state() > 2) throw NetworkError("invalid Shuffle output status");
+    return static_cast<ShuffleOutputState>(response.state());
+}
 ShuffleMetadataPage NetworkClient::shuffle_metadata(const ShuffleMetadataRequest &request,
     const std::function<void()> &check_cancelled) {
     if (check_cancelled) check_cancelled();

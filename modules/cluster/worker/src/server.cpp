@@ -222,7 +222,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.previous_incarnation=boot_record.previous_incarnation;
         value.boot_sequence_id=boot_record.sequence_id;
         value.boot_generation=boot_record.generation;
-        value.task_protocol=current_task_protocol; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=current_task_protocol; value.remote_protocol=15; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -254,7 +254,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     DefinitionCache definitions;
     worker_detail::TaskMetadataCache<std::string> replay_fragments{"LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES"};
     uint64_t next_observation_sequence = 0;
-    std::function<void()> task_status_callback;
+    std::function<void(const TaskStatusUpdate &)> task_status_callback;
     bool cluster_managed = false;
     uint64_t registration_sequence = 0, registration_request_sequence = 0;
     uint64_t cache_registration_epoch = 1;
@@ -404,7 +404,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.identity)]={registration,
             {++next_observation_sequence,entry.identity,entry.state(),entry.trace_parent}};
-        if(task_status_callback)task_status_callback();
+        if(task_status_callback)task_status_callback(pending_status.at(remote_task_key(entry.identity)).update);
     }
     LogContext worker_context() const {
         LogContext context;context.worker=transport.endpoint().str();context.worker_id=stable_worker_id;
@@ -1213,6 +1213,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     std::to_string(read.map_end)+" "+std::to_string(read.bucket_begin)+" "+std::to_string(read.bucket_end)).sha256;
                 if(read.broadcast)for(size_t i=0;i<blocks.size();++i) {
                     const auto &block=blocks[i];cache_request.files.push_back(block.file);cache_request.input_sha256.emplace(i,block.sha256);
+                    cache_request.input_checks.emplace(i,ShuffleOutputCheck{read.tracker,block.identity});
                     object.blocks.push_back({static_cast<uint32_t>(i),block.identity.producer,block.identity.incarnation,block.identity.port,block.identity.bucket});
                 }
                 std::optional<BroadcastObjectLease> cached;
@@ -1233,6 +1234,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     }
                     if (!block.file.parquet_parts.empty()) parquet_parts.emplace(index,block.file.parquet_parts);
                     ShuffleReadRequest request{index,block.file,folder/"inputs"/(std::to_string(index)+".parquet"),block.sha256};
+                    request.output_check = ShuffleOutputCheck{read.tracker,block.identity};
                     std::shared_ptr<worker_detail::ShuffleInputBlock> borrowed;
                     if(cached) {
                         auto &lease=cached->blocks.at(ordinal);const auto backing=lease.local?lease.local:lease.memory;
@@ -1306,6 +1308,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             std::vector<ShuffleReadRequest> memory_reads;
             for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
                 entry->execution->request.input_sha256.at(item.first),item.second});
+            for (auto &read : memory_reads)
+                if (const auto found = entry->execution->request.input_checks.find(read.input); found != entry->execution->request.input_checks.end())
+                    read.output_check = found->second;
             auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
             for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
                 auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
@@ -1371,6 +1376,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                     digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
             }
+            for (auto &read : reads)
+                if (!read.output_check)
+                    if (const auto found = entry->execution->request.input_checks.find(read.input); found != entry->execution->request.input_checks.end())
+                        read.output_check = found->second;
             // Register every selected disk block before binding. Native logical
             // handles may reopen/seek; physical reads pin a verified cache entry.
             // The window drains before private files and their quota are reclaimed.
@@ -1780,9 +1789,11 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
     impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
     lock.unlock();impl_->definitions.clear(registration);impl_->broadcast_metadata.clear(registration);impl_->replay_fragments.clear(registration);
 }
-void WorkerServer::set_task_status_callback(std::function<void()> callback) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);
-    if(impl_->task_status_callback && !impl_->pending_status.empty())impl_->task_status_callback();
+WorkerServer::TaskStatusCallback WorkerServer::set_task_status_callback(TaskStatusCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto previous=std::move(impl_->task_status_callback);impl_->task_status_callback=std::move(callback);
+    if(impl_->task_status_callback && !impl_->pending_status.empty())impl_->task_status_callback(impl_->pending_status.begin()->second.update);
+    return previous;
 }
 std::vector<TaskStatusUpdate> WorkerServer::task_status_updates(const std::string &registration,size_t maximum) {
     require(maximum>0 && maximum<=64,"invalid task status batch size");

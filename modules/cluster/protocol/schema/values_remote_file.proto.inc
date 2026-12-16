@@ -32,6 +32,11 @@ message BroadcastObject {
   uint32 port = 5;
   repeated BroadcastBlock empty_blocks = 6;
 }
+message ShuffleOutputCheck {
+  uint32 input = 1;
+  Endpoint tracker = 2;
+  ShuffleBlockIdentity block = 3;
+}
 message RemoteTask {
   TaskSpec spec = 1;
   repeated RemoteFile files = 2;
@@ -48,6 +53,7 @@ message RemoteTask {
   // Bounded canonical scan preparation references; absent preserves Remote10.
   bytes scan_keys = 10;
   repeated RemoteShuffleRead shuffle_reads = 11;
+  repeated ShuffleOutputCheck input_checks = 12;
 }
 message RemoteShuffleRead {
   uint32 input = 1;

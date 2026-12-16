@@ -43,7 +43,7 @@ V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoop
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
-V2 写入分布配置的 connector 描述归 Catalyst；`V2ExpressionUtils` 与 `DistributionAndOrderingUtils` 归 `lemo_spark_execution`，共享 resolved 转换并保实际类型规则提供边界，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
+写入分布配置的共享 connector 描述归 Catalyst；`V2ExpressionUtils` 归 `lemo_spark_execution`，保留读侧 resolved 转换。专属 DistributionAndOrderingUtils 与 Session 类型规则注入已删除，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
 
 V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
 
@@ -59,7 +59,7 @@ V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst e
 
 V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connector 引用解析归 Catalyst plans；execution 转换工具委派 pure resolver，无 plans → execution 反链，见[模型 owner](spark-plan.md#v2-batch-write-model)。
 
-V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，通过 Session 的受管类型规则服务接写分布准备；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
+WritePreparation 的文件输出准备与 metadata-delete 逻辑规则归 `lemo_spark_execution`；connector builder 协商和 Session 写分布注入已删除；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
 
 静态文件裁剪及 Catalog/InMemory/PartitioningAware 索引、FileStatusCache、路径/分区元信息算法归 `lemo_spark_execution`；原目录统计逆向映射仍归 Catalyst plans，文件 IO/native 运算由明确provider承担，见[静态裁剪 owner](spark-plan.md#static-file-partition-pruning)。
 
@@ -617,6 +617,8 @@ lemo 可执行程序 ──────→ entry / worker
 ```
 
 CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 lemo_plan 经 lemo_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属。CTest 将该检查注册为 `module_boundaries`。通过项目入口运行 `python3 scripts/run_tests.py --tests module_boundaries`。
+
+检查器在一次调用内复用文件文本、include 解析、目标路径和模块归属，并一次统计 CMake 来源引用数；各规则仍独立检查其依赖闭包。缓存不跨调用保留，每次调用重新建立公共头索引，保证隔离夹具切换源码目录或在调用之间新增、修改、删除文件后重新检查。
 
 `PUBLIC` 只传播公共头实际需要的编译依赖，角色实现或编码适配所需依赖使用 `PRIVATE`。主要接口边界如下；静态库的私有依赖仍通过 CMake 的 link-only 机制参与最终链接，不表示删除运行依赖。
 
@@ -1490,9 +1492,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 
-`execution/datasources/v2/v2_table_write_exec.hpp` 归既有 `lemo_spark_execution` 的 V2 抽象节点层，复用已批准 V2CommandExecNode<UnaryExecNode>、Catalyst BatchWrite、SQLMetricMapLease；不新增依赖、根/Session/提交权威或 Task wire。唯一 query 沿现有 prepared child，lazy metrics 按既有字段闭包 Trace；定义/语言适配与 writeWithV2 mock 范围见 [V2TableWriteExec owner](spark-plan.md#v2-table-write-definition)。
 
-`execution/datasources/v2/v2_existing_table_write_exec.hpp` 归既有 `lemo_spark_execution`，继承 V2TableWriteExec，消费现有 Catalyst Write/CustomMetric 和 UnitFunction0。源 write 字段为单一 Member，eager metric 通过既有封闭 lease 准备/Trace；run 只补 source try/finally/refresh 控制流，真实写入及 postDriverMetrics 仍 mock。无新模块、Task/metric 跨域资格、协议、提交或恢复权威，见 [ExistingTableWrite owner](spark-plan.md#v2-existing-table-write-definition)。
 
 `execution/command/resource_descriptions.hpp`、`catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`partition_command_descriptions.hpp`、`configuration_descriptions.hpp` 、`describe_relation_json_command.hpp` 、`legacy_table_metadata_descriptions.hpp` 、`legacy_describe_commands.hpp` 、`insert_into_data_source_dir_command.hpp` 、`create_sql_function_command.hpp` 、`legacy_column_schema_descriptions.hpp` 、`table_creation_descriptions.hpp` 与 `create_data_source_table_as_select_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
 只组合已有 RunnableCommand/LeafRunnableCommand 与 owned 路径、受管输出属性；

@@ -80,6 +80,10 @@ Worker 注册建立当前启动实例与注册代次的有效关系；心跳维�
 
 Drain 只停止新任务准入，已有任务可以结束；失联影响调度可用性，输出是否丢失由其实际存储位置和可用性判断。默认 Worker 本地中间输出没有独立副本，确认实例或注册代次失效后批量撤销该代次的有效输出；单次网络超时不等同整批输出丢失。不跨分支共享的普通单输出路径，其已完成下游继续有效；多输出或被多个 Stage 消费的共享生产者失效必须撤销所有传递下游候选并退休旧 TaskSet 轮次，避免易变计算的新旧求值混用。只补算缺失生产任务，下游按新固定输入整体重跑。独立 Shuffle 服务和持久表输出按其自身存储可用性判断，不跟随计算 Worker 一并撤销。集群模块报告成员及资源变化，任务重试由调度模块决定，上游依赖修复由查询协调组织。
 
+Shuffle 读取在传输失败后可向 Master 的 `CheckShuffleOutput` 核验原生产 Query/Stage/Task/Attempt、Worker incarnation 及输出 port/bucket。OutputTracker 仍唯一写入选中输出的撤销事实；元数据注册表只保留选中对象的弱引用和线程安全的一次性撤销标记，不选择新输出，不把旧固定快照改成新 Attempt。直接输入与共享输入的原请求在现有 TaskSet/Attempt 生命周期内共同持有核验依据和固定快照；每个 Stage 仅分配一次共享持有对象，不按消费者复制输入清单。仅肯定的 `Revoked` 回复允许提前结束该输入的传输重试并报告既有 FetchFailed；未知、已退休、身份不匹配、旧服务不支持或控制调用失败均保留原重试。成功读取不核验，不取消已取齐输入的消费者；存在备用位置的读取仍保留既有 fallback 路径。普通控制 RPC 的额度和 500ms 调用上限限制核验开销。
+
+本机制对照 Spark v4.0.1 的 `DAGScheduler.handleExecutorLost/removeExecutorAndUnregisterOutputs`、FetchFailed 分支及 `DAGSchedulerSuite` 中 SPARK-32003、迟到 FetchFailed 的测试，保留输出位置可用性、精确失效及旧轮次围栏；在失败后由 Worker 向 Master 核验撤销是本项目增量适配，不声称 Spark 提供同一 RPC。未运行上游测试。
+
 上述为功能契约：规定注册、续租、排空、失效与资源交接的可观察行为；实现这些行为的组件组织、扩展机制和待核对问题由下节维护。消息字段、数值限制与配置由[集群协议](../reference/protocols/cluster.md)和[传输契约](../reference/protocols/transport.md)维护。
 
 <a id="large-cluster-architecture"></a>

@@ -44,9 +44,17 @@ def shared_case_group(case):
             return name
     return None
 
-LOCAL_CREATE_SHARED_CASES = (
-    "create_search_path_isolation", "create_basic_column_lifecycle",
-    "create_extended_column_roundtrip", "create_numeric_minimum_precision",
-    "create_numeric_maximum_scale", "create_decimal_alias", "create_dec_alias",
-    "create_numeric_default_scale", "create_concurrent_same_name",
-)
+# Local SQL-DDL entry: shared processes, case-specific seeds and checked history.
+LOCAL_DDL_SHARED_CASES = frozenset((*ADD_SHARED_CASES, *CREATE_SHARED_CASES, *DROP_SHARED_CASES,
+    'add_column_reject_reader', 'add_column_suspended_portal_lock',
+    'add_column_owner_search_path', 'add_column_prepared_plan_invalidation',
+    'create_external_publication_conflict'))
+
+LOCAL_DDL_INDEPENDENT_CASES = frozenset({
+    'optional_column_schema_change', 'add_column_abort_before_publication',
+    'add_column_recover_after_publication', 'add_column_recover_after_frontend_restart',
+    'add_column_replay_receipt_after_restart', 'drop_abort_before_publication',
+    'drop_recover_after_gc', 'drop_held_read_and_recreate', 'drop_recover_after_mapping_replacement',
+    'create_managed_table_lifecycle', 'create_crash_before_publication',
+    'create_published_restart_recovery', 'create_retired_receipt_recovery',
+})

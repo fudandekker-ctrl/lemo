@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Check source ownership without allowing shared code to depend on service roles."""
+from collections import Counter
+from functools import lru_cache
 import re
 import sys
 from pathlib import Path
@@ -134,8 +136,9 @@ def index_public_headers():
             if not header.is_file():
                 continue
             spelling = header.relative_to(base).as_posix()
-            previous = headers.setdefault(spelling, header.resolve())
-            if previous != header.resolve():
+            resolved = header.resolve()
+            previous = headers.setdefault(spelling, resolved)
+            if previous != resolved:
                 conflicts.add(spelling)
     return headers, conflicts
 
@@ -172,6 +175,12 @@ def owner(path):
 
 def main():
     global PUBLIC_HEADERS
+    # Share immutable observations only within this invocation. Contract fixtures
+    # modify files and switch ROOT between calls; none of these caches survives.
+    read_text = lru_cache(maxsize=None)(Path.read_text)
+    parse_includes = lru_cache(maxsize=None)(lambda text: tuple(includes(text)))
+    resolve_include = lru_cache(maxsize=None)(include_target)
+    source_owner_for = lru_cache(maxsize=None)(owner)
     # Resolve against the current root on every invocation, including isolated
     # contract fixtures; never retain paths into a different checkout.
     PUBLIC_HEADERS, conflicts = index_public_headers()
@@ -183,17 +192,17 @@ def main():
             if source.suffix not in SOURCE_SUFFIXES:
                 continue
             count += 1
-            source_owner = owner(source)
+            source_owner = source_owner_for(source)
             if source_owner not in ALLOWED:
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
-            text = source.read_text()
+            text = read_text(source)
             if source_owner != "cli":
-                for name in includes(text):
-                    if include_target(source, name) == PUBLIC_HEADERS.get("lemo/cli/detail/native_rdd_lowering.hpp"):
+                for name in parse_includes(text):
+                    if resolve_include(source, name) == PUBLIC_HEADERS.get("lemo/cli/detail/native_rdd_lowering.hpp"):
                         errors.append(f"{source.relative_to(ROOT)}: internal lowering contract belongs to query integration")
             if source_owner == "worker":
-                for name in includes(text):
+                for name in parse_includes(text):
                     if name in {"lemo/native_planning/query.hpp"}:
                         errors.append(f"{source.relative_to(ROOT)}: Worker must consume shared task fragments, not global planning: {name}")
             cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
@@ -205,13 +214,13 @@ def main():
             diagnostic_leaf = ROOT / "modules/foundation/common/include/lemo/common/compilation_diagnostic_scope.hpp"
             if source == diagnostic_leaf and any(quoted or angled not in {"exception", "string", "utility"} for quoted, angled in INCLUDE.findall(text)):
                 errors.append(f"{source.relative_to(ROOT)}: compilation diagnostic scope must remain standard-library-only")
-            for name in includes(text):
-                target = include_target(source, name)
+            for name in parse_includes(text):
+                target = resolve_include(source, name)
                 if not target.is_file():
                     errors.append(f"{source.relative_to(ROOT)}: missing include {name}")
                     continue
                 try:
-                    target_owner = owner(target)
+                    target_owner = source_owner_for(target)
                 except ValueError:
                     errors.append(f"{source.relative_to(ROOT)}: include escapes source tree: {name}")
                     continue
@@ -266,9 +275,9 @@ def main():
             if source in seen:
                 continue
             seen.add(source)
-            text = source.read_text()
-            for name in includes(text):
-                target = include_target(source, name)
+            text = read_text(source)
+            for name in parse_includes(text):
+                target = resolve_include(source, name)
                 if name in denied or target in denied_paths:
                     errors.append(f"public {entry} reaches internal planning/lowering header: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
@@ -276,7 +285,7 @@ def main():
     # Product read creation imports only shared_ptr and opaque type declarations.
     # The actual configured read host is reached through the implementation link.
     creation_header = ROOT / MODULES["cli"] / "include/lemo/cli/native_read_application.hpp"
-    if any(quoted or angled != "memory" for quoted, angled in INCLUDE.findall(creation_header.read_text())):
+    if any(quoted or angled != "memory" for quoted, angled in INCLUDE.findall(read_text(creation_header))):
         errors.append("product read environment creation header must remain memory-only")
     pending = [p for p in (ROOT / "modules/application/src").rglob("*")
                if p.is_file() and p.suffix in SOURCE_SUFFIXES]
@@ -289,14 +298,14 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        for name in includes(source.read_text()):
-            target = include_target(source, name)
+        for name in parse_includes(read_text(source)):
+            target = resolve_include(source, name)
             if target in denied_creation:
                 errors.append(f"product reaches configured read environment: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     product_creation = ROOT / "modules/application/src/cluster.cpp"
-    if re.search(r'\b(?:NativeSparkContext|NativeShuffleHostOptions|NoExternalDriverRegistration|native_read_stack_call_site_capture|NativeReadPlanningRoots|NativeReadPlanningConfiguration)\b', product_creation.read_text()):
+    if re.search(r'\b(?:NativeSparkContext|NativeShuffleHostOptions|NoExternalDriverRegistration|native_read_stack_call_site_capture|NativeReadPlanningRoots|NativeReadPlanningConfiguration)\b', read_text(product_creation)):
         errors.append("product native read host construction belongs to query integration")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
@@ -313,17 +322,17 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/duckdb/)', text):
             errors.append(f"frontend query contract reaches DuckDB types: {source.relative_to(ROOT)}")
-        for name in includes(text):
+        for name in parse_includes(text):
             if name in forbidden:
                 errors.append(f"frontend query contract reaches execution-only header: {name}")
-            target = include_target(source, name)
+            target = resolve_include(source, name)
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     for source in (ROOT / "modules/frontend/postgres/src/pg").glob("*.c"):
-        if "LEMO_CLUSTER" in source.read_text():
+        if "LEMO_CLUSTER" in read_text(source):
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
     # Value contracts and their text codecs cannot regain an RPC/client dependency
     # through an indirect include. Namespace-only protobuf friends are not imports.
@@ -341,11 +350,11 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:grpc|google/protobuf|[^">]*\.pb\.h)', text):
             errors.append(f"pure value contract reaches generated/RPC header: {source.relative_to(ROOT)}")
-        for name in includes(text):
-            target = include_target(source, name)
+        for name in parse_includes(text):
+            target = resolve_include(source, name)
             if name in rpc_headers or target.is_relative_to(ROOT / MODULES["protocol_wire"]):
                 errors.append(f"pure value contract reaches client/wire adapter: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
@@ -365,11 +374,11 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:grpc|google/protobuf|[^">]*\.pb\.h)', text):
             errors.append(f"static physical compiler reaches RPC header: {source.relative_to(ROOT)}")
-        for name in includes(text):
-            target = include_target(source, name)
+        for name in parse_includes(text):
+            target = resolve_include(source, name)
             if (target.is_relative_to(runtime_root) or name in forbidden_compiler_headers or
                     name.startswith(("lemo/worker/", "lemo/catalog/", "lemo/execution/", "lemo/native_planning/"))):
                 errors.append(f"query compilation/adaptive code reaches runtime/adapter header: {source.relative_to(ROOT)}: {name}")
@@ -387,8 +396,8 @@ def main():
             if source in seen:
                 continue
             seen.add(source)
-            for name in includes(source.read_text()):
-                target = include_target(source, name)
+            for name in parse_includes(read_text(source)):
+                target = resolve_include(source, name)
                 if any(target.is_relative_to(ROOT / MODULES[root]) for root in forbidden_roots):
                     errors.append(f"adaptive facts/statistics reach candidate/compiler API: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
@@ -401,8 +410,8 @@ def main():
         for source in base.rglob("*"):
             if not source.is_file() or source.suffix not in SOURCE_SUFFIXES:
                 continue
-            for name in includes(source.read_text()):
-                if include_target(source, name) == shared and not source.is_relative_to(observer_root):
+            for name in parse_includes(read_text(source)):
+                if resolve_include(source, name) == shared and not source.is_relative_to(observer_root):
                     errors.append(f"AQE observer private header escapes its owner: {source.relative_to(ROOT)}")
     pending = [observer_root / name for name in ("internal.hpp", "common.cpp", "observer.cpp", "task_plan.cpp")]
     seen = set()
@@ -414,8 +423,8 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        for name in includes(source.read_text()):
-            target = include_target(source, name)
+        for name in parse_includes(read_text(source)):
+            target = resolve_include(source, name)
             if target in {PUBLIC_HEADERS.get(value) for value in source_only} or target == observer_root / "source_observer.cpp":
                 errors.append(f"ordinary/shared AQE observer reaches source controller: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
@@ -434,8 +443,8 @@ def main():
         for source in base.rglob("*"):
             if not source.is_file() or source.suffix not in SOURCE_SUFFIXES:
                 continue
-            for name in includes(source.read_text()):
-                if include_target(source, name) in graph_records | {graph_compiler} and not (
+            for name in parse_includes(read_text(source)):
+                if resolve_include(source, name) in graph_records | {graph_compiler} and not (
                         source.is_relative_to(graph_root) or source in graph_owners):
                     errors.append(f"RDD graph private header escapes its owner: {source.relative_to(ROOT)}")
     pending = [graph_root / name for name in ("input_analysis.hpp", "input_analysis.cpp", "column_facts.cpp", "column_binding.cpp", "computations.cpp", "read_domains.cpp")]
@@ -449,8 +458,8 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        for name in includes(source.read_text()):
-            target = include_target(source, name)
+        for name in parse_includes(read_text(source)):
+            target = resolve_include(source, name)
             if target in graph_denied or any(target.is_relative_to(ROOT / MODULES[owner]) for owner in ("master", "worker")):
                 errors.append(f"RDD graph compile helper reaches controller/runtime: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
@@ -470,8 +479,8 @@ def main():
             if source in seen:
                 continue
             seen.add(source)
-            for name in includes(source.read_text()):
-                target = include_target(source, name)
+            for name in parse_includes(read_text(source)):
+                target = resolve_include(source, name)
                 if target in denied_paths:
                     errors.append(f"RDD graph narrow collaborator reaches unrelated record: {entry}: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
@@ -493,17 +502,17 @@ def main():
             if source in seen:
                 continue
             seen.add(source)
-            text = source.read_text()
+            text = read_text(source)
             if re.search(r'#\s*include\s*[<"](?:duckdb|grpc|google/protobuf|[^">]*\.pb\.h)', text):
                 errors.append(f"narrow catalog/write contract reaches engine/RPC header: {source.relative_to(ROOT)}")
-            for name in includes(text):
-                target = include_target(source, name)
+            for name in parse_includes(text):
+                target = resolve_include(source, name)
                 if name in denied_names or target in denied_paths:
                     errors.append(f"narrow catalog/write contract reaches implementation: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
                     pending.append(target)
     product = ROOT / "modules/application/src/cluster.cpp"
-    if re.search(r'\b(?:prepare_managed_iceberg_target|make_cluster_metadata_write|plan_table_output|InternalTransaction|SchemaControlRequest|SchemaControlResponse)\b', product.read_text()):
+    if re.search(r'\b(?:prepare_managed_iceberg_target|make_cluster_metadata_write|plan_table_output|InternalTransaction|SchemaControlRequest|SchemaControlResponse)\b', read_text(product)):
         errors.append("application write/DDL flow belongs to query integration: modules/application/src/cluster.cpp")
     # Plain file access must stay independent of the optional native scan
     # capability, including relative .inc hops and forward engine declarations.
@@ -516,12 +525,12 @@ def main():
             if source in seen:
                 continue
             seen.add(source)
-            text = source.read_text()
+            text = read_text(source)
             if re.search(r'\b(?:DuckDBExecutor|DuckDBFileIO|S3FileIO|HdfsFileIO|configure_file_io_engine)\b', text) or re.search(
                     r'#\s*include\s*[<"](?:duckdb|lemo/executor/)', text):
                 errors.append(f"plain FileIO reaches native scan capability: {source.relative_to(ROOT)}")
-            for name in includes(text):
-                target = include_target(source, name)
+            for name in parse_includes(text):
+                target = resolve_include(source, name)
                 if target.is_relative_to(ROOT) and target.is_file():
                     pending.append(target)
     pending, seen = [ROOT / "modules/storage/files/src/file_io_binding.cpp"], set()
@@ -530,11 +539,11 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/executor/)', text):
             errors.append(f"FileIO capability binding imports engine implementation: {source.relative_to(ROOT)}")
-        for name in includes(text):
-            target = include_target(source, name)
+        for name in parse_includes(text):
+            target = resolve_include(source, name)
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     # The materialized Shuffle core and row routing must not acquire an engine
@@ -547,11 +556,11 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/executor)', text):
             errors.append(f"Shuffle core reaches engine dependency: {source.relative_to(ROOT)}")
-        for name in includes(text):
-            target = include_target(source, name)
+        for name in parse_includes(text):
+            target = resolve_include(source, name)
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     # Statistical facts must remain usable without formats, plans or an engine,
@@ -563,18 +572,18 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/(?:plan|table|storage|executor|optimizer))', text):
             errors.append(f"Statistics facts reach a format/plan/engine dependency: {source.relative_to(ROOT)}")
-        for name in includes(text):
-            target = include_target(source, name)
+        for name in parse_includes(text):
+            target = resolve_include(source, name)
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
     for name in ("modules/query/lowering/physical/src/physical_stages.cpp", "modules/query/lowering/physical/src/output.cpp", str(WORKER / "src/fragment_execution.cpp")):
         source = ROOT / name
-        text = source.read_text()
+        text = read_text(source)
         if re.search(r"(?:\.|->)legacy\b|\blocal_sql\b", text):
             errors.append(f"{name}: normal computation reaches SQL compatibility fields")
         operations = set(re.findall(r"TaskOperation::(\w+)", text))
@@ -583,14 +592,14 @@ def main():
     # The resident PG frontend prepares only native Query envelopes. Historical
     # public wire readers remain available to explicit local artifact execution.
     pg_adapter = ROOT / "modules/frontend/postgres/src/pg/plan_adapter.c"
-    pg_text = pg_adapter.read_text()
+    pg_text = read_text(pg_adapter)
     retired = re.findall(r"\b(?:lemo_pg_convert_query|convert_scope|normalize_numeric|GraphBuild|graph_plan|lemo_pg_adapt_graph)\b", pg_text)
     if retired or re.search(r"LEMO_NATIVE_QUERY_[23]\b", pg_text):
         errors.append("modules/frontend/postgres/src/pg/plan_adapter.c: retired PG business-plan generator/cache shell returned")
     # The CLI composes the compiler; it must not inspect or reconstruct native
     # programs. Eligibility and port/envelope adaptation belong to the bridge.
     entry = ROOT / "modules/query/integration/src/sql_execution.cpp"
-    if re.search(r"\b(?:decode_native_region|make_native_region|NativeTaskRegion)\b", entry.read_text()):
+    if re.search(r"\b(?:decode_native_region|make_native_region|NativeTaskRegion)\b", read_text(entry)):
         errors.append("modules/query/integration/src/sql_execution.cpp: native program inspection belongs to native_planning")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
@@ -600,10 +609,10 @@ def main():
                    *sorted((ROOT / "modules").rglob("CMakeLists.txt")),
                    *sorted((ROOT / "tests/registration").glob("*.cmake"))]
     for cmake_file in cmake_files:
-        for declaration in re.findall(r"include\((modules/[^)\s]+)\)", cmake_file.read_text()):
+        for declaration in re.findall(r"include\((modules/[^)\s]+)\)", read_text(cmake_file)):
             if not (ROOT / declaration).is_file():
                 errors.append(f"{cmake_file.relative_to(ROOT)}: missing module declaration {declaration}")
-        declarations = cmake_file.read_text().replace("${LEMO_ROOT}/", "").replace("${CMAKE_SOURCE_DIR}/", "")
+        declarations = read_text(cmake_file).replace("${LEMO_ROOT}/", "").replace("${CMAKE_SOURCE_DIR}/", "")
         for name in re.findall(r"(?<![\w./-])(?:[\w.-]+/)*src/[\w/.-]+\.(?:cpp|c)\b", declarations):
             # Module declarations are included in the root directory scope;
             # the independent service CMake projects retain their own scope.
@@ -611,8 +620,9 @@ def main():
             references.append(str((base / name).resolve().relative_to(ROOT)))
     sources = {str(path.relative_to(ROOT)) for base in (ROOT / module / "src" for module in MODULES.values())
                for path in base.rglob("*") if path.suffix in {".cpp", ".c"}}
-    for source in sorted(sources | set(references)):
-        occurrences = references.count(source)
+    reference_counts = Counter(references)
+    for source in sorted(sources | set(reference_counts)):
+        occurrences = reference_counts[source]
         isolated_foundations = {
             "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/rpc_trace_context.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/catalog/model/src/metadata_model.cpp",
             "modules/catalog/metastore/src/metadata_rpc_client.cpp", "modules/catalog/metastore/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",

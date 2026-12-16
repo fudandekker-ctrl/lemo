@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--subcase', help='Run one check from a resident window, relation or value scenario')
+    parser.add_argument('--worker-replacement-fixture', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
@@ -679,7 +680,8 @@ def main():
             delayed_branch = (1 if args.case.endswith('-forward') else 0) if sibling_order else None
             completion_gate = LateCompletionGate(endpoint, root, delayed_branch)
             registration_endpoint = completion_gate.proxy.endpoint
-        worker_endpoint=start([binary,'worker',registration_endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
+        worker_binary = args.worker_replacement_fixture.resolve() if args.worker_replacement_fixture and args.case == 'resident-lifecycle' and args.subcase in (None, 'worker_replacement') else binary
+        worker_endpoint=start([worker_binary,'worker',registration_endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
         worker_processes=[worker_process]
         if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):
             start([binary,'worker',registration_endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
@@ -1059,7 +1061,8 @@ def main():
                 install=install,sockets=sockets,frontend=frontend,db=db,file=file,typed=typed,
                 client=client,clients=clients,children=children,worker_process=worker_process,
                 master_process=master_process,postmaster=postmaster,query=query,failed=failed,
-                literal=literal,replace_client=replace_client,subcase=args.subcase)
+                literal=literal,replace_client=replace_client,subcase=args.subcase,
+                worker_replacement_gate=root/'worker' if args.worker_replacement_fixture and args.case == 'resident-lifecycle' and args.subcase in (None, 'worker_replacement') else None)
             return
         def native_oracle(sql,ordered=True,reference=None,error=None,integer_slots=(),floating_tolerance=None,reference_error=None,rewrite_count=True):
             """Compare every value and public field against the pinned native engine."""

@@ -49,7 +49,6 @@ namespace command { class CommandStringResultRuntime; class ViewCommandHost; }
 namespace datasources { class VariantScanHost; }
 namespace datasources::v2 {
 class CacheTableCommandHost;
-class DistributionAndOrderingResolution;
 class ScanAggregatePushdownResolution;
 class LegacyFilterTranslation;
 }
@@ -112,7 +111,6 @@ public:
     virtual PlanningBorrow<const datasources::VariantScanHost> variant_scan_host() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::ScanAggregatePushdownResolution> scan_aggregate_pushdown_resolution() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::LegacyFilterTranslation> legacy_scan_filter_translation() const { return {}; }
-    virtual PlanningBorrow<const datasources::v2::DistributionAndOrderingResolution> write_distribution_resolution() const { return {}; }
     virtual PlanningBorrow<const columnar::CachedBatchSerializer> cached_batch_serializer() const;
     virtual PlanningBorrow<const columnar::CacheRuntime> cache_runtime() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::CacheTableCommandHost> cache_table_command_host() const { return {}; }

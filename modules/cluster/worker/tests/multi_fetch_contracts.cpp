@@ -115,6 +115,20 @@ public:
     std::mutex mutex;
     std::map<std::string,unsigned> calls;
     unsigned count(const std::string &key) {std::lock_guard<std::mutex> lock(mutex);return calls[key];}
+    grpc::Status DownloadBatch(grpc::ServerContext *,const wire::ArtifactBatchRequest *request,
+        grpc::ServerWriter<wire::ArtifactBatchChunk> *writer) override {
+        if (request->artifacts_size()!=2 || request->artifacts(0).key().find("qualification-batch-")!=0)
+            return {grpc::StatusCode::UNIMPLEMENTED,"fixture has no general batching"};
+        for (unsigned slot=0;slot<2;++slot) {
+            {std::lock_guard<std::mutex> lock(mutex);++calls[request->artifacts(slot).key()];}
+            wire::ArtifactBatchChunk chunk; chunk.set_slot(slot); chunk.set_data(slot ? "re" : "ready");
+            if (!writer->Write(chunk)) return grpc::Status::CANCELLED;
+            chunk.clear_data(); chunk.set_end(true);
+            if (slot) {chunk.set_status_code(grpc::StatusCode::UNAVAILABLE);chunk.set_error("temporary failure");}
+            if (!writer->Write(chunk)) return grpc::Status::CANCELLED;
+        }
+        return grpc::Status::OK;
+    }
     grpc::Status Download(grpc::ServerContext *context,const wire::ArtifactRequest *request,
         grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
         unsigned call;
@@ -241,4 +255,102 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
             fingerprint_local_file(request.destination).sha256==digest,"watchdog timeout did not restart and verify the same block");
     }
     healthy.stop();healthy.join();
+}
+
+// Fault-side service supplies only the Master's qualification reply; real
+// production ShuffleReader owns transfer, classification, retry and cleanup.
+void shuffle_output_check_contracts(const fs::path &root) {
+    fs::create_directories(root);
+    class Qualification final : public wire::Cluster::Service {
+    public:
+        std::atomic<unsigned> calls{0};
+        ShuffleOutputState state = ShuffleOutputState::Unknown;
+        bool unavailable = false;
+        bool unsupported = false;
+        grpc::Status CheckShuffleOutput(grpc::ServerContext *, const wire::ShuffleBlockIdentity *request,
+            wire::ShuffleOutputStatus *response) override {
+            ++calls;
+            check(request->producer().query_id()=="qualification" && request->incarnation()=="original",
+                "qualification lost exact producer identity");
+            if (unsupported) return {grpc::StatusCode::UNIMPLEMENTED,"old Master"};
+            if (unavailable) return {grpc::StatusCode::UNAVAILABLE,"qualification unavailable"};
+            response->set_state(static_cast<unsigned>(state)); return grpc::Status::OK;
+        }
+    } qualification;
+    BusyArtifacts artifacts; artifacts.transient_io = true;
+    grpc::ServerBuilder builder; int port = 0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&artifacts); builder.RegisterService(&qualification);
+    auto server = builder.BuildAndStart(); check(server && port,"qualification server did not start");
+    struct Stop {grpc::Server *server; ~Stop(){server->Shutdown();server->Wait();}} stop{server.get()};
+    const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+    const ShuffleOutputCheck proof{endpoint,{{"qualification",1,2,3},"original",0,0,{}}};
+    const auto digest = fingerprint_bytes("ready").sha256;
+    // Both disk and memory paths terminate at one failed transfer only when
+    // the precise selection is positively revoked. Successful reads never probe.
+    for (bool memory : {false,true}) {
+        qualification.state = ShuffleOutputState::Revoked;
+        ShuffleReadBudget budget(100,1,1);
+        worker_detail::ShuffleInputStore store(100,"qualification-input");
+        const std::string key = memory ? "once-revoked-memory" : "once-revoked-file";
+        ShuffleReadRequest request{7,{endpoint,key,5},root/key,digest}; request.output_check = proof;
+        if (memory) {request.destination.clear(); request.memory=store.allocate(5);}
+        unsigned completed = 0; bool failed = false;
+        try {ShuffleReader{}.fetch_many({request},budget,[]{},[&](auto input,bool success) {
+            check(input==7 && !success,"revoked transfer was reported successful"); ++completed;
+        });} catch (const ShuffleFetchFailure &error) {failed = error.input==7;}
+        check(failed && completed==1 && artifacts.count(key)==1 && budget.execution_stats().running==0,
+            "revoked input retried, lost failure identity or retained a read slot");
+        if (!memory) check(!fs::exists(request.destination),"revoked partial file survived");
+    }
+    for (unsigned scenario=0;scenario<4;++scenario) {
+        qualification.state = scenario==0 ? ShuffleOutputState::Selected : ShuffleOutputState::Unknown;
+        qualification.unavailable = scenario==2;
+        qualification.unsupported = scenario==3;
+        ShuffleReadBudget budget(100,1,1);
+        const auto key = "once-conservative-"+std::to_string(scenario);
+        ShuffleReadRequest request{8,{endpoint,key,5},root/key,digest}; request.output_check=proof;
+        unsigned completed = 0;
+        ShuffleReader{}.fetch_many({request},budget,[]{},[&](auto input,bool success) {
+            check(input==8 && success,"uncertain qualification stopped ordinary recovery");++completed;
+        });
+        check(completed==1 && artifacts.count(key)==2 && budget.execution_stats().running==0 &&
+            fingerprint_local_file(request.destination).sha256==digest,"ordinary retry did not verify result");
+    }
+    qualification.unavailable=false; qualification.unsupported=false;
+    qualification.state=ShuffleOutputState::Revoked;
+    for (bool memory : {false,true}) {
+        ShuffleReadBudget budget(100,2,2);
+        worker_detail::ShuffleInputStore store(100,"batch-qualified");
+        const auto prefix=std::string("qualification-batch-")+(memory?"memory":"file");
+        std::vector<ShuffleReadRequest> reads{{10,{endpoint,prefix+"-good",5},root/(prefix+"-good"),digest},
+            {11,{endpoint,prefix+"-revoked",5},root/(prefix+"-revoked"),digest}};
+        for (auto &read : reads) {read.output_check=proof;if(memory){read.destination.clear();read.memory=store.allocate(5);}}
+        unsigned successes=0,failures=0;bool failed=false;
+        const auto calls=qualification.calls.load();
+        try {ShuffleReader{}.fetch_many(reads,budget,[]{},[&](auto input,bool success) {
+            if(success){check(input==10,"batch success lost its input");++successes;}
+            else{check(input==11,"batch failure lost its input");++failures;}
+        });} catch(const ShuffleFetchFailure &error) {failed=error.input==11;}
+        check(failed && successes==1 && failures==1 && qualification.calls==calls+1 &&
+            artifacts.count(prefix+"-good")==1 && artifacts.count(prefix+"-revoked")==1 &&
+            budget.execution_stats().running==0,"batch revocation changed successful slot or retried revoked slot");
+        if(!memory)check(!fs::exists(reads[1].destination) &&
+            fingerprint_local_file(reads[0].destination).sha256==digest,"batch cleanup lost good output or retained partial output");
+    }
+    // A disk window must forward the complete request, not rebuild it without its proof.
+    {
+        ShuffleReadBudget budget(100,1,1);
+        ShuffleReadRequest read{12,{endpoint,"once-window-revoked",5},root/"window",digest};read.output_check=proof;
+        worker_detail::ShuffleReadWindow window({read},budget,5,[]{});
+        bool failed=false;
+        try {window.wait(12);}catch(const ShuffleFetchFailure &error){failed=error.input==12;}
+        check(failed && artifacts.count("once-window-revoked")==1,"disk window lost Shuffle revocation qualification");
+    }
+
+    const auto before=qualification.calls.load();
+    ShuffleReadBudget budget(100,1,1);
+    ShuffleReadRequest success{9,{endpoint,"healthy-qualified",5},root/"healthy",digest};success.output_check=proof;
+    ShuffleReader{}.fetch_many({success},budget,[]{},{});
+    check(qualification.calls==before,"successful input performed qualification RPC");
 }

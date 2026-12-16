@@ -1,4 +1,5 @@
 service Cluster {
+  rpc CheckShuffleOutput(.lemo.wire.ShuffleBlockIdentity) returns (.lemo.wire.ShuffleOutputStatus);
   rpc ShuffleMetadata(.lemo.wire.ShuffleMetadataRequest) returns (.lemo.wire.ShuffleMetadataPage);
   rpc DescribeNative(.lemo.wire.NativeDescribeRequest) returns (.lemo.wire.NativeDescribeResponse);
   rpc ExplainPlan(.lemo.wire.PlanExplanationRequest) returns (.lemo.wire.PlanExplanationResponse);

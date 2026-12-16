@@ -225,10 +225,11 @@ def check_add_column_recovery(case, store, query, client, head, new_client, faul
     return client
 
 
-def prepare_add_column_environment(binary, endpoint, store, root, schema, run, query, frontend, reads_drained):
+def prepare_add_column_environment(binary, endpoint, store, root, schema, run, query, frontend, reads_drained,
+                                   *, operation="schema-create"):
     table = 'local.default.schema_orders'
     quoted = '"local" "default" "schema_orders"'
-    run([binary, 'metadata-create', endpoint, table, 'schema-create', schema])
+    run([binary, 'metadata-create', endpoint, table, operation, schema])
     run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
          '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'schema_orders', '--frontend-pg-binding-source', 'schema_orders'])
     query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')

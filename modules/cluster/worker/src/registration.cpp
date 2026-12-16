@@ -37,7 +37,7 @@ struct WorkerRegistration::Impl {
         }
         worker.set_cluster_registration("");
         const std::weak_ptr<Signal> weak=signal;
-        worker.set_task_status_callback([weak]{if(auto value=weak.lock())value->notify();});
+        worker.set_task_status_callback([weak](const TaskStatusUpdate &){if(auto value=weak.lock())value->notify();});
         thread=std::thread([this] {
             std::string registration;
             std::mt19937_64 random(std::random_device{}());

@@ -968,7 +968,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_resident_tpcds_local PROPERTIES TIMEOUT 7200)
     lemo_add_e2e_workflows(pg_resident --subcases
       two_worker_query_acceptance
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --worker-replacement-fixture $<TARGET_FILE:worker_replacement_fixture>)
     set_tests_properties(pg_resident pg_resident_session_guc PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_grouping_series --subcases
       series_rollup series_cube series_empty_rollup series_duplicate_grouping_sets series_having_rollup
@@ -1669,9 +1669,11 @@ macro(lemo_register_integration_tests_part_088)
     lemo_add_e2e_workflows(pg_resident_protocol_cancellation --subcases
       parameterized_cancel parameterized_timeout_savepoint
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-lifecycle)
+    add_executable(worker_replacement_fixture tests/worker_replacement_fixture.cpp)
+    target_link_libraries(worker_replacement_fixture PRIVATE lemo_worker)
     lemo_add_e2e_workflows(pg_resident_protocol_recovery --subcases
       worker_replacement disconnect_cleanup backend_termination_cleanup master_loss
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-lifecycle)
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-lifecycle --worker-replacement-fixture $<TARGET_FILE:worker_replacement_fixture>)
     set_tests_properties(pg_resident_client_encoding pg_resident_session_settings pg_resident_session_objects pg_resident_protocol pg_resident_portal_schema pg_resident_portal_lifecycle pg_resident_protocol_clients pg_resident_protocol_queries pg_resident_read_only_utility pg_resident_views_and_schema pg_resident_transaction_modes pg_resident_transaction_chaining pg_resident_savepoints pg_resident_protocol_parameters pg_resident_portal_results pg_resident_explain pg_resident_cursor_protocol pg_resident_cursor_cleanup pg_resident_execution_path pg_resident_protocol_cancellation pg_resident_protocol_recovery PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_domain_adoption --subcases
       non_equi_count non_equi_min non_equi_having grouped_one grouped_count_pruned

@@ -98,6 +98,12 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 拒绝及独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+本地完整 SQL DDL 入口使用 `python3 scripts/run_tests.py --tests pg_iceberg_sql_ddl --build-type Release`。除准入拒绝外，显式纳入的正常 CREATE、局部 ALTER 和发布冲突 case 也复用同一服务基座；准备、对象回收、终态历史与失败退出遵循上述共享夹具合同。注册中先连续运行共享 case，再关闭宿主执行独立恢复流程；`--case ID` 仍可只运行其中一项，报告保留其独立结果及分项耗时。HDFS DDL 保留原有入口和分组。
+
+`pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。两个专项入口不再夹带其他 DDL 家族；DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。专项耗时下降属于消除重复覆盖，不表示产品恢复机制加速。完整 DDL 入口的 case、断言与资源预算不变。
+
+`pg_resident_protocol_recovery --case worker_replacement` 使用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；不缩短成员租约或 Task 超时。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
+
 ### 手动原生分配诊断
 
 `native_allocation_probe` 是需要显式输入的诊断程序，不注册为 CTest，
@@ -381,7 +387,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `lemo_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
-`pg_iceberg_sql_ddl` 的九项正向 CREATE（搜索路径、基础/扩展类型、五种 DECIMAL 声明及并发同名创建）相邻注册并复用现有 CREATE 宿主；清理及状态检查与下述 HDFS CREATE 相同。本地准入由 `LOCAL_CREATE_SHARED_CASES` 明确列出，不扩展真实 HDFS 或故障恢复准入；其他本地用例仍走原通用共享或独立路径。
+`pg_iceberg_sql_ddl` 的本地受审共享 case 统一由通用 E2E 宿主管理，准入与隔离边界见[共享夹具合同](README.md#共享环境与-case-隔离)。原 CREATE 专用进程池不再承接本地路径；下述 HDFS 分组沿用原宿主。
 
 `pg_hdfs_iceberg_sql_ddl` 的 93 个场景按 ADD（29）、CREATE（55）、DROP（9）分组，在连续同组用例间共用服务及基础表；允许集合由 `iceberg_ddl_admission_cases.py` 维护。每项继续执行原有 SQLSTATE、结果/命令标签、metadata 与 PG 元数据断言；CREATE 清理临时表/角色并核对空命名空间、用户和 search_path，DROP 清理权限角色并核对原表身份、head 和 Prepared Statement。单选仍可独立运行。共享宿主通过测试私有 socket 接收用例，单 case 预算包含首次启动；断言失败、超时或宿主退出后销毁环境，后续 case 重新准备。离开组或切组时确认正常清理；其余 18 个场景继续独立启动，不回流通用池中另行接入的 HDFS 白名单；本地/真实 HDFS 的通用共享路径保持原归属，不修改串行限制。
 

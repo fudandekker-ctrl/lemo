@@ -10,6 +10,8 @@
 #include "lemo/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
 #include "lemo/transport/client.hpp"
+#include "lemo/transport/grpc.hpp"
+#include "lemo/worker/client.hpp"
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -246,8 +248,11 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
                 // and same-key admission checks before borrowing or reserving.
                 lock.unlock();
                 requests.reserve(object.blocks.size());
-                for(const auto &block:object.blocks)
+                for(const auto &block:object.blocks) {
                     requests.push_back({block.input,task.files.at(block.input),{},task.input_sha256.at(block.input)});
+                    if (const auto found = task.input_checks.find(block.input); found != task.input_checks.end())
+                        requests.back().output_check = found->second;
+                }
                 local_blocks.resize(requests.size());prepared=true;
                 lock.lock();continue;
             }
@@ -433,6 +438,19 @@ bool BroadcastInputCache::release_query(const std::string &query) {return impl_-
 bool BroadcastInputCache::reap_failed() {return impl_->release(std::nullopt);}
 
 namespace {
+void check_failed_shuffle_output(const ShuffleReadRequest &request, const CancellationContext &cancelled) {
+    if (!request.output_check || !request.source.fallback_key.empty()) return;
+    cancelled();
+    auto state = ShuffleOutputState::Unknown;
+    try {
+        state = NetworkClient(request.output_check->tracker,500).check_shuffle_output(request.output_check->block,cancelled);
+    } catch (const NetworkError &) { /* Uncertainty preserves the ordinary transfer retry. */ }
+      catch (const RpcStatusError &) { /* Unsupported/retired/unknown RPC qualification is inconclusive. */ }
+      catch (const WorkerBusy &) { /* Control-plane admission is not output revocation. */ }
+    cancelled();
+    if (state == ShuffleOutputState::Revoked)
+        throw ShuffleFetchFailure(request.input,"selected Shuffle output revoked by Master");
+}
 void download_shuffle_file(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
     const CancellationContext &check) {
     FingerprintStream fingerprint;
@@ -722,6 +740,7 @@ struct ShuffleReadBudget::Executor {
                 }
                 catch(const RetryableNetworkError &cause) {
                     check();
+                    if (!job.fallback) check_failed_shuffle_output(request,check);
                     if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
                         if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
                         else throw ShuffleFetchFailure(request.input,cause.what());
@@ -846,6 +865,7 @@ struct ShuffleReadBudget::Executor {
                     } else {retry=true;busy_retry=true;}
                 } catch(const RetryableNetworkError &error) {
                     check();
+                    if (!job.fallback) check_failed_shuffle_output(request,check);
                     if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
                         if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
                         else throw ShuffleFetchFailure(request.input,error.what());
@@ -1049,10 +1069,14 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner,cons
         changed_.wait(lock,generation);
     }
 }
+std::shared_ptr<void> ShuffleReader::fetch(const ShuffleReadRequest &request, const CancellationContext &check,
+    ShuffleReadBudget &budget) const {
+    check();
+    return budget.execute_reads({request},check,{},true);
+}
 std::shared_ptr<void> ShuffleReader::fetch(uint32_t input,const RemoteFile &source,const std::filesystem::path &destination,
     const CancellationContext &check,ShuffleReadBudget &budget,const std::string &digest) const {
-    check();const ShuffleReadRequest request{input,source,destination,digest};
-    return budget.execute_reads({request},check,{},true);
+    return fetch(ShuffleReadRequest{input,source,destination,digest},check,budget);
 }
 
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests,ShuffleReadBudget &budget,

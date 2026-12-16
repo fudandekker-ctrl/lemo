@@ -532,7 +532,8 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
 def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                   frontend, db, file, typed, client, clients, children,
                   worker_process, master_process, postmaster, query, failed,
-                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None, chain_reference=None):
+                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None, chain_reference=None,
+                  worker_replacement_gate=None):
     # The SQL operator group formerly prepared this oracle view implicitly.
     if prepare_oracle:
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
@@ -3500,15 +3501,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
 
     if subcase in (None, 'worker_replacement'):
-        # An actual killed Worker is replaced while the same native PG query waits.
-        os.kill(worker_process.pid,signal.SIGSTOP)
-        client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
-        deadline=time.monotonic()+3
-        while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
-        worker_process.kill();worker_process.wait(timeout=3)
-        start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
-        rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
-        assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
+        from pg_worker_replacement import check_worker_replacement
+        worker_process = check_worker_replacement(
+            binary=binary, root=root, endpoint=endpoint, start=start, run=run,
+            children=children, client=client, db=db, worker_process=worker_process,
+            diagnostics=diagnostics, empty_registry=empty_registry,
+            gate_root=worker_replacement_gate)
 
     # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
     def suspended():

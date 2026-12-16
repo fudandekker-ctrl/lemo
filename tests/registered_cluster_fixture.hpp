@@ -124,6 +124,14 @@ protected:
     void metadata_bind(NetworkCoordinator *coordinator) {coordinator_.store(coordinator);}
     void metadata_stop() {transport_.stop();transport_.join();coordinator_.store(nullptr);}
 private:
+    grpc::ServerUnaryReactor *CheckShuffleOutput(grpc::CallbackServerContext *context,
+        const wire::ShuffleBlockIdentity *request,wire::ShuffleOutputStatus *response) override {
+        return transport_.dispatch(context,[this,request,response] {
+            auto *coordinator=coordinator_.load();
+            if(!coordinator)throw std::runtime_error("test metadata Coordinator unavailable");
+            response->set_state(static_cast<uint32_t>(coordinator->check_shuffle_output(protobuf::from_wire(*request))));
+        });
+    }
     grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
         const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
         return transport_.dispatch(context,[this,request,response] {

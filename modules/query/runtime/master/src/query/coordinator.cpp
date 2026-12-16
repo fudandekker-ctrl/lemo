@@ -582,6 +582,7 @@ struct NetworkCoordinator::Impl {
                 }
             }
             auto selected_inputs = outputs->inputs(planned.id);
+            shuffle_metadata.track(selected_inputs);
             std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
             PlanShuffleDomains domains(active_plan->plan());
             for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle && input.shuffle->map_begin != input.shuffle->map_end) {
@@ -590,7 +591,14 @@ struct NetworkCoordinator::Impl {
                 const auto key = std::make_pair(domain.stage,domain.port);
                 if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,selected_inputs));
             }
-            return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
+            // Concrete inputs need the same immutable qualification lifetime as
+            // paged inputs, after the Stage's lazy factory has expanded its Tasks.
+            std::shared_ptr<const void> read_hold;
+            if (!selected_inputs.empty())
+                read_hold = std::make_shared<const std::pair<OutputTracker::InputSnapshot,decltype(shared_views)>>(
+                    selected_inputs,shared_views);
+            return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), read_hold,
+                    tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     cache_generations = cache_read_generations,
                     partition_files = std::move(partition_files), tasks = std::move(tasks), master_session = scheduling.master_session,
                     common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
@@ -603,7 +611,7 @@ struct NetworkCoordinator::Impl {
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
                 request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
-                if (!shared_views.empty()) request.shuffle_snapshot_hold = std::make_shared<const decltype(shared_views)>(shared_views);
+                request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
                     request.spec.result_port=snapshot->plan().result_port;
@@ -736,6 +744,9 @@ struct NetworkCoordinator::Impl {
                         sha256 = selected.sha256.at(offset);
                         const auto index = static_cast<uint32_t>(request.files.size());
                         request.input_sha256.emplace(index, sha256);
+                        if (tracker.port)
+                            request.input_checks.emplace(index,ShuffleOutputCheck{tracker,
+                                {selected.local.identity,selected.worker.incarnation,ref.port,ref.partition,{}}});
                         for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::PartitionPairs) &&
                             std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
                             request.broadcast_inputs.emplace(index, sha256);
@@ -1872,6 +1883,10 @@ bool NetworkCoordinator::confirm_table_execution_drained() const {
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }
 std::shared_ptr<const NetworkCoordinator::Diagnostics> NetworkCoordinator::diagnostics() const {return impl_->diagnostics;}
+ShuffleOutputState NetworkCoordinator::check_shuffle_output(const ShuffleBlockIdentity &block) const {
+    impl_->check_cancelled();
+    return impl_->shuffle_metadata.check_output(block);
+}
 ShuffleMetadataPage NetworkCoordinator::shuffle_metadata(const ShuffleMetadataRequest &request) const {
     impl_->check_cancelled();
     return impl_->shuffle_metadata.page(request);

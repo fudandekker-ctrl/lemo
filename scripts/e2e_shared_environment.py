@@ -96,6 +96,10 @@ def shared_command(command):
         return tuple(args[:-2]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None
+    from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES
+    if (args[-2] == '--case' and args[-1] in LOCAL_DDL_SHARED_CASES
+            and args[6:-2] == ['--sql-ddl-only']):
+        return tuple([*args[:-2], '--shared-family', 'ddl:all']), args[-1]
     from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
     if args[-2] == '--case' and args[-1] in SHARED_ICEBERG_READ_GROUPS:
         base, case = args[:-2], args[-1]

@@ -222,6 +222,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
         return false;
     }
     require(epoch_!=std::numeric_limits<uint64_t>::max(),"epoch overflow");
+    value.revoked_ = std::make_shared<std::atomic<bool>>(false);
     latest_[key]=id.attempt_id;outputs.tasks.emplace(id.task_id,std::make_shared<const SelectedTaskOutput>(std::move(value)));++epoch_;
     return true;
 }
@@ -279,6 +280,7 @@ bool OutputTracker::invalidate(const TaskIdentity &id) {
     auto &outputs=found->second;const auto current=outputs.tasks.find(id.task_id);
     if(current==outputs.tasks.end() || !(current->second->local.identity==id))return false;
     require(epoch_!=std::numeric_limits<uint64_t>::max(),"epoch overflow");
+    current->second->revoked_->store(true);
     invalidated_.emplace(id.stage_id,id.task_id,id.attempt_id);
     materializations_.discard(id.stage_id);outputs.ready=false;outputs.tasks.erase(current);++epoch_;return true;
 }
