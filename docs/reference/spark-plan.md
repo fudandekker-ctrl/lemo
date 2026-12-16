@@ -3196,3 +3196,5 @@ protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDrive
 **第三包当前结论。** 聚合阶段、必要准备和已有限定复用机制均有接线及断言，本轮未确认可直接修复的生产缺陷。SMJ computed两条新增网络场景是源码完成待验证；此状态不外推上述全部组合。该对账记录仅核对既有实现、默认配置和测试覆盖。
 
 **下一工作包。** 按路线图进入第四包，先核RDD→EP真实父/来源/输出身份、窄融合与Shuffle边界的已有覆盖；把尚缺的具体输入域留原任务，优先复用已定位的三表CBO和本次SMJ源码。第三包运行验收、通用subquery reuse及SMJ输出lineage证明保留为明确边界，不能以推进第四包视为完成。
+
+Hash/Sort 聚合后端共用 native_rdd.cpp 内部 prepare_aggregate_rdd：统一实际 child 对齐、同查询父 RDD 检查、编译会话及 phase binding/RDD 构造。Sort 的 Expand/Generate 父域检查仍在绑定前，Partial 限制仍在绑定后；typed binding 的不同资格、排序与编译复核保留。此次仅重组准备代码，未改计算算法、公共协议或执行阶段，未编译、未运行测试，也不声明性能提升。

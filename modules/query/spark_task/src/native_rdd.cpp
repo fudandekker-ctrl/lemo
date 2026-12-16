@@ -30,6 +30,7 @@
 #include "lemo/rdd/dependency.hpp"
 #include <climits>
 #include <algorithm>
+#include <type_traits>
 namespace lemo {
 namespace e = execution;
 namespace c = catalyst;
@@ -535,32 +536,43 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
         l->services() == services() && r->services() == services(), "native Join backend requires actual same-query Hash Shuffle RDDs");
     return c::NodeFactory<NativeJoinPlanningRDD>::make(access, node, l, r, services_attachment());
 }
+namespace {
+// Share preparation, not aggregate semantics: typed phase binding still owns
+// Hash/Sort qualification, and Sort retains its pre/post binding restrictions.
+template<class Aggregate>
+NativeBatchPlanningRDD::Ptr prepare_aggregate_rdd(e::PlanningBorrow<const Aggregate> node,
+        e::PlanningRDD::Ptr input, const NativePlanningServicesAttachment &services,
+        const char *parent_error, const char *session_error) {
+    auto access = e::CurrentAccess::get();
+    auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node = actual_input_regions(node, {parent});
+    constexpr bool is_sort = std::is_same_v<Aggregate, e::aggregate::SortAggregateExec>;
+    if constexpr (is_sort) require_non_expand_parent(parent, true);
+    // Consume the actual computed parent and its certified storage layout.
+    require(node && parent && parent->context() == services.context() && parent->services() == services.get(), parent_error);
+    auto session = services.get()->open_compile_session();
+    require(bool(session), session_error);
+    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node,
+        parent, native_rdd_task_output_schema(*parent));
+    if constexpr (is_sort) {
+        if (native_expand_in_local_lineage(*parent))
+            require(binding->phase() == c::AggregateMode::Partial,
+                "Generate SortAggregate requires its native Partial phase");
+    }
+    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services, binding);
+}
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate(
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
-    auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    node=actual_input_regions(node,{parent});
-    // Aggregation consumes the actual computed parent through its certified
-    // layout. Inputless recipes remain independent producer computations,
-    // including their private row carrier when business columns are empty.
-    require(node && parent && parent->context() == context() && parent->services() == services(),
-        "native aggregate backend requires its actual same-query parent RDD");
-    auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
-    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
+    return prepare_aggregate_rdd(node, input, services_attachment(),
+        "native aggregate backend requires its actual same-query parent RDD",
+        "native aggregate metadata compile session unavailable");
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate(
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
-    auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    node=actual_input_regions(node,{parent});
-    require_non_expand_parent(parent, true);
-    require(node && parent && parent->context() == context() && parent->services() == services(),
-        "native Sort aggregate backend requires its actual same-query parent RDD");
-    auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
-    if (native_expand_in_local_lineage(*parent))
-        require(binding->phase() == c::AggregateMode::Partial,
-            "Generate SortAggregate requires its native Partial phase");
-    return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
+    return prepare_aggregate_rdd(node, input, services_attachment(),
+        "native Sort aggregate backend requires its actual same-query parent RDD",
+        "native Sort aggregate metadata compile session unavailable");
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
         e::PlanningBorrow<const e::CollectLimitExec> node, BatchRDDPtr input) const {
