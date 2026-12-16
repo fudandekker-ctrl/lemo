@@ -25,6 +25,8 @@
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/pretty_function_expression.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <atomic>
 #include <type_traits>
@@ -229,6 +231,20 @@ void evaluator_definition() {
     check(evaluator.runtime_calls == 2, "enabled preparation forces the lazy runtime even for empty input; unavailable runtime failures are not a successful cache");
 }
 void properties_and_fresh_copy() {
+    static_assert(std::is_base_of_v<Unevaluable, PrettyFunctionExpression>);
+    static_assert(!std::is_base_of_v<AggregateFunction, PrettyFunctionExpression>);
+    auto input = attribute("input", 701), replacement = attribute("replacement", 702);
+    auto inner = planning_node<PrettyFunctionExpression>("inner", AnnotatedType(duckdb::LogicalType::INTEGER), Expression::Children{input});
+    auto display = planning_node<PrettyFunctionExpression>("outer", AnnotatedType(duckdb::LogicalType::INTEGER), Expression::Children{inner, input});
+    check(display->sql() == "outer(inner(input), input)" && !display->foldable(),
+        "function display recursively removes attribute IDs without an aggregate or execution role");
+    auto display_copy = display->clone();
+    check(display_copy->fast_equals(*display) && display_copy->hash_code() == display->hash_code(),
+        "function display clone retains name, annotated type and ordered arguments");
+    auto rewritten_display = display->with_new_children({inner, replacement});
+    check(rewritten_display->sql() == "outer(inner(input), replacement)" &&
+        rewritten_display->data_type() == display->data_type() && !rewritten_display->fast_equals(*display),
+        "function display rewrite retains type and renders actual replacement arguments");
     auto leaf = planning_node<PropertyLeaf>(), random = planning_node<PropertyLeaf>(false, true, true);
     auto pure = planning_node<Pair>(leaf, leaf);
     auto mixed = planning_node<Pair>(leaf, random);

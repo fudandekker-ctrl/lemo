@@ -1591,3 +1591,5 @@ LateralJoin/LateralSubquery 的完整 native Product 诊断及 AsOfJoin 的 deri
 列变更四个 LP、QualifiedColType/AlterColumnSpec/FieldPosition 与 ClusterBySpec 归 Catalyst plans；cluster_by_spec.cpp 加入既有 lemo_catalyst_plans，复用该目标的 yyjson 元信息依赖，不新增模块边、SQL 求值引擎或目录写入权威。
 
 本轮对象尾部与 Project companion 归 `lemo_catalyst_plans`，复用现有函数/encoder/表达式元描述；ProjectSchemaExpressionDescription 是原生 AST/ANSI policy 资格边界，不拥有 evaluator 或状态。PartitionStatistics/ColumnStatisticsSchema 归 `lemo_spark_execution` 的 columnar 描述，派生 schema 不负责逐行统计；InMemoryRelation 复用已有 CachedRDDBuilder/CacheRuntime/Session。模块链接边界未增加。
+
+`expressions/pretty_function_expression.hpp/.cpp` 归既有 `lemo_catalyst_expressions`，只拥有通用函数诊断元描述；NonSQLExpression 消费侧 util/pretty_expression.cpp 使用它。三字段沿原 Member/Trace，不引入聚合、执行库、callable 或新模块依赖。PythonUDAF 的拒绝角色独立保留；见[展示 owner](catalyst-expressions.md#pretty-function-expression)。

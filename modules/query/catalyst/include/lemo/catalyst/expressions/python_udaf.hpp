@@ -69,35 +69,4 @@ protected:
 private:
     const Fields fields_;
 };
-// Source diagnostic placeholder: three fields, no callable or execution role.
-class PrettyPythonUDF final : public NonSQLExpression<UnevaluableAggregateFunc> {
-    using Shape = NonSQLExpression<UnevaluableAggregateFunc>;
-    using Fields = PlanningFields<std::string, QualifiedNative<AnnotatedType>, std::vector<cppgc::Member<const Expression>>>;
-    struct GCArgs { PreparedOrigin origin; Fields fields; };
-    friend struct NodeFactory<PrettyPythonUDF>;
-    static GCArgs prepare(PlanningOwnerAccess &, std::string, AnnotatedType, Children);
-public:
-    PrettyPythonUDF(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
-    const std::string &name() const { return fields_.get<0>(); }
-    const AnnotatedType &result_type() const { return fields_.get<1>().get(); }
-    duckdb::LogicalType data_type() const override { return result_type().native_type; }
-    TypeAnnotationsPtr type_annotations() const override { return result_type().annotations; }
-    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<2>()); }
-    bool nullable() const override { return true; }
-    using Shape::sql;
-    std::string sql(bool is_distinct) const override;
-    std::string to_agg_string(bool is_distinct) const override;
-    std::string simple_string(int32_t = 25) const override;
-    std::string node_name() const override { return "PrettyPythonUDF"; }
-    std::string arg_string(int32_t) const override { return name(); }
-    std::string code_arguments() const override { return simple_string(); }
-    JsonFields json_fields() const override { return {{"name", quote_json(name())}}; }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
-protected:
-    Ptr copy_with_children(Children) const override;
-    bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override;
-private:
-    const Fields fields_;
-};
 } // namespace lemo::catalyst

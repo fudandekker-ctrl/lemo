@@ -23,6 +23,7 @@
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 #include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
+#include "lemo/catalyst/expressions/pretty_function_expression.hpp"
 
 namespace lemo::catalyst {
 std::string non_sql_expression_sql(const Expression::Ptr &expression) {
@@ -31,7 +32,7 @@ std::string non_sql_expression_sql(const Expression::Ptr &expression) {
         if (auto attribute = access.cast<const Attribute>(node)) return NodeFactory<PrettyAttribute>::make(access, *attribute);
         if (auto alias = access.cast<const Alias>(node)) return NodeFactory<PrettyAttribute>::make(access, alias->sql(), alias->data_type());
         if (auto function = dynamic_cast<const NativeFunctionExpression *>(&*node))
-            return NodeFactory<PrettyPythonUDF>::make(access, function->name(), AnnotatedType{node->data_type(), node->type_annotations()},
+            return NodeFactory<PrettyFunctionExpression>::make(access, function->name(), AnnotatedType{node->data_type(), node->type_annotations()},
                 Expression::Children(node->children().begin(), node->children().end()));
         return {};
     });
