@@ -184,20 +184,20 @@ void original_pushdown_and_guards() {
     assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
-    const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_native_scalar_udfs_batch(); }();
+    const auto native_scalar_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_native_scalar_udfs_batch(); }();
     check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 && shared_batch_trace.values_expression.calls == 0,
-        "Python extraction has no full-service reads after Cartesian policy migration");
+        "native scalar extraction has no full-service reads after Cartesian policy migration");
     auto unused_column = make<c::AttributeReference>("unused", duckdb::LogicalType::INTEGER);
     auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
     auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
     auto wide_sort = make<c::Sort>(c::SortOrder::Ordering{make<c::SortOrder>(kept_column, c::SortDirection::ascending())}, false, wide_leaf);
-    auto trimmed = cast<const c::Project>(python_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
+    auto trimmed = cast<const c::Project>(native_scalar_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
     auto trimmed_sort = trimmed ? cast<const c::Sort>(trimmed->child()) : e::PlanningBorrow<const c::Sort>{};
     auto trim = trimmed_sort ? cast<const c::Project>(trimmed_sort->child()) : e::PlanningBorrow<const c::Project>{};
     check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
         trim->projection_options().candidate_limit == 17 && !trim->projection_options().empty_to_null_ordering_compatible,
-        "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
-    assert_names(python_batch.rules, {cp+"ExtractNativeScalarUDFFromJoinCondition",cp+"CheckCartesianProducts",
+        "actual native scalar extraction ColumnPruning keeps nondefault configuration and ordering override");
+    assert_names(native_scalar_batch.rules, {cp+"ExtractNativeScalarUDFFromJoinCondition",cp+"CheckCartesianProducts",
         ep+"native_scalar.ExtractNativeScalarUDFFromAggregate",ep+"native_scalar.ExtractGroupingNativeScalarUDFFromAggregate",
         ep+"native_scalar.ExtractNativeScalarUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
@@ -205,12 +205,12 @@ void original_pushdown_and_guards() {
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
     auto aggregate=make<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key},leaf);
     auto count=make<c::Literal>(duckdb::Value::INTEGER(1));
-    auto limited=cast<c::GlobalLimit>(python_batch.rules.at(6)->apply(c::Limit::apply(count,aggregate)));
+    auto limited=cast<c::GlobalLimit>(native_scalar_batch.rules.at(6)->apply(c::Limit::apply(count,aggregate)));
     const auto pair=limited ? c::Limit::unapply(*limited) : std::nullopt;
     auto projection=pair ? cast<c::Project>(pair->second) : e::PlanningBorrow<const c::Project>{};
     check(projection && projection->projection_options().candidate_limit==7 &&
         !projection->projection_options().empty_to_null_ordering_compatible,
-        "post-Python LimitPushDown uses supplied options without changing its group-only rewrite");
+        "post-native-scalar LimitPushDown uses supplied options without changing its group-only rewrite");
     rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
     c::OptimizerServices::Arguments invalid_window;
     invalid_window.window_group_limit.threshold=-2;
@@ -284,7 +284,7 @@ void simple_configuration_across_collection() {
                         make<c::Inner>(), std::nullopt, c::JoinHint{});
                     bool rejected = false;
                     try { rule->apply(join); } catch (const c::CartesianProductError &) { rejected = true; }
-                    check(rejected == !enabled, "actual Python batch check preserves Cartesian switch after GC");
+                    check(rejected == !enabled, "actual native scalar batch check preserves Cartesian switch after GC");
                 } else {
                     auto definition = make<c::CTERelationDef>(leaf);
                     auto reference = make<c::CTERelationRef>(definition->id(), definition->resolved(), definition->output(), definition->is_streaming());
@@ -570,7 +570,7 @@ INSTANTIATE_TEST_SUITE_P(ScopedDependencies, SparkPredicateOptions,
         std::make_pair(2, size_t(1)), std::make_pair(99, size_t(1)),
         std::make_pair(2, size_t(2)), std::make_pair(99, size_t(2))),
     ([](const testing::TestParamInfo<SparkPredicateOptions::ParamType> &info) {
-        const std::string consumers[] = {"Pushdown", "Cleanup", "PostPython"};
+        const std::string consumers[] = {"Pushdown", "Cleanup", "PostNativeScalar"};
         return consumers[info.param.second] + "Threshold" + std::to_string(info.param.first);
     }));
 
