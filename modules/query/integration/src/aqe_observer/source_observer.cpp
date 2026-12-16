@@ -631,10 +631,11 @@ public:
         const auto &old = fields_.get<3>().at(b.exchange_id);
         nd::require(maps.size() < old.size() && std::includes(old.begin(),old.end(),maps.begin(),maps.end()),
             "installed intermediate mapper domain is not an original subset");
-        std::set<uint32_t> inputs;
+        std::map<uint32_t,uint32_t> inputs;
         for (const auto &input : stage->shuffle_reads[0].inputs) {
-            nd::require(inputs.insert(input.exchange).second && !has_admitted_intermediate_input(input.exchange),
+            nd::require(!has_admitted_intermediate_input(input.exchange),
                 "installed intermediate read cannot share a distributed input domain");
+            ++inputs[input.exchange];
         }
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
@@ -751,7 +752,7 @@ public:
         e::PartitionSpecs specs;
         for (size_t i=1;i<group.boundaries.size();++i)
             specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
-        std::set<uint32_t> reads;
+        std::map<uint32_t,uint32_t> reads;
         const auto &expected = coalesced_stages_.get<0>().at(consumer);
         const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> restore = [&](e::SparkPlan::Ptr node)->e::SparkPlan::Ptr {
             auto read = access.cast<const aq::AQEShuffleReadExec>(node);
@@ -762,8 +763,9 @@ public:
                 return node->with_new_children(std::move(children));
             }
             const auto input = binding(stage->shuffle()).exchange_id;
-            nd::require(expected.count(input) && reads.insert(input).second,
-                "admitted intermediate recovery found a foreign or duplicate read domain");
+            nd::require(expected.count(input) && reads[input] < expected.at(input),
+                "admitted intermediate recovery found a foreign or excess read domain");
+            ++reads[input];
             return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,specs);
         };
         auto restored = restore(child);
@@ -1106,8 +1108,8 @@ private:
     mutable bool source_graph_ = false;
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot, Parents> fields_;
-    mutable c::PlanningFields<std::map<uint32_t,std::set<uint32_t>>> coalesced_stages_{
-        std::tuple<std::map<uint32_t,std::set<uint32_t>>>{}}; // Consumer -> authenticated input Exchanges.
+    mutable c::PlanningFields<std::map<uint32_t,std::map<uint32_t,uint32_t>>> coalesced_stages_{
+        std::tuple<std::map<uint32_t,std::map<uint32_t,uint32_t>>>{}}; // Consumer -> authenticated input Exchange occurrences.
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,

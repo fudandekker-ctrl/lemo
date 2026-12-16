@@ -10,7 +10,9 @@ from test_pg_custom_scan import packet
 
 def run_composition(client, db, scan, root, endpoint, case):
     loss = '-loss-' in case
-    enabled = case.endswith('-on') or loss
+    enabled = case.endswith('-on') or loss or case == 'spark-join-aggregate-reuse-off'
+    reused = '-reuse-' in case
+    terminal = '-terminal-' in case
     joined = case.startswith('spark-join-aggregate-')
     evidence = []
     variants = [('normal', 'TRUE')] if loss else [('normal', 'TRUE'), ('nulls', 'amount IS NULL'),
@@ -18,8 +20,10 @@ def run_composition(client, db, scan, root, endpoint, case):
     for variant, predicate in variants:
         source = '(SELECT user_id,amount FROM business.orders WHERE ' + predicate + ')'
         if joined:
-            sql = ('SELECT l.amount,count(*) AS n FROM ' + source + ' l JOIN business.orders r '
-                   'ON l.user_id=r.user_id GROUP BY l.amount')
+            columns = 'l.amount,r.amount' if reused else 'l.amount'
+            sql = ('SELECT ' + columns + ('' if terminal else ',count(*) AS n') + ' FROM ' + source +
+                   ' l JOIN ' + (source if reused else 'business.orders') + ' r ON l.user_id=r.user_id' +
+                   ('' if terminal else ' GROUP BY ' + columns))
         else:
             sql = ('SELECT n,count(*) AS groups FROM (SELECT user_id,count(*) AS n FROM ' +
                    source + ' t GROUP BY user_id) q GROUP BY n')
@@ -55,7 +59,15 @@ def run_composition(client, db, scan, root, endpoint, case):
             return max((1 + depth(parent) for parent in shuffle_parents[stage]), default=0)
 
         if reference:
-            assert max(map(depth, original)) >= 2, ('expected multiple real Shuffle cuts', plan)
+            assert max(map(depth, original)) >= (1 if terminal else 2), ('expected multiple real Shuffle cuts', plan)
+            if reused:
+                joins = [[row for row in input_summaries(stage) if int(row['kind']) == 2]
+                         for stage in stage_sections(plan)]
+                joins = [ports for ports in joins if len(ports) == 2]
+                assert len(joins) == 1, plan
+                domains = {(row['producer_stage_id'], row['exchange']) for row in joins[0]}
+                assert len(domains) == (2 if case.endswith('-reuse-off') else 1), (case, joins)
+                assert len({row['port'] for row in joins[0]}) == 2, joins
         selected = {}
         for line in observation.stage_statistics.splitlines():
             if line.startswith('stage '):
@@ -79,7 +91,7 @@ def run_composition(client, db, scan, root, endpoint, case):
                                         if line.startswith('result_stage ')))
                 intermediate = [event for event in reductions if not event.get('graph_replacement')
                                 and event['consumer_stage'] != result_stage]
-                assert intermediate, (original, effective, revisions)
+                assert intermediate or terminal, (original, effective, revisions)
                 for event in intermediate:
                     assert effective.get(event['consumer_stage']) == event['tasks_after'], (effective, event)
                 latest = {event['stage_id']: event for event in reductions}

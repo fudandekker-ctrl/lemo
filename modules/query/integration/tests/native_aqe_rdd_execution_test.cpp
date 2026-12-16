@@ -5272,8 +5272,9 @@ int main(int argc,char **argv) {
                     mode == "--pg-shared-graph-source-adoption-failure" ||
                     mode == "--pg-shared-graph-post-install-cancel" || mode == "--pg-shared-graph-result-retention" ||
                     mode == "--pg-shared-graph-result-read-loss" || mode == "--pg-shared-graph-sibling-order" ||
-                    mode == "--pg-direct-join-aqe" || mode == "--pg-dual-join-loss-first" || mode == "--pg-dual-join-loss-second") {
-                const auto scenario = mode == "--pg-dual-join-loss-first" ? lemo::test::PgAqeScenario::DualJoinLossFirst :
+                    mode == "--pg-direct-join-aqe" || mode == "--pg-dual-join-loss-first" || mode == "--pg-dual-join-loss-second" || mode == "--pg-reused-join-loss") {
+                const auto scenario = mode == "--pg-reused-join-loss" ? lemo::test::PgAqeScenario::ReusedJoinLoss :
+                    mode == "--pg-dual-join-loss-first" ? lemo::test::PgAqeScenario::DualJoinLossFirst :
                     mode == "--pg-dual-join-loss-second" ? lemo::test::PgAqeScenario::DualJoinLossSecond :
                     mode == "--pg-shared-graph-recovery" ? lemo::test::PgAqeScenario::ShuffleLoss :
                     mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :

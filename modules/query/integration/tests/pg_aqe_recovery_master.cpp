@@ -4,6 +4,7 @@
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/adaptive/materialization.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/query_service.hpp"
@@ -47,7 +48,7 @@ private:
 };
 
 bool dual_join_loss(PgAqeScenario scenario) {
-    return scenario == PgAqeScenario::DualJoinLossFirst || scenario == PgAqeScenario::DualJoinLossSecond;
+    return scenario == PgAqeScenario::DualJoinLossFirst || scenario == PgAqeScenario::DualJoinLossSecond || scenario == PgAqeScenario::ReusedJoinLoss;
 }
 
 struct Recovery {
@@ -64,12 +65,14 @@ struct Recovery {
     std::map<uint32_t, std::set<uint32_t>> branches;
 
     std::shared_ptr<const ExecutionPlanSnapshot> installed_result;
+    std::shared_ptr<const ExecutionPlanSnapshot> original;
     std::optional<uint32_t> shared_producer;
     size_t result_preparations = 0;
     std::optional<bool> direct_join_receipt;
     bool direct_join_prepared = false;
     std::optional<uint32_t> dual_middle;
     std::set<uint32_t> dual_inputs;
+    bool reused_source_fenced = false;
 
     void lose_dual_input(const ExecutionPlanSnapshot &installed) {
         if (removed) return;
@@ -77,7 +80,7 @@ struct Recovery {
             if (middle.id == installed.plan().result_stage || middle.shuffle_reads.size() != 1 ||
                     middle.shuffle_reads[0].inputs.size() != 2 || middle.shuffle_reads[0].revision != 1) continue;
             const auto &inputs = middle.shuffle_reads[0].inputs;
-            const auto side = scenario == PgAqeScenario::DualJoinLossFirst ? 0u : 1u;
+            const auto side = scenario == PgAqeScenario::DualJoinLossSecond ? 1u : 0u;
             uint32_t victim=0;
             for (size_t i=0;i<inputs.size();++i)
                 for (const auto &producer : installed.plan().stages)
@@ -85,7 +88,7 @@ struct Recovery {
                         dual_inputs.insert(producer.id);
                         if (i==side) victim=producer.id;
                     }
-            require(dual_inputs.size()==2 && selected.count(victim),"dual Join needs both current selected input domains");
+            require(dual_inputs.size()==(scenario == PgAqeScenario::ReusedJoinLoss ? 1u : 2u) && selected.count(victim),"dual Join needs both current selected input domains");
             for (const auto &manifest : selected.at(victim)->blocks.producers)
                 for (const auto &file : manifest->outputs) {
                     if (!file.rows || !file.bytes || !remove_worker_output(*manifest,file)) continue;
@@ -272,7 +275,27 @@ public:
             if (fs::remove(recovery_->root / "direct-join-inject-failure"))
                 throw physical::InvalidPhysicalPlan("direct Join fixture injected candidate failure");
         }
-        return next_->prepare(access, controller, std::move(base), stage, parallelism);
+        auto candidate = next_->prepare(access, controller, base, stage, parallelism);
+        if (candidate && recovery_->scenario == PgAqeScenario::ReusedJoinLoss &&
+                candidate->decision.rule == AdaptiveRule::Coalesce && stage != base->plan().result_stage) {
+            require(candidate->sources.size() == 1 && !candidate->decision.secondary_source,
+                "reused Join must fence one materialization for both ports");
+            auto stale = *candidate->sources.front();
+            ++stale.generation;
+            const auto &revised = candidate->decision.snapshot->plan().stages;
+            const auto middle = std::find_if(revised.begin(),revised.end(),[&](const auto &value) { return value.id == stage; });
+            require(middle != revised.end(),"reused Join candidate lost its consumer");
+            bool refused=false;
+            try {
+                (void)coalesce_shuffle_reads_to_boundaries(base,stage,*candidate->sources.front(),
+                    middle->shuffle_reads.front().boundaries,recovery_->original,&stale);
+            } catch (const std::exception &error) {
+                refused=std::string(error.what()).find("same selected materialization") != std::string::npos;
+            }
+            require(refused,"reused Join must reject two generations of the same source");
+            recovery_->reused_source_fenced = true;
+        }
+        return candidate;
     }
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
@@ -340,6 +363,7 @@ public:
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
         const auto original = definition.plan;
+        recovery_->original = original;
         if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss) {
             require(delivery == QueryResultDelivery::RemotePartitions, "fixture needs actual Worker retention");
             coordinator.attach_observed_materialization([recovery = recovery_](AdaptiveMaterializationObserver &,
@@ -431,6 +455,8 @@ public:
         require(recovery_->scenario != PgAqeScenario::SourceAdoptionFailure,
             "failed source adoption published a result");
         if (dual_join_loss(recovery_->scenario)) {
+            require(recovery_->scenario != PgAqeScenario::ReusedJoinLoss || recovery_->reused_source_fenced,
+                "reused Join must exercise the unique materialization and generation fence");
             require(recovery_->removed && recovery_->dual_middle && recovery_->replayed,
                 "dual Join recovery must select a replacement and reject a stale invalidation");
             const auto &lost=*recovery_->removed;

@@ -360,6 +360,7 @@ public:
             }
             auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*sources[0],boundaries,initial_,sources[1].get());
             if (!decision) return reject();
+            if (sources[0] == sources[1]) sources.pop_back();
             pending_ = decision->snapshot;
             candidate_ = access.export_root(provisional);
             return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},std::move(sources)});
