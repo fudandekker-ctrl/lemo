@@ -413,10 +413,31 @@ Built compile(const TableDefinition &fixed,Case scenario,
         execution.query.adaptive=std::move(adaptive);
     }
     if (result_factory) {
+        auto preparation = std::move(execution.query.preparation);
+        auto unrelated = std::make_shared<int>(1);
+        std::weak_ptr<int> preparation_lifetime = unrelated;
+        execution.query.preparation = [unrelated]() -> std::unique_ptr<ExecutionPreparation> {
+            throw std::logic_error("Result factory must not invoke unrelated execution preparation");
+        };
+        auto validation = execution.query.validation;
+        auto alias_owner = std::make_shared<int>(2);
+        std::weak_ptr<int> validation_alias_lifetime = alias_owner;
+        execution.query.validation = std::shared_ptr<const ExecutionPlanValidation>(alias_owner, validation.get());
         *result_factory = make_native_result_action_factory(access, execution, view, session,
             PlanningRequestContext::capture(context, conf));
+        execution.query.preparation = std::move(preparation);
+        execution.query.validation = std::move(validation);
+        unrelated.reset();
+        alias_owner.reset();
+        check(preparation_lifetime.expired(), "Result factory retained an unrelated compilation attachment");
+        check(validation_alias_lifetime.expired(), "Result factory retained the caller alias instead of the lowering proof owner");
         auto foreign = execution; foreign.result_plan = {};
         rejects([&] { (void)make_native_result_action_factory(access, foreign, view, session,
+            PlanningRequestContext::capture(context, conf)); });
+        auto foreign_job = execution;
+        auto job = std::make_shared<NativeJobCompilation>(*execution.query.native_job);
+        job->definition.reset(); foreign_job.query.native_job = std::move(job);
+        rejects([&] { (void)make_native_result_action_factory(access, foreign_job, view, session,
             PlanningRequestContext::capture(context, conf)); });
     }
     if (result_stage) {
@@ -425,6 +446,11 @@ Built compile(const TableDefinition &fixed,Case scenario,
         auto foreign_artifact = execution;
         foreign_artifact.result_plan = {};
         rejects([&] { (void)NativeResultStageExecution::create(access, 0, foreign_artifact, view, session,
+            PlanningRequestContext::capture(context, conf)); });
+        auto foreign_job = execution;
+        auto job = std::make_shared<NativeJobCompilation>(*execution.query.native_job);
+        job->definition.reset(); foreign_job.query.native_job = std::move(job);
+        rejects([&] { (void)NativeResultStageExecution::create(access, 0, foreign_job, view, session,
             PlanningRequestContext::capture(context, conf)); });
     }
     return {std::move(execution),runtime,scenario,std::move(observed)};

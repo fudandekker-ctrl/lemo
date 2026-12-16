@@ -1101,9 +1101,15 @@ private:
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
     mutable cppgc::Member<const e::SparkPlan> fixed_sort_plan_;
 };
-template<class Action> decltype(auto) native_read_errors(Action &&action) {
+template<class Action> decltype(auto) native_read_errors(Action &&action, const PlanningCheck *cancelled = nullptr) {
     try { return std::forward<Action>(action)(); }
     catch (const Cancelled &) { throw; }
+    catch (const duckdb::InterruptException &) {
+        // A native checkpoint can throw after the connection getter returned.
+        // Only the original query check may classify it as query cancellation.
+        if (cancelled) (*cancelled)();
+        throw;
+    }
     catch (const ClusterQueryError &) { throw; }
     catch (const e::ScalarSubqueryTooManyRows &error) { throw ClusterQueryError(error.sql_state,error.what()); }
     catch (const c::AnalysisException &error) { throw ClusterQueryError(error.sql_state,error.what()); }
@@ -1320,7 +1326,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     std::move(configuration.fixed_partition_values));
                 const auto logical=build_catalyst_query(connection,planning_query,std::move(builder));
                 check_cancelled();
-                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
+                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,
+                    planning_services_.with_environment(*connection.get(),native_cancellation.cancellation()));
                 if (configuration.register_disk_cache && (!planning_heap_ || table_write || bypass_cache))
                     throw ClusterQueryError("0A000","disk cache registration requires a shared planning owner and a read");
                 if (!table_write && planning_heap_ && !configuration.session.cache_host)
@@ -1738,8 +1745,6 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             restart_without_cache();
         }
         }
-    });
-
-
+    }, &check_cancelled);
 }
 } // namespace lemo

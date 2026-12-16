@@ -6,6 +6,11 @@
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <chrono>
+#include <future>
+#include <thread>
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 
@@ -21,6 +26,90 @@ lemo::NativeBatchPlanningRDD::Ptr empty_rdd(e::PlanningOwnerAccess &access,
     auto logical = c::NodeFactory<c::LocalRelation>::make(access, attributes);
     auto physical = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
     return c::NodeFactory<lemo::NativeEmptyPlanningRDD>::make(access, physical, services);
+}
+TEST(NativeRDDLayoutReuse, BoundCompileSessionsObserveQueryCancellation) {
+    auto runtime = lemo::NativePlanningRuntime::create_native_safe();
+    auto services = lemo::NativePlanningServicesAttachment::create_runtime(runtime,
+        lemo::NativeSparkContext::create_native_safe(&call_site));
+    d::Connection environment(runtime->database());
+    lemo::CancellationSource stop;
+    lemo::NativePlanningCancellationScope scope(lemo::CancellationContext{}.with(stop.token()));
+    auto bound = services.with_environment(environment, scope.cancellation());
+    auto session = bound.get()->open_compile_session();
+    auto sibling = services.with_environment(environment).get()->open_compile_session();
+    auto &connection = session->connection();
+    EXPECT_FALSE(connection.context->IsInterrupted());
+    EXPECT_NO_THROW(connection.context->InterruptCheck());
+    // Test an admitted native checkpoint on the already obtained connection,
+    // without calling the checked getter or relying on a long-running query.
+    std::promise<void> entered;
+    auto ready = entered.get_future();
+    auto running = std::async(std::launch::async, [context = connection.context, &entered] {
+        bool interrupted = false;
+        context->RunFunctionInTransaction([&] {
+            entered.set_value();
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (std::chrono::steady_clock::now() < until) {
+                try { context->InterruptCheck(); }
+                catch (const d::InterruptException &) { interrupted = context->IsInterrupted(); break; }
+                std::this_thread::yield();
+            }
+        });
+        return interrupted;
+    });
+    const auto started = ready.wait_for(std::chrono::seconds(3));
+    stop.cancel();
+    EXPECT_EQ(started, std::future_status::ready);
+    EXPECT_TRUE(running.get());
+    EXPECT_THROW(session->connection(), lemo::Cancelled);
+    EXPECT_THROW(bound.get()->open_compile_session(), lemo::Cancelled);
+    EXPECT_THROW(services.with_environment(environment, scope.cancellation()), lemo::Cancelled);
+    connection.context->ClearInterrupt();
+    EXPECT_THROW(session->connection(), lemo::Cancelled);
+    EXPECT_FALSE(sibling->connection().context->IsInterrupted());
+    EXPECT_NO_THROW(sibling->connection().context->InterruptCheck());
+}
+TEST(NativeRDDLayoutReuse, CompileSessionUnwindWithdrawsInterruptSubscription) {
+    struct AbortSession {};
+    auto runtime = lemo::NativePlanningRuntime::create_native_safe();
+    auto services = lemo::NativePlanningServicesAttachment::create_runtime(runtime,
+        lemo::NativeSparkContext::create_native_safe(&call_site));
+    d::Connection environment(runtime->database());
+    lemo::CancellationSource stop;
+    lemo::NativePlanningCancellationScope scope(lemo::CancellationContext{}.with(stop.token()));
+    auto bound = services.with_environment(environment, scope.cancellation());
+    d::shared_ptr<d::ClientContext> retained_context;
+    try {
+        auto session = bound.get()->open_compile_session();
+        retained_context = session->connection().context;
+        throw AbortSession{};
+    } catch (const AbortSession &) {}
+    stop.cancel();
+    // A stale callback would still interrupt this independently retained context.
+    ASSERT_TRUE(retained_context);
+    EXPECT_FALSE(retained_context->IsInterrupted());
+}
+TEST(NativeRDDLayoutReuse, ExpiredCompilationDoesNotRetainRequestOrCancelLaterSessions) {
+    auto runtime = lemo::NativePlanningRuntime::create_native_safe();
+    auto services = lemo::NativePlanningServicesAttachment::create_runtime(runtime,
+        lemo::NativeSparkContext::create_native_safe(&call_site));
+    d::Connection environment(runtime->database());
+    lemo::CancellationSource late;
+    auto request = std::make_shared<int>(1);
+    std::weak_ptr<int> request_lifetime = request;
+    std::optional<lemo::NativePlanningServicesAttachment> retained_services;
+    std::unique_ptr<lemo::NativeRDDCompileSession> retained_session;
+    {
+        lemo::NativePlanningCancellationScope scope(lemo::CancellationContext([request] {}).with(late.token()));
+        request.reset();
+        retained_services = services.with_environment(environment, scope.cancellation());
+        retained_session = retained_services->get()->open_compile_session();
+    }
+    EXPECT_TRUE(request_lifetime.expired());
+    auto next_session = retained_services->get()->open_compile_session();
+    late.cancel();
+    EXPECT_FALSE(retained_session->connection().context->IsInterrupted());
+    EXPECT_FALSE(next_session->connection().context->IsInterrupted());
 }
 TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
     e::PlanningHeapHost heap;

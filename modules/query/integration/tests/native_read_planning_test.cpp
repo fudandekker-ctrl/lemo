@@ -222,6 +222,20 @@ void independent_query_planning_owners() {
         configured=true;return configuration(access);
     },CancellationContext{}.with(early.token()));});
     check(!configured,"pre-cancelled native compilation entered configuration/binding");
+    CancellationSource interrupted;
+    rejects<Cancelled>([&] {
+        compile([&](e::PlanningOwnerAccess &) -> NativeReadPlanningConfiguration {
+            interrupted.cancel();
+            throw duckdb::InterruptException();
+        }, CancellationContext{}.with(interrupted.token()));
+    });
+    rejects<duckdb::InterruptException>([&] {
+        compile([](e::PlanningOwnerAccess &) -> NativeReadPlanningConfiguration {
+            throw duckdb::InterruptException();
+        }, [] {});
+    });
+    check(!util::ThreadContext::is_bound(),
+        "native interruption preserves cancellation/error identity and restores the owner scope");
     std::optional<NativeReadCompilationResult> retained{compile(configuration, [] {})};
     check(bool(retained->query.result_action_factory), "default query retains its actual Result factory");
 

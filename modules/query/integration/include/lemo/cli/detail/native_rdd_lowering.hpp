@@ -15,6 +15,7 @@ struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
 class NativeJobStageIds;
+class NativeResultStageExecution;
 class PlanningRequestContext;
 namespace native_rdd_execution_detail { class RangeCompilationReuse; }
 class NativeShuffledPlanningRDD;
@@ -59,6 +60,7 @@ private:
     std::vector<BroadcastBinding> broadcasts_;
     std::vector<ReadBinding> reads_;
     friend struct NativeRDDGraphCompiler;
+    friend class NativeResultStageExecution;
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)
         : plan_(std::move(plan)), validation_(std::move(validation)) {}
     execution::PlanningObjectIdentity plan_;
