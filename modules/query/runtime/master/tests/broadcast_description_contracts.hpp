@@ -10,9 +10,10 @@ void master_broadcast_description_cases() {
     selected->local.outputs={{0,"/producer",1,128,0}};
     selected->sources=task.files;selected->sha256={task.input_sha256.at(0)};
     selected->worker.incarnation="producer-incarnation";selected->output_indices[std::make_pair(0,0)]=0;
-    OutputTracker::InputSnapshot snapshot{{{7,0},selected}};
+    auto snapshot=std::make_shared<const OutputTracker::InputSnapshot>(OutputTracker::InputSnapshot{{{7,0},selected}});
     auto budget=std::make_shared<BroadcastDescriptionBudget>();
     StageBroadcastDescriptions cache(budget,snapshot);
+    check(&cache.inputs()==snapshot.get(),"broadcast preparation copied the selected input map");
     auto *first=cache.prepare(planned,task.spec);check(first,"common description not admitted");
     cache.publish(*first,task);check(bool(first->description),"common description not published");
     auto sibling=planned;sibling.id=91;sibling.partition_id=17;
@@ -35,8 +36,10 @@ void master_broadcast_description_cases() {
     // Recompute creates a fresh factory. Old read lifetime cannot populate it.
     auto next=std::make_shared<SelectedTaskOutput>(*selected);next->local.identity.attempt_id=1;
     next->sources[0].fallback_key="replacement-backup";
-    OutputTracker::InputSnapshot replacement{{{7,0},next}};
+    auto replacement=std::make_shared<const OutputTracker::InputSnapshot>(OutputTracker::InputSnapshot{{{7,0},next}});
     StageBroadcastDescriptions recomputed(budget,replacement);
+    check(&recomputed.inputs()==replacement.get() && &cache.inputs()!=&recomputed.inputs(),
+        "replacement factory did not retain its own shared selected snapshot");
     auto *fresh=recomputed.prepare(planned,task.spec);
     auto current=broadcast_task_value();current.broadcasts[0].blocks[0].producer.attempt_id=1;
     current.files[0].fallback_key="replacement-backup";current.broadcasts[0].version=broadcast_version(current,current.broadcasts[0]);

@@ -217,6 +217,10 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 同一SQL的准备Job和主Job可共用一个执行域：Job独立拥有动作/终态，域沿原OutputTracker保留选中Shuffle、有效性、Attempt身份及最终Worker关闭责任。Job结束不等于SQL退出；成功准备暂停后，后续Job只能引用经真实源依赖和完整定义核对的同一生产Stage。实例丢失/FetchFailed由原所有者撤销，已知失效先于后续派发，取消/失败不能提前归还未确认的远端资源。默认入口、保留差异与未运行验收范围见[SQL Job物化域](../reference/rdd-core.md#sql-job-shuffle-domain)。
 
+Stage 请求工厂只调用一次 `OutputTracker::inputs`，将得到的 map 移入共享的 `const InputSnapshot`。Shuffle 登记/发布同步读取该 map，广播准备对象持有同一 map，原在途读取持有对象共享它并继续保留对应 Shuffle View；不再次遍历、组装或复制选中输入 map。共享的只是已选输出集合，OutputTracker 仍唯一维护选择与撤销；记录保活不表示输出仍有效，旧请求继续观察旧记录的撤销标记，不跟随替代 Attempt。Stage 重算或 AQE 换图后的新工厂取得自己的快照。读取持有不引用广播准备对象、条目或额度，广播发布描述仍按原最后持有者条件释放预算。空快照是合法共享对象，空指针不是合法输入。
+
+本项保留固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `MapOutputTracker.ShuffleStatus` 的位置身份/注销失效边界，已读 `MapOutputTrackerSuite` 的注册/注销与 remote fetch 在 epoch 变化后失败场景；不引入上游状态缓存或 epoch 协议。`scheduler_lifecycle_contract` 中的 `BroadcastBudgetContracts` 补充真实广播准备对象的 map 身份、RemoteTask sender-local 读取持有与广播预算分离、最后持有者释放及新旧 Attempt 隔离断言；现有广播交接断言同步使用共享快照。直接持有断言不代表真实网络请求、AQE 换图或异步退出已经运行验收。源码已修改，未编译、未运行本项目或上游测试，未测量吞吐或内存收益。
+
 普通 Broadcast 公共输入描述在Stage请求工厂固定选中快照内按精确绑定组一次构造、编码并复用；辅助额度非阻塞接纳，原每Task完整逻辑计费与公平策略保持。公共输入元信息可与计算定义组合复用；首发/取消/期限与原派发计费共用同一辅助状态机，不增加准备阶段。位置变化形成新的元信息指纹，DAG 选中输出仍是唯一来源。范围、兼容和剩余编码成本见 [Broadcast 元信息](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
 ### Stage 公共计算定义的 Worker 驻留
