@@ -581,6 +581,27 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
             bool(cache_host), options.persistent_view_lookup), options);
     // Capture once from the actual query configuration. Physical property
     // getters remain usable without a live Session or SQLConfRuntime host.
+    // Resolve explicit SQLConf overrides once into the query-owned native
+    // profile. Both pre-lowering and runtime physical preparation consume it.
+    const auto sql_conf = conf.get();
+    auto &preparations = options.preparations;
+    if (sql_conf->contains("spark.sql.execution.removeRedundantProjects"))
+        preparations.remove_redundant_projects = sql_conf->remove_redundant_projects();
+    if (sql_conf->contains("spark.sql.execution.removeRedundantSorts"))
+        preparations.remove_redundant_sorts = sql_conf->remove_redundant_sorts();
+    if (sql_conf->contains("spark.sql.execution.replaceHashWithSortAgg"))
+        preparations.replace_hash_with_sort_aggregate = sql_conf->replace_hash_with_sort_agg();
+    if (sql_conf->contains("spark.sql.orderingAwareLimitOffset"))
+        preparations.ordering_aware_limit_offset = sql_conf->ordering_aware_limit_offset();
+    if (sql_conf->contains("spark.sql.shuffle.partitions") ||
+            sql_conf->contains("spark.sql.adaptive.coalescePartitions.initialPartitionNum")) {
+        preparations.requirements.num_shuffle_partitions = sql_conf->num_shuffle_partitions();
+        preparations.requirements.default_num_shuffle_partitions = sql_conf->default_num_shuffle_partitions();
+    }
+    if (sql_conf->contains("spark.sql.maxSinglePartitionBytes"))
+        preparations.requirements.max_single_partition_bytes = sql_conf->max_single_partition_bytes();
+    if (sql_conf->contains("spark.sql.requireAllClusterKeysForCoPartition"))
+        preparations.requirements.shuffle_spec.require_all_cluster_keys_for_co_partition = sql_conf->require_all_cluster_keys_for_co_partition();
     options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
     auto &join_selection = options.planner.join_selection.join_selection;
     if (conf.get()->contains("spark.sql.autoBroadcastJoinThreshold"))

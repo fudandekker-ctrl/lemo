@@ -38,6 +38,10 @@ public:
     using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     static SparkPlan::Ptr apply_physical_rules(SparkPlan::Ptr, const PhysicalRules &,
         catalyst::PlanChangeLogger<SparkPlan> *logger = nullptr, const std::string &batch = {});
+    // Complete initial AQE physical preparation before native RDD lowering.
+    // Runtime Stage optimization and re-planning retain their own source turns.
+    static SparkPlan::Ptr prepare_initial_physical_plan(QueryExecutionSession::Ptr,
+        SparkPlan::Ptr, bool is_subquery = false);
     inline static const catalyst::TreeNodeTag<catalyst::LogicalPlan::Ptr> TEMP_LOGICAL_PLAN_TAG{"temp_logical_plan"};
     SparkPlan::Ptr input_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     AdaptiveExecutionContext::Ptr context() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
@@ -216,6 +220,7 @@ protected:
     virtual void validate_reoptimized_plan(SparkPlan::Ptr) const {}
     virtual SparkPlan::Ptr exchange_with_child(PlanningBorrow<const exchange::Exchange>, SparkPlan::Ptr) const;
     virtual PhysicalRules query_stage_preparation_rules() const;
+    virtual bool initial_input_is_lowered() const { return false; }
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;

@@ -163,32 +163,64 @@ std::optional<PlanningBorrow<const c::Distribution>> AdaptiveSparkPlanExec::requ
     if (!assembly_fields_.get<3>()) return {};
     return access.local(assembly_fields_.get<3>());
 }
-AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparation_rules() const {
+namespace {
+AdaptiveSparkPlanExec::PhysicalRules stage_preparation_rules(QueryExecutionSession::Ptr session,
+        std::optional<PlanningBorrow<const c::Distribution>> required) {
     auto access = c::CurrentAccess::get();
-    if (!preparation_rules_initialized_) {
-        auto active = context()->session()->activate_query();
-        const auto conf = context()->session()->sql_conf();
-        auto required = required_distribution();
-        // Adapt source SQLConf into the existing native rule's immutable options.
-        exchange::EnsureRequirementsOptions options;
-        if (auto native = context()->session()->native_batch_preparation_options()) options = native->requirements;
+    const auto conf = session->sql_conf();
+    const auto native = session->native_batch_preparation_options();
+    // Reuse the resolved native profile; ordinary Spark Sessions read SQLConf.
+    exchange::EnsureRequirementsOptions options;
+    if (native) options = native->requirements;
+    else {
         options.num_shuffle_partitions = conf->num_shuffle_partitions();
         options.default_num_shuffle_partitions = conf->default_num_shuffle_partitions();
         options.max_single_partition_bytes = conf->max_single_partition_bytes();
         options.shuffle_spec.require_all_cluster_keys_for_co_partition = conf->require_all_cluster_keys_for_co_partition();
-        auto ensure = c::NodeFactory<exchange::EnsureRequirements>::make(access, required.has_value(),
-            required ? *required : PlanningBorrow<const c::Distribution>{}, options);
-        PhysicalRules rules{
-            c::NodeFactory<RemoveRedundantProjects>::make(access), ensure,
-            c::NodeFactory<InsertSortForLimitAndOffset>::make(access),
-            c::NodeFactory<AdjustShuffleExchangePosition>::make(access),
-            c::NodeFactory<ValidateSparkPlan>::make(access),
-            c::NodeFactory<ReplaceHashWithSortAgg>::make(access),
-            c::NodeFactory<RemoveRedundantSorts>::make(access),
-            c::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access),
-            c::NodeFactory<OptimizeSkewedJoin>::make(access, ensure)};
-        const auto extensions = adaptive_extensions()->query_stage_prep_rules();
-        rules.insert(rules.end(), extensions.begin(), extensions.end());
+    }
+    auto ensure = c::NodeFactory<exchange::EnsureRequirements>::make(access, required.has_value() && (!native || native->optimize_out_repartition),
+        required ? *required : PlanningBorrow<const c::Distribution>{}, options);
+    AdaptiveSparkPlanExec::PhysicalRules rules{
+        c::NodeFactory<RemoveRedundantProjects>::make(access, native ? std::optional<bool>(native->remove_redundant_projects) : std::nullopt), ensure,
+        c::NodeFactory<InsertSortForLimitAndOffset>::make(access, native ? std::optional<bool>(native->ordering_aware_limit_offset) : std::nullopt),
+        c::NodeFactory<AdjustShuffleExchangePosition>::make(access),
+        c::NodeFactory<ValidateSparkPlan>::make(access),
+        c::NodeFactory<ReplaceHashWithSortAgg>::make(access, native ? std::optional<bool>(native->replace_hash_with_sort_aggregate) : std::nullopt),
+        c::NodeFactory<RemoveRedundantSorts>::make(access, native ? std::optional<bool>(native->remove_redundant_sorts) : std::nullopt),
+        c::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, native ? native->remove_redundant_window_group_limits : true),
+        c::NodeFactory<OptimizeSkewedJoin>::make(access, ensure)};
+    const auto extensions = session->adaptive_rules_holder()->query_stage_prep_rules();
+    rules.insert(rules.end(), extensions.begin(), extensions.end());
+    return rules;
+}
+}
+SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_physical_plan(QueryExecutionSession::Ptr session,
+        SparkPlan::Ptr input, bool subquery) {
+    if (!session || !input) throw std::invalid_argument("initial AQE preparation requires its Session and input");
+    auto active = session->activate_query();
+    auto access = c::CurrentAccess::get();
+    auto required = subquery ? std::optional<PlanningBorrow<const c::Distribution>>(
+        c::NodeFactory<c::UnspecifiedDistribution>::make(access)) : AQEUtils::get_required_distribution(input);
+    const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(session->sql_conf());
+    c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
+    auto initial = apply_physical_rules(input,session->adaptive_rules_holder()->query_post_planner_strategy_rules(),
+        &logger,"AQE Query Post Planner Strategy Rules");
+    initial = prepare_native_expression_keys(initial);
+    auto rules = stage_preparation_rules(session,required);
+    if (session->native_batch_preparation_options()) {
+        rules.push_back(native_window_frame_preparation());
+        rules.push_back(native_window_consumer_preparation());
+    }
+    initial = prepare_native_shuffle_join_keys(apply_physical_rules(initial,rules,&logger,"AQE Preparations"));
+    if (const auto native = session->native_batch_preparation_options())
+        validate_native_batch_preparation_output(initial,*native);
+    return initial;
+}
+AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparation_rules() const {
+    auto access = c::CurrentAccess::get();
+    if (!preparation_rules_initialized_) {
+        auto active = context()->session()->activate_query();
+        const auto rules = stage_preparation_rules(context()->session(),required_distribution());
         std::vector<cppgc::Member<const c::Rule<SparkPlan>>> stored;
         for (auto rule : rules) {
             if (!rule) throw std::logic_error("null AQE stage preparation extension");
@@ -204,6 +236,12 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparat
 SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
     auto access = c::CurrentAccess::get();
     if (action_fields_.get<1>()) return access.local(action_fields_.get<1>());
+    if (initial_input_is_lowered()) {
+        // Lowering has already signed this prepared graph. Re-running initial
+        // tree rewrites here cannot issue replacement execution identities.
+        action_fields_.get<1>() = access.member(input_plan());
+        return input_plan();
+    }
     auto active = context()->session()->activate_query();
     const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
     c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
