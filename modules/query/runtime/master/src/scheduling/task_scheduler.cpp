@@ -437,6 +437,14 @@ void TaskSchedulerQuery::clear_result_waiters(TaskSetManager &manager) {
     for (size_t i = 0; i < manager.tasks_.size(); ++i) {
         cancel_result_wait(manager, i, false);
         cancel_result_wait(manager, i, true);
+        auto &task = manager.tasks_[i];
+        if (task.metrics_retry_at) {
+            task.metrics_retry_at.reset();
+            if (task.wake_at) {
+                manager.deadlines_.erase({*task.wake_at, i});
+                task.wake_at.reset();
+            }
+        }
     }
 }
 void TaskSchedulerQuery::wake_result_waiters() {

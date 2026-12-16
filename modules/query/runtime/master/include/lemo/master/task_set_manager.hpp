@@ -63,6 +63,7 @@ public:
         bool result_read_counted = false;
         std::optional<CandidateOutput> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
+        std::optional<std::chrono::steady_clock::time_point> metrics_retry_at;
         std::future<RemoteStatus> retiring;
         bool work_queued = false, counted_active = false, counted_selected = false;
         size_t counted_node = 0;

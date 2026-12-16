@@ -198,6 +198,26 @@ struct ResultProgressProbe {
             "one free confirmation slot woke a herd of dependents");
         std::cout<<"RESULT_CONFIRM_LIMIT admitted=1 completed_future_still_busy=1 own_completion_events=1 notify_on_consume=1 retry_fallback_ms=0\n";
     }
+    static void metrics_retry_deadline() {
+        Fixture f(1,1,"confirmed");auto &task=f.manager->tasks_[0];
+        task.prepared_result->before_selected=[] { return false; };
+        const auto *storage=task.candidate->manifest.outputs.data();
+        f.step();
+        check(task.metrics_retry_at && task.wake_at==task.metrics_retry_at && !task.prepared_result &&
+            task.candidate && task.output_hashes && !task.confirm_waiter,
+            "metric contention did not retain its result with an explicit retry deadline");
+        const auto retry=*task.metrics_retry_at;
+        // Force an unrelated wake while the retry is still in the future.
+        task.metrics_retry_at=Clock::now()+std::chrono::seconds(1);
+        f.manager->queue_task(0);f.step();
+        check(f.confirms==0 && task.wake_at==task.metrics_retry_at &&
+            task.candidate->manifest.outputs.data()==storage,"unrelated wake bypassed metric retry backoff");
+        task.metrics_retry_at=retry;
+        // Cancellation must withdraw the same deadline without waiting for it.
+        f.query->abandon(true);f.query->detach();
+        check(!task.metrics_retry_at && !task.wake_at && !task.selected && f.confirms==0 && f.query->task_sets_.empty(),
+            "cancelled metric retry retained a deadline or restarted confirmation");
+    }
     static void cleanup_boundaries() {
         for(unsigned mode=0;mode<3;++mode) {
             Fixture f(100,4,"hash-ready");f.hold_confirm=true;f.step();
@@ -363,7 +383,7 @@ struct ResultProgressProbe {
             "TaskSet deadline did not retire the expired unsent wait without submitting");
     }
     static void run() {
-        definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
+        metrics_retry_deadline();definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
         std::ofstream csv;
         if(const auto *path=lemo::get_environment("LEMO_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");

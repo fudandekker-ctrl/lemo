@@ -242,6 +242,7 @@ void TaskSetManager::discard_candidate(Task &task) {
     task.result_waiting=false;task.result_legacy=false;
     task.candidate.reset();
     task.prepared_result.reset();
+    task.metrics_retry_at.reset();
     task.output_hashes.reset();
 }
 
@@ -304,6 +305,7 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
         return;
     }
     if (task.candidate || task.result_waiting) {
+        if (task.metrics_retry_at && now < *task.metrics_retry_at) { arm(index, *task.metrics_retry_at); return; }
         if(task.result_waiting && task.next_status>now){arm(index,task.next_status);return;}
         if (!task.read_waiter && !task.confirm_waiter) local_waiters_.insert(index);
         return;
@@ -997,6 +999,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         check(status.result.has_value(), "successful status missing manifest");
                         state.candidate = CandidateOutput{std::move(*status.result), observation_sequence};
                     }
+                    if (state.metrics_retry_at && Clock::now() < *state.metrics_retry_at) continue;
+                    state.metrics_retry_at.reset();
                     const auto &result = state.candidate->manifest;
                     if (!state.output_hashes) {
                         {
@@ -1086,7 +1090,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (callbacks_.select_fenced) {
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
-                    if (retry_metrics) { state.prepared_result.reset(); continue; }
+                    if (retry_metrics) {
+                        state.prepared_result.reset();
+                        // Contention or a stale prepared version needs fresh pool
+                        // work, even when no other completion can wake this Query.
+                        state.metrics_retry_at = Clock::now() + std::chrono::milliseconds(5);
+                        continue;
+                    }
                     release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity, observation_sequence);
                     discard_candidate(state);
                 } catch (const Cancelled &) { throw; }
