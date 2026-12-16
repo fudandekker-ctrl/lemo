@@ -711,7 +711,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 const bool combined=command==Operation::FetchResult;
                 require(combined || call.manifest.has_value(),"missing expected output");
                 const auto key=combined?rest:remote_task_key(call.manifest->identity);
-                ResultManifest expected;std::shared_ptr<AttemptReceipt> entry;
+                std::shared_ptr<AttemptReceipt> entry;
                 worker_detail::ArtifactLifecycle::Record artifact;
                 std::unique_ptr<worker_detail::ArtifactLifecycle::MetadataRead> reading;
                 {
@@ -720,10 +720,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     require(!stopping && found!=attempts.receipts_locked().end() && !found->second->cancelled() &&
                         !found->second->registration_retired() && found->second->state()=="succeeded" &&
                         found->second->artifacts && found->second->artifacts->result_locked(),"output attempt unavailable");
-                    entry=found->second;artifact=entry->artifacts;expected=*artifact->result_locked();
+                    entry=found->second;artifact=entry->artifacts;
+                    const auto &expected=*artifact->result_locked();
                     if(!combined)require(encode_result_manifest(expected)==encode_result_manifest(*call.manifest),"output attempt unavailable");
                     reading=artifacts->read_metadata_locked(artifact,entry->identity.query_id);
                 }
+                const auto &expected=reading->manifest();
                 const auto check=[&] {
                     if(call.check_cancelled)call.check_cancelled();
                     std::lock_guard<std::mutex> lock(mutex);

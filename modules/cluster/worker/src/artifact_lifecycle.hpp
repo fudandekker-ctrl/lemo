@@ -20,6 +20,9 @@ public:
     class MetadataRead {
     public:
         ~MetadataRead();
+        // Borrow outside state locking, only while this reader remains alive.
+        // An unpublished pin has no Manifest and this accessor rejects it.
+        const ResultManifest &manifest() const;
         MetadataRead(const MetadataRead &)=delete;
         MetadataRead &operator=(const MetadataRead &)=delete;
     private:
@@ -27,6 +30,7 @@ public:
         MetadataRead(ArtifactLifecycle &,Record,const std::string &query);
         ArtifactLifecycle &owner_;
         Record record_;
+        const ResultManifest *manifest_;
         std::string query_;
     };
     // Acquire under state locking; destroy outside it, before owner shutdown.

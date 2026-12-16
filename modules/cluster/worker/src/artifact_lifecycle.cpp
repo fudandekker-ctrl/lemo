@@ -12,7 +12,12 @@ ArtifactLifecycle::ArtifactLifecycle(fs::path tasks,std::mutex &state,NetworkSer
     : tasks_(std::move(tasks)),state_(state),transport_(transport),diagnostic_(std::move(diagnostic)),
       reader_released_(std::move(released)) {}
 ArtifactLifecycle::MetadataRead::MetadataRead(ArtifactLifecycle &owner,Record record,const std::string &query)
-    : owner_(owner),record_(std::move(record)),query_(query) {}
+    : owner_(owner),record_(std::move(record)),
+      manifest_(record_->result_ ? &*record_->result_ : nullptr),query_(query) {}
+const ResultManifest &ArtifactLifecycle::MetadataRead::manifest() const {
+    require(manifest_!=nullptr,"metadata reader has no published manifest");
+    return *manifest_;
+}
 ArtifactLifecycle::MetadataRead::~MetadataRead() {owner_.release_reader(record_,query_);}
 std::unique_ptr<ArtifactLifecycle::MetadataRead> ArtifactLifecycle::read_metadata_locked(const Record &record,const std::string &query) {
     // Complete allocations before arming the reader, so an allocation failure
@@ -90,6 +95,7 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
 }
 void ArtifactLifecycle::publish_locked(const std::string &key,const Record &record,const TaskSpec &spec,ResultManifest result,
     std::vector<MaterializedShuffleBlock> blocks,std::shared_ptr<const LogContext> log_context) {
+    require(record && !record->result_ && !record->metadata_readers_,"output metadata already published or being read");
     std::vector<ArtifactPublication> artifacts;
     artifacts.reserve(result.outputs.size());
     for (size_t i = 0; i < result.outputs.size(); ++i) {
