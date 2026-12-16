@@ -17,13 +17,13 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/alias_aware_output_expression.hpp"
-#include "lemo/execution/generate_predicate_helper.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::execution {
-class ProjectExec final : public CodegenSupportNode<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>> {
+class ProjectExec final : public PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode> {
 public:
-    using Base = CodegenSupportNode<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>>;
+    using Base = PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>;
     using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
 private:
     using StoredProjects = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
@@ -40,9 +40,6 @@ public:
     PlanningBorrow<const ProjectExec> with_project_list_and_child(NamedList, Ptr) const;
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
-    catalyst::AttributeSet used_inputs() const override;
-    InputRDDs input_rdds() const override;
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string verbose_string_with_operator_id(int32_t = 25) const override;
     std::string node_name() const override { return "Project"; }
     std::string arg_string(int32_t) const override;
@@ -60,12 +57,11 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
-    std::string do_produce(Context &) const override;
 private:
     catalyst::PlanningFields<StoredProjects> fields_;
 };
-class FilterExec final : public GeneratePredicateHelperNode<CodegenSupportNode<UnaryExecNode>> {
-    using Base = GeneratePredicateHelperNode<CodegenSupportNode<UnaryExecNode>>;
+class FilterExec final : public UnaryExecNode {
+    using Base = UnaryExecNode;
     struct GCArgs {
         GCBase base;
         std::tuple<cppgc::Member<const catalyst::Expression>> fields;
@@ -79,10 +75,7 @@ public:
     catalyst::Expression::Ptr condition() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }
     Attributes output() const override;
-    catalyst::AttributeSet used_inputs() const override { return {}; }
-    InputRDDs input_rdds() const override;
     metric::SQLMetricMap metrics() const override;
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string verbose_string_with_operator_id(int32_t = 25) const override;
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
@@ -100,7 +93,6 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override { return condition()->hash_code(); }
     PlanningRDD::Ptr do_execute() const override;
-    std::string do_produce(Context &) const override;
 private:
     catalyst::PlanningFields<cppgc::Member<const catalyst::Expression>> fields_;
     mutable catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>,

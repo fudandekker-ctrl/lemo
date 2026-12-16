@@ -66,7 +66,6 @@
 #include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
 #include "lemo/execution/datasources/v2/partition_execs.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
-#include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -3900,8 +3899,8 @@ void debug_column_metrics_definition(Borrow<Session> session) {
 
 // Metadata/delegation fixture only. It throws for every data execution mode;
 // no fake RDD, batch, row or broadcast payload is produced.
-class DebugInputProbe final : public e::CodegenSupportNode<e::LeafExecNode> {
-    using Shape = e::CodegenSupportNode<e::LeafExecNode>;
+class DebugInputProbe final : public e::LeafExecNode {
+    using Shape = e::LeafExecNode;
     using Stored = c::FieldCodec<Attributes>::Stored;
     using Fields = c::PlanningFields<Stored, Stored, cppgc::Member<const Session>, int32_t,
         int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int64_t>;
@@ -3939,8 +3938,6 @@ public:
         auto values = attributes(true);
         return values.empty() ? c::SortOrder::Ordering{} : c::SortOrder::Ordering{make<c::SortOrder>(values[0], c::SortDirection::descending())};
     }
-    bool need_copy_result() const override { return true; }
-    InputRDDs input_rdds() const override { ++fields_.get<5>(); return {}; }
     std::string node_name() const override { return "DebugInputDefinitionFixture"; }
     std::string arg_string(int32_t) const override { return std::to_string(fields_.get<3>()); }
     std::string code_arguments() const override { return arg_string(25); }
@@ -3965,20 +3962,16 @@ protected:
     e::PlanningRDD::Ptr do_execute() const override { ++fields_.get<6>(); throw std::runtime_error("debug fixture row execution"); }
     e::PlanningRDD::Ptr do_execute_columnar() const override { ++fields_.get<7>(); throw std::runtime_error("debug fixture columnar execution"); }
     std::any do_execute_broadcast() const override { ++fields_.get<8>(); throw std::runtime_error("debug fixture broadcast execution"); }
-    std::string do_produce(Context &) const override { throw std::logic_error("debug fixture codegen mock"); }
 private:
     mutable Fields fields_;
 };
 void debug_exec_definition(Borrow<Session> session) {
     using Debug = e::debug::DebugExec;
-    using Role = e::CodegenSupport;
     using Attrs = e::SparkPlan::Attributes;
     auto access = e::CurrentAccess::get();
-    static_assert(std::is_base_of_v<e::UnaryExecNode, Debug> && std::is_base_of_v<Role, Debug> && std::is_final_v<Debug>);
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Debug> && std::is_final_v<Debug>);
     static_assert(std::is_convertible_v<const Debug *, const e::SparkPlan *>);
     static_assert(std::is_same_v<Debug::ColumnMetrics, e::debug::DebugColumnMetrics>);
-    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_produce(std::declval<Role::Context &>())), std::string>);
-    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_consume(std::declval<Role::Context &>(), Role::ExprCodes{}, Role::ExprCode{})), std::string>);
     static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_execute_columnar()), e::PlanningRDD::Ptr>);
     static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_execute_broadcast()), std::any>);
     auto attr = make<c::AttributeReference>("debug_value", duckdb::LogicalType::BIGINT, false);
@@ -3995,14 +3988,12 @@ void debug_exec_definition(Borrow<Session> session) {
     check(plan->tuple_count()->is_registered() && plan->tuple_count()->count() == 0 &&
         !plan->tuple_count()->name() && !plan->tuple_count()->count_failed_values() && plan->column_stats()->get(0)->element_types()->is_registered(),
         "Debug eagerly owns ordinary registered counter and per-column Set, with original source registration defaults");
-    auto role = access.cast<const Role>(plan);
     auto root = access.cast<const e::SparkPlan>(plan);
     check(access.same_identity(root, access.cast<const e::SparkPlan>(access.cast<const e::UnaryExecNode>(plan))) &&
-        bool(role) && plan->output() == Attrs{attr} && plan->supports_columnar() && !plan->supports_row_based() &&
+        plan->output() == Attrs{attr} && plan->supports_columnar() && !plan->supports_row_based() &&
         bool(access.cast<const c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty(),
         "one real root/roles delegate output, capability and partitioning but retain source empty ordering");
-    check(plan->expressions().empty() && plan->produced_attributes().empty() && plan->used_inputs().empty() && plan->metrics().empty() &&
-        plan->need_copy_result() && plan->input_rdds().empty() && input->input_calls() == 1,
+    check(plan->expressions().empty() && plan->produced_attributes().empty() && plan->metrics().empty(),
         "child-only case has source default expression/metric contracts and delegates codegen input/copy requirement");
     auto first_cell = plan->column_stats()->get(0);
     auto nested = plan->make_column_metrics();
@@ -4052,8 +4043,6 @@ void debug_exec_definition(Borrow<Session> session) {
     auto no_codegen = make<ColumnarPolicyProbe>(0);
     Borrow<Debug> invalid;
     { auto active = session->activate_query(); invalid = make<Debug>(no_codegen); }
-    rejects<std::bad_cast>([&] { invalid->input_rdds(); });
-    rejects<std::bad_cast>([&] { invalid->need_copy_result(); });
     check(invalid->num_columns() == 0 && invalid->column_stats()->size() == 0,
         "non-codegen empty child is legal at construction and rejected only at actual role cast");
 }
@@ -4105,60 +4094,6 @@ void sample_metrics_definition(Borrow<Session> session) {
     verify_metric_copy_context(plan, session);
 }
 
-void whole_stage_metrics_definition(Borrow<Session> session) {
-    using Stage = e::WholeStageCodegenExec;
-    auto access = e::CurrentAccess::get();
-    check(!e::QueryExecutionSession::active_session(), "whole-stage metric fixture starts without an active Session");
-    auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
-    auto no_session = make<Stage>(child, int32_t{7});
-    rejects<std::logic_error>([&] { no_session->metrics(); });
-    rejects<std::logic_error>([&] { no_session->metrics(); });
-    const auto baseline = session->spark_context_calls;
-    Borrow<Stage> plan;
-    {
-        auto active = session->activate_query();
-        plan = make<Stage>(child, int32_t{7});
-        check(session->spark_context_calls == baseline, "stage construction captures Session without eagerly creating pipeline metrics");
-    }
-    auto metric = plan->metrics().at("pipelineTime");
-    check(plan->metrics().size() == 1 && metric->metric_type() == "timing" && metric->name() == std::optional<std::string>("duration") &&
-        metric->value() == 0 && session->spark_context_calls == baseline + 1,
-        "source pipelineTime lazily registers one real timing accumulator named duration");
-    metric->add(19);
-    check(plan->metrics().at("pipelineTime") == metric && plan->long_metric("pipelineTime")->value() == 19 &&
-        session->spark_context_calls == baseline + 1, "successful pipeline map reuses the same registered native metric");
-    auto other = make<Session>(session->native_rdd_backend());
-    auto other_conf = std::const_pointer_cast<lemo::sql::internal::SQLConf>(other->sql_conf());
-    other_conf->set_conf_string("spark.sql.codegen.useIdInClassName", "false");
-    Borrow<Stage> copied, from_null;
-    const auto before_copy = session->spark_context_calls;
-    {
-        auto active = other->activate_query();
-        copied = access.cast<const Stage>(plan->make_copy({child}));
-        from_null = access.cast<const Stage>(no_session->make_copy({child}));
-        check(plan->generated_class_name() == "GeneratedIteratorForCodegenStage7" && copied->generated_class_name() == "GeneratedIteratorForCodegenStage7" &&
-            from_null->generated_class_name() == "GeneratedIterator", "source class-name conf belongs to the captured Session across copy activation");
-        check(session->spark_context_calls == before_copy && other->spark_context_calls == 0, "metadata/copy/conf access never forces pipeline registration");
-        rejects<std::logic_error>([&] { no_session->metrics(); });
-    }
-    session->fail_context = true;
-    rejects<std::runtime_error>([&] { copied->metrics(); });
-    session->fail_context = false;
-    auto copied_metric = copied->metrics().at("pipelineTime");
-    check(copied_metric != metric && copied_metric->value() == 0 && session->spark_context_calls == before_copy + 2 &&
-        other->spark_context_calls == 0 && copied->codegen_stage_id() == 7 && copied->fast_equals(*plan),
-        "copied lazy pipeline map is cold, retains second-list ID/non-null original Session and retries after failed Context");
-    check(from_null->metrics().at("pipelineTime")->value() == 0 && other->spark_context_calls == 1 &&
-        from_null->fast_equals(*plan), "source null-session copy captures current Session without adding it to the case key");
-    plan->reset_metrics();
-    check(metric->value() == 0 && plan->metrics().at("pipelineTime") == metric, "source metric reset keeps the actual registered accumulator");
-    const auto calls = session->spark_context_calls;
-    Borrow<Stage> mock;
-    { auto active = session->activate_query(); mock = make<Stage>(child, int32_t{-9}); }
-    rejects<std::logic_error>([&] { mock->execute(); });
-    check(session->spark_context_calls == calls, "generation mock does not force lazy pipeline metric initialization");
-    verify_metric_copy_context(plan, session);
-}
 
 void columnar_to_row_metrics_definition(Borrow<Session> session) {
     using Convert = e::ColumnarToRowExec;
@@ -5882,7 +5817,6 @@ void contracts(){
     rename_truncate_partition_contracts(session, empty_lease);
     atomic_partition_mutation_contracts(session, empty_lease);
     sample_metrics_definition(session);
-    whole_stage_metrics_definition(session);
     sort_metrics_definition(session);
     columnar_to_row_metrics_definition(session);
     copy_context_guard_definition(session);

@@ -18,17 +18,16 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/spark_plan.hpp"
-#include "lemo/execution/codegen_support.hpp"
 #include "lemo/execution/query_execution.hpp"
 
 namespace lemo::execution {
-// Columnar.scala:58. The transition marker itself does not add CodegenSupport.
+// Columnar transition marker; local computation remains DuckDB-owned.
 class ColumnarToRowTransition : public UnaryExecNode {
 protected:
     using UnaryExecNode::UnaryExecNode;
 };
-class ColumnarToRowExec final : public CodegenSupportNode<ColumnarToRowTransition> {
-    using Shape = CodegenSupportNode<ColumnarToRowTransition>;
+class ColumnarToRowExec final : public ColumnarToRowTransition {
+    using Shape = ColumnarToRowTransition;
     using Fields = catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>>;
     struct GCArgs { GCBase base; Fields fields; };
     struct CopySession { QueryExecutionSession::Ptr session; };
@@ -43,7 +42,6 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     metric::SQLMetricMap metrics() const override;
-    InputRDDs input_rdds() const override;
     // Source override exposes doExecute publicly.
     PlanningRDD::Ptr do_execute() const override;
     std::string node_name() const override { return "ColumnarToRow"; }
@@ -58,10 +56,7 @@ protected:
     bool same_parameters(const SparkPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     QueryExecutionSession::Ptr copy_context_session() const override { return metric_session(); }
-    bool can_check_limit_not_reached() const override { return true; }
-    std::string do_produce(Context &) const override;
 private:
-    ExprCode gen_code_column_vector(Context &, const std::string &, const std::string &, const duckdb::LogicalType &, bool) const;
     QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
 
     Fields fields_;

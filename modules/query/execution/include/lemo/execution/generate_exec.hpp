@@ -21,12 +21,12 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/object_producer_exec.hpp"
-#include "lemo/execution/input_rdd_codegen.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/datasources/v2/pushed_down_operators.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 namespace lemo::execution {
-class GenerateExec final : public CodegenSupportNode<UnaryExecNode> {
-    using Shape = CodegenSupportNode<UnaryExecNode>;
+class GenerateExec final : public UnaryExecNode {
+    using Shape = UnaryExecNode;
     using Field0 = typename catalyst::FieldCodec<PlanningBorrow<const catalyst::Generator>>::Stored;
     using Field1 = typename catalyst::FieldCodec<std::vector<PlanningBorrow<const catalyst::Attribute>>>::Stored;
     using Field2 = typename catalyst::FieldCodec<bool>::Stored;
@@ -89,15 +89,6 @@ public:
     PlanningBorrow<const GenerateExec> with_native_input(Ptr) const;
     metric::SQLMetric::Ptr native_output_rows_metric(const std::shared_ptr<SparkContext> &expected_context = {}) const;
 
-    InputRDDs input_rdds() const override {
-        auto role = catalyst::CurrentAccess::get().cast<const CodegenSupport>(child());
-        if (!role) throw std::logic_error("GenerateExec child has no codegen role");
-        return role->input_rdds();
-    }
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override {
-        throw std::logic_error("GenerateExec doConsume is definition-only; local computation belongs to DuckDB");
-    }
-
     Attributes output() const override {
         auto result = required_child_output(); auto generated = generator_output();
         result.insert(result.end(), generated.begin(), generated.end()); return result;
@@ -107,8 +98,6 @@ public:
         return catalyst::AttributeSet::from_expressions(Expressions(attributes.begin(), attributes.end()));
     }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    bool need_copy_result() const override { return true; }
-
 protected:
     QueryExecutionSession::Ptr copy_context_session() const override {
         return catalyst::CurrentAccess::get().local(metrics_.get<0>());
@@ -141,12 +130,6 @@ protected:
         return hash;
     }
     PlanningRDD::Ptr do_execute() const override;
-    std::string do_produce(Context &context) const override {
-        auto access = catalyst::CurrentAccess::get();
-        auto role = access.cast<const CodegenSupport>(child());
-        if (!role) throw std::logic_error("GenerateExec child has no codegen role");
-        return role->produce(context, access.cast<const CodegenSupport>(self()));
-    }
 private:
     mutable cppgc::Member<const GenerateExec> native_observation_;
     Fields fields_;

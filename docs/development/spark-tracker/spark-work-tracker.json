@@ -9529,10 +9529,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "方案成型",
-        "next": "保留已确认的限定承接，围绕剩余源差异接线/完善，实际实施及验证另行授权。",
+        "status": "范围外",
+        "next": "不补齐 JVM 代码生成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：限定等价基础已确认；固定源职责：源InputAdapter在codegen边界转交孩子输入；WholeStage将一个计算区域生成并执行本地代码，保持输出与分区/顺序。；实际已有：封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。；确认缺口：没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。；待核：核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。；依据：modules/query/spark_task/src/region.cpp:34、modules/query/spark_task/src/region.cpp:166、modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226、modules/cluster/worker/src/fragment_execution.cpp:31；本轮静态复核，未修改实现或运行测试。",
+        "note": "JVM 代码生成职责已移除，普通原生执行保留；未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -9546,26 +9546,13 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:504",
-        "implementation_files": [
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/spark_task/src/native_rdd_planning_compile.cpp",
-          "modules/cluster/worker/src/fragment_execution.cpp"
-        ],
-        "completed_scope": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
+        "implementation_files": [],
+        "completed_scope": "代码生成专属外壳已删除，不代表运行验收。",
         "goal": "承接 InputAdapter 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：待核C++直接或等价承接；执行：待核实际消费者；验证：尚未对齐专项证据。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。"
-        ],
-        "pending_verification": [
-          "核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。"
-        ],
-        "consumers": [
-          "modules/query/spark_task/src/region.cpp:34",
-          "modules/query/spark_task/src/region.cpp:166",
-          "modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226",
-          "modules/cluster/worker/src/fragment_execution.cpp:31"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [
           {
             "report": "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json",
@@ -9728,7 +9715,8 @@
           ],
           "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
           "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
-        }
+        },
+        "scope": "excluded"
       },
       {
         "id": "OPERATOR-WholeStageCodegenExec",
@@ -9737,10 +9725,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "方案成型",
-        "next": "保留已确认的限定承接，围绕剩余源差异接线/完善，实际实施及验证另行授权。",
+        "status": "范围外",
+        "next": "不补齐 JVM 代码生成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：限定等价基础已确认；固定源职责：源InputAdapter在codegen边界转交孩子输入；WholeStage将一个计算区域生成并执行本地代码，保持输出与分区/顺序。；实际已有：封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。；确认缺口：没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。；待核：核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。；依据：modules/query/spark_task/src/region.cpp:34、modules/query/spark_task/src/region.cpp:166、modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226、modules/cluster/worker/src/fragment_execution.cpp:31；本轮静态复核，未修改实现或运行测试。",
+        "note": "JVM 代码生成职责已移除，普通原生执行保留；未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -9754,26 +9742,13 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:633",
-        "implementation_files": [
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/spark_task/src/native_rdd_planning_compile.cpp",
-          "modules/cluster/worker/src/fragment_execution.cpp"
-        ],
-        "completed_scope": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
+        "implementation_files": [],
+        "completed_scope": "代码生成专属外壳已删除，不代表运行验收。",
         "goal": "承接 WholeStageCodegenExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。"
-        ],
-        "pending_verification": [
-          "核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。"
-        ],
-        "consumers": [
-          "modules/query/spark_task/src/region.cpp:34",
-          "modules/query/spark_task/src/region.cpp:166",
-          "modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226",
-          "modules/cluster/worker/src/fragment_execution.cpp:31"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [
           {
             "report": "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json",
@@ -9958,7 +9933,8 @@
           ],
           "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
           "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
-        }
+        },
+        "scope": "excluded"
       },
       {
         "id": "OPERATOR-AQEShuffleReadExec",
@@ -33053,11 +33029,11 @@
             "InputRDDCodegen"
           ],
           "abstract": false,
-          "group": "物理计划具体节点",
-          "translation": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
-          "execution": "modules/query/spark_task/src/region.cpp:34；modules/query/spark_task/src/region.cpp:166；modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226；modules/cluster/worker/src/fragment_execution.cpp:31",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。 待核：核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。",
+          "group": "范围外",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OPERATOR-InputAdapter",
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
@@ -33075,12 +33051,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala",
           "source_line": 633,
           "source_blob": "920f61574770d39581b37c62c6f9e60b8292f00b",
-          "group": "关系/执行节点",
+          "group": "范围外",
           "implementation_files": [],
-          "translation": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
-          "execution": "modules/query/spark_task/src/region.cpp:34；modules/query/spark_task/src/region.cpp:166；modules/query/spark_task/src/native_rdd_planning_compile.cpp:1226；modules/cluster/worker/src/fragment_execution.cpp:31",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。 待核：核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "issue": "OPERATOR-WholeStageCodegenExec",
           "parents": [
             "UnaryExecNode",
@@ -37115,11 +37091,11 @@
             "SparkPlan"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },
@@ -37131,11 +37107,11 @@
             "CodegenSupport"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },
@@ -37147,11 +37123,11 @@
             "CodegenSupport"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },
@@ -37521,11 +37497,11 @@
             "BaseJoinExec"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "JVM 代码生成专属结构已删除",
+          "execution": "原生执行沿普通算子 owner",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },

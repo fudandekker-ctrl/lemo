@@ -103,18 +103,6 @@ size_t SortExec::parameter_hash() const {
     for (auto key : sort_order()) hash = hash * 31 + key->hash_code();
     return hash;
 }
-CodegenSupport::InputRDDs SortExec::input_rdds() const {
-    auto access = catalyst::CurrentAccess::get();
-    auto role = access.cast<const CodegenSupport>(child());
-    if (!role) throw std::bad_cast();
-    return role->input_rdds();
-}
-std::string SortExec::do_produce(Context &) const {
-    throw std::logic_error("SortExec doProduce is not implemented (definition-only translation)");
-}
-std::string SortExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
-    throw std::logic_error("SortExec doConsume is not implemented (definition-only translation)");
-}
 PlanningRDD::Ptr SortExec::do_execute() const {
     auto access = catalyst::CurrentAccess::get();
     auto result = rdd_backend()->sort(access.cast<const SortExec>(self()), child()->execute());

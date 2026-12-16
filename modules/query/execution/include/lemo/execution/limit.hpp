@@ -32,7 +32,6 @@ public:
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
-    catalyst::AttributeSet used_inputs() const { return {}; }
     std::string arg_string(int32_t) const override { return std::to_string(limit()); }
     std::string code_arguments() const override { return std::to_string(limit()) + "," + child()->as_code(); }
     JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }

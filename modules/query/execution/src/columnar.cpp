@@ -47,11 +47,6 @@ metric::SQLMetricMap ColumnarToRowExec::metrics() const {
     cached.emplace(catalyst::qualify_native(metric::SQLMetricMapLease::acquire(result)));
     return cached->get().get();
 }
-CodegenSupport::InputRDDs ColumnarToRowExec::input_rdds() const {
-    // Source erases the ColumnarBatch RDD type here. Native PlanningRDD already
-    // carries DuckDB batches; this does not perform any row conversion.
-    return {child()->execute_columnar()};
-}
 SparkPlan::Ptr ColumnarToRowExec::copy_with_children(Children replacement) const {
     if (replacement.size() != 1) throw std::invalid_argument("ColumnarToRowExec requires one child");
     auto access = catalyst::CurrentAccess::get();
@@ -64,14 +59,6 @@ SparkPlan::Ptr ColumnarToRowExec::copy_with_expressions(Expressions replacement)
 PlanningRDD::Ptr ColumnarToRowExec::do_execute() const {
     throw std::logic_error("ColumnarToRowExec execution is not implemented (definition-only translation)");
 }
-std::string ColumnarToRowExec::do_produce(Context &) const {
-    throw std::logic_error("ColumnarToRowExec doProduce is not implemented (definition-only translation)");
-}
-CodegenSupport::ExprCode ColumnarToRowExec::gen_code_column_vector(Context &, const std::string &, const std::string &,
-        const duckdb::LogicalType &, bool) const {
-    throw std::logic_error("ColumnarToRowExec genCodeColumnVector is not implemented (definition-only translation)");
-}
-
 metric::SQLMetricMap RowToColumnarExec::metrics() const {
     // Source keys: numInputRows / numOutputBatches. Registration requires the
     // query's real SparkContext; this definition-only node has no provider.

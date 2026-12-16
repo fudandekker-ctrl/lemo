@@ -6851,21 +6851,10 @@ void cache_tail_description_contracts() {
     rejects([&] { (void)cast<const col::InMemoryRelation>(mutable_relation->canonicalized())->stats_of_plan_to_cache(); }, "no source plan statistics");
     rejects([&] { (void)empty->compute_stats({}); }, "no source plan statistics");
     using Transition = lemo::test::cache_description::DescriptionColumnarTransition;
-    const auto adapter = make<e::InputAdapter>(physical);
-    const auto transition = make<Transition>(adapter);
-    const auto whole = make<e::WholeStageCodegenExec>(transition, 1);
-    check(col::InMemoryRelation::convert_to_columnar_if_possible(whole) == physical &&
-        col::InMemoryRelation::convert_to_columnar_if_possible(transition) == adapter &&
-        col::InMemoryRelation::convert_to_columnar_if_possible(adapter) == adapter &&
+    const auto transition = make<Transition>(physical);
+    check(col::InMemoryRelation::convert_to_columnar_if_possible(transition) == physical &&
         col::InMemoryRelation::convert_to_columnar_if_possible(physical) == physical,
-        "source conversion strips only exact wrapper shapes, preserving ordinary InputAdapter and nonmatching plans");
-    const auto bare_transition = make<Transition>(physical);
-    const auto unmatched = make<e::WholeStageCodegenExec>(bare_transition, 2);
-    const auto plain_whole = make<e::WholeStageCodegenExec>(physical, 3);
-    check(col::InMemoryRelation::convert_to_columnar_if_possible(unmatched) == unmatched &&
-        col::InMemoryRelation::convert_to_columnar_if_possible(plain_whole) == plain_whole &&
-        col::InMemoryRelation::convert_to_columnar_if_possible(bare_transition) == physical,
-        "a WholeStage without the nested InputAdapter keeps the entire original wrapper, unlike a direct transition");
+        "cache conversion removes the columnar transition and preserves ordinary plans");
     const auto failed = make<Transition>(physical, true, true);
     rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{}, logical, builder->session()); }, "cache display unavailable");
     rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{"named"}, logical, builder->session()); }, "cache mode unavailable");

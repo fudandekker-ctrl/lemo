@@ -17,11 +17,11 @@
 
 // Spark 4.0.1 SampleExec, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 namespace lemo::execution {
-class SampleExec final : public CodegenSupportNode<UnaryExecNode> {
-    using Shape = CodegenSupportNode<UnaryExecNode>;
+class SampleExec final : public UnaryExecNode {
+    using Shape = UnaryExecNode;
     using Fields = catalyst::PlanningFields<double, double, bool, int64_t, cppgc::Member<const QueryExecutionSession>>;
     struct GCArgs { GCBase base; Fields fields; };
     struct CopySession { QueryExecutionSession::Ptr session; };
@@ -39,10 +39,6 @@ public:
     int64_t seed() const { return fields_.get<3>(); }
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    catalyst::AttributeSet used_inputs() const override { return {}; }
-    InputRDDs input_rdds() const override;
-    bool need_copy_result() const override;
-    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     metric::SQLMetricMap metrics() const override;
     std::string node_name() const override { return "Sample"; }
     std::string arg_string(int32_t) const override;
@@ -57,9 +53,7 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
-    std::string do_produce(Context &) const override;
 private:
-    CodegenSupport::Ptr child_codegen() const;
     QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
 
     Fields fields_;

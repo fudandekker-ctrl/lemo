@@ -1,6 +1,5 @@
 #include "lemo/execution/columnar.hpp"
-#include "lemo/execution/input_adapter.hpp"
-#include "lemo/execution/whole_stage_codegen_exec.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #pragma once
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"

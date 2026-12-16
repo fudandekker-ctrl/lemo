@@ -41,27 +41,6 @@ PlanningBorrow<const ProjectExec> ProjectExec::with_project_list_and_child(Named
     return result;
 }
 SparkPlan::Attributes ProjectExec::output() const { Attributes result; for(const auto &project:project_list())result.push_back(project->to_attribute());return result; }
-c::AttributeSet ProjectExec::used_inputs() const {
-    std::unordered_map<c::ExprId,size_t,c::ExprIdHash> counts;
-    for (const auto &project:project_list()) project->foreach([&](const c::Expression::Ptr &expression){
-        if (const auto attribute = c::CurrentAccess::get().cast<const c::Attribute>(expression)) ++counts[attribute->expr_id()];
-    });
-    return references().filter([&](const c::AttributePtr &attribute){return counts[attribute->expr_id()]>1;});
-}
-CodegenSupport::InputRDDs ProjectExec::input_rdds() const {
-    const auto role = c::CurrentAccess::get().cast<const CodegenSupport>(child());
-    if (!role) throw std::logic_error("ProjectExec inputRDDs requires its actual child codegen role");
-    return role->input_rdds();
-}
-std::string ProjectExec::do_produce(Context &context) const {
-    auto access = c::CurrentAccess::get();
-    const auto role = access.cast<const CodegenSupport>(child());
-    if (!role) throw std::logic_error("ProjectExec produce requires its actual child codegen role");
-    return role->produce(context, access.cast<const CodegenSupport>(self()));
-}
-std::string ProjectExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
-    throw std::logic_error("ProjectExec JVM expression code generation is unavailable; native execution uses DuckDB");
-}
 std::string ProjectExec::verbose_string_with_operator_id(int32_t) const {
     // EXPLAIN retains the actual projection expressions, including aliases;
     // output Attributes alone would lose the expression being computed.
@@ -124,20 +103,6 @@ metric::SQLMetricMap FilterExec::metrics() const {
         cached.emplace(c::qualify_native(metric::SQLMetricMapLease::acquire(values)));
     }
     return cached->get().get();
-}
-CodegenSupport::InputRDDs FilterExec::input_rdds() const {
-    const auto role = c::CurrentAccess::get().cast<const CodegenSupport>(child());
-    if (!role) throw std::logic_error("FilterExec inputRDDs requires its actual child codegen role");
-    return role->input_rdds();
-}
-std::string FilterExec::do_produce(Context &context) const {
-    auto access = c::CurrentAccess::get();
-    const auto role = access.cast<const CodegenSupport>(child());
-    if (!role) throw std::logic_error("FilterExec produce requires its actual child codegen role");
-    return role->produce(context, access.cast<const CodegenSupport>(self()));
-}
-std::string FilterExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
-    throw std::logic_error("FilterExec JVM predicate code generation is unavailable; native execution uses DuckDB");
 }
 std::string FilterExec::verbose_string_with_operator_id(int32_t max_fields) const {
     return "\n" + formatted_node_name() + "\n" + format_field("Input", child()->output()) +

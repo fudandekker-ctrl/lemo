@@ -1,14 +1,14 @@
 // Apache Spark 4.0.1 ExistingRDD.scala:276-327 and SparkStrategies.singleRowRdd.
 // Fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #pragma once
-#include "lemo/execution/input_rdd_codegen.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/stream_source_aware_spark_plan.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 
 namespace lemo::execution {
-class RDDScanExec final : public InputRDDCodegenNode<LeafExecNode>, public StreamSourceAwareSparkPlan {
-    using Shape = InputRDDCodegenNode<LeafExecNode>;
+class RDDScanExec final : public LeafExecNode, public StreamSourceAwareSparkPlan {
+    using Shape = LeafExecNode;
     using StoredAttributes = typename catalyst::FieldCodec<Attributes>::Stored;
     using StoredOrdering = typename catalyst::FieldCodec<catalyst::SortOrder::Ordering>::Stored;
     using Fields = catalyst::PlanningFields<StoredAttributes, cppgc::Member<const InternalRowRDDDescription>,
@@ -34,7 +34,7 @@ public:
     catalyst::SortOrder::Ordering output_ordering() const override;
     PlanningBorrow<const catalyst::SparkDataStream> get_stream() const override { return catalyst::CurrentAccess::get().local(fields_.get<5>()); }
     bool is_one_row() const { return fields_.get<6>(); }
-    PlanningRDD::Ptr input_rdd() const override;
+    PlanningRDD::Ptr input_rdd() const;
     metric::SQLMetricMap metrics() const override;
     std::string node_name() const override;
     std::string arg_string(int32_t) const override;
@@ -44,7 +44,6 @@ public:
         Shape::Trace(visitor); fields_.Trace(visitor); display_name_.Trace(visitor); metrics_.Trace(visitor); input_rdd_.Trace(visitor);
     }
 protected:
-    bool create_unsafe_projection() const override { return true; }
     QueryExecutionSession::Ptr copy_context_session() const override { return catalyst::CurrentAccess::get().local(fields_.get<7>()); }
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
