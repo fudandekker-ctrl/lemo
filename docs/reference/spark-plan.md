@@ -335,7 +335,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 124 | 范围外（跨语言） | AggregateInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AggregateInPandasExec.scala:45 | UnaryExecNode, PythonSQLMetrics | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
 | 125 | 原生等价适配（未运行验收） | ArrowEvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala:64 | NativeScalarEvalExec, PythonSQLMetrics | 原 Batch/Arrow 专属节点已合并为统一原生标量 Eval；不保存 evalType、不引入跨语言 runner。参数预求值、函数链及输出身份校验保留。见[统一边界](#native-scalar-eval)。 |
 | 126 | 范围外（Python UDTF） | ArrowEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonUDTFExec.scala:42 | EvalPythonUDTFExec, PythonSQLMetrics | Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。 |
-| 127 | 待讨论 | AttachDistributedSequenceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala:36 | UnaryExecNode | BasicOperators 已接序号属性与 child；缺按分区计数并分配全局连续偏移的执行能力。；OPERATOR-AttachDistributedSequenceExec |
+| 127 | 范围外 | AttachDistributedSequenceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala:36 | UnaryExecNode | AttachDistributedSequence 家族已按批处理 SQL 产品范围删除；不提供额外全局连续索引。普通窗口、排序、分区及字段身份机制保留。本次未编译、未运行测试。 |
 | 128 | 原生等价适配（未运行验收） | BatchEvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala:37 | NativeScalarEvalExec, PythonSQLMetrics | 原 Batch/Arrow 专属节点已合并为统一原生标量 Eval；不保存 evalType、不引入跨语言 runner。参数预求值、函数链及输出身份校验保留。见[统一边界](#native-scalar-eval)。 |
 | 129 | 范围外（Python UDTF） | BatchEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonUDTFExec.scala:46 | EvalPythonUDTFExec, PythonSQLMetrics | Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。 |
 | 130 | 范围外（跨语言） | FlatMapCoGroupsInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInArrowExec.scala:44 | FlatMapCoGroupsInBatchExec | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
@@ -2207,14 +2207,9 @@ CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[�
 [定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖非空 LP 下的空输出、无 PP child、max_fields 透传、clone/相等/hash、不同 LP 不等及执行恒拒绝。本次按用户要求不编译、不运行 C++ 断言；定义翻译与运行验证分别记录，OPERATOR-ExplainOnlySparkPlan 的具体命令接入范围保持开放。
 
 <a id="attach-distributed-sequence-definition"></a>
-## AttachDistributedSequenceExec 定义与执行边界
+## AttachDistributedSequenceExec（范围外，已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala`。
-[定义](../../modules/query/execution/include/lemo/execution/python/attach_distributed_sequence_exec.hpp)直接继承 UnaryExecNode；sequence_attr 与 child 对应源构造参数，output 对应源 val，在构造时保存序号列及 child 的全部有序输出槽。produced_attributes 仅序号列，普通表达式字段仅该属性；output_partitioning 透传 child，output_ordering 保持源未声明状态，不因 child 已排序而声称保序。复制子节点/表达式时重建派生输出，clone 不复制源 transient cached RDD。
-
-源 `cached` 以受管 PlanningRDD 槽保留并 Trace；[执行体](../../modules/query/execution/src/python/attach_distributed_sequence_exec.cpp)明确 mock，不执行 child、不伪造序号，也不会取得缓存。cleanup_resources 在未取得缓存的状态继续传递 child cleanup；真实 persist/localCheckpoint/unpersist、缓存配置与全局 zipWithIndex 未移植。simple_string 保留源输出截断和 Index 文本布局，截断数量依据固定 SQL API `catalyst/util/StringUtils.scala`；属性文本沿当前 C++ 诊断表示，不在本节点新建源 helper 的全局一次性日志状态。
-
-[定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖新增首列、重复 child 输出槽、自产属性与 references、Single/Unknown 分区传递、排序不透传、子节点替换、clone、零/单字段诊断及 mock 下的 child cleanup。已读固定 DataFrameSuite 的 SPARK-36338（多分区唯一序号和 take），该执行行为不由定义断言证明。当前未接 PythonEvals/SQL intrinsic 的生产选择或原生 Task 消费；用户要求不编译，新增 C++ 断言未运行，父项执行与接入范围保持开放。
+额外全局连续索引不属于当前批处理 SQL 范围；逻辑/物理节点、策略及专属测试已删除。普通窗口、排序、分区和字段身份机制保留。本次未编译、未运行测试。
 
 <a id="row-to-columnar-definition"></a>
 ## RowToColumnarTransition / RowToColumnarExec 定义边界

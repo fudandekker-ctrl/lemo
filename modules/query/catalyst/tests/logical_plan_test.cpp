@@ -77,7 +77,6 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -1611,20 +1610,10 @@ void python_evaluation_description_contracts() {
             return {};
         }); }, "NativeScalarEval requires NativeScalarUDF");
     }
-    const auto sequence = make<c::AttachDistributedSequence>(out, child);
-    check(sequence->sequence_attr() == out && sequence->output() == Attrs({out, a, b}) &&
-        sequence->expressions().to_vector() == Exprs({out}) && sequence->references().empty() &&
-        sequence->produced_attributes() == c::AttributeSet::from_expressions({out}) &&
-        sequence->simple_string(1).find("Index: ") != std::string::npos,
-        "AttachDistributedSequence prepends the declared sequence attribute and identifies only it as produced");
-    const auto sequence_copy = cast<const c::AttachDistributedSequence>(sequence->transform_expressions_down(
-        [&](const Expr &expr) -> std::optional<Expr> { if (expr == out) return b; return {}; }));
-    check(sequence_copy->sequence_attr() == b && sequence_copy->output() == Attrs({b, a, b}),
-        "sequence attribute replacement preserves original child output including duplicates");
     const c::TreeNodeTag<std::string> tag{"native-scalar-eval-description-copy"};
-    for (const Ptr &plan : {Ptr(batch), Ptr(sequence)}) {
+    for (const Ptr &plan : {Ptr(batch)}) {
         const auto result = plan->output().back();
-        if (plan != sequence) rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
+        rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == result) return literal;
             return {};
         }); }, "Attribute");
@@ -1635,10 +1624,7 @@ void python_evaluation_description_contracts() {
             clone->get_tag_value(tag) == "saved" && copied->children()[0] == replacement &&
             copied->with_new_children({child})->fast_equals(*plan), "native scalar eval and sequence clones/child copies retain all declaration fields and tags");
     }
-    rejects([&] { sequence->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-        if (expr == out) return literal;
-        return {};
-    }); }, "sequence requires Attribute");
+
 }
 
 void scripting_leaf_description_contracts() {

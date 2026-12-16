@@ -7,7 +7,6 @@
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
@@ -88,12 +87,6 @@ void basic_pruning(Fixture &f) {
                 return bool(planning_cast<const c::Expand>(node));
             }), "COUNTSTAR must prune Expand/PF outputs to a real zero-field row domain");
     }
-    auto sequence=attr("seq",d::LogicalType::BIGINT);auto attached=planning_node<c::AttachDistributedSequence>(sequence,f.leaf);
-    check(attached->output()[0]==sequence&&attached->produced_attributes()==c::AttributeSet(sequence)&&attached->references().empty(),"sequence metadata field is generated, not an input reference");
-    check(attached->clone()->fast_equals(*attached),"sequence metadata clone");
-    auto dropped=rule->apply(project({f.a},attached));check(!dropped->exists([](const Plan &p){return dynamic_cast<const c::AttachDistributedSequence *>((&*p))!=nullptr;}),"unreferenced sequence node is dropped using its actual type");
-    auto kept=planning_cast<const c::Project>(rule->apply(project({sequence},attached)));auto seq=planning_cast<const c::AttachDistributedSequence>(kept->child());
-    check(seq&&seq->child()->output().empty(),"used sequence remains while unrelated input columns prune");
     auto object=attr("object");auto deserialize=planning_node<c::DeserializeToObject>(f.a,object,f.leaf);
     auto deserialized=planning_cast<const c::DeserializeToObject>(rule->apply(deserialize));check(deserialized->child()->output_set()==c::AttributeSet(f.a),"DeserializeToObject inputs follow deserializer references");
 }

@@ -141,7 +141,7 @@
 | 121 | `MapPartitionsInRWithArrow` | `MapPartitionsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、包、广播变量、输入 schema 和原输出；缺 Arrow R 批执行宿主。 本轮静态核对，未编译或运行。 |
 | 122 | `FlatMapGroupsInR` | `FlatMapGroupsInRExec` | BasicOperators 已分派。交接 R 函数、键/值反序列化、输入/输出 schema、分组与数据属性；缺 R 分组宿主。 本轮静态核对，未编译或运行。 |
 | 123 | `FlatMapGroupsInRWithArrow` | `FlatMapGroupsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、键反序列化、分组属性、输入 schema 和原输出；缺 R Arrow 分组宿主。 本轮静态核对，未编译或运行。 |
-| 124 | `AttachDistributedSequence` | `AttachDistributedSequenceExec` | BasicOperators 已分派。交接序号属性和待规划子树；缺全局连续偏移执行。 本轮静态核对，未编译或运行。 |
+| 124 | `AttachDistributedSequence` | 范围外 | 逻辑/物理节点及专属分支已移除；未编译、未运行测试。 |
 | 125 | `DeserializeToObject` | `DeserializeToObjectExec` | BasicOperators 已分派。交接反序列化表达式、对象输出属性和待规划子树；缺实际对象 evaluator。 本轮静态核对，未编译或运行。 |
 | 126 | `SerializeFromObject` | `SerializeFromObjectExec` | BasicOperators 已分派。交接 serializer 表达式和待规划子树；执行与 codegen 消费仍为占位。 本轮静态核对，未编译或运行。 |
 | 127 | `MapPartitions` | `MapPartitionsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
@@ -1354,7 +1354,7 @@ CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 default
 
 
 <a id="merge-rows"></a>
-## MergeRows / Instruction 与 AttachDistributedSequence 元信息
+## MergeRows / Instruction 元信息
 
 [MergeRows 节点及指令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/merge_rows.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/merge_rows.cpp)按固定 Spark 4.0.1 `plans/logical/MergeRows.scala` 全文接入，保留 isSourceRowPresent、isTargetRowPresent、三个有序 Instruction 序列、checkCardinality、output、child。Instruction 是真实 Unevaluable 表达式，nullable=false、dataType 为 native SQLNULL；Keep 的 children 为 condition+output，Discard 为 UnaryLike，Split 另保留 output/otherOutput 两段边界。相同平铺 children 不代表不同 Split 分组相等；三个序列的边界也参与节点身份。指令不执行 C++ 行计算。
 
@@ -1364,7 +1364,7 @@ producedAttributes 只含 output 中不属于 inputSet 的属性；references �
 
 新增 formal 断言覆盖超过 25 字段、全部 source Product、Split/三组边界、隐式 row ID/产生属性、默认 case-sensitive 配置、显式覆盖和 Unicode 拒绝/关闭 cardinality。已有 ColumnPruning 消费测试同时纳入本批，native Analyzer/Optimizer Before/After 对 MergeRows 明确拒绝。源码虽有 MergeRowsExec 声明，不据此开放实际 native read 规划或声称 MERGE 执行已支持。本批产品改动已独立审查无发现；既有 ColumnPruning 夹具先补 IsNotNull 直接 include，再补与独立 LP 准入夹具相同的 PRIVATE 现有实现/诊断库链接。准备失败报告为 `runs/test-runner/20261201T170950Z-a26db1df/report.json`、`runs/test-runner/20261201T171549Z-61c79d10/report.json`；均未进入测试。`runs/test-runner/20261201T171753Z-e5b32939/report.json` 中 formal/ColumnPruning/module/documentation 通过，准入夹具因缺 SQLConf runtime host 报错；已补与现有 analyzer/optimizer-read 测试相同的 planner_conf_fixture 初始化，产品代码未变，剩余准入/module/doc 已由 `runs/test-runner/20261201T171945Z-309a6922/report.json` 通过覆盖；产品代码相同，formal/消费者复用前份成功证据，独立审查均无发现。
 
-[AttachDistributedSequence](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp)对应固定 `pythonLogicalOperators.scala:346–361` 的纯节点：sequenceAttr 放在 child.output 前，producedAttributes 为该列，普通 expressions 仅该属性；复制保留身份、孩子和诊断字段，不新增 intrinsic pattern。内部函数/API、序号计算、缓存及 RDD 机制均未实现。实际核对 FunctionRegistry、Dataset.withSequenceColumn、Scala dataframe 测试及 pandas 调用：它主要用于 pandas 默认索引，但存在 Scala internalFn 调用，不能简单称为“只有 Python 可到达”。
+额外连续索引家族 AttachDistributedSequence 已按产品范围移除，普通字段身份和 MergeRows 合同保留。
 
 [catalyst_column_pruning](../../modules/engine/duckdb/tests/column_pruning_test.cpp)验证 instruction 克隆/分段、真实 Unevaluable 分类、三个指令序列顺序、普通及隐式引用、重复名字下首 row ID、大小写配置、关闭 cardinality、缺 row ID、复制类型错误，以及保留必要 row ID 的实际列剪裁。序号节点验证生成属性、复制、未引用删除及使用时的输入剪裁。固定归档未找到直接的 MergeRows 元信息单测；另核读 MergeIntoTableSuiteBase 条件 DELETE cardinality 的相关端到端场景作为消费者依据，没有运行它或将其结果归给本描述。
 
@@ -1627,7 +1627,7 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 
 ### 原生标量 Eval 与序列描述
 
-`plans/logical/native_scalar_eval.hpp/.cpp` 定义唯一 NativeScalarEval；原 BaseEvalPython/BatchEvalPython/ArrowEvalPython 已合并。udfs/resultAttrs/child、有序重复结果属性、引用、producedAttributes、表达式改写和带 tag 的 clone/换 child 合同保留，不再有 evalType。表达式 NativeScalarUDF 及提取规则见[优化器 owner](optimizer-framework.md#python-scalar-udf-extraction)。AttachDistributedSequence 保原独立描述。
+`plans/logical/native_scalar_eval.hpp/.cpp` 定义唯一 NativeScalarEval；原 BaseEvalPython/BatchEvalPython/ArrowEvalPython 已合并。udfs/resultAttrs/child、有序重复结果属性、引用、producedAttributes、表达式改写和带 tag 的 clone/换 child 合同保留，不再有 evalType。表达式 NativeScalarUDF 及提取规则见[优化器 owner](optimizer-framework.md#python-scalar-udf-extraction)。AttachDistributedSequence 已退出产品范围并删除。
 
 Python UDTF 专属模型及夹具已移除；BaseEvalUDTF 的通用输出与合法性合同保留。本次现有描述/准入测试源码同步到统一节点，历史报告仅证明其原制品，未编译或运行当前改动。
 

@@ -21,7 +21,6 @@
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include <typeindex>
 #include <unordered_map>
@@ -81,7 +80,6 @@ Plan replace_outputs(const Plan &old, Attrs output) {
     return copied(old, [&]() -> Plan {
         if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, g->generator(), g->unrequired_child_index(), g->outer(), g->qualifier(), output, g->child()); }();
         if (const auto *e = dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, e->projections(), output, e->child()); }();
-        if (const auto *a = dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<AttachDistributedSequence>::make(access, output.at(0), a->child()); }();
         throw std::logic_error("unexpected explicit-output replacement");
     });
 }
@@ -120,7 +118,7 @@ Renewed renew(ExprIdMap &existing, const Plan &plan) {
     const bool renewable = dynamic_cast<const MultiInstanceRelation *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
-        dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!renewable || !current->resolved()) return renewed;
     Attrs tracked;
     std::function<Plan()> replace;
@@ -133,7 +131,7 @@ Renewed renew(ExprIdMap &existing, const Plan &plan) {
         replace = [=] { return replace_names(current, fresh_names(names_of(current))); };
     } else if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = g->generator_output(); replace = [=] { return replace_outputs(current, fresh_attrs(g->generator_output())); };
-    } else if (dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+    } else if (dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = current->produced_attributes().to_seq();
         replace = [=] { return replace_outputs(current, fresh_attrs(dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? current->output() : current->produced_attributes().to_seq())); };
     } else return renewed;
@@ -177,9 +175,6 @@ void collect_conflicts(const Plan &plan, const AttributeSet &conflicts, Replacem
         const auto named_aliases = aliases(a->aggregate_expressions());
         if (!named_aliases.intersect(conflicts).empty()) { remember(replace_names(plan, new_aliases(a->aggregate_expressions()))); return; }
         if (named_aliases.size() == a->aggregate_expressions().size()) return;
-    }
-    if (dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !plan->produced_attributes().intersect(conflicts).empty()) {
-        remember(replace_outputs(plan, fresh_attrs(plan->produced_attributes().to_seq()))); return;
     }
     if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); g && !plan->produced_attributes().intersect(conflicts).empty()) {
         remember(replace_outputs(plan, fresh_attrs(g->generator_output()))); return;

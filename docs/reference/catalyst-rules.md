@@ -336,7 +336,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 
 [永久规则](../../modules/query/catalyst/include/lemo/catalyst/analysis/deduplicate_relations.hpp)及[实现](../../modules/query/catalyst/src/analysis/deduplicate_relations.cpp)对应固定 Spark 4.0.1 `DeduplicateRelations.scala:1–510`，全文已核读。第一阶段按实际节点类及原始 `exprId.id` 分桶，依次更新 children、嵌入 SubqueryExpression，再更新重复输出；streaming 子树保持原引用。第二阶段按源 childrenResolved/noMissingInput 门禁处理 Join/LateralJoin/Intersect/Except 与非 by-name Union。collector 在可更新输出的生产者处停止，使用结构键 last-wins 映射及 transformUpWithNewOutput 传播位置输出映射；找不到生产者时保持冲突，交后续分析检查拒绝，不能宣称成功。Union 的投影去重是源专有分支，不用作通用去重替代，也不引入 Gather。
 
-当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、AttachDistributedSequence、Generate、Expand、Window。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
+当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、Generate、Expand、Window。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
 
 源码测试依据：已核读 AnalysisSuite:1463–1498/1640–1742/1751–1775 的重复子树、嵌套子查询、CTE重复属性/Alias；DataFrameSelfJoinSuite:34–74/352–369 的自连接及 tags。它们是 Analyzer/查询组合测试，未运行 JVM suite，不冒称独立 helper 的上游测试。[本地聚焦测试](../../modules/query/catalyst/tests/deduplicate_relations_test.cpp)验证规则本体与嵌套类型映射，不证明完整 Analyzer 或 SQL 生产链。
 
@@ -1235,13 +1235,13 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 
 [接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后单独普通 transformUp 清理 Project→Filter→Project；不将清理合并为同一方向遍历。
 
-当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；未引用的 AttachDistributedSequence 删除；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
+当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
 
 属性需求集合按 ExprId；Expand 与 Union 中源码 Seq.contains 的位置成员判断仍用完整结构身份。Expand 不单独剪 output 而漏改每一行 projection；Union 从第一 child 的剪后输出决定各分支相同位置，不能按不同分支 ExprId 查找。Generate 先用 project references − produced + generator references 剪孩子，再在**新孩子**上按 generator references − project references 重算 unrequiredChildIndex。分组键、Join condition、Sort key、MergeRows 的隐式 row ID 等必要引用不能随上层输出删除。WithCTE 定义保持完整，仅剪主 plan。
 
 pruned_child 保留输出次序，仅在存在多余列时插 Project；新节点使用已有查询快照并清除失效的 Empty2Null 排序证明。清理仅删除孩子输出的子集、全 AttributeReference 的内层 Project；条件中子查询 output 与底层 child.output 有交集时保留。Alias 即使复用相同 ExprId 也不属于 AttributeReference-only 清理目标。
 
-本轮补齐 FlatMapGroupsInPandas 永久逻辑描述及按 references 裁剪孩子的分支（输出属于 producedAttributes）；另补 Project(UpdateEventTimeWatermarkColumn) 的明确不裁剪分支。[水位永久节点/原Analyzer批清理](#eliminate-event-time-watermark)继续复用。两项均为源码树改写，不开放 Pandas 或流式执行。未使用 nodeName 无操作占位。AttachDistributedSequence 元信息已移植，但 internal distributed_sequence_id/Scala 内部调用、pandas API 和序号执行仍未接通，不能声称该执行域已获支持。Python/流式未迁部分不计作源 object 无差异移植。
+本轮补齐 FlatMapGroupsInPandas 永久逻辑描述及按 references 裁剪孩子的分支（输出属于 producedAttributes）；另补 Project(UpdateEventTimeWatermarkColumn) 的明确不裁剪分支。[水位永久节点/原Analyzer批清理](#eliminate-event-time-watermark)继续复用。两项均为源码树改写，不开放 Pandas 或流式执行。未使用 nodeName 无操作占位。AttachDistributedSequence 及其专属裁剪分支已按范围删除。Python/流式未迁部分不计作源 object 无差异移植。
 
 实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改本规则；collector `a839e60a7` 首轮集中构建及本项实际运行通过（同上述union-columns-r1报告），原45处check、3处rejects及全部字符串预期保留。
 

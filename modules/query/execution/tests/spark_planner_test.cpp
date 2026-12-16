@@ -3,8 +3,6 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
-#include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
-#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"

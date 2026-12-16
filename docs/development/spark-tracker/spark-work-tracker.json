@@ -28275,10 +28275,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "BasicOperators 已接序号属性与 child；缺按分区计数并分配全局连续偏移的执行能力。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "不再补齐连续索引执行。",
+        "acceptance": "范围外，不计实现完成或验收通过。",
+        "note": "AttachDistributedSequence 家族已按批处理 SQL 产品范围删除；不提供额外全局连续索引。普通窗口、排序、分区及字段身份机制保留。本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -28290,33 +28290,13 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala:36",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp",
-          "modules/query/catalyst/src/optimizer/column_pruning.cpp",
-          "modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp"
-        ],
-        "completed_scope": "已有AttachDistributedSequence LP、DeduplicateRelations与ColumnPruning消费者；旧native rank/offset的Count/Prefix基础也存在，但未接该算子的真实zipWithIndex/缓存策略。",
+        "implementation_files": [],
+        "completed_scope": "连续索引家族已删除；不作为实现完成或运行验收。",
         "goal": "核对 AttachDistributedSequenceExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
-        "pending_verification": [
-          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52",
-          "modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp:23",
-          "modules/query/catalyst/src/optimizer/column_pruning.cpp:61",
-          "modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp:103"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -28367,7 +28347,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -28377,10 +28357,7 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有AttachDistributedSequence LP、DeduplicateRelations与ColumnPruning消费者；旧native rank/offset的Count/Prefix基础也存在，但未接该算子的真实zipWithIndex/缓存策略。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外，已删除"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -28388,82 +28365,7 @@
           "current": "待讨论",
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
-        "basic_followup": {
-          "kind": "已有底座，算子主链未接",
-          "source_contract": "真实分片计数/前缀得到全局连续index并按策略缓存/清理；这是批处理辅助算子，不是Python解释器本身。",
-          "existing": "已有AttachDistributedSequence LP、DeduplicateRelations与ColumnPruning消费者；旧native rank/offset的Count/Prefix基础也存在，但未接该算子的真实zipWithIndex/缓存策略。",
-          "confirmed_gap": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "evidence": [
-            {
-              "path": "modules/query/execution/src/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-              "line": 167,
-              "symbol_or_gate": "native read analysis expression family is not yet supported",
-              "excerpt": "            \"native analysis comparison binding differs from the actual backend\");\n    } else unsupported(\"native read analysis expression family is not yet supported\");\n    // Validate descendants explicitly: a resolved parent must not hide a UDF,\n    // object expression, subquery, Cast, or stale reference inside its children.\n    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);\n    require(expression->resolved(), \"native analysis expression is unresolved\");",
-              "file_sha256": "d7e5aaf349c2946f44551bba42fa9ee9d2c52d06d4e6d290f5e59b06193e9120"
-            },
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 132,
-              "symbol_or_gate": "Unsupported physical node ",
-              "excerpt": "        const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);\n        if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument(\"Unsupported physical node \" + node->node_name() + \" in closed native Task region; explicit input binding or implementation required\");\n        if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument(\"Native Task region has unmet physical distribution or ordering requirements at \" + node->node_name());\n        require(node->children().size()==1,\"Native unary region node must have one child\");\n        auto native=compile(node->children()[0]);\n        if(project)native=compile_native_project(connection,*project,std::move(native),allocate());",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/native_planning/src/runtime.cpp",
-              "line": 52,
-              "symbol_or_gate": "autoload_known_extensions",
-              "excerpt": "        config.SetOptionByName(\"enable_external_access\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoload_known_extensions\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoinstall_known_extensions\", duckdb::Value::BOOLEAN(false));\n        disabled = disabled_native_optimizer_rules(physical_kernel_options(options));\n        apply_native_optimizer_options(config, physical_kernel_options(options));\n        database = std::make_unique<duckdb::DuckDB>(nullptr, &config);",
-              "file_sha256": "083f896100006ac861d7eebf05099a6632c9ff59d4ec05f5e1aec79dd291ef50"
-            },
-            {
-              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp",
-              "line": 23,
-              "symbol_or_gate": "class AttachDistributedSequence",
-              "excerpt": "// does not install the internal function, Python API or sequence execution.\nclass AttachDistributedSequence final : public UnaryNode {\nprivate:\n    struct GCArgs {\n        PreparedOrigin origin;\n        UnaryLike<LogicalPlan>::PreparedChildren children;",
-              "file_sha256": "db93cf3c3ed3231423e3b573e151e6e0488ba636d84297d1b213e0b4f19af42a"
-            },
-            {
-              "path": "modules/query/catalyst/src/optimizer/column_pruning.cpp",
-              "line": 61,
-              "symbol_or_gate": "AttachDistributedSequence",
-              "excerpt": "        }\n        if (const auto *sequence = dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))\n            if (!required.contains(*sequence->sequence_attr())) return project->with_new_children({pruned_child(sequence->child(), required)});\n    }\n    if (const auto *deserializer = dynamic_cast<const DeserializeToObject *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))\n        if (!deserializer->child()->output_set().subset_of(deserializer->references())) return deserializer->with_new_children({pruned_child(deserializer->child(), deserializer->references())});",
-              "file_sha256": "91dced6a48a7a81f631bbfe11883a99bd71b6161684b5470ce805e12eb80f8d0"
-            },
-            {
-              "path": "modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp",
-              "line": 103,
-              "symbol_or_gate": "enum class NativeRankRole",
-              "excerpt": "}\nenum class NativeRankRole { Local, Count, Prefix, Apply };\nenum class NativeRankKind { RowNumber, Rank, DenseRank, PercentRank, CumeDist, Ntile };\nstruct NativeRankFunction {\n    NativeRankKind kind = NativeRankKind::RowNumber;\n    uint64_t tiles = 0;",
-              "file_sha256": "964d64c56881b42eed6810f842cc8dd0d8c81bf98d6d502176ee1a04f4f18ec3"
-            }
-          ],
-          "pending": "先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala",
-          "upstream_line": 36,
-          "upstream_body_sha256": "13aa965ca2c45680697786b5bfca196bb48b7fa4f2c339486b741f82188a83e3",
-          "upstream_entry_points": [
-            {
-              "line": 49,
-              "text": "override protected def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 96,
-              "text": "val unsafeProj = UnsafeProjection.create(output, output)"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
-        }
+        "basic_followup": {}
       },
       {
         "id": "OPERATOR-BatchEvalPythonExec",
@@ -36283,12 +36185,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala",
           "source_line": 36,
           "source_blob": "a8a6fa97c52a9a3fadc15d5eee69951399624108",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外",
           "implementation_files": [],
-          "translation": "已有AttachDistributedSequence LP、DeduplicateRelations与ColumnPruning消费者；旧native rank/offset的Count/Prefix基础也存在，但未接该算子的真实zipWithIndex/缓存策略。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52；modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp:23；modules/query/catalyst/src/optimizer/column_pruning.cpp:61；modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp:103",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "AttachDistributedSequence 家族已按批处理 SQL 产品范围删除；不提供额外全局连续索引。普通窗口、排序、分区及字段身份机制保留。本次未编译、未运行测试。",
+          "execution": "已删除",
+          "verification": "not-run",
+          "remaining": "",
           "issue": "OPERATOR-AttachDistributedSequenceExec",
           "parents": [
             "UnaryExecNode"

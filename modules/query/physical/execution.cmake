@@ -73,7 +73,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/dynamicpruning/cleanup_dynamic_pruning_filters.cpp
   modules/query/execution/src/multi_result_exec.cpp
   modules/query/execution/src/datasources/v2/explain_only_spark_plan.cpp
-  modules/query/execution/src/python/attach_distributed_sequence_exec.cpp
   modules/query/execution/src/columnar.cpp
   modules/query/execution/src/datasources/v2/show_create_table_exec.cpp
   modules/query/execution/src/datasources/v2/show_tables_extended_exec.cpp

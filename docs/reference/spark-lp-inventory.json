@@ -3363,18 +3363,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 346,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
+      "scope": "excluded",
+      "exclusion_reason": "AttachDistributedSequence 家族已按批处理 SQL 产品范围删除；不提供额外全局连续索引。普通窗口、排序、分区及字段身份机制保留。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed-out-of-product-scope",
       "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
+      "verification_status": "not-run",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "InsertIntoStatement",
