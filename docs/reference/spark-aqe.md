@@ -133,9 +133,13 @@ native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本�
 `native_aqe_read_occurrences`、`native_aqe_read_occurrences_loss`、`native_aqe_read_occurrences_coalesce_off` 和 `native_aqe_read_occurrences_missing_proof` 分别验收正常安装、文件丢失、关闭 coalesce 和缺少位置证明的回退。两个 Union 分支在同一消费 Stage 内执行 Join，每支的协同端口保持相同边界，两个分支读取同一个实际四桶 Hash cut。测试 Stage optimizer 为两个分支分别指定 `[0,4]` 与 `[0,2,4]`，字节取自实际 MapStats；这只认证 native 位置绑定，不声称默认大小策略会对相同输入自发选出不同区间。专项检查三个读取 Task、位置/布局错配拒绝、关闭 coalesce 的原域，以及安装后删除实际共享块时仅补算一个 map、恢复各自区间和独立 DuckDB 结果袋。
 
 
-普通按列 repartition 的 native 复用在 `prepare_native_batch_plan` 中完成 Project/Alias 输出映射后，再执行一次遵循原选项的 `RemoveRedundantProjects`，随后校验分布并交 RDD lowering。这样同身份 occurrence 的冗余视图在签发 Exchange 身份之前清理，AQE 初始准备不会因再次删除该视图而复制已登记的外层 Exchange。需要新 ExprId 或不同逻辑来源的视图仍按原规则保留；Registry 继续只接受 lowering 原对象及自行登记的派生对象，计划相等不能签发运行身份。
+native 初始准备与 lowering 共享同一配置快照。`NativeReadSession` 构造时将显式 SQLConf 的 Project/Sort 清理、Hash→Sort 聚合、Limit/Offset 顺序及分区要求解析到 query-owned native profile；未显式指定的项保留已有 native 配置。普通准备和 AQE 的准备规则使用同一解析结果，不在后一个阶段覆盖为另一套默认值。用户 repartition 的保留还受 Spark 的 requiredDistribution 保护，native 显式关闭 optimize-out 时继续保留。
 
-依据为固定 Spark 4.0.1 的 `ReuseExchangeAndSubquery.apply`、`RemoveRedundantProjects.removeProject/isRedundant/canRemove` 和 `AdaptiveSparkPlanExec.initialPlan`。实读 `RemoveRedundantProjectsSuite` 的启停对照及 `AdaptiveQueryExecSuite` 的 SPARK-34980 Union coalesce 断言；上游套件未运行。Spark 直接使用 `ReusedExchangeExec`，Lemo 保留 native Project/Alias 适配，并在原生 lowering 之前完成必要的视图清理，不改变物化失败、取消或选中输出的权威。
+`QueryExecution::executed_plan` 在 AQE 开启时，先完成普通 native 准备，再调用共享的 `prepare_initial_physical_plan` 执行 post-planner 扩展、键物化、AQE 初始准备及 native Window 适配，最后才展开 RDD、lowering 和签发 Exchange 身份。native 复用的 Project/Alias 冗余视图也在此边界前完成清理。带 Registry 的 source controller 直接使用其已签发输入，不再次运行初始树变换；运行时 QueryStage 优化和重规划继续执行原准备规则。未登记来源的 prepared action 保留原准备入口。Registry 仍只接受 lowering 原对象及自行登记的派生对象，计划相等不能签发运行身份。
+
+依据为固定 Spark 4.0.1 的 `QueryExecution.lazyExecutedPlan/lazyToRdd`、`AdaptiveSparkPlanExec.initialPlan/queryStagePreparationRules`、`AQEUtils.getRequiredDistribution` 与 `RemoveRedundantProjects`。实读 `RemoveRedundantProjectsSuite` 的启停对照及 `AdaptiveQueryExecSuite` 的初始/最终计划、独立 AQE 关闭结果对照；上游套件未运行。采用初始物理准备先于实际执行展开的顺序，保留 native Project/Alias、文件 Shuffle 和非阻塞 Result action，不迁入 JVM 节点执行，也不改变物化失败、取消及选中输出权威。
+
+`native_aqe_initial_preparation_profile_off/conf_off/conf_on` 核对 native 默认与显式 SQLConf 的解析结果；`native_aqe_initial_preparation_extension/post_planner` 的测试规则复制实际物理对象并保留共享边，核对扩展在 lowering 前执行一次、完整结果及重复 Result action 不重跑初始准备。场景继续使用普通按列 repartition 的共享输入，独立 DuckDB `2*count(*)` 行袋覆盖重复与 NULL。外来 Exchange 副本拒绝由原 source driver 反例覆盖。具名用例及断言已接入，运行结果以实际报告为准。
 
 `native_aqe_repartition_shared`、`native_aqe_repartition_shared_loss`、`native_aqe_repartition_shared_coalesce_off` 和 `native_aqe_repartition_shared_reuse_off` 使用普通按列 repartition 的两个 Union 引用，不注入 Join 或 AQE 读取区间。场景以独立 DuckDB 行袋核对重复与 NULL，检查实际共享/独立生产域、source 控制器完成、默认 coalesce 的 Task 缩减及开关；丢块场景在共享中间消费者派发前删除已选块，核对只补算该 map 一次。具名用例与断言已接入，运行结果以实际报告为准。
 

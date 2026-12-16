@@ -3690,6 +3690,32 @@ void source_occurrence_application(const Directory &directory,const TableDefinit
         }
     }
 }
+// A preparation extension that creates fresh physical objects. Its effects
+// must be lowered before the source registry is constructed, exactly once.
+class InitialPhysicalCopy final : public c::Rule<e::SparkPlan> {
+    using GCArgs=std::tuple<>;friend struct c::NodeFactory<InitialPhysicalCopy>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    InitialPhysicalCopy(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : Rule(access,"test.InitialPhysicalCopy",true) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        // Runtime re-planning already contains fixed QueryStage boundaries.
+        if (plan->exists([&](const Ptr &node) { return bool(access.cast<const e::adaptive::QueryStageExec>(node)); })) return plan;
+        ++calls_;
+        std::map<const e::SparkPlan *,Ptr> copies;
+        const std::function<Ptr(const Ptr &)> copy=[&](const Ptr &node)->Ptr {
+            if (const auto previous=copies.find(&*node);previous!=copies.end()) return previous->second;
+            e::SparkPlan::Children children;
+            for (auto child : node->children()) children.push_back(copy(child));
+            auto result=node->make_copy(std::move(children));
+            copies.emplace(&*node,result);return result;
+        };
+        return copy(plan);
+    }
+    size_t calls() const { return calls_; }
+private:
+    mutable size_t calls_=0;
+};
 // Ordinary by-column repartition shared through Union, without a Join-specific
 // reuse qualification or a test-injected AQE read layout.
 void source_repartition_application(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -3712,26 +3738,56 @@ void source_repartition_application(const Directory &directory,const TableDefini
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==2?"false":"true");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
     conf->set_conf_string("spark.sql.exchange.reuse",mode==3?"false":"true");
+    if (mode==5 || mode==8) for (const auto *key : {"spark.sql.execution.removeRedundantProjects",
+            "spark.sql.execution.removeRedundantSorts","spark.sql.execution.replaceHashWithSortAgg",
+            "spark.sql.orderingAwareLimitOffset"}) conf->set_conf_string(key,mode==5?"false":"true");
+    auto probe=std::make_shared<e::PlanningRoot<const InitialPhysicalCopy>>();
     auto query=test::scan_query_fixture("orders",fixed);auto &block=query.native_blocks.front();
     const auto key=test::query_column(query,1,"key");block.aggregation=true;block.groups={key};
     block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
     test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
     auto facts=std::make_shared<CoalescedDriverFacts>();
-    auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &) {
+    auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration value;value.source_single_hash_aqe=true;
         value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
+        value.session.preparations.remove_redundant_projects=mode!=4 && mode!=8;
+        if (mode==4 || mode==5 || mode==8) {
+            value.session.preparations.remove_redundant_sorts=mode==5;
+            value.session.preparations.replace_hash_with_sort_aggregate=mode==5;
+            value.session.preparations.ordering_aware_limit_offset=mode==5;
+        }
+        if (mode==6 || mode==7) {
+            auto rule=make<InitialPhysicalCopy>();*probe=access.export_root(rule);
+            value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+                mode==6?e::adaptive::AdaptiveRulesHolder::PhysicalRules{rule}:e::adaptive::AdaptiveRulesHolder::PhysicalRules{},
+                e::adaptive::AdaptiveRulesHolder::LogicalRules{},e::adaptive::AdaptiveRulesHolder::PhysicalRules{},
+                mode==7?e::adaptive::AdaptiveRulesHolder::PhysicalRules{rule}:e::adaptive::AdaptiveRulesHolder::PhysicalRules{});
+        }
         value.session.preparations.optimize_out_repartition=false;
         value.session.preparations.exchange_reuse=mode!=3;
         value.session.preparations.requirements.num_shuffle_partitions=4;
         value.session.preparations.requirements.default_num_shuffle_partitions=4;
-        value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
-            return [facts,next=std::move(next)](auto &access,auto controller,auto base) {
+        value.decorate_source_revision=[facts,probe,mode](NativeAdaptiveRevisionDriverFactory next) {
+            return [facts,probe,mode,next=std::move(next)](auto &access,auto controller,auto base) {
+                if (*probe) check(access.borrow(*probe)->calls()==1,
+                    "initial physical extension must run once before lowered source startup");
+                const auto profile=controller->context()->session()->native_batch_preparation_options();
+                check(profile && profile->remove_redundant_projects==(mode!=4 && mode!=5),
+                    "native and source preparation must share the resolved query configuration");
+                if (mode==4 || mode==5 || mode==8)
+                    check(profile->remove_redundant_sorts==(mode==8) &&
+                        profile->replace_hash_with_sort_aggregate==(mode==8) &&
+                        profile->ordering_aware_limit_offset==(mode==8),
+                        "initial and runtime preparation lost the optional-rule configuration snapshot");
                 facts->result_stage=base->plan().result_stage;
                 return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
             };
         };
         return value;
     },{p::PlanId(950+mode),0},p::SessionId(960+mode),[] {},block.output_schema);
+    if (*probe) host->invoke([&](e::PlanningOwnerAccess &access) {
+        check(access.borrow(*probe)->calls()==1,"initial physical extension was not lowered before compilation completed");
+    });
     check(execution.query.stages.size()==size_t(mode==3?4:3),
         "by-column reuse switch must retain the intended actual producer domains");
     std::optional<TaskIdentity> removed;
@@ -3754,8 +3810,8 @@ void source_repartition_application(const Directory &directory,const TableDefini
         return true;
     };
     NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
-    test::RegisteredCoordinator coordinator(directory.path/("repartition-shared-"+std::to_string(mode)),workers,options,hooks);
-    auto result=execute_source_action(coordinator,execution.query);
+    auto coordinator=std::make_unique<test::RegisteredCoordinator>(directory.path/("repartition-shared-"+std::to_string(mode)),workers,options,hooks);
+    auto result=execute_source_action(*coordinator,execution.query);
     const auto expected="SELECT key,2*count(*) AS rows FROM "+source+" GROUP BY key";
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
     check(oracle.query("WITH a AS ("+actual+"), e AS ("+expected+") (SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
@@ -3770,11 +3826,23 @@ void source_repartition_application(const Directory &directory,const TableDefini
     if (mode==1) {
         check(bool(removed),"shared repartition loss must remove a selected input before its consumer executes");
         size_t repairs=0;
-        for (const auto &attempt : coordinator.attempts()) if (attempt.identity.stage_id==removed->stage_id && attempt.identity.attempt_id) {
+        for (const auto &attempt : coordinator->attempts()) if (attempt.identity.stage_id==removed->stage_id && attempt.identity.attempt_id) {
             check(attempt.identity.task_id==removed->task_id && attempt.identity.attempt_id==1,
                 "shared repartition loss repaired an unrelated map");++repairs;
         }
         check(repairs==1,"shared repartition loss must repair the one missing map exactly once");
+    }
+    if (*probe) {
+        coordinator.reset();*facts=CoalescedDriverFacts{};
+        test::RegisteredCoordinator second(directory.path/("repartition-repeat-"+std::to_string(mode)),workers,options);
+        auto repeated=execute_source_action(second,execution.query);
+        const auto repeated_actual="SELECT * FROM read_parquet("+sql_string(repeated.artifact.string())+")";
+        check(oracle.query("WITH a AS ("+repeated_actual+"), e AS ("+expected+") (SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+            "repeated source action changed its independently checked input bag");
+        host->invoke([&](e::PlanningOwnerAccess &access) {
+            check(access.borrow(*probe)->calls()==1,"repeated source startup re-ran pre-lowering physical preparation");
+        });
+        check(facts->results==1 && facts->final,"repeated source action must complete its own Result");
     }
 }
 void source_chained_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -5547,7 +5615,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
             const std::map<std::string,int> modes{{"--read-occurrences",0},{"--read-occurrences-loss",1},
                 {"--read-occurrences-coalesce-off",2},{"--read-occurrences-missing-proof",3},
                 {"--read-occurrences-repartition",4},{"--read-occurrences-repartition-loss",5},
-                {"--read-occurrences-repartition-coalesce-off",6},{"--read-occurrences-repartition-reuse-off",7}};
+                {"--read-occurrences-repartition-coalesce-off",6},{"--read-occurrences-repartition-reuse-off",7},
+                {"--read-occurrences-preparation-profile-off",8},{"--read-occurrences-preparation-conf-off",9},
+                {"--read-occurrences-preparation-extension",10},{"--read-occurrences-preparation-post-planner",11},
+                {"--read-occurrences-preparation-conf-on",12}};
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::All,false,AqeFixturePart::ReadOccurrences,modes.at(argv[1]));
             directory.success=true;return;
         }

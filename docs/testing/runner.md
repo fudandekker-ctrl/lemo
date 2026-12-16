@@ -283,6 +283,8 @@ Spark source AQE 的正式 PG 聚焦入口使用 `--tests pg_resident_direct_joi
 
 同一消费 Stage 中共享 Shuffle 的位置绑定与恢复使用 `--tests native_aqe_read_occurrences native_aqe_read_occurrences_loss native_aqe_read_occurrences_coalesce_off native_aqe_read_occurrences_missing_proof`。该 IT 固定两份完整读取区间，覆盖实际 Worker、开关、错误位置认证及共享文件丢失；默认规则行为仍由下方普通 PG 专项验收。
 普通按列 repartition 重复引用的初始身份交接使用 `--tests native_aqe_repartition_shared native_aqe_repartition_shared_loss native_aqe_repartition_shared_coalesce_off native_aqe_repartition_shared_reuse_off`，覆盖默认规则、真实共享块丢失及两个独立开关；机制和证据边界见 [AQE owner](../reference/spark-aqe.md)。
+初始准备与配置快照使用 `--tests native_aqe_initial_preparation_profile_off native_aqe_initial_preparation_conf_off native_aqe_initial_preparation_conf_on native_aqe_initial_preparation_extension native_aqe_initial_preparation_post_planner`。后两项保留实际共享图，检查准备扩展在 lowering 前执行及重复 source action 的身份稳定。
+
 
 
 跨 Inner SHJ 分支共享输入及默认规则的 PG 专项使用 `--tests pg_resident_cross_join_reuse_on pg_resident_cross_join_reuse_off pg_resident_cross_join_reuse_coalesce_off`。三项使用普通 master、双 Worker 和固定六桶数据，保留完整 DuckDB 结果袋、选中任务及 source revision 证据。 直接 UNION ALL、不含外层聚合的同机制专项为 `--tests pg_resident_cross_join_direct_reuse_on pg_resident_cross_join_direct_reuse_off pg_resident_cross_join_direct_coalesce_off`，同时核对多个 Result 读取组的实际缩减。
