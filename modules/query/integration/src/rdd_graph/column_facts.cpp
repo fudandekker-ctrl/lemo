@@ -101,9 +101,11 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         if(sort->global()) require(parent->get_num_partitions()>0 &&
             sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]),
             "native global Sort requires actual prepared OrderedDistribution");
-        for(size_t i=0;i<certificate->orders().size();++i) {
-            const auto ordinal=sort_key_ordinal(*certificate,i,parent->region()->output());
-            const auto attribute=parent->region()->output()[ordinal];
+        const auto orders = certificate->orders();
+        const auto attributes = parent->region()->output();
+        for(size_t i=0;i<orders.size();++i) {
+            const auto ordinal=sort_key_ordinal(*certificate,orders,i,attributes);
+            const auto attribute=attributes[ordinal];
             const auto fact=order_columns.emplace(attribute->expr_id(),OrderFact{attribute->data_type(),native_physical::comparison(attribute->data_type())});
             require(fact.second || fact.first->second.type.EqualsIncludingCollation(attribute->data_type()),"native Sort key ExprId has conflicting native order type");
         }

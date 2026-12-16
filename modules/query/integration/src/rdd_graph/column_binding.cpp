@@ -8,10 +8,10 @@ bool supports_direct_order_type(const duckdb::LogicalType &type) {
         (type.id()==duckdb::LogicalTypeId::HUGEINT || type.id()==duckdb::LogicalTypeId::UHUGEINT));
 }
 
-uint32_t sort_key_ordinal(const NativeSortBinding &certificate,size_t index,
+uint32_t sort_key_ordinal(const NativeSortBinding &certificate,const c::SortOrder::Ordering &orders,size_t index,
         const e::SparkPlan::Attributes &input) {
-    require(certificate.orders().size()==certificate.input_ordinals().size(),"native Sort certificate key dimensions differ");
-    const auto order=certificate.orders().at(index);
+    require(orders.size()==certificate.input_ordinals().size(),"native Sort certificate key dimensions differ");
+    const auto order=orders.at(index);
     const auto ordinal=certificate.input_ordinals().at(index);
     const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
     // BindReferences matches ExprId. Qualifier and a conservative reference

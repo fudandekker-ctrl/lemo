@@ -548,7 +548,7 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 ### 输出布局的显式准备与编译复用
 
-职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
+职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。 公共结果列及 TopK/Sort 键装配在一次有效 owner frame 内取得所需属性/排序 Borrow 向量并局部复用，避免循环中重复构造整组向量；不跨回调或 frame 保存，也不改变身份、槽位、类型、NULL 性与排序校验。此局部读取整理尚未编译或运行，未证明总体性能收益。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
 
 Aggregate/Sort binding 接收已准备布局并保留可追踪引用。region 输入可携带生产者已准备布局，仍保留独立存储声明；`prepare_native_rdd_input_layout` 核对真实 owner、当前属性和声明，缺少现成布局时明确准备。编码器的预期布局与编译器对真实原生输出的证明仍各负其责；零列、显式 override、TopK/Shuffle 阶段资格和跨连接重验沿原边界保留。
 

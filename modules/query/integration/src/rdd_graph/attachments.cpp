@@ -169,12 +169,13 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     auto &actual_shuffle_bindings = descriptions.actual_shuffle_bindings;
     p::ResultContract result;result.root=outputs.back().ref;
     const auto &result_layout=*outputs.back().layout;
-    require(!result_layout.business_attributes().empty() && !result_layout.row_carrier_ordinal(),
+    const auto result_attributes = result_layout.business_attributes();
+    require(!result_attributes.empty() && !result_layout.row_carrier_ordinal(),
         "native RDD EP does not publish a private row-domain carrier");
     for(size_t i=0;i<result_layout.business_to_storage().size();++i) {
         const auto slot=result_layout.business_to_storage()[i];
         result.columns.push_back(outputs.back().output.columns.at(slot));
-        result.columns.back().name=result_layout.business_attributes().at(i)->name();
+        result.columns.back().name=result_attributes.at(i)->name();
         result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
     }
     graph.result=result;

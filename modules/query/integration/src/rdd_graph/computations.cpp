@@ -1062,24 +1062,26 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 certificate.validate(*certificate.actual(),*topk->parent());
                 const auto &input=description.inputs[0];
                 const auto &input_layout=*outputs.at(region.parents[0]).layout;
-                require(same_attributes(input_layout.business_attributes(),certificate.input_layout()->business_attributes()),
+                const auto attributes = input_layout.business_attributes();
+                require(same_attributes(attributes,certificate.input_layout()->business_attributes()),
                     "native TopK input differs from its actual phase layout");
                 p::TopNSpec spec;
                 spec.order.scope=topk_final?p::OrderScope::Global:p::OrderScope::PartitionLocal;
                 spec.slice.limit=certificate.count();spec.slice.offset=certificate.skip();
                 spec.slice.role=topk_final?p::SliceRole::GlobalFinal:p::SliceRole::LocalCandidate;
-                for(size_t i=0;i<certificate.orders().size();++i) {
-                    const auto order=certificate.orders()[i];
+                const auto orders = certificate.orders();
+                for(size_t i=0;i<orders.size();++i) {
+                    const auto order=orders[i];
                     const auto ordinal=input_layout.business_to_storage().at(certificate.input_ordinals()[i]);
                     const auto &column=input.columns.at(ordinal);
-                    const auto attribute=input_layout.business_attributes().at(certificate.input_ordinals()[i]);
+                    const auto attribute=attributes.at(certificate.input_ordinals()[i]);
                     const auto fact=order_columns.find(attribute->expr_id());
                     require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation(attribute->data_type()),
                         "native TopK lost its authenticated actual key facts");
                     spec.order.keys.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
-                if (certificate.orders().empty()) {
+                if (orders.empty()) {
                     // Empty Ordering has no key contract. Preserve the actual
                     // Candidate/Final slice; the native Final also evaluates
                     // the original projection once after selecting its rows.
@@ -1144,9 +1146,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 const auto &certificate=*owner->sort_binding();
                 certificate.validate(*sort,owner->parent()->region()->output(),outputs.at(region.parents[0]).schema);
-                for(size_t i=0;i<certificate.orders().size();++i) {
-                    const auto key=certificate.orders()[i];
-                    const auto ordinal=sort_key_ordinal(certificate,i,sort->child()->output());
+                const auto orders = certificate.orders();
+                const auto attributes = sort->child()->output();
+                for(size_t i=0;i<orders.size();++i) {
+                    const auto key=orders[i];
+                    const auto ordinal=sort_key_ordinal(certificate,orders,i,attributes);
                     const auto &input=description.inputs[0];
                     spec.keys.push_back({{input.producer,ordinal,input.columns.at(ordinal).value},
                         !key->direction().is_ascending(),key->null_ordering().is_nulls_first(),input.columns.at(ordinal).comparison});
