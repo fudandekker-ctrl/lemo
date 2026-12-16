@@ -163,6 +163,34 @@ RemoteTask decode_remote_task(const std::string &text);
 // quoting and parsing the entire TaskSpec again inside a Remote text envelope.
 RemoteTask make_remote_task_snapshot(RemoteTask task);
 
+class CheckedRemoteTaskSnapshot;
+// Read-only candidate: callers may inspect it before final validation, but
+// cannot replace inputs/computation or change the logical Task identity.
+class RemoteAttemptSnapshot {
+public:
+    const RemoteTask &task() const { return task_; }
+    std::shared_ptr<const RemoteTask> finish() &&;
+private:
+    friend class CheckedRemoteTaskSnapshot;
+    RemoteAttemptSnapshot(RemoteTask task, std::optional<size_t> bytes, uint32_t original_attempt)
+        : task_(std::move(task)), text_bytes_(bytes), original_attempt_(original_attempt) {}
+    RemoteTask task_;
+    std::optional<size_t> text_bytes_;
+    uint32_t original_attempt_;
+};
+// Evidence for this exact normalized value, not selection/dispatch authority.
+class CheckedRemoteTaskSnapshot {
+public:
+    static CheckedRemoteTaskSnapshot prepare(RemoteTask task);
+    const std::shared_ptr<const RemoteTask> &task() const;
+    RemoteAttemptSnapshot bind_attempt(uint32_t attempt, std::string registration, AttemptLogContext context) const;
+private:
+    CheckedRemoteTaskSnapshot(RemoteTask task, std::optional<size_t> bytes)
+        : task_(std::make_shared<const RemoteTask>(std::move(task))), text_bytes_(bytes) {}
+    std::shared_ptr<const RemoteTask> task_;
+    std::optional<size_t> text_bytes_;
+};
+
 enum class TaskFailureCategory { Execution = 1, Fetch = 2, Infrastructure = 3 };
 enum class EngineErrorPhase { Prepare = 1, Pending = 2, Execute = 3, Fetch = 4 };
 struct EngineDiagnostic {

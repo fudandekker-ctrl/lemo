@@ -169,12 +169,13 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     auto &actual_shuffle_bindings = descriptions.actual_shuffle_bindings;
     p::ResultContract result;result.root=outputs.back().ref;
     const auto &result_layout=*outputs.back().layout;
-    require(!result_layout.business_attributes().empty() && !result_layout.row_carrier_ordinal(),
+    const auto result_attributes = result_layout.business_attributes();
+    require(!result_attributes.empty() && !result_layout.row_carrier_ordinal(),
         "native RDD EP does not publish a private row-domain carrier");
     for(size_t i=0;i<result_layout.business_to_storage().size();++i) {
         const auto slot=result_layout.business_to_storage()[i];
         result.columns.push_back(outputs.back().output.columns.at(slot));
-        result.columns.back().name=result_layout.business_attributes().at(i)->name();
+        result.columns.back().name=result_attributes.at(i)->name();
         result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
     }
     graph.result=result;
@@ -200,6 +201,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty();
     const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
+    std::optional<NativeRDDCompiledRegion> prepared_inputless;
+    bool ambiguous_inputless = false;
     auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
     StartupTrace timing("master", "spark_read.lower_regions");
     return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
@@ -207,6 +210,17 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             const auto found=encodings.find(selected.node.id);
             require(found!=encodings.end(),"native encoder received unknown selected computation");
             auto encoded=encode_selected_region(selected,found->second,identity,session,range_reuse);
+            const auto &encoding = found->second;
+            if (selected.public_result && encoding.root == root && selected.inputs.empty() &&
+                (!encoding.selection || encoding.selection->inputs.empty()) &&
+                encoding.ordered_body == OrderedBodyEncoding::None && encoding.keyed == KeyedEncoding::None &&
+                encoding.expand == ExpandEncoding::None && !encoding.full_outer_stage && !selected.union_phase &&
+                encoding.kind != p::PhysicalNodeKind::GlobalRank &&
+                encoded.checked && encoded.ports.empty() && encoded.checked->fragment().sources.empty()) {
+                if (prepared_inputless || ambiguous_inputless) {
+                    prepared_inputless.reset(); ambiguous_inputless = true;
+                } else prepared_inputless = NativeRDDCompiledRegion{encoded.checked, 0, {}, encoding.layout};
+            }
             if (capture_ports) for (const auto &port : encoded.ports)
                 native_input_ports.emplace(std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
             return encoded;
@@ -422,6 +436,11 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     // native execution attachment; direct computation is sealed only on success.
     const auto sealed = [&] {
         StartupTrace timing("master", "spark_read.seal_direct_compute");
+        if (prepared_inputless) {
+            auto scope = sql->captured_execution_conf_scope();
+            root->seal_for_execution(&*prepared_inputless);
+            return sql;
+        }
         return e::export_execution_rdd(wrapped);
     }();
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");

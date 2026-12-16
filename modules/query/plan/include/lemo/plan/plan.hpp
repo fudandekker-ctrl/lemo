@@ -163,6 +163,10 @@ public:
     const std::shared_ptr<const NativeTaskRegion> &region() const { return computation_->region(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
         const std::filesystem::path &directory) const;
+    // Coordinator preparation only: input_ports still index PlanTask inputs.
+    // Fill inputs before validation, encoding or dispatch; this is not a complete TaskSpec.
+    TaskSpec bind_without_inputs(const PlanTask &task, const TaskIdentity &identity,
+        const std::filesystem::path &directory) const;
 private:
     uint32_t stage_id_, native_variant_;
     std::optional<TableOutput> table_output_;

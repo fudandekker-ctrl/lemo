@@ -701,11 +701,11 @@ void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest reque
 }
 std::future<int> NetworkClient::submit_async(const std::string &incarnation, const RemoteTask &task,
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
-    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), true);
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), true, {});
 }
 std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
     const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata, uint32_t remote_protocol) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata, uint32_t remote_protocol, std::shared_ptr<const RemoteTask> owner) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
     if (task_protocol != current_task_protocol ||
@@ -713,30 +713,35 @@ std::future<int> NetworkClient::submit_registered_async(const std::string &incar
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
     if (std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.format == ShuffleFormat::DuckDB; })) {
         if (!remote_protocol)
-            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,owner,scan_preparation_protocol==1);
         if (remote_protocol < 14) throw WorkerCapabilityError("Worker lacks native Shuffle format support");
     }
     if (std::any_of(task.files.begin(),task.files.end(),[](const auto &file) { return !file.parquet_parts.empty(); })) {
         if (!remote_protocol)
-            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,owner,scan_preparation_protocol==1);
         if (remote_protocol<13) throw WorkerCapabilityError("Worker lacks multipart Shuffle protocol");
     }
     if (!task.shuffle_reads.empty() && !remote_protocol)
-        return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+        return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,owner,scan_preparation_protocol==1);
     if (!task.shuffle_reads.empty() && remote_protocol < 12) throw WorkerCapabilityError("Worker lacks shared Shuffle dependency protocol");
-    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1,std::move(definitions),until,broadcast_metadata);
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, owner, scan_preparation_protocol==1,std::move(definitions),until,broadcast_metadata);
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, std::shared_ptr<const RemoteTask> owner, bool scan_preparation, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
+    require(!owner || owner.get() == &task, "submission snapshot owner mismatch");
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
     call->trace_parent=current_rpc_trace_parent();
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
     call->incarnation=incarnation;call->scan_preparation=scan_preparation;
-    auto owned=task;
-    if(!scan_preparation)owned.scan_keys.clear();
-    call->original=std::make_shared<const RemoteTask>(std::move(owned));call->definitions=std::move(definitions);call->metadata_enabled=broadcast_metadata;
+    if (owner && (scan_preparation || task.scan_keys.empty())) call->original=std::move(owner);
+    else {
+        auto owned=task;
+        if(!scan_preparation)owned.scan_keys.clear();
+        call->original=std::make_shared<const RemoteTask>(std::move(owned));
+    }
+    call->definitions=std::move(definitions);call->metadata_enabled=broadcast_metadata;
     call->expires=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_*2));
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();

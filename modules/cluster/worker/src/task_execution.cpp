@@ -150,7 +150,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             for (auto index : port.inputs) {
                 const auto &mapping=spec.inputs[index].parquet_read_schema;
                 if(!first_mapping && binding.parquet_read_schema!=mapping)throw std::invalid_argument("mixed file read contracts");
-                binding.parquet_read_schema=mapping;first_mapping=false;
+                if(first_mapping) { binding.parquet_read_schema=mapping;first_mapping=false; }
                 const auto *collection = runtime_inputs ? runtime_inputs->collection(index) : nullptr;
                 if (collection) {
                     for (const auto block : *collection) append_input(binding,block);
@@ -159,7 +159,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             binding.empty=binding.locations.empty();
             bindings.push_back(std::move(binding));
         }
-        manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
+        manifest.outputs = worker_detail::execute_fragment(spec, std::move(bindings), spec.output_ports.front(),
             executor, temporary, committed, storage, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store),std::move(result_store));
         if (const auto measured = storage->read_stats()) {
             const auto stats = *measured;

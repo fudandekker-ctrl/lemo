@@ -35,7 +35,8 @@ std::vector<NativeRDDTaskInput> NativeBatchPlanningRDD::task_inputs() const {
     Correspondence result;collect_correspondence(local_owner(*this),region(),result,true);return result;
 }
 
-void NativeBatchPlanningRDD::seal_for_execution() const {
+void NativeBatchPlanningRDD::seal_for_execution() const { seal_for_execution(nullptr); }
+void NativeBatchPlanningRDD::seal_for_execution(const NativeRDDCompiledRegion *prepared_inputless) const {
     auto access = e::CurrentAccess::get();
     (void)self();
     if (seal_state_ == SealState::Sealed) return;
@@ -58,7 +59,23 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
             access.cast<const NativeEmptyPlanningRDD>(expand_seed));
         const auto source_topk=access.cast<const NativeTakeOrderedPlanningRDD>(self());
         if (inputless_expand || (source_topk && find_native_partition_input(*source_topk->parent())) || find_native_partition_input(*this) || find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
-            auto compiled = compile_native_rdd_region(*this);
+            NativeRDDCompiledRegion compiled;
+            const bool complete_leaf_chain = find_native_one_row_input(*this) || inputless_empty_chain(*this) ||
+                dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this);
+            if (prepared_inputless && complete_leaf_chain) {
+                require(prepared_inputless->output_layout && prepared_inputless->computation,
+                    "native direct handoff requires its authenticated layout and computation");
+                prepared_inputless->output_layout->validate_owner(*this);
+                const auto schema = prepare_native_rdd_output_schema(*this);
+                // Explicit EP storage may differ from the direct contract.
+                if (prepared_inputless->output_layout->storage_schema() == schema) {
+                    require(prepared_inputless->ports.empty() && prepared_inputless->source_port == 0 &&
+                        prepared_inputless->computation->fragment().sources.empty(),
+                        "native direct inputless handoff acquired external inputs");
+                    compiled = *prepared_inputless;
+                }
+            }
+            if (!compiled.computation) compiled = compile_native_rdd_region(*this);
             auto checked = std::move(compiled.computation);
             require(compiled.ports.empty() && compiled.source_port == 0 && checked->fragment().sources.empty(),
                 "native inputless leaf computation fabricated external inputs");

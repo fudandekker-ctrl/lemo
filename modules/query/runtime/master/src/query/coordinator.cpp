@@ -277,7 +277,7 @@ struct NetworkCoordinator::Impl {
                 table_attempt(request.spec,worker,nullptr,previous,options.rpc_timeout_ms,
                               CancellationContext{}.with(result_cancellation.token()));
         };
-        callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
+        callbacks.prepare_snapshot = [](RemoteTask request) { return CheckedRemoteTaskSnapshot::prepare(std::move(request)); };
         if(options.task_result_metadata)callbacks.read_task_result=[this](const RemoteTask &request,const SchedulingWorker &worker,
             const CancellationContext &cancelled) {
             auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))
@@ -581,27 +581,27 @@ struct NetworkCoordinator::Impl {
                     partition_files.emplace_back(scan.domain->target_port,std::move(excluded));
                 }
             }
-            auto selected_inputs = outputs->inputs(planned.id);
-            shuffle_metadata.track(selected_inputs);
+            auto selected_inputs = std::make_shared<const OutputTracker::InputSnapshot>(outputs->inputs(planned.id));
+            shuffle_metadata.track(*selected_inputs);
             std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
             PlanShuffleDomains domains(active_plan->plan());
             for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle && input.shuffle->map_begin != input.shuffle->map_end) {
                 check(options.shuffle_metadata_endpoint.port,"shared Shuffle metadata endpoint unavailable");
                 const auto &domain = domains.check(input);
                 const auto key = std::make_pair(domain.stage,domain.port);
-                if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,selected_inputs));
+                if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,*selected_inputs));
             }
             // Concrete inputs need the same immutable qualification lifetime as
             // paged inputs, after the Stage's lazy factory has expanded its Tasks.
             std::shared_ptr<const void> read_hold;
-            if (!selected_inputs.empty())
-                read_hold = std::make_shared<const std::pair<OutputTracker::InputSnapshot,decltype(shared_views)>>(
+            if (!selected_inputs->empty())
+                read_hold = std::make_shared<const std::pair<decltype(selected_inputs),decltype(shared_views)>>(
                     selected_inputs,shared_views);
             return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), read_hold,
                     tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     cache_generations = cache_read_generations,
                     partition_files = std::move(partition_files), tasks = std::move(tasks), master_session = scheduling.master_session,
-                    common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
+                    common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,selected_inputs),
                     cancellation=result_cancellation.token(),
                     reuse=!std::any_of(planned.tasks.begin(),planned.tasks.end(),[](const auto &task) { return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); }); }) && options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
                 const auto check_active=[&] { if(cancellation.cancelled()) throw Cancelled(); };
@@ -610,7 +610,7 @@ struct NetworkCoordinator::Impl {
 
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
-                request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                request.spec = bases.at(task.native_variant)->bind_without_inputs(task, identity, "/network/output");
                 request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
@@ -624,7 +624,6 @@ struct NetworkCoordinator::Impl {
                 const auto &inputs=common->inputs();
                 auto *entry=reuse?common->prepare(task,request.spec):nullptr;
                 const auto description=entry?entry->description:nullptr;
-                request.spec.inputs.clear();
                 std::set<uint32_t> pruned_inputs;
                 ShuffleMetadataRegistry::WorkerLocations preferred_shuffle_workers;
                 std::vector<ShuffleMetadataRegistry::WorkerLocations> paired_workers;

@@ -26,9 +26,11 @@ class NetworkClient : public RpcClient {
     static void cancel_definition_waiters(const std::shared_ptr<TaskDefinitionState> &,const std::set<uint32_t> &);
     std::future<int> submit_registered_async(const std::string &incarnation,
         const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol = 0, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(), bool broadcast_metadata = false, uint32_t remote_protocol = 10);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol = 0, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(), bool broadcast_metadata = false, uint32_t remote_protocol = 10, std::shared_ptr<const RemoteTask> owner = {});
+    // Optional owner must identify this exact immutable task; absent owner
+    // retains the reference API's independent asynchronous copy.
     std::future<int> start_submit_async(const std::string &incarnation, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation = true, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(), bool broadcast_metadata = false);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, std::shared_ptr<const RemoteTask> owner, bool scan_preparation = true, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(), bool broadcast_metadata = false);
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     ShuffleOutputState check_shuffle_output(const ShuffleBlockIdentity &, const CancellationContext & = {});

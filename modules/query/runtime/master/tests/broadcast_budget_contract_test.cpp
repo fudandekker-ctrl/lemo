@@ -79,7 +79,7 @@ TEST(BroadcastBudgetContracts, BroadcastDescriptionBudgetRejectsInvalidSettingsA
 TEST(BroadcastBudgetContracts, BroadcastDescriptionGroupingRetainsActualReadAndVariantIdentity) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
-    lemo::master_detail::StageBroadcastDescriptions cache(budget, {});
+    lemo::master_detail::StageBroadcastDescriptions cache(budget, std::make_shared<const lemo::OutputTracker::InputSnapshot>());
     lemo::PlanTask planned; planned.id = 3;
     planned.inputs = {{"", {}, true, {}}};
     planned.input_ports = {{1, {0}, lemo::PartitionReadKind::Broadcast, 11}};
@@ -102,7 +102,7 @@ TEST(BroadcastBudgetContracts, BroadcastDescriptionGroupingRetainsActualReadAndV
 TEST(BroadcastBudgetContracts, BroadcastDescriptionUnsupportedBindingsBypassWithoutPublishingGroup) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
-    lemo::master_detail::StageBroadcastDescriptions cache(budget, {});
+    lemo::master_detail::StageBroadcastDescriptions cache(budget, std::make_shared<const lemo::OutputTracker::InputSnapshot>());
     lemo::PlanTask planned; planned.inputs = {{"", {}, true, {}}};
     planned.input_ports = {{1, {0}, lemo::PartitionReadKind::Broadcast, 11}};
     lemo::TaskSpec spec; spec.native_fragment = lemo::test::native_dependency_fragment(1);
@@ -159,12 +159,45 @@ lemo::PlanTask selected_broadcast_plan() {
     planned.input_ports = {{1, {0}, lemo::PartitionReadKind::Broadcast, 11}};
     return planned;
 }
+TEST(BroadcastBudgetContracts, SharedSelectionRetainsReadsWithoutRetainingFactoryCredits) {
+    using Descriptions = lemo::master_detail::StageBroadcastDescriptions;
+    using Inputs = lemo::OutputTracker::InputSnapshot;
+    BudgetEnvironment environment("67108864", "67108864");
+    auto budget = std::make_shared<Budget>();
+    EXPECT_THROW((void)Descriptions(budget, nullptr), std::invalid_argument);
+    auto task = selected_broadcast_request();
+    const auto canonical = lemo::encode_remote_task(task);
+    auto selection = std::make_shared<const Inputs>(selected_snapshot(task));
+    std::weak_ptr<const Inputs> weak_selection = selection;
+    std::weak_ptr<const lemo::SelectedTaskOutput> weak_output = selection->at({7, 0});
+    auto factory = std::make_shared<Descriptions>(budget, selection);
+    std::weak_ptr<Descriptions> weak_factory = factory;
+    EXPECT_EQ(&factory->inputs(), selection.get());
+    auto *entry = factory->prepare(selected_broadcast_plan(), task.spec); ASSERT_NE(entry, nullptr);
+    factory->publish(*entry, task); ASSERT_TRUE(task.broadcast_description);
+    // Exercise RemoteTask's sender-local reading hold independently of the
+    // mutable factory and its metadata credits. Coordinator also pins Views.
+    task.shuffle_snapshot_hold = selection;
+    EXPECT_EQ(lemo::encode_remote_task(task), canonical);
+    selection.reset(); factory.reset();
+    EXPECT_TRUE(weak_factory.expired());
+    EXPECT_FALSE(weak_selection.expired()); EXPECT_FALSE(weak_output.expired());
+    EXPECT_FALSE(budget->acquire(67108864)); // Published description still owns its credit.
+    task.broadcast_description.reset();
+    auto recovered = budget->acquire(67108864);
+    EXPECT_TRUE(recovered); // The read hold does not own broadcast credits.
+    EXPECT_FALSE(weak_selection.expired()); EXPECT_FALSE(weak_output.expired());
+    task.shuffle_snapshot_hold.reset();
+    EXPECT_TRUE(weak_selection.expired()); EXPECT_TRUE(weak_output.expired());
+}
 TEST(BroadcastBudgetContracts, BroadcastPublicationRetainsImmutableSelectedProducerAcrossRecompute) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
     auto task = selected_broadcast_request(); const auto canonical = lemo::encode_remote_task(task);
     const auto planned = selected_broadcast_plan();
-    lemo::master_detail::StageBroadcastDescriptions original(budget, selected_snapshot(task));
+    const auto selection = std::make_shared<const lemo::OutputTracker::InputSnapshot>(selected_snapshot(task));
+    lemo::master_detail::StageBroadcastDescriptions original(budget, selection);
+    EXPECT_EQ(&original.inputs(), selection.get());
     auto *entry = original.prepare(planned, task.spec); ASSERT_NE(entry, nullptr);
     original.publish(*entry, task);
     ASSERT_TRUE(entry->description); EXPECT_TRUE(entry->attempted);
@@ -178,7 +211,10 @@ TEST(BroadcastBudgetContracts, BroadcastPublicationRetainsImmutableSelectedProdu
     EXPECT_EQ(dynamic.files[0].fallback_key, "backup");
     EXPECT_EQ(dynamic.broadcasts[0].blocks[0].producer.attempt_id, 0U);
     auto replacement = selected_broadcast_request(1);
-    lemo::master_detail::StageBroadcastDescriptions recomputed(budget, selected_snapshot(replacement));
+    const auto replacement_selection = std::make_shared<const lemo::OutputTracker::InputSnapshot>(selected_snapshot(replacement));
+    lemo::master_detail::StageBroadcastDescriptions recomputed(budget, replacement_selection);
+    EXPECT_EQ(&recomputed.inputs(), replacement_selection.get());
+    EXPECT_NE(&original.inputs(), &recomputed.inputs());
     auto *fresh = recomputed.prepare(planned, replacement.spec); ASSERT_NE(fresh, nullptr);
     recomputed.publish(*fresh, replacement); ASSERT_TRUE(fresh->description);
     EXPECT_NE(fresh->description, entry->description);
@@ -191,7 +227,7 @@ TEST(BroadcastBudgetContracts, BroadcastPublicationRetainsImmutableSelectedProdu
 TEST(BroadcastBudgetContracts, BroadcastPublicationPropagatesFullRequestProofFailure) {
     BudgetEnvironment environment("67108864", "67108864");
     auto task = selected_broadcast_request();
-    lemo::master_detail::StageBroadcastDescriptions cache(std::make_shared<Budget>(), selected_snapshot(task));
+    lemo::master_detail::StageBroadcastDescriptions cache(std::make_shared<Budget>(), std::make_shared<const lemo::OutputTracker::InputSnapshot>(selected_snapshot(task)));
     auto *entry = cache.prepare(selected_broadcast_plan(), task.spec); ASSERT_NE(entry, nullptr);
     task.broadcasts[0].version = std::string(64, 'c');
     try { cache.publish(*entry, task); FAIL() << "invalid request accepted"; }

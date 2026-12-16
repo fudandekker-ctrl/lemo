@@ -20,7 +20,11 @@ class TaskSetManager {
 public:
     struct ResultWaiter { TaskSetManager *manager; size_t index; uint32_t attempt; bool notified = false; };
     using ResultWaitQueue = std::list<ResultWaiter>;
-    struct PreparedTask { RemoteTask request; std::shared_ptr<const RemoteTask> snapshot; };
+    struct PreparedTask {
+        RemoteTask request;
+        std::shared_ptr<const RemoteTask> snapshot;
+        std::shared_ptr<const CheckedRemoteTaskSnapshot> checked;
+    };
     struct StartedSubmit { std::shared_ptr<const RemoteTask> snapshot; std::future<int> reply; };
     struct CandidateOutput {
         ResultManifest manifest;
@@ -44,6 +48,7 @@ public:
         std::future<PreparedTask> producing;
         std::future<StartedSubmit> starting;
         std::shared_ptr<const RemoteTask> prepared_task;
+        std::shared_ptr<const CheckedRemoteTaskSnapshot> prepared_checked;
         std::shared_ptr<void> prepared_credit, send_credit;
         uint64_t dispatch_bytes = 0;
         std::shared_ptr<const RemoteTask> request_snapshot;

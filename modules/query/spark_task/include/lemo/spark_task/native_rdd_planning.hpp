@@ -121,6 +121,10 @@ public:
         PlanningRDD::Trace(visitor); base_fields_.Trace(visitor); visitor->Trace(seal_failure_);
     }
 private:
+    friend struct NativeRDDGraphCompiler;
+    // Same-call handoff from the encoder, after full EP validation. Never
+    // stored on the planning object or accepted by the generic export API.
+    void seal_for_execution(const NativeRDDCompiledRegion *prepared_inputless) const;
     void seal_for_execution() const final;
     const catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>, StoredInputs, Core, StoredBoundaries> base_fields_;
     enum class SealState { Uninitialized, Sealing, Sealed, Failed };

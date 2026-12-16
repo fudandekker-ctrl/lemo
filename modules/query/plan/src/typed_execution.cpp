@@ -384,10 +384,13 @@ Schema stage_output_schema(const PlanStage &stage, uint32_t port) {
 }
 
 namespace {
-TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
+TaskSpec task_binding_header(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.output_directory = directory;
     spec.output_ports = task.output_ports;
     for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
+    return spec;
+}
+void bind_task_inputs(TaskSpec &spec, const PlanTask &task, const std::filesystem::path &directory) {
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
@@ -395,6 +398,10 @@ TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const 
         spec.inputs.back().range = input.range;
         spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
     }
+}
+TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
+    auto spec = task_binding_header(task, identity, directory);
+    bind_task_inputs(spec, task, directory);
     return spec;
 }
 }
@@ -424,8 +431,14 @@ StageTaskBase::StageTaskBase(const PlanStage &stage, uint32_t native_variant)
     computation_ = checked_stage_computation(stage,native_variant);
 }
 TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) const {
+    auto spec = bind_without_inputs(task, identity, directory);
+    bind_task_inputs(spec, task, directory);
+    return spec;
+}
+TaskSpec StageTaskBase::bind_without_inputs(const PlanTask &task, const TaskIdentity &identity,
+    const std::filesystem::path &directory) const {
     require(task.native_variant == native_variant_ && identity.stage_id == stage_id_, "Task differs from Stage base");
-    auto spec = task_binding(task, identity, directory);
+    auto spec = task_binding_header(task, identity, directory);
     spec.computation_base = computation_;
     if(computation_->fragment().collection_partitions)spec.collection_partition=task.partition_id;
     if(computation_->fragment().range_input)spec.range_partition=task.partition_id;

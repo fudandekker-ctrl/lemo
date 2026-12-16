@@ -217,9 +217,25 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 同一SQL的准备Job和主Job可共用一个执行域：Job独立拥有动作/终态，域沿原OutputTracker保留选中Shuffle、有效性、Attempt身份及最终Worker关闭责任。Job结束不等于SQL退出；成功准备暂停后，后续Job只能引用经真实源依赖和完整定义核对的同一生产Stage。实例丢失/FetchFailed由原所有者撤销，已知失效先于后续派发，取消/失败不能提前归还未确认的远端资源。默认入口、保留差异与未运行验收范围见[SQL Job物化域](../reference/rdd-core.md#sql-job-shuffle-domain)。
 
+Stage 请求工厂只调用一次 `OutputTracker::inputs`，将得到的 map 移入共享的 `const InputSnapshot`。Shuffle 登记/发布同步读取该 map，广播准备对象持有同一 map，原在途读取持有对象共享它并继续保留对应 Shuffle View；不再次遍历、组装或复制选中输入 map。共享的只是已选输出集合，OutputTracker 仍唯一维护选择与撤销；记录保活不表示输出仍有效，旧请求继续观察旧记录的撤销标记，不跟随替代 Attempt。Stage 重算或 AQE 换图后的新工厂取得自己的快照。读取持有不引用广播准备对象、条目或额度，广播发布描述仍按原最后持有者条件释放预算。空快照是合法共享对象，空指针不是合法输入。
+
+本项保留固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `MapOutputTracker.ShuffleStatus` 的位置身份/注销失效边界，已读 `MapOutputTrackerSuite` 的注册/注销与 remote fetch 在 epoch 变化后失败场景；不引入上游状态缓存或 epoch 协议。`scheduler_lifecycle_contract` 中的 `BroadcastBudgetContracts` 补充真实广播准备对象的 map 身份、RemoteTask sender-local 读取持有与广播预算分离、最后持有者释放及新旧 Attempt 隔离断言；现有广播交接断言同步使用共享快照。直接持有断言不代表真实网络请求、AQE 换图或异步退出已经运行验收。源码已修改，未编译、未运行本项目或上游测试，未测量吞吐或内存收益。
+
 普通 Broadcast 公共输入描述在Stage请求工厂固定选中快照内按精确绑定组一次构造、编码并复用；辅助额度非阻塞接纳，原每Task完整逻辑计费与公平策略保持。公共输入元信息可与计算定义组合复用；首发/取消/期限与原派发计费共用同一辅助状态机，不增加准备阶段。位置变化形成新的元信息指纹，DAG 选中输出仍是唯一来源。范围、兼容和剩余编码成本见 [Broadcast 元信息](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
 ### Stage 公共计算定义的 Worker 驻留
+
+生产准备通过 `CheckedRemoteTaskSnapshot::prepare` 沿原完整规范化入口取得独立不可变 RemoteTask 及其规范化依据。`bind_attempt` 只允许修改 Attempt 编号、注册关系和日志上下文，返回只能只读检查的候选；TaskSet 仍先运行原 Worker 校验/表接纳回调，再调用 `finish` 验证和发布。逻辑 Query/Stage/Task、计算、输入与输出不能通过候选接口改写。已有计算基底、不含 metrics 且处于 classic locale 的规范值，在 finish 时保留完整 Task/Remote 校验，按原 16 MiB 合同核对身份长度变化后的总文本预算，省去对未改变 TaskSpec 的第二次编码再解码及端点再解析。原始计算、metrics、非 classic locale 继续完整规范化；普通 RemoteTask 和自定义 `prepare_task` 回调继续原发送路径，显式 raw 回调优先于 typed 准备回调。
+
+这份依据只证明其拥有的具体规范值，不是选中输出、Worker 能力或派发许可；由原 TaskSet 持有并随准备快照释放，在途发送独立持有候选和最终快照。客户端、Worker 外部输入及最终传输编码的原校验、能力裁剪、未知接纳/重发、预算、异常与清理仍保留。不缓存序列化结果，不增加 wire 格式或执行阶段。固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TaskDescription 继续作为已有公共载荷与受限 Attempt 信封分开的依据；本项目规范化及字节预算适配由现有 codec 合同约束，不能据上游直接省略校验。`task_protocol` 补充公开 codec 对照的 raw/受检快照重绑定、Attempt 位数变化及 UINT32_MAX、非法注册、metrics 后备，以及总预算精确上限和一字节溢出断言。源码已修改，未编译、未运行本项目或上游测试；真实调度的取消/退出、非 classic locale 和性能收益尚无新增运行证据。
+
+TaskSet 发送线程仍先创建独立 Attempt 快照并执行原规范化，通过 Backend 的 owned submission 入口将该 `shared_ptr<const RemoteTask>` 交给客户端。NetworkBackend 捕获原 Worker endpoint/incarnation/registration 与能力快照；客户端在无需裁剪时直接持有同一对象，只有需要去除非空 scan-key 输入时才复制并裁剪。原引用提交入口仍创建独立副本，自定义 Backend 默认适配到原提交回调。此次仅交接已有持有权，不合并逻辑 Task 与 Attempt 状态，不改变规范化/校验、定义或元信息回退、未知接纳重发、原期限、预算和完成通知。
+
+对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `TaskDescription.encode/decode` 及 `TaskDescriptionSuite` 的身份、资源、长属性值和已有 serializedTask 往返断言：保留独立 Attempt 信封和完整字段校验，本项目沿既有原生 RemoteTask 持有，不迁入 JVM 字节缓冲或新协议。已注册 `master_control_callbacks` 组的 `registered_capability_submission` 补充真实 Backend/client 提交阻塞期间的对象保活/无复制、能力裁剪隔离、同身份丢回复重发及终态释放断言；原完整/引用定义路径、真实 TaskSet 异步关闭和性能收益仍须另补运行证据。历史 `submission_move_contracts.hpp` 当前未被注册入口包含，不能作为已接通测试覆盖。源码已修改，未编译、未运行本项目或上游测试，不声称整体加速或所有复制已消除。
+
+Master 在逻辑 Task 的首次请求准备中，通过 `StageTaskBase::bind_without_inputs` 取得身份、共享计算定义、端口、分区参数及表写入意图，随后由 Coordinator 按当前固定来源、选中输出、Shuffle 读取或缓存分区补齐实际输入。该准备骨架的端口索引仍指向原 PlanTask 输入，缺少输入时不是完整可派发 TaskSpec；必须在补齐后沿原入口规范化、校验和派发。完整 `bind` 继续生成占位输入，供验证、能力判断、统计及输出验收使用。两种入口共用 Stage/variant 校验和合同组装，不先构造输入再清空，不增加缓存或 wire 字段。
+
+这项整理仅移除首次准备时随后被覆盖的路径、URI、范围及读取 Schema 组装；TaskSet 原有准备快照、Attempt 独立请求、原身份重发、Worker 能力适配、选中输出保活、预算和取消/失败清理均保持原边界。对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`：公共 taskBinary 与分区 Task 分开，准备失败终止原 Stage；已读 DAGSchedulerSuite 的 unserializable task、trivial job failure/cancellation 和 SPARK-5259 依赖注册断言，不引入 JVM 广播或更改本项目恢复状态机。`typed_execution` 增加源/选中输入的准备与完整绑定等价、不同 Attempt、源范围/空槽/读取 Schema 及未绑定拒绝断言；`native_job` 的表分区保存场景补充表写合同等价断言。源码已修改，未编译、未运行本项目或上游测试，不宣称实际性能收益。
 
 `task_definition_reuse` 默认开启，通过注册快照中的 `task_definition_protocol` 及精确注册关系已安装状态选择协议；关闭、旧能力或自定义 Backend 仍沿原完整请求。NetworkSchedulerBackend 拥有查询私有的有界定义描述和驻留提示，异步客户端合并同 Worker 注册代/Stage/定义的首发；首次完整提交顺带尝试驻留，无预安装往返。描述最多256份、按 wire×128+64KiB 总计不超过32MiB；提示最多1024项，等待者仍由原派发计数和完整字节计费约束。超出本地描述预算直接使用完整请求，不积累无界提示。
 

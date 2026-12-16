@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <set>
+#include <stdexcept>
 
 namespace lemo::master_detail {
 // Auxiliary retained metadata only: dispatch still charges every full logical
@@ -63,7 +64,8 @@ public:
     }
 };
 
-// One instance per request factory / exact immutable selected-output snapshot.
+// One instance per request factory; shares its exact immutable selected-input map.
+// Reading holds retain that map and Shuffle Views, never these mutable entries.
 // All mutation occurs in the existing serial materialize call. Async preparation
 // only receives the published const descriptor; no loading waiters or new locks.
 class StageBroadcastDescriptions {
@@ -76,12 +78,15 @@ public:
     };
 private:
     std::shared_ptr<BroadcastDescriptionBudget> budget_;
-    const OutputTracker::InputSnapshot selected_;
+    const std::shared_ptr<const OutputTracker::InputSnapshot> selected_;
     std::map<std::vector<uint64_t>,Entry> entries_;
 public:
-    StageBroadcastDescriptions(std::shared_ptr<BroadcastDescriptionBudget> budget,OutputTracker::InputSnapshot selected)
-        :budget_(std::move(budget)),selected_(std::move(selected)) {}
-    const OutputTracker::InputSnapshot &inputs() const {return selected_;}
+    StageBroadcastDescriptions(std::shared_ptr<BroadcastDescriptionBudget> budget,
+        std::shared_ptr<const OutputTracker::InputSnapshot> selected)
+        :budget_(std::move(budget)),selected_(std::move(selected)) {
+        if (!selected_) throw std::invalid_argument("missing selected input snapshot");
+    }
+    const OutputTracker::InputSnapshot &inputs() const {return *selected_;}
     Entry *prepare(const PlanTask &task,const TaskSpec &spec) {
         // Bound both grouping and first-publication work inside the control turn.
         constexpr size_t work_limit=4096;
@@ -117,7 +122,7 @@ public:
         for(auto index:covered) {
             const auto &input=task.inputs.at(index);if(!input.producer)continue;
             const auto &ref=*input.producer;
-            const auto &value=*selected_.at({ref.stage_id,ref.task_id});
+            const auto &value=*selected_->at({ref.stage_id,ref.task_id});
             if (value.is_compact_empty(ref.port, ref.partition)) {
                 const auto key = remote_task_key(value.local.identity) + output_suffix(ref.port, ref.partition);
                 estimate += 1024 + value.local.identity.query_id.size() + value.worker.incarnation.size() +

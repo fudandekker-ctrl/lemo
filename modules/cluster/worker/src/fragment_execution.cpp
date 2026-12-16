@@ -561,7 +561,7 @@ std::vector<OutputFile> finish_native_shuffle_copy(DuckDBExecutor &executor, con
     return results;
 }
 
-std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &bindings,
+std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskInputBinding> bindings,
     const TaskOutputPort &port, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
     const std::shared_ptr<StorageScanSession> &storage, const std::optional<TableOutput> &table_output,
@@ -724,14 +724,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::vector<NativeFileInput> inputs;
     std::vector<std::unique_ptr<ShuffleDatabase>> read_databases;
     const auto preparation=std::make_shared<NativeFilePreparation>();
-    for (const auto &binding : bindings) {
-        NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
-        input.preparation=preparation;input.parquet_read_schema=binding.parquet_read_schema;
+    for (auto &binding : bindings) {
+        NativeFileInput input{binding.port,std::move(binding.locations),binding.empty,std::move(binding.ranges)};
+        input.preparation=preparation;input.parquet_read_schema=std::move(binding.parquet_read_schema);
         for (const auto &path : binding.native_files)
             input.native_catalogs.emplace(path, "lemo_read_" + fingerprint_bytes(path).sha256.substr(0, 24));
         if(runtime_inputs)for(const auto &domain:runtime_inputs->scan_keys)if(domain.target_port==binding.port)
             input.key_domains.push_back({domain.target_column,domain.key_column,domain.schema,domain.locations,domain.empty});
-        for(const auto &path:binding.locations) {
+        for(const auto &path:input.locations) {
             const auto block=runtime_inputs?runtime_inputs->store->find(path):nullptr;
             input.physical_files.push_back(block?block->physical_identity:nullptr);
             if(trace && block)capture_log([&] {

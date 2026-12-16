@@ -1,4 +1,5 @@
 #include "task_replay.hpp"
+#include "task_snapshot.hpp"
 #include "lemo/protocol/execution_capacity.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include "lemo/storage/uri.hpp"
@@ -8,6 +9,7 @@
 #include <charconv>
 #include <sstream>
 #include <set>
+#include <locale>
 #include <string_view>
 
 namespace lemo {
@@ -492,8 +494,8 @@ RemoteTask decode_remote_task(const std::string &text) {
     return task;
 }
 
-RemoteTask make_remote_task_snapshot(RemoteTask task) {
-    task.spec = make_task_spec_snapshot(task.spec);
+namespace {
+void normalize_remote_envelope(RemoteTask &task) {
     validate_remote_envelope(task);
     for (auto &read : task.shuffle_reads) read.tracker=Endpoint::parse(read.tracker.str());
     for (auto &[index, check] : task.input_checks) check.tracker=Endpoint::parse(check.tracker.str());
@@ -513,7 +515,38 @@ RemoteTask make_remote_task_snapshot(RemoteTask task) {
             require(task.files[i].origin != InputOrigin::ExchangeOutput ||
                 task.input_sha256.count(static_cast<uint32_t>(i)), "selected Exchange input lacks digest");
     } else task.input_sha256 = task.broadcast_inputs;
+}
+RemoteTask normalize_remote_snapshot(RemoteTask task, std::optional<size_t> *bytes) {
+    auto normalized = task_snapshot_detail::normalize(task.spec);
+    task.spec = std::move(normalized.spec);
+    normalize_remote_envelope(task);
+    if (bytes) *bytes = normalized.text_bytes;
     return task;
+}
+} // namespace
+RemoteTask make_remote_task_snapshot(RemoteTask task) {
+    return normalize_remote_snapshot(std::move(task), nullptr);
+}
+CheckedRemoteTaskSnapshot CheckedRemoteTaskSnapshot::prepare(RemoteTask task) {
+    std::optional<size_t> bytes;
+    auto normalized = normalize_remote_snapshot(std::move(task), &bytes);
+    return CheckedRemoteTaskSnapshot(std::move(normalized), bytes);
+}
+const std::shared_ptr<const RemoteTask> &CheckedRemoteTaskSnapshot::task() const {
+    require(bool(task_), "empty checked RemoteTask snapshot");
+    return task_;
+}
+RemoteAttemptSnapshot CheckedRemoteTaskSnapshot::bind_attempt(uint32_t attempt, std::string registration, AttemptLogContext context) const {
+    auto bound = *task();
+    bound.spec.identity.attempt_id = attempt;
+    bound.registration = std::move(registration); bound.log_context = std::move(context);
+    return RemoteAttemptSnapshot(std::move(bound), text_bytes_, task_->spec.identity.attempt_id);
+}
+std::shared_ptr<const RemoteTask> RemoteAttemptSnapshot::finish() && {
+    if (!text_bytes_ || std::locale() != std::locale::classic()) return std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(task_)));
+    task_snapshot_detail::validate_attempt(task_.spec, *text_bytes_, original_attempt_);
+    validate_remote_envelope(task_);
+    return std::make_shared<const RemoteTask>(std::move(task_));
 }
 
 const char *task_failure_category_name(TaskFailureCategory category) {
