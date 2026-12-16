@@ -15,7 +15,6 @@
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
-#include "lemo/execution/columnar.hpp"
 #include "lemo/execution/debug/set_accumulator.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -241,85 +240,6 @@ void explain_only_definition() {
     }
     check(unsupported, "ExplainOnly preserves the source unconditional execution rejection");
 }
-void columnar_to_row_definition() {
-    using Convert = e::ColumnarToRowExec;
-    static_assert(std::is_abstract_v<e::ColumnarToRowTransition>);
-    static_assert(std::is_base_of_v<e::UnaryExecNode, e::ColumnarToRowTransition>);
-    static_assert(std::is_convertible_v<const Convert *, const e::SparkPlan *>);
-    check(!lemo::TaskContext::get(), "ColumnarToRow driver fixture has no current Task");
-    auto row = make<Probe>("columnar-to-row-input");
-    rejects([&] { make<Convert>(row); });
-    auto attribute = make<c::AttributeReference>("columnar_to_row_value", duckdb::LogicalType::BIGINT, false);
-    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{attribute, attribute}));
-    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(attribute, c::SortDirection::ascending())}, false, make<e::CoalesceExec>(1, leaf));
-    auto columns = make<e::RowToColumnarExec>(ordered);
-    auto plan = make<Convert>(columns);
-    check(plan->supports_row_based() && !plan->supports_columnar(),
-        "ColumnarToRow preserves row output defaults and ordinary unary plan");
-    const auto output = plan->output();
-    check(output.size() == 2 && output[0]->expr_id() == attribute->expr_id() && output[1]->expr_id() == attribute->expr_id() &&
-        !output[0]->nullable() && output[0]->data_type() == duckdb::LogicalType::BIGINT &&
-        bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering()[0]->fast_equals(*ordered->output_ordering()[0]),
-        "ColumnarToRow delegates duplicate output slots, identities, partitioning and ordering");
-    check(plan->expressions().empty() && plan->produced_attributes().empty() &&
-        plan->children().size() == 1 && plan->child() == columns, "ColumnarToRow has exactly the child case field and default expression contracts");
-    auto copy = cast<Convert>(plan->clone());
-    check(copy != plan && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code(), "ColumnarToRow child-key copy retains both roles");
-    rejects([&] { plan->do_execute(); });
-    rejects([&] { plan->execute(); });
-    // A real TaskContext permits the source driver-only guard to short circuit.
-    // Probe returns null only as a lifecycle fixture.
-    struct TaskScope {
-        lemo::TaskContext *previous;
-        explicit TaskScope(lemo::TaskContext *value) : previous(lemo::TaskContext::get()) { lemo::TaskContext::set_task_context(value); }
-        ~TaskScope() { lemo::TaskContext::set_task_context(previous); }
-    };
-    lemo::TaskContextImpl context(1, 0, 0, 1, 0, 1, {}, std::make_shared<lemo::LocalProperties>(), {}, {}, 1);
-    e::PlanningBorrow<const Convert> task_plan;
-    {
-        TaskScope scope(&context);
-        task_plan = make<Convert>(row);
-    }
-
-}
-
-void row_to_columnar_definition() {
-    static_assert(std::is_base_of_v<e::UnaryExecNode, e::RowToColumnarTransition>);
-    static_assert(std::is_abstract_v<e::RowToColumnarTransition>);
-    auto attribute = make<c::AttributeReference>("columnar_value", duckdb::LogicalType::BIGINT, false);
-    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{attribute, attribute}));
-    auto grouped = make<e::CoalesceExec>(1, leaf);
-    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(attribute, c::SortDirection::ascending())}, false, grouped);
-    auto plan = make<e::RowToColumnarExec>(ordered);
-    check(bool(cast<e::RowToColumnarTransition>(plan)) && plan->supports_columnar() && !plan->supports_row_based(),
-        "RowToColumnar retains its source transition tag and columnar capability defaults");
-    const auto output = plan->output();
-    check(output.size() == 2 && output[0]->expr_id() == attribute->expr_id() &&
-        output[1]->expr_id() == attribute->expr_id() && !output[0]->nullable() &&
-        output[0]->data_type() == duckdb::LogicalType::BIGINT,
-        "RowToColumnar transparently preserves duplicate output slots, identity, type and nullability");
-    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) &&
-        plan->output_ordering().size() == 1 && plan->output_ordering()[0]->fast_equals(*ordered->output_ordering()[0]),
-        "RowToColumnar preserves child partitioning and ordering");
-    auto empty = make<Probe>("row-to-columnar-empty");
-    auto replaced = cast<e::RowToColumnarExec>(plan->with_new_children({empty}));
-    check(replaced && replaced->output().empty() && replaced->output_ordering().empty() &&
-        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())),
-        "RowToColumnar child replacement uses the new child's attributes and properties");
-    check(plan->clone()->fast_equals(*plan) && plan->expressions().empty() && plan->produced_attributes().empty(),
-        "RowToColumnar has only its child parameter and does not produce new attributes");
-    auto transition = make<e::RowToColumnarExec>(empty);
-    check(transition->execute() == empty->execute() && empty->state()->rows() == 1,
-        "RowToColumnar row entry delegates to the cached child execution");
-    const auto value = transition->execute_broadcast_value();
-    check(value.type() == typeid(std::shared_ptr<lemo::broadcast::Broadcast<int>>) &&
-        empty->state()->broadcast() == 1, "RowToColumnar preserves the child broadcast value");
-    rejects([&] { transition->execute_columnar(); });
-    rejects([&] { transition->metrics(); });
-    check(empty->state()->columnar() == 0, "unimplemented conversion does not execute the child");
-}
-// Abstract-trait probe only. Its leaf shape belongs to the fixture, not to
-// ObjectProducerExec; the real unary consumer below uses the same trait.
 class ObjectProducerProbe final : public e::ObjectProducingExecNode<e::LeafExecNode> {
     using Shape = e::ObjectProducingExecNode<e::LeafExecNode>;
     struct GCArgs { GCBase base; std::tuple<cppgc::Member<const c::Attribute>, cppgc::Member<const State>, bool> fields; };
@@ -832,8 +752,6 @@ void run() {
     debug_set_accumulator_definition();
     multi_result_definition();
     explain_only_definition();
-    columnar_to_row_definition();
-    row_to_columnar_definition();
     object_producer_definition();
     object_consumer_definition();
     merge_rows_definition();

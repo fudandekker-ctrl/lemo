@@ -6556,10 +6556,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
+        "status": "范围外",
+        "next": "不再补齐转换节点。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -6571,27 +6571,13 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68",
-        "implementation_files": [
-          "modules/query/execution/src/spark_plan.cpp",
-          "modules/query/native_planning/include/lemo/native_planning/fragment.hpp",
-          "modules/query/native_planning/src/task.cpp",
-          "modules/frontend/postgres/src/pg/runtime.c"
-        ],
-        "completed_scope": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
+        "implementation_files": [],
+        "completed_scope": "转换外壳已移除，不代表运行验收。",
         "goal": "承接 ColumnarToRowExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。"
-        ],
-        "pending_verification": [
-          "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_plan.cpp:165",
-          "modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47",
-          "modules/query/native_planning/src/task.cpp:770",
-          "modules/frontend/postgres/src/pg/runtime.c:207"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -6675,10 +6661,7 @@
           ]
         },
         "basic_implementation": {
-          "classification": "等价映射仍需裁定",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外，已删除"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -6686,69 +6669,8 @@
           "current": "待讨论",
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
-        "basic_followup": {
-          "kind": "等价映射仍需裁定",
-          "source_contract": "源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。",
-          "existing": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "confirmed_gap": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
-          "evidence": [
-            {
-              "path": "modules/query/execution/src/spark_plan.cpp",
-              "line": 165,
-              "symbol_or_gate": "SparkPlan::do_execute_columnar",
-              "excerpt": "}\nPlanningRDD::Ptr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError(\"Columnar support mismatch: \" + node_name(), origin()); }\nstd::any SparkPlan::do_execute_broadcast() const { throw std::logic_error(\"doExecuteBroadcast is not implemented for \" + node_name()); }\nSparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError(\"Write support mismatch: \" + node_name(), origin()); }\nvoid SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }\nstd::string SparkPlan::format_field(const std::string &name, const Attributes &attributes) {",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "modules/query/native_planning/include/lemo/native_planning/fragment.hpp",
-              "line": 47,
-              "symbol_or_gate": "struct NativeInputScan",
-              "excerpt": "// Direct source adapter: native scan states stay in the caller's pipeline.\nstruct NativeInputScan {\n    virtual ~NativeInputScan() = default;\n    virtual duckdb::unique_ptr<duckdb::GlobalTableFunctionState> init_global(\n        duckdb::ClientContext &,duckdb::TableFunctionInitInput &) = 0;\n    virtual duckdb::unique_ptr<duckdb::LocalTableFunctionState> init_local(",
-              "file_sha256": "fefdfab86651f80f987e700cf6989f296eab485d92842b47a74a9e554c25fa94"
-            },
-            {
-              "path": "modules/query/native_planning/src/task.cpp",
-              "line": 770,
-              "symbol_or_gate": "NativeFilePreparation::File *prepared_file",
-              "excerpt": "}\nNativeFilePreparation::File *prepared_file(const NativeFileInput &input,size_t index) {\n    if(input.physical_files.empty())return nullptr;\n    if(!input.preparation || input.physical_files.size()!=input.locations.size())\n        throw std::invalid_argument(\"invalid physical input preparation identity\");\n    const auto &identity=input.physical_files[index];",
-              "file_sha256": "b9555ba72d3036ef311ae0f40113989bbecbf503893bf8f190b3291a8cac9c75"
-            },
-            {
-              "path": "modules/frontend/postgres/src/pg/runtime.c",
-              "line": 207,
-              "symbol_or_gate": "static const PortalEngineMethods methods",
-              "excerpt": "}\nstatic const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};\nvoid lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}",
-              "file_sha256": "ad74a6c47c558ea9c07733ccafec2c00b2f98c9f5455c90827ef89ce4d4b9a08"
-            }
-          ],
-          "pending": "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala",
-          "upstream_line": 68,
-          "upstream_body_sha256": "6736701f8c4a8e13f3c069ca381337f3e32d0da0ce8471288d881cf82ece6c9e",
-          "upstream_entry_points": [
-            {
-              "line": 83,
-              "text": "\"numOutputRows\" -> SQLMetrics.createMetric(sparkContext, \"number of output rows\"),"
-            },
-            {
-              "line": 84,
-              "text": "\"numInputBatches\" -> SQLMetrics.createMetric(sparkContext, \"number of input batches\")"
-            },
-            {
-              "line": 87,
-              "text": "override def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 96,
-              "text": "val evaluator = evaluatorFactory.createEvaluator()"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
-        }
+        "basic_followup": {},
+        "scope": "excluded"
       },
       {
         "id": "OPERATOR-RowToColumnarExec",
@@ -6757,10 +6679,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "方案成型",
-        "next": "等待明确行式来源和实际列式消费者，再评估转换指标与资源寿命。",
+        "status": "范围外",
+        "next": "不再补齐转换节点。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：实际行转列和转换指标尚未接入。默认 DuckDB 批次链无需插入此节点。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
         "published": false,
         "delivery": "普通执行和认证广播委托子节点的源码已接，断言未运行，未发布。",
         "accepted": false,
@@ -6772,27 +6694,13 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445",
-        "implementation_files": [
-          "modules/query/execution/src/spark_plan.cpp",
-          "modules/query/native_planning/include/lemo/native_planning/fragment.hpp",
-          "modules/query/native_planning/src/task.cpp",
-          "modules/frontend/postgres/src/pg/runtime.c"
-        ],
-        "completed_scope": "普通执行和完整认证广播直接委托 child，复用其执行缓存与错误处理。",
+        "implementation_files": [],
+        "completed_scope": "转换外壳已移除，不代表运行验收。",
         "goal": "承接 RowToColumnarExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。"
-        ],
-        "pending_verification": [
-          "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_plan.cpp:165",
-          "modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47",
-          "modules/query/native_planning/src/task.cpp:770",
-          "modules/frontend/postgres/src/pg/runtime.c:207"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -6857,10 +6765,7 @@
           ]
         },
         "basic_implementation": {
-          "classification": "等价映射仍需裁定",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外，已删除"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -6868,81 +6773,8 @@
           "current": "待讨论",
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
-        "basic_followup": {
-          "kind": "等价映射仍需裁定",
-          "source_contract": "源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。",
-          "existing": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "confirmed_gap": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
-          "evidence": [
-            {
-              "path": "modules/query/execution/src/spark_plan.cpp",
-              "line": 165,
-              "symbol_or_gate": "SparkPlan::do_execute_columnar",
-              "excerpt": "}\nPlanningRDD::Ptr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError(\"Columnar support mismatch: \" + node_name(), origin()); }\nstd::any SparkPlan::do_execute_broadcast() const { throw std::logic_error(\"doExecuteBroadcast is not implemented for \" + node_name()); }\nSparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError(\"Write support mismatch: \" + node_name(), origin()); }\nvoid SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }\nstd::string SparkPlan::format_field(const std::string &name, const Attributes &attributes) {",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "modules/query/native_planning/include/lemo/native_planning/fragment.hpp",
-              "line": 47,
-              "symbol_or_gate": "struct NativeInputScan",
-              "excerpt": "// Direct source adapter: native scan states stay in the caller's pipeline.\nstruct NativeInputScan {\n    virtual ~NativeInputScan() = default;\n    virtual duckdb::unique_ptr<duckdb::GlobalTableFunctionState> init_global(\n        duckdb::ClientContext &,duckdb::TableFunctionInitInput &) = 0;\n    virtual duckdb::unique_ptr<duckdb::LocalTableFunctionState> init_local(",
-              "file_sha256": "fefdfab86651f80f987e700cf6989f296eab485d92842b47a74a9e554c25fa94"
-            },
-            {
-              "path": "modules/query/native_planning/src/task.cpp",
-              "line": 770,
-              "symbol_or_gate": "NativeFilePreparation::File *prepared_file",
-              "excerpt": "}\nNativeFilePreparation::File *prepared_file(const NativeFileInput &input,size_t index) {\n    if(input.physical_files.empty())return nullptr;\n    if(!input.preparation || input.physical_files.size()!=input.locations.size())\n        throw std::invalid_argument(\"invalid physical input preparation identity\");\n    const auto &identity=input.physical_files[index];",
-              "file_sha256": "b9555ba72d3036ef311ae0f40113989bbecbf503893bf8f190b3291a8cac9c75"
-            },
-            {
-              "path": "modules/frontend/postgres/src/pg/runtime.c",
-              "line": 207,
-              "symbol_or_gate": "static const PortalEngineMethods methods",
-              "excerpt": "}\nstatic const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};\nvoid lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}",
-              "file_sha256": "ad74a6c47c558ea9c07733ccafec2c00b2f98c9f5455c90827ef89ce4d4b9a08"
-            }
-          ],
-          "pending": "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala",
-          "upstream_line": 445,
-          "upstream_body_sha256": "a076c3c322f4b19a179f60fe887127d0efcb8f26540478a48565a2a4c69498c9",
-          "upstream_entry_points": [
-            {
-              "line": 452,
-              "text": "override def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 456,
-              "text": "override def doExecuteBroadcast[T](): broadcast.Broadcast[T] = {"
-            },
-            {
-              "line": 457,
-              "text": "child.doExecuteBroadcast()"
-            },
-            {
-              "line": 463,
-              "text": "\"numInputRows\" -> SQLMetrics.createMetric(sparkContext, \"number of input rows\"),"
-            },
-            {
-              "line": 464,
-              "text": "\"numOutputBatches\" -> SQLMetrics.createMetric(sparkContext, \"number of output batches\")"
-            },
-            {
-              "line": 467,
-              "text": "override def doExecuteColumnar(): RDD[ColumnarBatch] = {"
-            },
-            {
-              "line": 480,
-              "text": "val evaluator = evaluatorFactory.createEvaluator()"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
-        }
+        "basic_followup": {},
+        "scope": "excluded"
       },
       {
         "id": "OPERATOR-CommandResultExec",
@@ -32508,12 +32340,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala",
           "source_line": 68,
           "source_blob": "a67648f24b4c263a8cef4f110e87683999871564",
-          "group": "关系/执行节点",
+          "group": "范围外",
           "implementation_files": [],
-          "translation": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "execution": "modules/query/execution/src/spark_plan.cpp:165；modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47；modules/query/native_planning/src/task.cpp:770；modules/frontend/postgres/src/pg/runtime.c:207",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
+          "translation": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
+          "execution": "已删除",
+          "verification": "not-run",
+          "remaining": "",
           "issue": "OPERATOR-ColumnarToRowExec",
           "parents": [
             "ColumnarToRowTransition",
@@ -32535,12 +32367,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala",
           "source_line": 445,
           "source_blob": "a67648f24b4c263a8cef4f110e87683999871564",
-          "group": "关系/执行节点",
+          "group": "范围外",
           "implementation_files": [],
-          "translation": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "execution": "modules/query/execution/src/spark_plan.cpp:165；modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47；modules/query/native_planning/src/task.cpp:770；modules/frontend/postgres/src/pg/runtime.c:207",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
+          "translation": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
+          "execution": "已删除",
+          "verification": "not-run",
+          "remaining": "",
           "issue": "OPERATOR-RowToColumnarExec",
           "parents": [
             "RowToColumnarTransition"
@@ -36959,11 +36791,11 @@
             "CodegenSupport"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
+          "execution": "已删除",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },
@@ -36975,11 +36807,11 @@
             "UnaryExecNode"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外",
+          "translation": "Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。",
+          "execution": "已删除",
+          "verification": "not-run",
+          "remaining": "",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },

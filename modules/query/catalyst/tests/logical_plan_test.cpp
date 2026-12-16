@@ -6850,11 +6850,11 @@ void cache_tail_description_contracts() {
         "withOutput shares builder and copied mutable stats, regenerates derived statistics and canonicalizes output identities");
     rejects([&] { (void)cast<const col::InMemoryRelation>(mutable_relation->canonicalized())->stats_of_plan_to_cache(); }, "no source plan statistics");
     rejects([&] { (void)empty->compute_stats({}); }, "no source plan statistics");
-    using Transition = lemo::test::cache_description::DescriptionColumnarTransition;
+    using Transition = lemo::test::cache_description::DescriptionCachePlan;
     const auto transition = make<Transition>(physical);
-    check(col::InMemoryRelation::convert_to_columnar_if_possible(transition) == physical &&
+    check(col::InMemoryRelation::convert_to_columnar_if_possible(transition) == transition &&
         col::InMemoryRelation::convert_to_columnar_if_possible(physical) == physical,
-        "cache conversion removes the columnar transition and preserves ordinary plans");
+        "cache selection preserves ordinary plan wrappers");
     const auto failed = make<Transition>(physical, true, true);
     rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{}, logical, builder->session()); }, "cache display unavailable");
     rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{"named"}, logical, builder->session()); }, "cache mode unavailable");

@@ -1577,3 +1577,6 @@ LateralJoin/LateralSubquery 的完整 native Product 诊断及 AsOfJoin 的 deri
 
 
 代码生成外壳已退出 execution：普通 Project/Filter/Sample/Sort/Debug/Generate/Deserialize/扫描及列式转换使用各自原有计划基类，指标与原生 backend 保留；Spark Task、DuckDB 计算与输入 RDD 归属不变。WholeStage/InputAdapter、codegen 混入角色及其三项专属 SQLConf 已移除。见[物理 owner](spark-plan.md#codegen-support-definition)。
+
+
+RowToColumnar/ColumnarToRow 及其 Transition 专属类型、缓存解包已删除；现有缓存批次、列式执行和 AQE 能力协商仍归原模块。通用复制上下文断言使用 execution/tests/copy_context_guard_fixture.hpp 测试专用 unary 夹具，不向产品增加转换节点。

@@ -14,28 +14,21 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Apache Spark 4.0.1 Columnar.scala, fixed
-// 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/spark_plan.hpp"
+// Test-only construction guard and metric Session owner for SparkPlan copy tests.
+// No conversion, batch adaptation or product execution capability.
 #include "lemo/execution/query_execution.hpp"
-
 namespace lemo::execution {
-// Columnar transition marker; local computation remains DuckDB-owned.
-class ColumnarToRowTransition : public UnaryExecNode {
-protected:
-    using UnaryExecNode::UnaryExecNode;
-};
-class ColumnarToRowExec final : public ColumnarToRowTransition {
-    using Shape = ColumnarToRowTransition;
+class CopyContextGuardProbe final : public UnaryExecNode {
+    using Shape = UnaryExecNode;
     using Fields = catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>>;
     struct GCArgs { GCBase base; Fields fields; };
     struct CopySession { QueryExecutionSession::Ptr session; };
-    friend struct catalyst::NodeFactory<ColumnarToRowExec>;
+    friend struct catalyst::NodeFactory<CopyContextGuardProbe>;
     static GCArgs prepare(PlanningOwnerAccess &, Ptr);
     static GCArgs prepare(PlanningOwnerAccess &, Ptr, CopySession);
 public:
-    ColumnarToRowExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    CopyContextGuardProbe(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Shape(access, std::move(args.base)), fields_(std::move(args.fields)),
           metrics_(std::make_tuple(std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
     Attributes output() const override { return child()->output(); }
@@ -44,7 +37,7 @@ public:
     metric::SQLMetricMap metrics() const override;
     // Source override exposes doExecute publicly.
     PlanningRDD::Ptr do_execute() const override;
-    std::string node_name() const override { return "ColumnarToRow"; }
+    std::string node_name() const override { return "CopyContextGuardProbe"; }
     std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
@@ -63,42 +56,42 @@ private:
     mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_;
 };
 
-// A source marker trait, not an implementation or a columnar capability flag.
-class RowToColumnarTransition : public UnaryExecNode {
-protected:
-    using UnaryExecNode::UnaryExecNode;
-};
+inline CopyContextGuardProbe::GCArgs CopyContextGuardProbe::prepare(PlanningOwnerAccess &access, Ptr child) {
+    return prepare(access, child, CopySession{QueryExecutionSession::active_session()});
+}
+inline CopyContextGuardProbe::GCArgs CopyContextGuardProbe::prepare(PlanningOwnerAccess &access, Ptr child, CopySession captured) {
+    // Observe the active construction context through the test child policy.
+    if (!child->supports_columnar())
+        throw std::logic_error("CopyContextGuardProbe assertion failed: test child must allow construction");
+    return {prepare_base(access, child), Fields(std::make_tuple(access.member(captured.session)))};
+}
 
-class RowToColumnarExec final : public RowToColumnarTransition {
-    struct GCArgs { GCBase base; };
-    friend struct catalyst::NodeFactory<RowToColumnarExec>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
-        return {prepare_base(access, child)};
-    }
-public:
-    RowToColumnarExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : RowToColumnarTransition(access, std::move(args.base)) {}
-    Attributes output() const override { return child()->output(); }
-    catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
-    bool supports_columnar() const override { return true; }
-    metric::SQLMetricMap metrics() const override;
-    std::string node_name() const override { return "RowToColumnar"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return child()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children) const override;
-    Ptr copy_with_expressions(Expressions) const override;
-    bool same_parameters(const SparkPlan &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
-    PlanningRDD::Ptr do_execute() const override;
-    PlanningRDD::Ptr do_execute_columnar() const override;
-    std::any do_execute_broadcast() const override;
-private:
-    // Source lazy metrics value. Context registration remains mocked along
-    // with execution; no unregistered or null metrics are fabricated.
-    mutable std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>> metrics_;
-};
-} // namespace lemo::execution
+inline metric::SQLMetricMap CopyContextGuardProbe::metrics() const {
+    auto &cached = metrics_.get<0>();
+    if (cached) return cached->get().get();
+    auto session = metric_session();
+    if (!session) throw std::logic_error("CopyContextGuardProbe metrics require the captured Session");
+    const auto context = [&] {
+        auto actual = session->spark_context();
+        if (!actual) throw std::logic_error("CopyContextGuardProbe metrics require the actual SparkContext");
+        return actual;
+    };
+    metric::SQLMetricMap result{
+        {"numOutputRows", metric::SQLMetrics::create_metric(*context(), "number of output rows")},
+        {"numInputBatches", metric::SQLMetrics::create_metric(*context(), "number of input batches")}};
+    cached.emplace(catalyst::qualify_native(metric::SQLMetricMapLease::acquire(result)));
+    return cached->get().get();
+}
+inline SparkPlan::Ptr CopyContextGuardProbe::copy_with_children(Children replacement) const {
+    if (replacement.size() != 1) throw std::invalid_argument("CopyContextGuardProbe requires one child");
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<CopyContextGuardProbe>::make(access, replacement[0]);
+}
+inline SparkPlan::Ptr CopyContextGuardProbe::copy_with_expressions(Expressions replacement) const {
+    if (!replacement.empty()) throw std::invalid_argument("CopyContextGuardProbe has no ordinary expression fields");
+    return copy_with_children({child()});
+}
+inline PlanningRDD::Ptr CopyContextGuardProbe::do_execute() const {
+    throw std::logic_error("CopyContextGuardProbe execution is not implemented (definition-only translation)");
+}
+}

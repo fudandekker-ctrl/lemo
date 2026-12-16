@@ -37,7 +37,7 @@
 #include "lemo/execution/adaptive/insert_adaptive_spark_plan.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
-#include "lemo/execution/columnar.hpp"
+#include "copy_context_guard_fixture.hpp"
 #include "lemo/execution/debug/debug_metric_lease.hpp"
 #include "lemo/execution/debug/debug_column_metrics.hpp"
 #include "lemo/execution/debug/debug_exec.hpp"
@@ -3734,7 +3734,7 @@ private:
     c::PlanningFields<int32_t> fields_;
 };
 void copy_context_guard_definition(Borrow<Session> first) {
-    using Convert = e::ColumnarToRowExec;
+    using Convert = e::CopyContextGuardProbe;
     using Conf = lemo::sql::internal::SQLConf;
     auto access = e::CurrentAccess::get();
     auto other = make<Session>(first->native_rdd_backend());
@@ -4094,53 +4094,6 @@ void sample_metrics_definition(Borrow<Session> session) {
     verify_metric_copy_context(plan, session);
 }
 
-
-void columnar_to_row_metrics_definition(Borrow<Session> session) {
-    using Convert = e::ColumnarToRowExec;
-    auto access = e::CurrentAccess::get();
-    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
-    auto child = make<e::RowToColumnarExec>(leaf);
-    auto no_session = make<Convert>(child);
-    for (int attempt = 0; attempt < 2; ++attempt) rejects<std::logic_error>([&] { no_session->metrics(); });
-    const auto baseline = session->spark_context_calls;
-    Borrow<Convert> plan;
-    { auto active = session->activate_query(); plan = make<Convert>(child); }
-    check(session->spark_context_calls == baseline, "ColumnarToRow construction does not register metrics");
-    auto metrics = plan->metrics();
-    check(metrics.size() == 2 && session->spark_context_calls == baseline + 2 &&
-        metrics.at("numOutputRows")->metric_type() == "sum" && metrics.at("numInputBatches")->metric_type() == "sum",
-        "ColumnarToRow creates two source count metrics through actual captured Session");
-    for (const auto &entry : metrics) check(entry.second->value() == 0 && entry.second->is_zero(), "ColumnarToRow counts start at zero");
-    metrics.at("numOutputRows")->add(5);
-    check(plan->metrics().at("numOutputRows") == metrics.at("numOutputRows") && session->spark_context_calls == baseline + 2,
-        "ColumnarToRow successful lazy access reuses the actual accumulators");
-    auto other = make<Session>(session->native_rdd_backend());
-    Borrow<Convert> copy, captured_from_null;
-    const auto before_copy = session->spark_context_calls;
-    {
-        auto active = other->activate_query();
-        copy = access.cast<const Convert>(plan->make_copy({child}));
-        captured_from_null = access.cast<const Convert>(no_session->clone());
-        rejects<std::logic_error>([&] { no_session->metrics(); });
-    }
-    check(session->spark_context_calls == before_copy && other->spark_context_calls == 0, "ColumnarToRow copies start cold");
-    session->fail_context = true;
-    rejects<std::runtime_error>([&] { copy->metrics(); });
-    session->fail_context = false;
-    auto copied = copy->metrics();
-    check(session->spark_context_calls == before_copy + 3 && other->spark_context_calls == 0,
-        "ColumnarToRow metric retry preserves original Session");
-    for (const auto &entry : metrics) check(copied.at(entry.first) != entry.second && copied.at(entry.first)->value() == 0,
-        "ColumnarToRow copy has independent cold metrics");
-    check(captured_from_null->metrics().size() == 2 && other->spark_context_calls == 2 && plan->fast_equals(*copy) &&
-        no_session->fast_equals(*captured_from_null), "Session/cache are excluded from child-only source key");
-    const auto before_mock = session->spark_context_calls;
-    Borrow<Convert> mock;
-    { auto active = session->activate_query(); mock = make<Convert>(child); }
-    rejects<std::logic_error>([&] { mock->do_execute(); });
-    check(session->spark_context_calls == before_mock, "ColumnarToRow execution mock precedes metrics and child execution");
-    verify_metric_copy_context(plan, session);
-}
 
 // SortExec.scala: eager conf val, lazy timing/size cells; SparkPlan.makeCopy
 // retains the original non-null Session and leaves the metric map cold.
@@ -5818,7 +5771,6 @@ void contracts(){
     atomic_partition_mutation_contracts(session, empty_lease);
     sample_metrics_definition(session);
     sort_metrics_definition(session);
-    columnar_to_row_metrics_definition(session);
     copy_context_guard_definition(session);
     debug_metric_lease_definition(session);
     debug_column_metrics_definition(session);

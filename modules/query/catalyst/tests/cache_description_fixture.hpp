@@ -1,4 +1,3 @@
-#include "lemo/execution/columnar.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #pragma once
 #include "lemo/execution/columnar/in_memory_relation.hpp"
@@ -47,29 +46,29 @@ public:
 private: cppgc::Member<const lemo::execution::columnar::CacheRuntime> runtime_;
 };
 
-// A real transition marker for source tree-shape/observation tests only.
+// Ordinary unary plan for cache observation and failure tests only.
 // It never implements row conversion, codegen, a cache payload or an RDD.
-class DescriptionColumnarTransition final : public lemo::execution::ColumnarToRowTransition {
+class DescriptionCachePlan final : public lemo::execution::UnaryExecNode {
     struct GCArgs { GCBase base; bool fail_display; bool fail_mode; };
-    friend struct c::NodeFactory<DescriptionColumnarTransition>;
+    friend struct c::NodeFactory<DescriptionCachePlan>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, Ptr child, bool fail_display = false, bool fail_mode = false) {
         return {prepare_base(access, child), fail_display, fail_mode};
     }
 public:
-    DescriptionColumnarTransition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : ColumnarToRowTransition(access, std::move(args.base)), fail_display_(args.fail_display), fail_mode_(args.fail_mode) {}
+    DescriptionCachePlan(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : lemo::execution::UnaryExecNode(access, std::move(args.base)), fail_display_(args.fail_display), fail_mode_(args.fail_mode) {}
     Attributes output() const override { return child()->output(); }
     bool supports_columnar() const override { if (fail_mode_) throw std::runtime_error("cache mode unavailable"); return false; }
-    std::string simple_string(int32_t = 25) const override { if (fail_display_) throw std::runtime_error("cache display unavailable"); return "DescriptionColumnarTransition"; }
-    std::string node_name() const override { return "DescriptionColumnarTransition"; }
+    std::string simple_string(int32_t = 25) const override { if (fail_display_) throw std::runtime_error("cache display unavailable"); return "DescriptionCachePlan"; }
+    std::string node_name() const override { return "DescriptionCachePlan"; }
     std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { auto access = c::CurrentAccess::get(); return c::NodeFactory<DescriptionColumnarTransition>::make(access, children.at(0), fail_display_, fail_mode_); }
+    Ptr copy_with_children(Children children) const override { auto access = c::CurrentAccess::get(); return c::NodeFactory<DescriptionCachePlan>::make(access, children.at(0), fail_display_, fail_mode_); }
     Ptr copy_with_expressions(Expressions) const override { return copy_with_children({child()}); }
-    bool same_parameters(const lemo::execution::SparkPlan &p) const override { const auto &other = static_cast<const DescriptionColumnarTransition &>(p); return fail_display_ == other.fail_display_ && fail_mode_ == other.fail_mode_; }
+    bool same_parameters(const lemo::execution::SparkPlan &p) const override { const auto &other = static_cast<const DescriptionCachePlan &>(p); return fail_display_ == other.fail_display_ && fail_mode_ == other.fail_mode_; }
     size_t parameter_hash() const override { return size_t(fail_display_) + 2 * size_t(fail_mode_); }
     lemo::execution::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("unexpected transition execution"); }
 private:

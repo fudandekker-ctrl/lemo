@@ -210,8 +210,8 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 顺序 | 登记状态 | 具体节点 | 固定源码:行 | 父类/合同 | 已有范围与待办 |
 |---|---|---|---|---|---|
 | 001 | 方案成型 | CollectMetricsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala:33 | UnaryExecNode | 源节点、AggregatingAccumulator、BasicOperators/native-ready/Region 与 Task103 完成交接已写入；真实聚合须有 DuckDB 状态资格。直接相邻、同 Region 的正数 LocalLimit 已补裁剪后观察接线，新增断言未运行。成功重算与 ResultTask 计数按固定源区分，详细合同及未运行断言见[指标包](spark-aqe.md#collect-metrics-translation-design)。指标代码提交 `5193b3868`，未编译/测试；OPERATOR-CollectMetricsExec |
-| 002 | 待讨论 | ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | [单 child 的源定义与 codegen/输入/指标合同已补](#columnar-to-row-definition)，定义保留，执行与代码生成仍明确拒绝。默认 DuckDB 批次链无中间行式消费者；当前无需插入转换，等出现具体消费者再评估适配；OPERATOR-ColumnarToRowExec |
-| 003 | 方案成型 | RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | 普通执行和认证广播已按固定源职责委托子节点，复用其缓存及错误处理。实际转换与转换指标仍显式拒绝；新增断言未运行。见[定义和执行边界](#row-to-columnar-definition)。 OPERATOR-RowToColumnarExec |
+| 002 | 范围外 | ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。 |
+| 003 | 范围外 | RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。 |
 | 004 | 方案成型 | CommandResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34 | LeafExecNode, InputRDDCodegen | 已核 eager 命令结果和原生 completed-result RDD 接缝。直接 collect/take/tail 消费完成结果并更新 driver 指标；RDD 路径尚缺源节点的任务侧逐输出行计数。通用运行宿主和监听器另属原任务。见[命令执行与结果](#sql-command-execution)。 OPERATOR-CommandResultExec |
 | 005 | 范围外（旧扫描体系） | RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
 | 006 | 范围外（旧扫描体系） | FileSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:607 | FileSourceScanLike | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
@@ -375,7 +375,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
 | BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | 范围外；基类和物理 I/O 描述已移除，见[边界](#script-transformation-definition) |
 | ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode |
-| RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
+| RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [范围外，已移除](#row-to-columnar-definition) |
 | DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | 范围外；专属旧扫描基类已删除 |
 | FileSourceScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:220 | DataSourceScanExec |
 | LeafExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:589 | SparkPlan, LeafLike |
@@ -2215,14 +2215,9 @@ CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[�
 额外全局连续索引不属于当前批处理 SQL 范围；逻辑/物理节点、策略及专属测试已删除。普通窗口、排序、分区和字段身份机制保留。本次未编译、未运行测试。
 
 <a id="row-to-columnar-definition"></a>
-## RowToColumnarTransition / RowToColumnarExec 定义边界
+## RowToColumnarTransition / RowToColumnarExec（已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426–487`。
-[定义](../../modules/query/execution/include/lemo/execution/columnar.hpp)保留两个独立类型：RowToColumnarTransition 是继承 UnaryExecNode 的无状态标记抽象，不自行增加列式能力或属性透传；RowToColumnarExec 继承该标记，唯一构造参数为 child。具体节点原样透传输出槽、分区及顺序，supports_columnar 返回 true；supports_row_based 沿 SparkPlan 的反值默认合同返回 false，不因为保留 row 执行入口而改成 true。
-
-[执行入口](../../modules/query/execution/src/columnar.cpp)已接源 `doExecute` 的 child 普通执行委托。广播使用 Lemo 现有的认证 payload 委托，保留原载荷；两条路径均复用 child 的执行缓存和错误处理。实际行转列入口和转换指标仍显式拒绝，当前业务链继续使用原生批次。
-
-[定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖标记继承/抽象性、列式/行式能力、重复槽及类型/NULL/身份保持、分区和顺序透传、child 替换与 clone、无自产属性，以及普通/广播委托和未接转换时不触发 child 列式执行。已读固定 ColumnarRulesSuite 的转换标记/模式和 RowToColumnConverterSuite 的本地转换测试；这些源运行场景尚未移植。用户要求不编译，新增断言未运行；未接入 ApplyColumnarRulesAndInsertTransitions、生产准备或 Worker 执行，OPERATOR-RowToColumnarExec 的真实转换等价问题保持开放。
+Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。
 
 <a id="describe-table-definition"></a>
 ## DescribeTableExec 定义与运行边界
@@ -2811,20 +2806,9 @@ SortExec 直接继承 UnaryExecNode，保排序字段、分布/排序要求、SQ
 
 <a id="columnar-to-row-definition"></a>
 
-### ColumnarToRowExec 与 ColumnarToRowTransition（定义；执行 mock）
+### ColumnarToRowExec 与 ColumnarToRowTransition（已移除）
 
-
-**002 静态复核。** Spark 的 `ApplyColumnarRulesAndInsertTransitions` 在下游需要行、上游只提供列批次时插入此节点。实际 `ColumnarToRowExec` 消费 `child.executeColumnar()`，由本地行迭代器或生成代码处理批次寿命与转换指标。Lemo 的 [QueryExecution 准备序列](../../modules/query/execution/src/query_execution.cpp)直接将原生列式区域交给 DuckDB Task 编译；当前默认业务链无对应的中间行式消费者。Worker 的批次输出编码和 PG 协议交付各有现成边界。当前批处理主链无需插入此转换。保留定义及执行拒绝，若以后出现具体行式消费者，再按该消费者的输入类型、资源释放和指标要求评估适配。
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Columnar.scala:53–214 全文、Utils.scala 的 isInRunningSparkTask 精确定义，以及 ColumnarRulesSuite 中转换节点组合/幂等结构断言已核读；未运行。源 marker 仅 extends UnaryExecNode；具体 case class 才组合 CodegenSupport。[columnar.hpp](../../modules/query/execution/include/lemo/execution/columnar.hpp)保留这两个独立类型与同一 SparkPlan/Unary/GC 根，不将 marker 当列式支持开关。复制上下文随[公共合同修正](#spark-plan-copy-context-decision)一并接入；源唯一字段是 child；无普通表达式字段，输出属性（含重复槽）、partitioning/order 均委托 child；supportsColumnar=false、supportsRowBased=true、usedInputs/producedAttributes/needCopy 等继承默认合同，protected canCheckLimitNotReached 覆写 true。
-
-[实现](../../modules/query/execution/src/columnar.cpp)在构造期按源 `TaskContext.get()!=null || child.supportsColumnar` 短路判断：Task 内不查询 driver-only 能力，driver 侧不支持列式的 child 拒绝；native 明确 logic_error 对应 Scala assertion failure。inputRDDs 直接返回单元素 child.execute_columnar 结果，不强转 child 为 CodegenSupport、不滤空、不注册指标或转换数据。源在此对 RDD[ColumnarBatch] 做类型擦除；现有 PlanningRDD 的 DuckDB 批次引用只承接接口，不证明源行/列转换已实现。
-
-两个 lazy sum 指标为 numOutputRows("number of output rows") 和 numInputBatches("number of input batches")，初值0。构造不取 SparkContext，成功缓存实际注册 accumulator，失败可重试，clone 独立冷缓存；这些派生状态不入 child-only key/hash/JSON。复制 Session 已沿[公共入口合同](#spark-plan-copy-context-decision)选择：公开 makeCopy 激活原非空 Session，clone/换 child 在当前 Session 重建；旧统一保留原指针的断言已改正。GC Trace 覆盖 Session Member、sealed graph-free metric lease 和唯一 CodegenSupport parent。
-
-源 public doExecute、protected doProduce、private genCodeColumnVector 完整名义签名均保留；后三者实现明确 mock，在指标/child 列式执行、evaluator、批次/向量提取、代码生成、批次 close 之前拒绝。genCodeColumnVector 的源 DataType 使用既有 duckdb::LogicalType 映射；CodegenContext/ExprCode 仍为已有不透明瞬态域。源未覆写 doConsume，保留 CodegenSupport 默认 unsupported。没有实例化 JVM 行/列向量、通用逐行 codec、额外执行阶段、转换 buffer 或新的资源释放权威。执行等价、usePartitionEvaluator、真实批次资源释放/取消与策略安装均未实现，不能从 PP 定义推导支持运行。
-
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、marker不含Codegen、driver拒绝与实际 TaskContext 短路、重复输出/物理属性、四默认派生属性、child-key clone、公开执行 mock 和输入单元素委托断言。其 Probe 只返回 null 作为生命周期观察，不伪造 RDD 执行；非空数据交接未认证。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用原真实 Session/backend/SparkContext 夹具，覆盖两个计数器、构造/复制冷态、实际注册重用、失败重试、Session归属及执行mock无指标副作用。C++ 断言未编译/未运行；源运行测试仅作依据。Sort 资源合同及 V2 公共组合仍为独立待决，四个自定义 PP 未替换。
+Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_columnar、缓存批次及 AQE 协商接口保留。未编译、未运行测试。
 
 <a id="spark-plan-copy-context-decision"></a>
 ### 复制入口与 Session 环境的分派（已授权修正；未运行验证）
@@ -2835,7 +2819,7 @@ SortExec 直接继承 UnaryExecNode，保排序字段、分布/排序要求、SQ
 
 [SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态采用[已确认的公共组合适配](#v2-command-composition)。
 
-当前保留的相关节点包括 SampleExec、SortExec、MergingSessionsExec、MergeRowsExec 和 ColumnarToRowExec；ObjectHashAggregateExec、WindowInPandasExec 和 AggregateInPandasExec 已按产品范围删除。保留节点的普通构造在实际当前环境捕获 Session。Python 专属指标角色及其测试 leaf 已随范围收敛删除，不再存在 prepare_python_metrics_for_copy；WindowInPandas/AggregateInPandas 也已移除。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
+当前保留的相关节点包括 SampleExec、SortExec、MergingSessionsExec、MergeRowsExec；ObjectHashAggregateExec、WindowInPandasExec 和 AggregateInPandasExec 已按产品范围删除。保留节点的普通构造在实际当前环境捕获 Session。Python 专属指标角色及其测试 leaf 已随范围收敛删除，不再存在 prepare_python_metrics_for_copy；WindowInPandas/AggregateInPandas 也已移除。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
 
 设节点构造 Session 为 A、调用者为 B：公开 makeCopy 在 A 的活动环境读取 child 能力/配置、保存 A；clone/换 child 在 B 求值并保存 B。若原 A 为空，公开 makeCopy 不激活默认 Session，继续从 B 构造；原节点本身不会因此被修补。对 eager Python 指标，构造期按所选 Context 注册独立 cells，缺 Session 则沿既有规则拒绝；对 lazy 指标，复制保持冷态，首次访问使用新节点捕获的实际 Session，失败重试合同不变。Sort eager radix 同样在选定构造环境重新读取，尚无 sorter 运行消费验证。
 
