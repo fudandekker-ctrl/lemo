@@ -48,12 +48,11 @@ uint32_t NativeJobStageIds::broadcast_exchange(int32_t build_rdd) {
 uint32_t NativeJobStageIds::producer(const std::vector<int32_t> &sources,const PlanStage &stage,
         const std::vector<int32_t> &broadcasts) {
     if(sources.empty() && broadcasts.empty())return fresh_stage();
-    auto candidate=stage;candidate.id=0;
     auto &versions=producers_[{sources,broadcasts}];
     for(const auto &previous:versions) {
-        auto normalized=previous;normalized.id=0;
-        if(plan_comparison_detail::Comparison::same(normalized,candidate))return previous.id;
+        if(plan_comparison_detail::Comparison::same_stage_definition(previous,stage))return previous.id;
     }
+    auto candidate=stage;
     candidate.id=fresh_stage();versions.push_back(std::move(candidate));return versions.back().id;
 }
 namespace {
