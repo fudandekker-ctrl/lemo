@@ -831,7 +831,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if(!state.send_credit)continue;
                     auto source=state.request_snapshot ? state.request_snapshot : state.prepared_task;
                     check(bool(source),"pipeline request template missing");
-                    auto send=backend_->submission_until(selected,state.deadline);auto validate=callbacks_.validate_worker;
+                    auto send=backend_->owned_submission_until(selected,state.deadline);auto validate=callbacks_.validate_worker;
                     auto admit=callbacks_.admit_attempt;const auto rejected=state.rejected_worker;
                     const auto identity=request.spec.identity;const auto registration=request.registration;
                     const auto log_context=request.log_context;
@@ -842,7 +842,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if(validate)validate(request,worker);
                         if(admit)admit(request,worker,rejected);
                         auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
-                        auto reply=send(*snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed]{
+                        auto reply=send(snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed]{
                           completed();});
                         return StartedSubmit{std::move(snapshot),std::move(reply)};
                     },completion(i,scheduler));

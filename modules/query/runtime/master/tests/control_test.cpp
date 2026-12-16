@@ -1807,11 +1807,25 @@ void registered_capability_submission(const fs::path &root) {
     std::vector<std::string> requests;
     std::atomic<unsigned> sends{0}, mode{0}, acquired{0};
     std::atomic<bool> lose_next{false};
+    struct SubmitPause {
+        std::promise<void> entered, release;
+        std::shared_future<void> released = release.get_future().share();
+        std::atomic<bool> signalled{false};
+        void resume() { try { release.set_value(); } catch (const std::future_error &) {} }
+    };
+    std::mutex pause_mutex;
+    std::shared_ptr<SubmitPause> pause;
     NativeWorkerFixture service(worker,[&](uint8_t command,const std::string &payload) -> RpcResponse {
         check(command == worker_rpc::submit_command, "unexpected registered submission RPC");
         std::istringstream in(payload); std::string incarnation, separator;
         in >> std::quoted(incarnation); std::getline(in,separator);
         const auto request = decode_remote_task({std::istreambuf_iterator<char>(in),{}});
+        std::shared_ptr<SubmitPause> gate;
+        { std::lock_guard<std::mutex> lock(pause_mutex); gate = pause; }
+        if (gate) {
+            if (!gate->signalled.exchange(true)) gate->entered.set_value();
+            gate->released.wait();
+        }
         std::lock_guard<std::mutex> lock(mutex);
         requests.push_back(payload); ++sends;
         if (incarnation != worker.incarnation() || request.registration != accepted_registration)
@@ -1891,6 +1905,52 @@ void registered_capability_submission(const fs::path &root) {
     backend.refresh(); task.registration.clear();
     check(backend.submit_async(3,task,[] { return std::make_shared<int>(1); },{}).get() == 0 &&
         service.inventories == 3, "unregistered Backend bypassed capability discovery");
+    // Real owned Backend/client path: retain the exact Attempt when no
+    // adaptation is needed; trim optional fields only in an independent copy.
+    descriptor.registration = "owned-registration"; descriptor.task_protocol = WorkerInventory{}.task_protocol;
+    { std::lock_guard<std::mutex> lock(mutex); accepted_registration = descriptor.registration; }
+    backend.refresh(); task.registration = descriptor.registration;
+    const auto owned_worker = backend.workers().size() - 1;
+    ScanKeyDomain domain; domain.target_port = task.spec.input_ports.front().port;
+    domain.schema = task.spec.native_fragment->sources.front().schema;
+    domain.blocks = {{{task.spec.identity.query_id, 0, 0, 0}, "producer-incarnation", 0, 0,
+        {}, fingerprint_bytes("").sha256, true}};
+    task.scan_keys = {domain};
+    for (bool trim : {false, true}) {
+        backend.workers()[owned_worker].scan_preparation_protocol = trim ? 0 : 1;
+        auto owned = std::make_shared<const RemoteTask>(task);
+        const auto canonical = encode_remote_task(*owned);
+        std::weak_ptr<const RemoteTask> weak = owned;
+        auto gate = std::make_shared<SubmitPause>(); auto entered = gate->entered.get_future();
+        struct Resume { std::shared_ptr<SubmitPause> gate; ~Resume() { gate->resume(); } } resume{gate};
+        { std::lock_guard<std::mutex> lock(pause_mutex); pause = gate; }
+        lose_next = true;
+        auto send = backend.owned_submission_until(owned_worker, std::chrono::steady_clock::now() + std::chrono::seconds(5));
+        auto reply = send(owned, [] { return std::make_shared<int>(1); }, {});
+        check(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+            "owned submission did not reach the held Worker");
+        check(encode_remote_task(*owned) == canonical && owned->scan_keys.size() == 1,
+            "capability adaptation changed the caller's Attempt snapshot");
+        owned.reset();
+        check(weak.expired() == trim, "client copied an unchanged Attempt or retained the untrimmed caller");
+        gate->resume();
+        check(reply.get() == 0, "owned submission failed its same-identity retry");
+        { std::lock_guard<std::mutex> lock(mutex);
+            check(requests.size() >= 2 && requests[requests.size()-2] == requests.back(),
+                "owned retry changed its canonical request");
+            std::istringstream in(requests.back()); std::string incarnation, separator;
+            in >> std::quoted(incarnation); std::getline(in, separator);
+            const auto received = decode_remote_task({std::istreambuf_iterator<char>(in),{}});
+            auto expected = task; if (trim) expected.scan_keys.clear();
+            check(encode_remote_task(received) == encode_remote_task(expected),
+                "owned submission changed fields beyond negotiated scan preparation");
+        }
+        { std::lock_guard<std::mutex> lock(pause_mutex); pause.reset(); }
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!weak.expired() && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(weak.expired(), "terminal owned submission retained its Attempt snapshot");
+    }
     std::cout << "PASS registered submission: no Inventory per Task/retry; standalone probes and session/cancel fences retained\n";
 }
 void coordinator_dispatch(const fs::path &root) {

@@ -4,6 +4,7 @@
 #include <future>
 #include <memory>
 #include <set>
+#include <stdexcept>
 
 namespace lemo {
 struct TaskDefinitionState;
@@ -35,6 +36,10 @@ class SchedulerBackend {
 public:
     using AsyncSubmitter = std::function<std::future<int>(const RemoteTask &,
         std::function<std::shared_ptr<void>()>, std::function<void()>)>;
+    // Receives an already immutable Attempt snapshot; mutable aliases must not
+    // change it while the sender retains it. No runtime/selection authority is transferred.
+    using OwnedAsyncSubmitter = std::function<std::future<int>(std::shared_ptr<const RemoteTask>,
+        std::function<std::shared_ptr<void>()>, std::function<void()>)>;
     virtual ~SchedulerBackend() = default;
     virtual void initialize() = 0;
     virtual void refresh() = 0;
@@ -65,6 +70,14 @@ public:
     virtual void expire_submission_waiter(const TaskIdentity &) {}
     virtual void cancel_submission_waiters(const std::set<uint32_t> & = {}) {}
     virtual AsyncSubmitter submission_until(size_t worker,std::chrono::steady_clock::time_point) {return submission(worker);}
+    // Compatibility adapter: custom backends retain their original borrowed
+    // submission contract; the TaskSet pins the Attempt snapshot while in flight.
+    virtual OwnedAsyncSubmitter owned_submission_until(size_t worker,std::chrono::steady_clock::time_point until) {
+        return [send=submission_until(worker,until)](std::shared_ptr<const RemoteTask> task, auto acquire, auto completed) {
+            if (!task) throw std::invalid_argument("missing owned submission snapshot");
+            return send(*task,std::move(acquire),std::move(completed));
+        };
+    }
     virtual AsyncSubmitter submission(size_t worker) {
         // Custom backends are pinned until start/reply futures have drained.
         return [this,worker](const RemoteTask &task, auto acquire, auto completed) {
@@ -90,6 +103,7 @@ public:
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;
     AsyncSubmitter submission(size_t worker) override;
     AsyncSubmitter submission_until(size_t worker,std::chrono::steady_clock::time_point) override;
+    OwnedAsyncSubmitter owned_submission_until(size_t worker,std::chrono::steady_clock::time_point) override;
     void cancel_submission_waiters(const std::set<uint32_t> & = {}) override;
     std::optional<std::chrono::steady_clock::time_point> submission_wait_deadline(const TaskIdentity &) override;
     void expire_submission_waiter(const TaskIdentity &) override;

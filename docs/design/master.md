@@ -225,6 +225,10 @@ Stage 请求工厂只调用一次 `OutputTracker::inputs`，将得到的 map 移
 
 ### Stage 公共计算定义的 Worker 驻留
 
+TaskSet 发送线程仍先创建独立 Attempt 快照并执行原规范化，通过 Backend 的 owned submission 入口将该 `shared_ptr<const RemoteTask>` 交给客户端。NetworkBackend 捕获原 Worker endpoint/incarnation/registration 与能力快照；客户端在无需裁剪时直接持有同一对象，只有需要去除非空 scan-key 输入时才复制并裁剪。原引用提交入口仍创建独立副本，自定义 Backend 默认适配到原提交回调。此次仅交接已有持有权，不合并逻辑 Task 与 Attempt 状态，不改变规范化/校验、定义或元信息回退、未知接纳重发、原期限、预算和完成通知。
+
+对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `TaskDescription.encode/decode` 及 `TaskDescriptionSuite` 的身份、资源、长属性值和已有 serializedTask 往返断言：保留独立 Attempt 信封和完整字段校验，本项目沿既有原生 RemoteTask 持有，不迁入 JVM 字节缓冲或新协议。已注册 `master_control_callbacks` 组的 `registered_capability_submission` 补充真实 Backend/client 提交阻塞期间的对象保活/无复制、能力裁剪隔离、同身份丢回复重发及终态释放断言；原完整/引用定义路径、真实 TaskSet 异步关闭和性能收益仍须另补运行证据。历史 `submission_move_contracts.hpp` 当前未被注册入口包含，不能作为已接通测试覆盖。源码已修改，未编译、未运行本项目或上游测试，不声称整体加速或所有复制已消除。
+
 Master 在逻辑 Task 的首次请求准备中，通过 `StageTaskBase::bind_without_inputs` 取得身份、共享计算定义、端口、分区参数及表写入意图，随后由 Coordinator 按当前固定来源、选中输出、Shuffle 读取或缓存分区补齐实际输入。该准备骨架的端口索引仍指向原 PlanTask 输入，缺少输入时不是完整可派发 TaskSpec；必须在补齐后沿原入口规范化、校验和派发。完整 `bind` 继续生成占位输入，供验证、能力判断、统计及输出验收使用。两种入口共用 Stage/variant 校验和合同组装，不先构造输入再清空，不增加缓存或 wire 字段。
 
 这项整理仅移除首次准备时随后被覆盖的路径、URI、范围及读取 Schema 组装；TaskSet 原有准备快照、Attempt 独立请求、原身份重发、Worker 能力适配、选中输出保活、预算和取消/失败清理均保持原边界。对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`：公共 taskBinary 与分区 Task 分开，准备失败终止原 Stage；已读 DAGSchedulerSuite 的 unserializable task、trivial job failure/cancellation 和 SPARK-5259 依赖注册断言，不引入 JVM 广播或更改本项目恢复状态机。`typed_execution` 增加源/选中输入的准备与完整绑定等价、不同 Attempt、源范围/空槽/读取 Schema 及未绑定拒绝断言；`native_job` 的表分区保存场景补充表写合同等价断言。源码已修改，未编译、未运行本项目或上游测试，不宣称实际性能收益。
