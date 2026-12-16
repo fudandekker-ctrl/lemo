@@ -453,34 +453,29 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
     }
     if (const auto append = access.cast<const c::AppendData>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(append->table());
-        const auto write = append->write();
-        if (!relation || !write) return {};
+        if (!relation) return {};
         throw UnsupportedQueryExecutionPath("AppendData execution is unsupported");
     }
     if (const auto overwrite = access.cast<const c::OverwriteByExpression>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
-        const auto write = overwrite->write();
-        if (!relation || !write) return {};
+        if (!relation) return {};
         throw UnsupportedQueryExecutionPath("OverwriteByExpression execution is unsupported");
     }
     if (const auto overwrite = access.cast<const c::OverwritePartitionsDynamic>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
-        const auto write = overwrite->write();
-        if (!relation || !write) return {};
+        if (!relation) return {};
         throw UnsupportedQueryExecutionPath("OverwritePartitionsDynamic execution is unsupported");
     }
     if (const auto command = access.cast<const c::ReplaceData>(plan)) {
         const auto target = access.cast<const c::DataSourceRelation>(command->table());
         const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
-        const auto write = command->write();
-        if (!target || !original || !write) return {};
+        if (!target || !original) return {};
         throw UnsupportedQueryExecutionPath("ReplaceData execution is unsupported");
     }
     if (const auto command = access.cast<const c::WriteDelta>(plan)) {
         const auto target = access.cast<const c::DataSourceRelation>(command->table());
         const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
-        const auto write = command->write();
-        if (!target || !original || !write) return {};
+        if (!target || !original) return {};
         throw UnsupportedQueryExecutionPath("WriteDelta execution is unsupported");
     }
     if (const auto removal = access.cast<const c::DeleteFromTable>(plan)) {

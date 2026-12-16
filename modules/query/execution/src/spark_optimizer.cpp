@@ -62,7 +62,7 @@ SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCBase &&args) noexc
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     auto access = catalyst::CurrentAccess::get();
     const auto session = QueryExecutionSession::active_session();
-    // One WritePreparation rule owns connector and file-output preparation.
+    // WritePreparation owns only file-output preparation.
     // Optional native adapters decide qualification inside their own boundary;
     // this list is not conditional on the earlier conservative read proof.
     return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
@@ -72,8 +72,7 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
             session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
             session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
         catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
-        catalyst::NodeFactory<datasources::v2::WritePreparation>::make(access,
-            session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
+        catalyst::NodeFactory<datasources::v2::WritePreparation>::make(access),
         catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
             service_context()->collapse_project(), service_context()->statistics()),
         catalyst::NodeFactory<datasources::PushVariantIntoScan>::make(access, service_context()->collapse_project(),

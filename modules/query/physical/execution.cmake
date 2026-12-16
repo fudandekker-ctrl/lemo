@@ -28,7 +28,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/file_write_support.cpp
   modules/query/execution/src/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   modules/query/execution/src/datasources/v2/v2_expression_utils.cpp
-  modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp
   modules/query/execution/src/datasources/v2/push_down_utils.cpp
   modules/query/execution/src/datasources/v2/scan_builder_holder.cpp
   modules/query/execution/src/datasources/v2/group_based_row_level_operation_scan_planning.cpp

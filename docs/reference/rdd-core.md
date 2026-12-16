@@ -536,6 +536,16 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。本批五项通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
+### RDD 编译会话的取消与释放
+
+查询构造连接与后续 RDD 编译连接独立。`NativeReadPlanningApplication` 将本次 `NativePlanningCancellationScope` 的弱取消句柄与冻结绑定环境一起交给 `BoundPlanningServices`；服务不持有请求检查闭包，也不取得关闭查询的职责。没有查询取消句柄的独立服务继续支持原有调用。
+
+每个 `BoundCompileSession` 在环境安装前登记本连接的中断订阅，在创建前、安装前后及连接访问入口检查取消。订阅由会话持有，正常退出、安装失败或异常展开都先撤销并排空回调，再销毁底层会话/连接；Runtime 的持有覆盖连接生命周期。回调只调用该连接的 DuckDB `Interrupt`，不进入规划 owner、不关闭连接。仅提供同步检查闭包而没有可订阅 token 时，保留入口检查，不宣称可异步中断。
+
+查询编译出口收到 DuckDB 中断异常时重新执行原查询取消检查：已取消则传播 `Cancelled`，未取消则保留原生异常，不把任意编译错误改写为取消。查询编译作用域退出后弱句柄失效，不保活请求、不把旧查询的迟到取消传给随后 AQE 会话。编译产物、布局及递归 owner 的保活仍由原 Member/Root、原生值和租约负责，不能以取消代替这些释放责任；Task/Worker 取消与恢复不由本接口接管。
+
+固定依据为 DuckDB 2.0.0 归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection::Interrupt/~Connection`、`ClientContext::Interrupt/InterruptCheck/Destroy` 和 `test/api/test_api.cpp` 的运行中中断及连接/数据库退出用例。保留逐连接中断与原生资源析构机制；弱作用域句柄及会话订阅是 Lemo 查询生命周期适配，不新增取消权威。已有 `native_rdd_layout_reuse` UT 注册入口补充取消拒绝、原生检查点、独立会话隔离、异常退出撤销、请求释放和迟到取消用例源码；`native_read_planning` 的独立查询 owner 场景在真实编译配置回调抛出中断，区分原查询已取消与未取消的异常交接。该场景验证出口分类，不替代真实 RDD 编译期间中断的整合运行。本增量未编译或运行，取消延迟、CPU/内存收益及完整 AQE/Worker 交接仍未验证。
+
 ### 输出布局的显式准备与编译复用
 
 职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。

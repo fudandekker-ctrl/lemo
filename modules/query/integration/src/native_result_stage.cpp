@@ -55,29 +55,55 @@ namespace lemo {
 namespace e = execution;
 namespace aq = execution::adaptive;
 namespace c = catalyst;
+// Authenticated once from the complete lowering product. No execution-plan
+// Stage/Task containers, lineage maps or unrelated callbacks are copied.
+struct NativeResultStageExecution::Binding {
+    e::PlanningObjectIdentity plan;
+    std::shared_ptr<const NativeJobCompilation> compilation;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
+};
 struct NativeResultStageExecution::Impl {
     Impl(e::PlanningDispatcher owner, e::PlanningRoot<const aq::ResultQueryStageExec> stage,
             e::PlanningRoot<const e::QueryExecutionSession> session,
             std::shared_ptr<native_result_stage_detail::Dispatch> dispatch, PlanningRequestContext request,
-            std::shared_ptr<const NativeJobCompilation> compilation)
+            std::shared_ptr<const NativeJobCompilation> compilation,
+            std::shared_ptr<const ExecutionPlanValidation> validation)
         : owner(std::move(owner)), stage(std::move(stage)), session(std::move(session)),
-          dispatch(std::move(dispatch)), request(std::move(request)), compilation(std::move(compilation)) {}
+          dispatch(std::move(dispatch)), request(std::move(request)), compilation(std::move(compilation)),
+          validation(std::move(validation)) {}
     e::PlanningDispatcher owner;
     e::PlanningRoot<const aq::ResultQueryStageExec> stage;
     e::PlanningRoot<const e::QueryExecutionSession> session;
     std::shared_ptr<native_result_stage_detail::Dispatch> dispatch;
     PlanningRequestContext request;
     std::shared_ptr<const NativeJobCompilation> compilation;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
     std::mutex execution_mutex;
 };
 NativeResultStageExecution NativeResultStageExecution::create(e::PlanningOwnerAccess &access, int32_t stage_id,
         const NativeRDDExecution &execution, e::PlanningRDD::Ptr source,
         e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
-    if (!source || !session || !execution.query.native_job)
-        throw std::invalid_argument("native Result stage requires its actual lowered source and Session");
+    return create_bound(access, stage_id, prepare_binding(access, execution, source), source, session, std::move(request));
+}
+NativeResultStageExecution::Binding NativeResultStageExecution::prepare_binding(e::PlanningOwnerAccess &access,
+        const NativeRDDExecution &execution, e::PlanningRDD::Ptr source) {
+    if (!source || !execution.query.native_job ||
+            execution.query.native_job->definition != execution.query.validation)
+        throw std::invalid_argument("native Result stage requires its actual lowered source and Job definition");
     const auto plan = source->region();
     if (!execution.result_plan.matches(access, plan, execution.query))
         throw std::invalid_argument("native Result stage plan differs from its actual lowering binding");
+    // Keep the lowering-issued proof's actual owner, rather than relying on
+    // a caller's shared_ptr alias to the same validation object.
+    return {access.identity_key(plan), execution.query.native_job, execution.result_plan.validation_};
+}
+NativeResultStageExecution NativeResultStageExecution::create_bound(e::PlanningOwnerAccess &access, int32_t stage_id,
+        const Binding &binding, e::PlanningRDD::Ptr source,
+        e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
+    if (!source || !session || binding.compilation->definition != binding.validation ||
+            !access.matches_identity(binding.plan, source->region()))
+        throw std::invalid_argument("native Result stage requires its bound source and Session");
+    const auto plan = source->region();
     (void)access.member(plan); (void)access.member(session);
     auto dispatch = native_result_stage_detail::Dispatch::create(access.identity_key(plan));
     using Capture = std::tuple<c::QualifiedNative<std::shared_ptr<native_result_stage_detail::Dispatch>>>;
@@ -94,7 +120,7 @@ NativeResultStageExecution NativeResultStageExecution::create(e::PlanningOwnerAc
         });
     auto stage = c::NodeFactory<aq::ResultQueryStageExec>::make(access, stage_id, plan, handler);
     return NativeResultStageExecution(std::make_shared<Impl>(access.dispatcher(), access.export_root(stage),
-        access.export_root(session), std::move(dispatch), std::move(request), execution.query.native_job));
+        access.export_root(session), std::move(dispatch), std::move(request), binding.compilation, binding.validation));
 }
 aq::NativeMaterializationResult NativeResultStageExecution::execute(NetworkCoordinator &coordinator,
         QueryExecutionDefinition definition, QueryResultDelivery delivery) const {
@@ -106,7 +132,8 @@ aq::NativeMaterializationResult NativeResultStageExecution::execute(NetworkCoord
         throw std::logic_error("native Result stage cannot block its planning owner");
     if (!definition.plan || definition.native_job != state->compilation ||
         definition.native_job.owner_before(state->compilation) || state->compilation.owner_before(definition.native_job) ||
-        !execution_plan_matches_validation(definition.plan->plan(), state->compilation->definition))
+        definition.native_job->definition != state->validation ||
+        !execution_plan_matches_validation(definition.plan->plan(), state->validation))
         throw std::invalid_argument("native Result execution differs from its bound lowering artifact");
     std::lock_guard<std::mutex> running(state->execution_mutex);
     aq::ResultQueryStageSubmission submission;
@@ -193,16 +220,18 @@ private:
     NativeResultStageExecution stage_;
     std::shared_ptr<const NativeAQEControllerContext> controller_;
 };
-class NativeResultFactory final : public ResultActionFactory {
+} // namespace
+namespace native_result_stage_detail {
+class Factory final : public ResultActionFactory {
 public:
-    NativeResultFactory(e::PlanningOwnerAccess &access, const NativeRDDExecution &execution,
+    Factory(e::PlanningOwnerAccess &access, const NativeRDDExecution &execution,
             e::PlanningRDD::Ptr source, e::PlanningBorrow<const e::QueryExecutionSession> session,
             PlanningRequestContext request)
-        : owner_(access.dispatcher()), execution_(execution), source_(access.export_root(source)),
+        : owner_(access.dispatcher()), binding_(NativeResultStageExecution::prepare_binding(access, execution, source)),
+          source_(access.export_root(source)),
           session_(access.export_root(session)), request_(std::move(request)),
-          controller_(NativeAQEControllerContext::create(access, execution.query.validation)) {
-        if (!source || !session || !execution.query.native_job || execution.query.result_action_factory ||
-            !execution.result_plan.matches(access, source->region(), execution.query))
+          controller_(NativeAQEControllerContext::create(access, binding_.validation)) {
+        if (!session || execution.query.result_action_factory)
             throw std::invalid_argument("Result factory requires its original lowered source and Session");
     }
     std::unique_ptr<ResultAction> create() const override {
@@ -210,7 +239,7 @@ public:
         owner_.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = request_.activate_captured();
             auto active = access.borrow(session_)->activate_query();
-            auto stage = NativeResultStageExecution::create(access, controller_->next_id(access), execution_,
+            auto stage = NativeResultStageExecution::create_bound(access, controller_->next_id(access), binding_,
                 access.borrow(source_), access.borrow(session_), request_);
             result = std::make_unique<NativeResultAction>(std::move(stage), controller_);
         });
@@ -218,19 +247,16 @@ public:
     }
 private:
     e::PlanningDispatcher owner_;
-    // Captured before attaching this factory, without a reference back to it.
-    // Existing observer attachments remain external; the sealed RDD core has
-    // no graph edge.
-    NativeRDDExecution execution_;
+    const NativeResultStageExecution::Binding binding_;
     e::PlanningRoot<const e::PlanningRDD> source_;
     e::PlanningRoot<const e::QueryExecutionSession> session_;
     PlanningRequestContext request_;
     std::shared_ptr<const NativeAQEControllerContext> controller_;
 };
-}
+} // namespace native_result_stage_detail
 std::shared_ptr<const ResultActionFactory> make_native_result_action_factory(
         e::PlanningOwnerAccess &access, const NativeRDDExecution &execution, e::PlanningRDD::Ptr source,
         e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
-    return std::make_shared<NativeResultFactory>(access, execution, source, session, std::move(request));
+    return std::make_shared<native_result_stage_detail::Factory>(access, execution, source, session, std::move(request));
 }
 } // namespace lemo

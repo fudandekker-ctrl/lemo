@@ -1,6 +1,6 @@
 # SparkPlan 物理树与执行生命周期
 
-当前数据源合同以[Read / Write 边界](../design/README.md#数据源-read--write-边界)为准。生产关系模型为 DataSourceRelation / DataSourceScanRelation；统一 WritePreparation 承接 connector 和文件输出准备。上游 V1/V2 名称仅用于源码机制对照。V1 fallback 写入不再是待接通目标；已删除其接口、节点和能力标记。本次收敛仅完成源码修改，未编译、未运行测试，不认证历史记录对应的当前行为。
+当前数据源合同以[Read / Write 边界](../design/README.md#数据源-read--write-边界)为准。生产关系模型为 DataSourceRelation / DataSourceScanRelation；WritePreparation 仅承接文件输出准备。上游 V1/V2 名称仅用于源码机制对照。V1 fallback 写入不再是待接通目标；已删除其接口、节点和能力标记。本次收敛仅完成源码修改，未编译、未运行测试，不认证历史记录对应的当前行为。
 
 
 固定底稿：Spark 4.0.1，提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e。源码来自已校验归档，来源与模块清单见 [Spark 移植对照](spark-porting.md#physical-core)。本页记录已移植部分，不表示物理核心或生产框架完成。
@@ -1203,7 +1203,7 @@ CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套�
 
 数据嵌套裁剪受 typed nestedSchemaPruning 开关及实际 FileFormat::Kind::Parquet/Orc 资格约束；文件 metadata 可以在其它格式下继续按源裁剪，不能把所有 MetadataAttribute 当文件 metadata。SelectedField 覆盖数组/MAP/ElementAt 提取链，null-check 可选根和复杂 key 保留源资格；ProjectionOverSchema 只使用原输出集，子查询只按外部 references 识别。零字段 SubqueryExpressionMarker 识别模板家族，不让纯表达式库引用 LogicalPlan，schema 帮助模块不构造第二计算类型或 evaluator。
 
-early rules 已按固定源组装八条真实规则，保 SchemaPruning → GroupBasedRowLevelOperationScanPlanning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering → V2Writes → PruneFileSourcePartitions → PushVariantIntoScan 顺序，见[完整组装 owner](#variant-scan-pushdown)；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
+early rules 保留 SchemaPruning → GroupBasedRowLevelOperationScanPlanning → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering → WritePreparation → PruneFileSourcePartitions → PushVariantIntoScan 顺序，WritePreparation 仅负责文件输出准备，见[完整组装 owner](#variant-scan-pushdown)；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
 
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
 
@@ -1234,30 +1234,16 @@ FS qualification/listing、并行 listing、glob/时间、partition value infere
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的上述索引/规则全文与 ExternalCatalogUtils 162–213、Statistics 113–124、CatalogColumnStat.toExternalString 及 StaticSQLConf 276–286。测试源码阅读沿 FileIndexSuite 的路径/刷新/目录主题，主线程补读 PruneFileSourcePartitionsSuite 50–100 的输出身份与统计更新场景；不称全部索引/缓存/故障主题已审。并行 agent 额度终止后，主线程补齐 Prune 规则与逆向统计绑定并集成，本包未编译、测试、新增 tests 或独立 review，不能据源码登记实际目录裁剪/并行 listing 已运行。
 
 <a id="v2-write-distribution-preparation"></a>
+## Connector 写入分布与排序协商（已移除）
 
-## V2 写入分布与排序准备
-
-固定 Spark 4.0.1 的 `DistributionAndOrderingUtils.scala` 全文 prepareQuery 已译入 `execution/datasources/v2`。connector Distribution/Clustered/Ordered/Unspecified 与 Write/RequiresDistributionAndOrdering 是受管描述和配置角色，不是物理 Distribution，也不代表 BatchWrite/DataWriter 运行时已经接通。
-
-普通 Write 保留原 query；有要求的 Write 按源转换分布、严格要求用 RepartitionByExpression、尽力要求用 RebalancePartitions，保数量/建议分区大小、ordered range/clustered hash 的实际表达式，再按需插入局部 Sort。未指定分布却指定数量/大小，以及严格要求下非法组合，保源错误分支。转换函数共享此前扫描规则的 resolved V2ExpressionUtils，扫描仍消费同一逻辑，不复制另套解析器；该帮助模块归 execution，避免引用 LP/catalog 的转换反向进入 expressions 库。
-
-TransformExpression 的实际 ScalarFunction 沿既有 NativeScalarFunction/ApplyFunctionExpression 准备；类型转换在之后由真实 RuleExecutor 按两组源批次运行类型规则和 ResolveTimeZone。ANSI/非 ANSI 的完整规则列表由受管 DistributionAndOrderingResolution 供给；缺 provider 或返回空规则时明确拒绝，不能调用限定 read profile 的完整 Analyzer 冒充此阶段。
-
-来源：固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DistributionAndOrderingUtils 全文 SHA256 `04f12cd9f4b646acfe43558b9dfebea9c8bf06386d91c2a3f2f5bd8ccd52d685`、Write/RequiresDistributionAndOrdering、5个 distributions Java 角色及 distributions.scala 已读并核 inventory；测试源码实读 WriteDistributionAndOrderingSuite 50–170、640–810、1315–1385 与 DataSourceV2OptionSuite 98–205 的严格/尽力分布、数量/大小及排序主题，未运行。resolved V2ExpressionUtils 为现有子集提取，不宣称全部 general scalar 转换已迁移。本包未编译、测试、增加 tests 或 review；实际类型规则 provider 尚未安装，V2Writes、metadata-delete 及 V2 写 Task/commit 留在后续依赖包。
+DistributionAndOrderingUtils 及专属类型规则 provider、Session getter/配置存储已删除。该协商只服务已删除的物理写命令，不再调用 builder 或按 connector Write 要求构造分布／排序计划。普通 Repartition/Sort、共享 connector 元描述及读侧表达式转换继续保留；正式 TableOutput／Worker 写入链未改变。
 
 <a id="v2-batch-write-preparation"></a>
+## 文件写准备与 metadata-delete
 
-## V2 batch 写准备与 metadata-delete
+WritePreparation 仅调用既有 prepare_file_writes，保留 SQLConf 门禁、planned-write 开关、分区空串转 NULL、字段身份重绑和排序适配。Append、表达式覆盖、动态分区覆盖、ReplaceData、WriteDelta 不再构造 LogicalWriteInfo、调用 builder 或附加 Write；策略在目标关系资格满足后明确拒绝，无需先完成不存在的 connector 写执行准备。
 
-固定 V2Writes 的五个 batch 分支已接完整逻辑模型：Append、表达式覆盖、动态分区覆盖、ReplaceData 和 WriteDelta。保 options 合并断言、原子构造 LogicalWriteInfo/queryId、已有 write 不重复 build、原能力匹配及 DistributionAndOrderingUtils 调用顺序。覆盖条件逐 conjunct 必须全部可译，不能只删除部分命中数据；缺所需 overwrite/dynamic 能力明确拒绝。
-
-OptimizeMetadataOnlyDeleteFromTable 按固定源在 row-level rewrite 后、scan planning 前检查 DELETE operation，排除 subquery，归一原 Attribute 名字后转换所有谓词；只有数量一致且原 table.canDeleteWhere 接受才替换为 metadata-delete。其后 TruncatableTable/TRUE 与保原 row-level 计划的顺序保留，不吞转换异常或把可优化判断当成执行了删除。
-
-QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 DistributionAndOrderingResolution；真实完整类型规则 provider 尚未安装，要求分布解析时缺 provider 明确拒绝，普通无要求 Write 保原 query。SparkOptimizer 已按源相对位置注册实际 V2Writes，并完整组装 pre-CBO metadata-delete；通用 early group 仍因其它缺模块拒绝，不扩大 read profile 生产资格。
-
-本包为 batch 域五分支及 metadata-delete 整条规则，V2Writes 的 microbatch case 未迁，原 batch/streaming 边界不放开；不称整份 194 行 stream 版本已迁。实际 write/delete provider、DML producer、物理写策略、BatchWrite/DataWriter/Task/commit 尚未由本包供给，不增加新 wire、Attempt 选择器或元信息提交权威。
-
-固定源 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2Writes/OptimizeMetadataOnlyDeleteFromTable 全文、WriteBuilder/LogicalWriteInfo/SupportsWrite/Overwrite/Delta/Delete/Truncatable 元信息角色及相关错误源段已读。测试源码实读 DataSourceV2OptionSuite 98–205、DataSourceV2SQLSuite 895–965/1120–1169/2768–2804/3405–3498、DeleteFromTableSuiteBase 452–539、GroupBasedDelete 25–55 和 DeltaBasedDelete 25–85 的 options/by-name/隐藏分区/覆盖/row-schema 主题。仅源码阅读；未编译、测试、新增 tests 或 review，不登记 V2 生产写/删闭合。
+OptimizeMetadataOnlyDeleteFromTable 及其注册位置保持原样：在 row-level rewrite 后、scan planning 前检查 DELETE operation，排除 subquery，归一 Attribute 后转换全部谓词；只有数量一致且 canDeleteWhere 接受才替换为 metadata-delete。TruncatableTable/TRUE 与保原 row-level 计划的既有顺序不变。此规则不属于删除的 connector 写协商，不据静态准备宣称实际删除成功。
 
 <a id="v1-file-writes"></a>
 

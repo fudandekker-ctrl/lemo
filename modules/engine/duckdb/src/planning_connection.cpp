@@ -4,6 +4,21 @@
 #include <stdexcept>
 
 namespace lemo {
+void NativePlanningCancellation::check() const {
+    if (const auto cancelled = cancelled_.lock()) (*cancelled)();
+}
+std::shared_ptr<void> NativePlanningCancellation::subscribe(duckdb::Connection &connection) const {
+    const auto cancelled = cancelled_.lock();
+    if (!cancelled) return {};
+    (*cancelled)();
+    auto subscription = cancelled->subscribe([weak = cancelled_, &connection] {
+        // Only signal this session's connection; do not retain the request or
+        // enter the planning owner. An expired compilation cannot cancel AQE.
+        if (const auto active = weak.lock()) connection.Interrupt();
+    });
+    (*cancelled)();
+    return subscription;
+}
 NativePlanningConnection NativePlanningConnection::create(std::unique_ptr<duckdb::Connection> connection) {
     if (!connection) throw std::invalid_argument("native read requires an actual Connection");
     freeze_native_binding_environment(*connection);
