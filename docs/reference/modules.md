@@ -1444,12 +1444,12 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 
-`execution/sample_exec.hpp/.cpp` 归 `lemo_spark_execution`，复用既有 CodegenSupport/unary 单根、QueryExecutionSession 和 SQLMetricsMapLease；child 与指标 Session 均由原规划堆 Trace，原生 accumulator 沿现有 qualification 持有。无新库、Task 计算、RNG、codec 或提交权威；见[PP owner](spark-plan.md#sample-definition)。
+`execution/sample_exec.hpp/.cpp` 归 `lemo_spark_execution`，直接使用既有 UnaryExecNode 单根、QueryExecutionSession 和 SQLMetricsMapLease；child 与指标 Session 均由原规划堆 Trace，原生 accumulator 沿现有 qualification 持有。无新库、Task 计算、RNG、codec 或提交权威；见[PP owner](spark-plan.md#sample-definition)。
 
 
 
 
-现有 `execution/objects.hpp/.cpp` 的 DeserializeToObjectExec 组合原 CodegenSupport，仍归 `lemo_spark_execution`；旧 unary/producer 根与 native backend 函数体保留，parent Member 只由组合 Trace 纳入原规划堆。没有新依赖、数据路径或执行阶段；见[定义补齐 owner](spark-plan.md#deserialize-codegen-definition)。
+现有 `execution/objects.hpp/.cpp` 的 DeserializeToObjectExec 组合 ObjectProducingExecNode<UnaryExecNode>，仍归 `lemo_spark_execution`；旧 unary/producer 根与 native backend 函数体保留，代码生成 parent 字段已删除，其余字段继续由原规划堆 Trace。没有新依赖、数据路径或执行阶段；见[定义补齐 owner](spark-plan.md#deserialize-codegen-definition)。
 
 
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。

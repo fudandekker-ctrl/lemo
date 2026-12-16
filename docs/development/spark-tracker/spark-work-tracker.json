@@ -9363,7 +9363,7 @@
         "owner": "算子迁移",
         "status": "范围外",
         "next": "不补齐 JVM 代码生成。",
-        "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
+        "acceptance": "JVM 代码生成外壳范围外；不得据删除宣称原生 Task 全输入域运行验收。",
         "note": "JVM 代码生成职责已移除，普通原生执行保留；未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
@@ -9474,10 +9474,8 @@
           ]
         },
         "basic_implementation": {
-          "classification": "已确认主体或等价实现",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。 没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "代码生成外壳已删除，原生计算职责保留",
+          "verification": "本次仅静态核查，未编译或运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -9486,67 +9484,9 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "限定等价基础已确认",
-          "source_contract": "源InputAdapter在codegen边界转交孩子输入；WholeStage将一个计算区域生成并执行本地代码，保持输出与分区/顺序。",
-          "existing": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
-          "confirmed_gap": "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。",
-          "evidence": [
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 34,
-              "symbol_or_gate": "compile_native_task_region",
-              "excerpt": "}\nduckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connection &connection,\n    const e::SparkPlan::Ptr &root,const std::vector<NativeTaskInputBinding> &inputs,NativeTaskRegionOptions options){\n    require(bool(root) && bool(options.allocate_index),\"Native Task region requires a root and owning index allocator\");\n    std::unordered_map<const e::SparkPlan *,const NativeTaskInputBinding *> boundaries;\n    for(const auto &input:inputs){",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 166,
-              "symbol_or_gate": "Native Task region has unused input boundary bindings",
-              "excerpt": "    auto result=compile(root);\n    require(used_inputs.size()==boundaries.size(),\"Native Task region has unused input boundary bindings\");\n    // Like the native binder's SELECT projection, capture the requested output\n    // order before local join reordering. A raw join/filter/order root can expose\n    // a different child order after optimization while result metadata retains\n    // the original types. This is a native pipeline node, not materialization.",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/spark_task/src/native_rdd_planning_compile.cpp",
-              "line": 1226,
-              "symbol_or_gate": "NativeBatchPlanningRDD::seal_for_execution",
-              "excerpt": "\nvoid NativeBatchPlanningRDD::seal_for_execution() const {\n    auto access = e::CurrentAccess::get();\n    (void)self();\n    if (seal_state_ == SealState::Sealed) return;\n    if (seal_state_ == SealState::Failed) c::PlanningFailure::rethrow(access, access.local(seal_failure_));",
-              "file_sha256": "42058d6a2578f97efb65a6c383199b6187987843f0bc3a6cdf2390f3da1a0709"
-            },
-            {
-              "path": "modules/cluster/worker/src/fragment_execution.cpp",
-              "line": 31,
-              "symbol_or_gate": "duckdb/execution/physical_plan_generator.hpp",
-              "excerpt": "#include <duckdb/planner/expression/bound_columnref_expression.hpp>\n#include <duckdb/execution/physical_plan_generator.hpp>\n#include <duckdb/common/vector/flat_vector.hpp>\n#include <duckdb/common/vector_operations/vector_operations.hpp>\n#include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>\n#include <duckdb/parser/parsed_data/copy_info.hpp>",
-              "file_sha256": "7d33d4297774a8d0582c97ec9461f0fc6f189c1c643c4a7d3e30e846df202daa"
-            }
-          ],
-          "pending": "核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala",
-          "upstream_line": 504,
-          "upstream_body_sha256": "5b74c0bdb2f0ff79f8441922a5311637fcc07f8774aa19045bb864edcce3306f",
-          "upstream_entry_points": [
-            {
-              "line": 518,
-              "text": "override def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 522,
-              "text": "override def doExecuteBroadcast[T](): broadcast.Broadcast[T] = {"
-            },
-            {
-              "line": 523,
-              "text": "child.doExecuteBroadcast()"
-            },
-            {
-              "line": 526,
-              "text": "override def doExecuteColumnar(): RDD[ColumnarBatch] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "kind": "代码生成外壳范围外",
+          "native_owner": "docs/reference/spark-plan.md#native-scalar-eval",
+          "note": "现有原生 Task 区域执行保留，不再补齐 JVM 节点或接口。"
         },
         "scope": "excluded"
       },
@@ -9559,7 +9499,7 @@
         "owner": "算子迁移",
         "status": "范围外",
         "next": "不补齐 JVM 代码生成。",
-        "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
+        "acceptance": "JVM 代码生成外壳范围外；不得据删除宣称原生 Task 全输入域运行验收。",
         "note": "JVM 代码生成职责已移除，普通原生执行保留；未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
@@ -9688,10 +9628,8 @@
           ]
         },
         "basic_implementation": {
-          "classification": "已确认主体或等价实现",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。 没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "代码生成外壳已删除，原生计算职责保留",
+          "verification": "本次仅静态核查，未编译或运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -9700,71 +9638,9 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "限定等价基础已确认",
-          "source_contract": "源InputAdapter在codegen边界转交孩子输入；WholeStage将一个计算区域生成并执行本地代码，保持输出与分区/顺序。",
-          "existing": "封闭Task region以显式NativeTaskInputBinding接入真实输入、共享索引域构造整棵原生树；DuckDB局部优化和物理编译执行完整区域。既有native RDD→Worker消费者已存在，不能要求新增Java codegen类。",
-          "confirmed_gap": "没有声称移植Java编译/fallback/stage-id/全部模式切换；C++ Spark模式描述、边界资格与原生区域的一一对应仍需补合同证据。",
-          "evidence": [
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 34,
-              "symbol_or_gate": "compile_native_task_region",
-              "excerpt": "}\nduckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connection &connection,\n    const e::SparkPlan::Ptr &root,const std::vector<NativeTaskInputBinding> &inputs,NativeTaskRegionOptions options){\n    require(bool(root) && bool(options.allocate_index),\"Native Task region requires a root and owning index allocator\");\n    std::unordered_map<const e::SparkPlan *,const NativeTaskInputBinding *> boundaries;\n    for(const auto &input:inputs){",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 166,
-              "symbol_or_gate": "Native Task region has unused input boundary bindings",
-              "excerpt": "    auto result=compile(root);\n    require(used_inputs.size()==boundaries.size(),\"Native Task region has unused input boundary bindings\");\n    // Like the native binder's SELECT projection, capture the requested output\n    // order before local join reordering. A raw join/filter/order root can expose\n    // a different child order after optimization while result metadata retains\n    // the original types. This is a native pipeline node, not materialization.",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/spark_task/src/native_rdd_planning_compile.cpp",
-              "line": 1226,
-              "symbol_or_gate": "NativeBatchPlanningRDD::seal_for_execution",
-              "excerpt": "\nvoid NativeBatchPlanningRDD::seal_for_execution() const {\n    auto access = e::CurrentAccess::get();\n    (void)self();\n    if (seal_state_ == SealState::Sealed) return;\n    if (seal_state_ == SealState::Failed) c::PlanningFailure::rethrow(access, access.local(seal_failure_));",
-              "file_sha256": "42058d6a2578f97efb65a6c383199b6187987843f0bc3a6cdf2390f3da1a0709"
-            },
-            {
-              "path": "modules/cluster/worker/src/fragment_execution.cpp",
-              "line": 31,
-              "symbol_or_gate": "duckdb/execution/physical_plan_generator.hpp",
-              "excerpt": "#include <duckdb/planner/expression/bound_columnref_expression.hpp>\n#include <duckdb/execution/physical_plan_generator.hpp>\n#include <duckdb/common/vector/flat_vector.hpp>\n#include <duckdb/common/vector_operations/vector_operations.hpp>\n#include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>\n#include <duckdb/parser/parsed_data/copy_info.hpp>",
-              "file_sha256": "7d33d4297774a8d0582c97ec9461f0fc6f189c1c643c4a7d3e30e846df202daa"
-            }
-          ],
-          "pending": "核完整wrapper属性/模式保持及fallback差异；当前只确认整段计算和输入边界已有替代实现，不将差异追认为已验收。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala",
-          "upstream_line": 633,
-          "upstream_body_sha256": "92b5ebca4bb4f845386ca3c7c84a925b97575634a2a6e508f443ccbf85f8c790",
-          "upstream_entry_points": [
-            {
-              "line": 647,
-              "text": "\"pipelineTime\" -> SQLMetrics.createTimingMetric(sparkContext,"
-            },
-            {
-              "line": 722,
-              "text": "override def doExecuteColumnar(): RDD[ColumnarBatch] = {"
-            },
-            {
-              "line": 728,
-              "text": "override def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 771,
-              "text": "val evaluator = evaluatorFactory.createEvaluator()"
-            },
-            {
-              "line": 785,
-              "text": "val evaluator = evaluatorFactory.createEvaluator()"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "kind": "代码生成外壳范围外",
+          "native_owner": "docs/reference/spark-plan.md#native-scalar-eval",
+          "note": "现有原生 Task 区域执行保留，不再补齐 JVM 节点或接口。"
         },
         "scope": "excluded"
       },
