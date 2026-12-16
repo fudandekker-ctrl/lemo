@@ -946,3 +946,26 @@ TEST(SparkReuseExchangeAndSubquery, NativeHashJoinKeepsDisabledSkewOuterAndDiffe
         EXPECT_EQ(rule->apply(different),different);
     });
 }
+
+TEST(SparkReuseExchangeAndSubquery, NativeHashJoinsShareOnlyEquivalentInputsAcrossBranches) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        NativeHashReuseFixture first, second;
+        auto distinct_input=make<Plan>("other-fixed-input",Children{},Expressions{},Attributes{second.right});
+        distinct_input->set_logical_link(make<c::LocalRelation>(Attributes{second.right}));
+        second.occurrence=make<x::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{second.right},3),distinct_input);
+        auto root=make<Plan>("branches",Children{first.join(make<c::Inner>()),second.join(make<c::Inner>())});
+        EXPECT_EQ(make<Rule>(false,false,true)->apply(root),root);
+        auto rule=make<Rule>(true,false,true);
+        auto result=rule->apply(root);
+        auto left=cast<e::joins::ShuffledHashJoinExec>(result->children()[0]);
+        auto right=cast<e::joins::ShuffledHashJoinExec>(result->children()[1]);
+        auto occurrence=cast<e::ProjectExec>(right->left());
+        ASSERT_TRUE(occurrence);
+        EXPECT_EQ(occurrence->child(),left->left());
+        EXPECT_EQ(right->right(),second.occurrence);
+        EXPECT_TRUE(occurrence->output()[0]->fast_equals(*second.left));
+        EXPECT_TRUE(right->left_keys()[0]->fast_equals(*second.left));
+        EXPECT_EQ(rule->apply(result),result);
+    });
+}

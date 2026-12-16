@@ -564,6 +564,15 @@ void ordinary_shuffle_reader() {
     check(stage->execute_columnar()==source && reused->execute()==source &&
         stage->execute()==source && reused->execute_columnar()==source,
         "ordinary and columnar Stage/reuse must share the registered reader regardless of entry order");
+    const auto historical_backend=make<QualifiedBroadcastBackend>();
+    shuffle->bind_rdd_backend(historical_backend);
+    const auto suffix_backend=make<QualifiedBroadcastBackend>();
+    stage->bind_rdd_backend(suffix_backend);
+    auto suffix=make<e::ProjectExec>(e::ProjectExec::NamedList{stage->output().front()},stage);
+    suffix->bind_rdd_backend(suffix_backend);
+    check(stage->execute()==source,"suffix backend binding must retain the exact issued native Stage reader");
+    shuffle->bind_rdd_backend(historical_backend);
+    rejects([&] { shuffle->bind_rdd_backend(suffix_backend); });
     auto &runtime=static_cast<aq::ShuffleExchangeRuntime &>(*issued.runtime);
     rejects([&]{runtime.get_shuffle_rdd(shuffle,{},foreign,stage);});
     rejects([&]{runtime.get_shuffle_rdd(shuffle,{},source,input);});

@@ -1400,6 +1400,15 @@ macro(lemo_register_integration_tests_part_088)
       constant_frame_error
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case rank-frames)
     set_tests_properties(pg_rank_frames_composition PROPERTIES TIMEOUT 300)
+    add_test(NAME pg_resident_cross_join_reuse_on COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_cross_join_reuse_on -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-cross-join-reuse-on)
+    set_tests_properties(pg_resident_cross_join_reuse_on PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_resident_cross_join_reuse_off COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_cross_join_reuse_off -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-cross-join-reuse-off)
+    set_tests_properties(pg_resident_cross_join_reuse_off PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_resident_cross_join_reuse_coalesce_off COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_cross_join_reuse_coalesce_off -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-cross-join-reuse-coalesce-off)
+    set_tests_properties(pg_resident_cross_join_reuse_coalesce_off PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_resident_join_aggregate_reuse_terminal_on COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_join_aggregate_reuse_terminal_on -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
       $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-join-aggregate-reuse-terminal-on)
     set_tests_properties(pg_resident_join_aggregate_reuse_terminal_on PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
