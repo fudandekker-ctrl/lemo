@@ -1005,9 +1005,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 scheduler.cancel_result_wait(*this, i, false);
                                 auto read = callbacks_.read_result;
                                 const auto worker = nodes_[state.node].descriptor();
-                                const auto result = *status.result;
-                                auto work = scheduler.result_pool_->submit([read, request, worker, result] {
-
+                                auto work = scheduler.result_pool_->submit([read, request, worker, result = *status.result] {
                                     return read(request, worker, result);
                                 }, completion(i, scheduler));
                                 if (work) {
@@ -1049,9 +1047,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             scheduler.cancel_result_wait(*this, i, true);
                             auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
-                            const auto result = *status.result;
-                            auto work = scheduler.result_pool_->submit([confirm, request, worker, result] {
-
+                            auto work = scheduler.result_pool_->submit([confirm = std::move(confirm), request, worker, result = *status.result] {
                                 return std::make_shared<PreparedTaskResult>(confirm(request, worker, result));
                             }, completion(i, scheduler));
                             if (work) {
