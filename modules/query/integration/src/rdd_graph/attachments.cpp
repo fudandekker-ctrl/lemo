@@ -211,7 +211,9 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             require(found!=encodings.end(),"native encoder received unknown selected computation");
             auto encoded=encode_selected_region(selected,found->second,identity,session,range_reuse);
             const auto &encoding = found->second;
-            if (selected.public_result && encoding.root == root && selected.inputs.empty() &&
+            // Direct computation records identify the Result by its exact
+            // graph root; they do not set FragmentRequest::public_result.
+            if (selected.node.id == result.root.node && encoding.root == root && selected.inputs.empty() &&
                 (!encoding.selection || encoding.selection->inputs.empty()) &&
                 encoding.ordered_body == OrderedBodyEncoding::None && encoding.keyed == KeyedEncoding::None &&
                 encoding.expand == ExpandEncoding::None && !encoding.full_outer_stage && !selected.union_phase &&

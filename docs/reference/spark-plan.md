@@ -1735,6 +1735,8 @@ compile_native_rdd_region 从原compute抽出同Binder的完整Task编译/finali
 
 每个真实宽边界将前一region的输出封存为下游input_schema。Single producer逐map保留原Single output并声明原Gather writer；唯一reducer用compact `SharedShuffleRead{0,mapCount,1}`及Gather端口。Hash producer复用原Hash output/writer，键field IDs来自封存Schema的实际ordinal，按顺序保留重复；第i个普通reducer用完整map域、bucket[i,i+1)的compact SharedShuffleRead及Shuffle端口，不把M个map复制为M份输入描述。每个region的computation/partition范围与真实RDD逐项核对，线性Source/Shuffle路径的最终Stage数必须等于真实宽边界region数；Join上方真实窄计算另按原region证明融合，不用region条目数冒充Stage数。多个Single边界可形成多region链，不能被融合删去真实Shuffle。编译只输出原EP描述；Worker直接沿既有writer/read、manifest与选中输出机制执行，不新增serializer、文件搬运、MapStatus账本或Attempt权威。
 
+完整无外部输入计算可沿现有交接进入 direct sealing：RDD 直接降级以 `ResultContract.root` 的精确节点身份定位最终计算，不依赖另一规划入口才设置的 `FragmentRequest.public_result`。复用仍核对实际 RDD owner、无输入/源/端口、完整存储布局；显式存储覆盖与 direct 默认布局不同则独立编译，重复 export 保留原 sealed core。原生交接测试的直接执行与 Task 重放各自拥有输出目录，避免相同 Attempt 输出互相覆盖。
+
 public_schema/ExprId/ResultContract与Task storage Schema分别保留，重复公开列名/ordinal合法；caller可提供已有PG storage Schema，强制宽度/类型一致、nullable不得收窄及原storage验证。未提供时保留内部唯一slot名；不改变wire协议。caller继续拥有并附原ExecutionLifecycle/read pin，本adapter不刷新snapshot或新建pin。
 
 实际plan_task_spec→execute_task→manifest验证行组切片/重复文件/NULL、纯Scan、fixed typed empty、重放、配置scope与Spec/schema负例。六项未受夹具修订影响，复用证据。该测试仍使用明确Session/catalog/Context夹具，不代表PG/网络调度/AQE已闭合。
