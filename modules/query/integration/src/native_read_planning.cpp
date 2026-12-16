@@ -1656,73 +1656,32 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);
                     native->source_plan_selected=true; result.query.native_job=std::move(native);
                 }
-                // The lowerer authenticates the actual grouped Final/requirements
-                // Hash reader and its complete read domain. Admit only that
-                // terminal domain here, before constructing any source controller.
-                const auto *policy=result.query.adaptive && result.query.adaptive->shuffle_read_policy ?
-                    &*result.query.adaptive->shuffle_read_policy : nullptr;
-                const bool single_hash=state->source_single_hash_aqe() && result.query.stages.size()==2 &&
-                    policy && policy->enabled && policy->coalesce && policy->groups.size()==1 &&
-                    policy->groups.count(result.query.result_stage)==1;
-                const auto preparations = state->session()->native_batch_preparation_options();
+                // Admission follows actual lowering-issued Shuffle cuts. Spark's
+                // rules decide compatible read groups and profitable replans;
+                // native compilation/installation still validates each candidate.
                 const auto sql_conf = state->session()->sql_conf();
-                const bool hash_result = sql_conf->adaptive_execution_enabled() &&
-                    result.query.stages.size() > 2 &&
-                    std::all_of(result.query.stages.begin(), result.query.stages.end(), [&](const auto &stage) {
-                        return !stage.table_output && (stage.id == result.query.result_stage ? stage.exchanges.empty() :
-                            stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash);
-                    });
-                const bool shared_hash = hash_result && preparations && preparations->exchange_reuse && [&] {
-                        std::map<uint32_t, std::set<std::pair<uint32_t, uint32_t>>> consumers;
-                        for (const auto &stage : result.query.stages)
-                            for (const auto &task : stage.tasks)
-                                for (const auto &port : task.input_ports)
-                                    if (port.kind == PartitionReadKind::Shuffle && port.exchange &&
-                                            consumers[port.exchange].insert({stage.id, port.port}).second &&
-                                            consumers[port.exchange].size() > 1) return true;
-                        return false;
-                    }();
-                const bool dual_hash_join = hash_result && state->source_single_hash_aqe() &&
-                    sql_conf->coalesce_shuffle_partitions_enabled() && result.query.stages.size() == 3 && [&] {
-                        const auto sql = access.cast<const e::SQLPlanningRDD>(rdd);
-                        auto input = sql ? access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd()) : nullptr;
-                        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
-                            if (!::lemo::is_native_projection(narrow->region()) &&
-                                    !access.cast<const e::FilterExec>(narrow->region())) return false;
-                            input = narrow->parent();
-                        }
-                        const auto join = access.cast<const NativeJoinPlanningRDD>(input);
-                        if (!join || !access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) ||
-                                join->computed_input(false) || join->computed_input(true)) return false;
-                        const auto left = join->left();
-                        const auto right = join->right();
-                        if (!left || !right || left == right || !left->hash_binding() || !right->hash_binding() ||
-                                left->get_num_partitions() <= 1 || left->get_num_partitions() != right->get_num_partitions())
-                            return false;
-                        const auto left_exchange = left->actual_exchange();
-                        const auto right_exchange = right->actual_exchange();
-                        return left_exchange && right_exchange && !left_exchange->advisory_partition_size() &&
-                            !right_exchange->advisory_partition_size() &&
-                            left_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
-                            right_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
-                            (!sql_conf->exchange_reuse_enabled() ||
-                                !left_exchange->canonicalized()->fast_equals(*right_exchange->canonicalized()));
-                    }();
-                if (hash_result && result.query.stages.size() == 3) capture_log([&] {
-                    LogRecord record("master", "native_read", "INFO", "source_dual_hash_join_aqe_admission");
-                    record.field("eligible", dual_hash_join).field("shared_hash", shared_hash)
-                        .field("coalesce_enabled", sql_conf->coalesce_shuffle_partitions_enabled())
-                        .field("root", rdd->region()->node_name());
-                    emit_log(std::clog, std::move(record));
-                });
+                const bool source_hash = !table_write && !state->controller() &&
+                    sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe() &&
+                    state->session()->supports_source_hash_result_action(result,state->query());
                 if (!table_write) result.query.result_action_factory=state->controller() ?
                     make_native_prepared_result_action(access,state->controller(),state->prepared_services(),state->session(),rdd->region(),result,request) :
-                    state->source_coalesced_aqe() || shared_hash || dual_hash_join ?
+                    state->source_coalesced_aqe() || source_hash ?
                     state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
-                    single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
-                if (shared_hash) capture_log([&] {
-                    LogRecord record("master", "native_read", "INFO", "source_shared_hash_aqe_admitted");
+                if (source_hash) capture_log([&] {
+                    // Preserve the shared-graph observation without using it
+                    // as an admission condition.
+                    std::map<uint32_t,std::set<std::pair<uint32_t,uint32_t>>> readers;
+                    bool shared = false;
+                    for (const auto &stage : result.query.stages)
+                        for (const auto &task : stage.tasks)
+                            for (const auto &port : task.input_ports)
+                                if (port.kind == PartitionReadKind::Shuffle && port.exchange) {
+                                    readers[port.exchange].insert({stage.id,port.port});
+                                    shared |= readers[port.exchange].size() > 1;
+                                }
+                    LogRecord record("master", "native_read", "INFO",
+                        shared ? "source_shared_hash_aqe_admitted" : "source_hash_aqe_admitted");
                     record.field("query_execution_id", state->query()->id()).field("stages", result.query.stages.size());
                     emit_log(std::clog, std::move(record));
                 });

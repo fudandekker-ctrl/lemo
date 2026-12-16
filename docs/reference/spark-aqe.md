@@ -75,7 +75,7 @@ Single/Gather 沿既有 ConstantPartitioner 和单 reducer 合同接入同一个
 
 ## PG SQL 的普通 Hash Shuffle 共享
 
-Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。可用 `--query-exchange-reuse-enabled off` 关闭。已安装的 Broadcast Stage 保留已提交的 Shuffle 读取布局。复用的 Broadcast 以已认证的生产者槽位绑定消费者字段身份。同一实际且已物化的广播输入保留一个物化生产者。AQE 在不变的投影或其他算子下为同一 Shuffle Stage 加入读取视图时，继续使用原 Broadcast，不改变已安装的输入。启用复用时，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。当 AQE 也开启时，PG 入口只对三段及以上、所有 Shuffle 生产 Stage 为普通单 Hash 输出、至少两个真实输入端口读取同一 Exchange 的图选择 source AQE，并沿现有 lowerer witness 复核。确定性、规范化等价且各自通过输出位置检查的 Join 输入，也可在同一次计划遍历内跨 Union 分支共享生产者。Union 分支保留独立求值域，lowering 对同一实际 Shuffle dependency 的读取视图复用 map 生产域，各 reader 保留自己的读取区间。PG 的 UNION ALL 自连接聚焦用例已验证两个独立 Join Stage 读取同一 Exchange、source AQE 准入及 DuckDB 行袋一致。
+Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。可用 `--query-exchange-reuse-enabled off` 关闭。已安装的 Broadcast Stage 保留已提交的 Shuffle 读取布局。复用的 Broadcast 以已认证的生产者槽位绑定消费者字段身份。同一实际且已物化的广播输入保留一个物化生产者。AQE 在不变的投影或其他算子下为同一 Shuffle Stage 加入读取视图时，继续使用原 Broadcast，不改变已安装的输入。启用复用时，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。当 AQE 也开启时，PG 入口沿下文的通用 Shuffle 图认证选择 source AQE；共享输入仍按现有 lowerer witness 复核，不再以总 Stage 数或必须存在共享输入作为准入条件。确定性、规范化等价且各自通过输出位置检查的 Join 输入，也可在同一次计划遍历内跨 Union 分支共享生产者。Union 分支保留独立求值域，lowering 对同一实际 Shuffle dependency 的读取视图复用 map 生产域，各 reader 保留自己的读取区间。PG 的 UNION ALL 自连接聚焦用例已验证两个独立 Join Stage 读取同一 Exchange、source AQE 准入及 DuckDB 行袋一致。
 
 `pg_resident_shared_aqe_recovery` 通过真实 PG Portal 提交同一条 `UNION ALL` SQL。夹具在查询 SQLConf 中关闭初始和自适应广播阈值，使两条 SortMergeJoin 分支保留 Hash Shuffle 输入，并用 Session 扩展调整两个下游 Hash Exchange 的分区数。Coordinator 安装新图后，夹具删除两条新分支共同读取的一个已物化 Shuffle 文件。用例核对 FetchFailed、原共享生产者仅补算缺失 map 一次、两条新分支全部任务选中，以及 PG 与 DuckDB 完整行袋一致。 Master 选中新 map Attempt 并把该物化交给 AQE 观察者后，夹具在同一观察者入口重放旧 Attempt 的失效通知，核对替代物化仍为当前来源，且旧通知未再次传给 source revision driver。首次 FetchFailed 来自真实 Worker 读取，迟到通知由 Master 夹具重放。普通生产入口对这条 SQL 的自发换图未由该夹具验证。
 
@@ -97,13 +97,20 @@ Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。�
 
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
-## PG 单 Hash source AQE 入口
+<a id="pg-单-hash-source-aqe-入口"></a>
+## PG Shuffle 图 source AQE 入口
 
-Spark 规划入口将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。
+Spark 规划入口分别冻结 AQE 总开关与 coalesce 开关。生产自动准入沿真实 NativeRDD/物理子节点和 lowering 签发的 Shuffle binding 认证图，不再按终端算子或总 Stage 数选择控制器。每个实际 cut 必须对应唯一生产 Stage，Result 不产生 Exchange，图中不得有表写入。当前沿用普通 Hash（无独立 advisory）及既有 round-robin rebalance cut 的适配；非该范围的 Exchange、尚无共享生产者证明的等价独立 cut 保留普通 Result action。身份、子节点 lineage 或 lowering 证明损坏仍报错，不作为优化不适用吞掉。
 
-native batch preparation 的通用 `adaptive_execution` 仍关闭：该通用 wrapper 尚不具备本项目执行适配；这里在同一 application 的真实 QueryExecution/RDD 和原 EP 上装配已有专用 Result action，不打开抽象 wrapper。默认 SparkPlanner 按固定源顺序先装入已有 LogicalQueryStageStrategy，使物化后 LP 中的 LogicalQueryStage 能保留其真实 PP 再规划。普通扫描、全局聚合及其他未资格形状保留各自现有执行路径。此接线不承诺完整广播、skew、DPP 或计算结构变更的重规划。
+通过准入后使用已有 source controller、AQEOptimizer、Planner 和重规划 driver。CoalesceShufflePartitions 按 Spark 的兼容读取组选择 partition specs；动态 Join 等规则仍按本次 SQLConf 和各自资格运行。每个候选继续经过 native lowering、当前物化和未启动前沿校验及安装回执，不因图准入扩大而放宽候选的具体执行能力。不支持的候选保留原图；这不表示任意广播、skew、DPP 或混合图已经可执行。
 
-同一 PG 入口也允许终端 `ShuffledHashJoin` 的两个普通 requirements Hash 读取联合合并。三个 Stage 的初始图须认证两个独立生产者及对齐的多桶输入，结果端只登记 source 控制器权限。固定 Spark 4.0.1 的 [`CoalesceShufflePartitions.collectCoalesceGroups`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 将要求分区兼容的子树放在同一组。Lemo 逐端口核对 Spark 选定的相同完整 reducer 区间、map 覆盖及两侧发布代次，沿用同一提交围栏与回执。关闭 AQE 或合并时继续使用原 reducer 布局。此处仅适用于直连双 Hash 的现有 SHJ 结果计算。
+native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本入口复用现有真实 QueryExecution/RDD 上的专用 Result action，不增加第二条执行链。无 Shuffle、AQE 关闭或资格不满足时保留普通执行。coalesce 子开关关闭不关闭整个 AQE controller，其他规则仍由自己的配置决定。
+
+自动准入的两层 Hash 聚合对照复用 `source_chained_application_entry`，检查启用、入口关闭、AQE 关闭、coalesce 关闭和运行侧 AQE 关闭，以及独立 DuckDB 完整行袋。2026-12-16 本 checkout 的 `runs/test-runner/20261216T090337Z-1ea2c116/report.html` 记录 source drivers、source graph、两项 graph loss、动态 Inner/Right Join 和投影 skew 共 7 项 IT，以及文档和模块边界检查通过。探针反例区分等价独立 cut 的能力不适用与损坏 lowering proof 的错误。
+
+正式 PG 入口 `pg_resident_direct_join_aqe`、`pg_resident_shared_aqe_rejection`、`pg_resident_shared_branches_aqe_off`、`pg_resident_shared_aqe_recovery` 在 `runs/test-runner/20261216T090815Z-5a99c808/report.html` 全部通过，覆盖双输入读取合并、共享图拒绝后继续、关闭开关及 FetchFailed。首次 PG 尝试因夹具使用已退役前端参数而未进入查询，报告 `20261216T090654Z-20f560d6` 保留；同报告的 application bridge 命令 UT 通过。前端夹具现使用正式参数名；application 的编译期 bridge 默认值使用 CMake 已定义的宏，运行时环境变量不变。C++/PG 准备通过记录为 `runs/dev-prepare/75eaaea8abb1-prepare-only/report.html`。
+
+本次重新核对固定 Spark 的 CoalesceShufflePartitions 分组、AdaptiveSparkPlanExec 重规划/成本采用、DynamicJoinSelection 和 OptimizeSkewedJoin，以及 AdaptiveQueryExecSuite 的多 Join、空分区广播拒绝和 skew 断言；未运行上游测试。采用已有规则和 controller，不新增规则或执行阶段。Lemo 保留实际 native cut、选中 Attempt/generation、未启动前沿和安装回执围栏；这些本机聚焦结果不证明完整 Spark AQE、全部图形状、物理多机或性能收益。
 
 `adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、COUNT 及 BIGINT 输入 SUM/MIN/MAX 的单独与混合聚合、全 NULL 分组、空输入、重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
 

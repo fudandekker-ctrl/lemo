@@ -46,6 +46,18 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::Planni
     require(reader && reader->hash_binding(),"source AQE entry requires its actual Hash reader");
     return reader;
 }
+// Only unsupported capabilities may retain the ordinary Result action.
+// Broken lowering identities remain errors during automatic admission.
+class IneligibleSourceHashGraph final : public e::UnsupportedQueryExecutionPath {
+public:
+    using e::UnsupportedQueryExecutionPath::UnsupportedQueryExecutionPath;
+};
+void require_hash_capability(bool value, const char *message) {
+    if (!value) throw IneligibleSourceHashGraph(message);
+}
+void require_hash_identity(bool value, const char *message) {
+    if (!value) throw std::invalid_argument(message);
+}
 // Certify actual lowering-issued Hash cuts across the real RDD graph. Local
 // source subtrees without a Shuffle retain their existing backend qualification.
 size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
@@ -55,34 +67,35 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
     const std::function<size_t(e::PlanningRDD::Ptr)> visit = [&](e::PlanningRDD::Ptr current) -> size_t {
         if (auto sql=access.cast<const e::SQLPlanningRDD>(current)) return visit(sql->sql_rdd());
         const auto native=access.cast<const NativeBatchPlanningRDD>(current);
-        require(bool(native),"source Hash DAG requires actual native RDD lineage");
+        require_hash_identity(bool(native),"source Hash DAG requires actual native RDD lineage");
         const auto identity=&*native;
         if(visited.count(identity))return 0;
-        require(active.insert(identity).second,"source Hash DAG contains a cycle");
+        require_hash_identity(active.insert(identity).second,"source Hash DAG contains a cycle");
         size_t cuts=0;
         if(auto reader=access.cast<const NativeShuffledPlanningRDD>(native)) {
             const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(reader->region());
-            require(exchange && ((reader->hash_binding() && !exchange->advisory_partition_size()) ||
-                    is_source_round_robin_rebalance(access,exchange)) &&
-                exchange->child()->fast_equals(*reader->parent()->region()),
+            require_hash_capability(exchange && ((reader->hash_binding() && !exchange->advisory_partition_size()) ||
+                    is_source_round_robin_rebalance(access,exchange)),
+                "source Shuffle DAG requires a supported Shuffle cut");
+            require_hash_identity(exchange->child()->fast_equals(*reader->parent()->region()),
                 "source Shuffle DAG requires its original qualified Shuffle child");
             const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
             if (exchange_reuse) {
                 const auto canonical=exchange->canonicalized();
-                require(std::none_of(canonical_cuts.begin(),canonical_cuts.end(),[&](const auto &prior) {
+                require_hash_capability(std::none_of(canonical_cuts.begin(),canonical_cuts.end(),[&](const auto &prior) {
                     return prior->fast_equals(*canonical);
                 }),"equivalent independent Hash cuts require a lowering-issued shared producer before source cache reuse");
                 canonical_cuts.push_back(canonical);
             }
-            require(producers.insert(binding.producer_stage).second && exchanges.insert(binding.exchange_id).second,
+            require_hash_identity(producers.insert(binding.producer_stage).second && exchanges.insert(binding.exchange_id).second,
                 "source Hash DAG has an ambiguous lowered Shuffle domain");
             cuts=1+visit(reader->parent());
         } else {
-            require(!access.cast<const e::exchange::Exchange>(native->region()),"source Hash DAG has an unsigned or non-Hash Exchange");
+            require_hash_capability(!access.cast<const e::exchange::Exchange>(native->region()),"source Hash DAG has an unsigned or non-Hash Exchange");
             const auto inputs=native->inputs();const auto children=native->region()->children();
-            require(inputs.size()==children.size(),"source Hash DAG requires exact physical/RDD child positions");
+            require_hash_identity(inputs.size()==children.size(),"source Hash DAG requires exact physical/RDD child positions");
             for(size_t i=0;i<inputs.size();++i) {
-                require(children[i]->fast_equals(*inputs[i]->region()),"source Hash DAG has a foreign native child");
+                require_hash_identity(children[i]->fast_equals(*inputs[i]->region()),"source Hash DAG has a foreign native child");
                 cuts+=visit(inputs[i]);
             }
         }
@@ -92,17 +105,18 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
 }
 void qualify_source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
         const NativeRDDExecution &lowered,bool exchange_reuse,size_t minimum_cuts) {
-    require(bool(access.cast<const e::SQLPlanningRDD>(source)),
+    require_hash_identity(bool(access.cast<const e::SQLPlanningRDD>(source)),
         "source Hash DAG requires the actual SQLPlanningRDD");
     std::set<uint32_t> producers,exchanges;
     const auto cuts=source_hash_graph(access,source,lowered,producers,exchanges,exchange_reuse);
-    require(cuts>=minimum_cuts && lowered.query.stages.size()==cuts+1,
+    require_hash_capability(cuts>=minimum_cuts,"source Hash DAG has no eligible Shuffle cut");
+    require_hash_identity(lowered.query.stages.size()==cuts+1,
         "source Hash DAG requires one EP producer per actual Hash cut");
     for (const auto &stage:lowered.query.stages) {
-        require(!stage.table_output,"source Hash DAG does not execute table actions");
+        require_hash_capability(!stage.table_output,"source Hash DAG does not execute table actions");
         if (stage.id==lowered.query.result_stage)
-            require(stage.exchanges.empty(),"source Hash DAG Result cannot produce another Exchange");
-        else require(producers.count(stage.id) && stage.exchanges.size()==1 &&
+            require_hash_identity(stage.exchanges.empty(),"source Hash DAG Result cannot produce another Exchange");
+        else require_hash_identity(producers.count(stage.id) && stage.exchanges.size()==1 &&
             exchanges.count(stage.exchanges[0].id) && (stage.exchanges[0].kind==ExchangeKind::Hash ||
                 stage.exchanges[0].kind==ExchangeKind::RoundRobin),
             "source Hash DAG has an unbound or non-Hash producer Stage");
@@ -192,6 +206,22 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_r
     if (decorate_revision) revision = decorate_revision(std::move(revision));
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
         make_native_row_adaptive_plan_services(access,query),{},std::move(revision),std::move(request));
+}
+bool NativeReadSession::supports_source_hash_result_action(const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr query) const {
+    auto access = e::CurrentAccess::get();
+    require_hash_identity(query && query->session() == local_self<NativeReadSession>(),
+        "source admission requires this Session's exact QueryExecution");
+    auto active = activate_query();
+    const auto source = query->to_rdd();
+    require_hash_identity(lowered.query.native_job && lowered.result_plan.matches(access,source->region(),lowered.query),
+        "source admission requires its actual native lowering");
+    try {
+        qualify_source_hash_graph(access,source,lowered,sql_conf()->exchange_reuse_enabled(),1);
+        return true;
+    } catch (const IneligibleSourceHashGraph &) {
+        return false;
+    }
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coalesced_result_action(
         const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request) const {
