@@ -525,32 +525,23 @@ NativeAggregatePhaseBinding::Ptr NativeAggregatePlanningRDD::phase_binding() con
 NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeAggregatePhaseBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    const auto role = binding->distinct_role();
-    const bool reuse_detached_children = role == NativeCountDistinctRole::None ||
-        role == NativeCountDistinctRole::LocalKeys || role == NativeCountDistinctRole::GlobalKeys ||
-        role == NativeCountDistinctRole::PartialCount;
-    execution::SparkPlan::Ptr region;
-    if (const auto source = access.cast<const execution::aggregate::HashAggregateExec>(node);
-            source && !binding->is_sort_aggregate() && reuse_detached_children) {
-        // Check the caller before borrowing the certificate's detached children.
-        // Only the execution root is fresh: the certificate never executes its
-        // subtree, whose structural parameters are immutable after preparation.
-        binding->validate(*source, parent->region()->output(), native_rdd_task_output_schema(*parent));
-        const auto frozen = binding->actual_plan();
-        region = frozen->make_copy(frozen->children().to_vector());
-    } else if (const auto source = access.cast<const execution::aggregate::SortAggregateExec>(node);
-            source && binding->is_sort_aggregate() && reuse_detached_children) {
-        binding->validate(*source, parent->region()->output(), native_rdd_task_output_schema(*parent));
-        const auto frozen = binding->actual_plan();
-        region = frozen->make_copy(frozen->children().to_vector());
-    } else {
-        region = clone_native_region(node);
-    }
+    const auto source_hash = access.cast<const execution::aggregate::HashAggregateExec>(node);
+    const auto source_sort = access.cast<const execution::aggregate::SortAggregateExec>(node);
+    require(source_hash || source_sort, "native aggregate RDD requires its actual same-query phase owner");
+    const auto input = parent->region()->output();
+    const auto schema = native_rdd_task_output_schema(*parent);
+    if (source_hash) binding->validate(*source_hash, input, schema);
+    else binding->validate(*source_sort, input, schema);
+    // The certificate owns the detached structural witness; execution gets a
+    // separate root without recursively preparing the same child subtree again.
+    // Role-specific producer/state/domain checks remain in binding validation.
+    const auto frozen = binding->actual_plan();
+    auto region = frozen->make_copy(frozen->children().to_vector());
     auto hash = access.cast<const execution::aggregate::HashAggregateExec>(region);
     auto sort = access.cast<const execution::aggregate::SortAggregateExec>(region);
     require(hash || sort, "native aggregate RDD requires its actual same-query phase owner");
-    if (hash) binding->validate(*hash, parent->region()->output(), native_rdd_task_output_schema(*parent));
-    else binding->validate(*sort, parent->region()->output(), native_rdd_task_output_schema(*parent));
+    if (hash) binding->validate(*hash, input, schema);
+    else binding->validate(*sort, input, schema);
     auto stored_binding = access.member(binding);
     auto core = std::shared_ptr<NativeAggregateRDD>(new NativeAggregateRDD(parent->native_core(), services.get()));
     return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_binding}};
