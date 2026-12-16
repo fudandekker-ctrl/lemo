@@ -225,6 +225,10 @@ Stage 请求工厂只调用一次 `OutputTracker::inputs`，将得到的 map 移
 
 ### Stage 公共计算定义的 Worker 驻留
 
+生产准备通过 `CheckedRemoteTaskSnapshot::prepare` 沿原完整规范化入口取得独立不可变 RemoteTask 及其规范化依据。`bind_attempt` 只允许修改 Attempt 编号、注册关系和日志上下文，返回只能只读检查的候选；TaskSet 仍先运行原 Worker 校验/表接纳回调，再调用 `finish` 验证和发布。逻辑 Query/Stage/Task、计算、输入与输出不能通过候选接口改写。已有计算基底、不含 metrics 且处于 classic locale 的规范值，在 finish 时保留完整 Task/Remote 校验，按原 16 MiB 合同核对身份长度变化后的总文本预算，省去对未改变 TaskSpec 的第二次编码再解码及端点再解析。原始计算、metrics、非 classic locale 继续完整规范化；普通 RemoteTask 和自定义 `prepare_task` 回调继续原发送路径，显式 raw 回调优先于 typed 准备回调。
+
+这份依据只证明其拥有的具体规范值，不是选中输出、Worker 能力或派发许可；由原 TaskSet 持有并随准备快照释放，在途发送独立持有候选和最终快照。客户端、Worker 外部输入及最终传输编码的原校验、能力裁剪、未知接纳/重发、预算、异常与清理仍保留。不缓存序列化结果，不增加 wire 格式或执行阶段。固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TaskDescription 继续作为已有公共载荷与受限 Attempt 信封分开的依据；本项目规范化及字节预算适配由现有 codec 合同约束，不能据上游直接省略校验。`task_protocol` 补充公开 codec 对照的 raw/受检快照重绑定、Attempt 位数变化及 UINT32_MAX、非法注册、metrics 后备，以及总预算精确上限和一字节溢出断言。源码已修改，未编译、未运行本项目或上游测试；真实调度的取消/退出、非 classic locale 和性能收益尚无新增运行证据。
+
 TaskSet 发送线程仍先创建独立 Attempt 快照并执行原规范化，通过 Backend 的 owned submission 入口将该 `shared_ptr<const RemoteTask>` 交给客户端。NetworkBackend 捕获原 Worker endpoint/incarnation/registration 与能力快照；客户端在无需裁剪时直接持有同一对象，只有需要去除非空 scan-key 输入时才复制并裁剪。原引用提交入口仍创建独立副本，自定义 Backend 默认适配到原提交回调。此次仅交接已有持有权，不合并逻辑 Task 与 Attempt 状态，不改变规范化/校验、定义或元信息回退、未知接纳重发、原期限、预算和完成通知。
 
 对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `TaskDescription.encode/decode` 及 `TaskDescriptionSuite` 的身份、资源、长属性值和已有 serializedTask 往返断言：保留独立 Attempt 信封和完整字段校验，本项目沿既有原生 RemoteTask 持有，不迁入 JVM 字节缓冲或新协议。已注册 `master_control_callbacks` 组的 `registered_capability_submission` 补充真实 Backend/client 提交阻塞期间的对象保活/无复制、能力裁剪隔离、同身份丢回复重发及终态释放断言；原完整/引用定义路径、真实 TaskSet 异步关闭和性能收益仍须另补运行证据。历史 `submission_move_contracts.hpp` 当前未被注册入口包含，不能作为已接通测试覆盖。源码已修改，未编译、未运行本项目或上游测试，不声称整体加速或所有复制已消除。

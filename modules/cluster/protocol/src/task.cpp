@@ -1,4 +1,5 @@
 #include "task_replay.hpp"
+#include "task_snapshot.hpp"
 #include "lemo/protocol/detail/task_binding_validation.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/storage/uri.hpp"
@@ -11,6 +12,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1700,16 +1702,31 @@ TaskSpec decode_task_spec(const std::string &text) {
     return decode_task_spec_impl(text, {});
 }
 TaskSpec make_task_spec_snapshot(const TaskSpec &spec) {
+    return task_snapshot_detail::normalize(spec).spec;
+}
+task_snapshot_detail::CanonicalSpec task_snapshot_detail::normalize(const TaskSpec &spec) {
     if (const auto fragment=task_native_fragment(spec); fragment && task_has_metrics(spec)) {
         auto result = decode_task_spec(encode_task_spec(spec));
         if (spec.computation_base) { result.native_fragment.reset(); result.computation_base = spec.computation_base; }
-        check_spec(result); return result;
+        check_spec(result); return {std::move(result), {}};
     }
-
-    if (!spec.computation_base) return decode_task_spec(encode_task_spec(spec));
-    // The private binding codec retains the public decoder's checks and total
-    // byte budget; only the already checked, immutable computation is omitted.
-    return decode_task_spec_impl(encode_task_spec_impl(spec, false), spec.computation_base);
+    if (!spec.computation_base) return {decode_task_spec(encode_task_spec(spec)), {}};
+    // Keep the public decoder's checks and total budget. Only this branch has
+    // an immutable computation and binding text whose Attempt can be rebound.
+    auto text = encode_task_spec_impl(spec, false);
+    auto result = decode_task_spec_impl(text, spec.computation_base);
+    const auto bytes = text.size() + spec.computation_base->encoded_fragment().size();
+    return {std::move(result), std::locale() == std::locale::classic() ? std::optional<size_t>{bytes} : std::nullopt};
+}
+void task_snapshot_detail::validate_attempt(const TaskSpec &spec, size_t text_bytes, uint32_t original_attempt) {
+    check_spec(spec);
+    auto prior = spec.identity; prior.attempt_id = original_attempt;
+    std::ostringstream before, after;
+    identity(before, prior); identity(after, spec.identity);
+    const auto old_size = before.str().size(), new_size = after.str().size();
+    constexpr size_t limit = 16 * 1024 * 1024;
+    require(text_bytes >= old_size && text_bytes - old_size <= limit &&
+        new_size <= limit - (text_bytes - old_size), "task payload limit/NUL");
 }
 
 void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes) {

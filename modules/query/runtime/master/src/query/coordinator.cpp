@@ -277,7 +277,7 @@ struct NetworkCoordinator::Impl {
                 table_attempt(request.spec,worker,nullptr,previous,options.rpc_timeout_ms,
                               CancellationContext{}.with(result_cancellation.token()));
         };
-        callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
+        callbacks.prepare_snapshot = [](RemoteTask request) { return CheckedRemoteTaskSnapshot::prepare(std::move(request)); };
         if(options.task_result_metadata)callbacks.read_task_result=[this](const RemoteTask &request,const SchedulingWorker &worker,
             const CancellationContext &cancelled) {
             auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))

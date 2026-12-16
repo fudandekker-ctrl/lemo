@@ -37,6 +37,9 @@ struct NetworkSchedulingCallbacks {
     // Independent producer stage, before Worker reservation. No target/session
     // or Attempt-dependent values may be bound by this hook.
     std::function<RemoteTask(RemoteTask)> prepare_task;
+    // Production preparation can retain exact normalization evidence. Custom
+    // prepare_task callbacks take precedence and keep the original full send path.
+    std::function<CheckedRemoteTaskSnapshot(RemoteTask)> prepare_snapshot;
     std::function<void(const RemoteAttempt &)> event;
     // Nonblocking cancellation fence for selection on the control thread.
     // false means the outcome lock is busy; retry the same candidate.

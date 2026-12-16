@@ -132,15 +132,17 @@ void TaskSetManager::produce(TaskSchedulerQuery &scheduler,size_t &budget) {
         source->registration.clear();source->spec.identity.attempt_id=0;
         requests_[i].spec.identity=source->spec.identity;
         auto prepare=scheduler.callbacks_.prepare_task;
-        auto work=scheduler.preparation_pool_->submit([source,prepare,identity,charge=task.dispatch_bytes]() mutable {
-
-            auto request=prepare(std::move(*source));
+        auto prepare_snapshot=scheduler.callbacks_.prepare_snapshot;
+        auto work=scheduler.preparation_pool_->submit([source,prepare,prepare_snapshot,identity,charge=task.dispatch_bytes]() mutable {
+            std::shared_ptr<const CheckedRemoteTaskSnapshot> checked;
+            if (prepare_snapshot && !prepare) checked=std::make_shared<const CheckedRemoteTaskSnapshot>(prepare_snapshot(std::move(*source)));
+            auto request=checked ? *checked->task() : prepare(std::move(*source));
             check(request.spec.identity.query_id==identity.query_id && request.spec.identity.stage_id==identity.stage_id &&
                 request.spec.identity.task_id==identity.task_id && request.spec.identity.attempt_id==0 && request.registration.empty(),
                 "independent preparation changed Task identity/session");
             check(dispatch_charge(request)<=charge,"preparation exceeded reserved request bytes");
-            auto snapshot=std::make_shared<const RemoteTask>(request);
-            return PreparedTask{std::move(request),std::move(snapshot)};
+            auto snapshot=checked ? checked->task() : std::make_shared<const RemoteTask>(request);
+            return PreparedTask{std::move(request),std::move(snapshot),std::move(checked)};
         },completion(i,scheduler));
         if(!work){requests_[i]=std::move(*source);break;}
         task.producing=std::move(*work);task.prepared_credit=std::move(credit);
@@ -154,7 +156,7 @@ void TaskSetManager::consume_produced(size_t index) {
     auto &task=tasks_[index];
     try {
         auto result=task.producing.get();
-        requests_[index]=std::move(result.request);task.prepared_task=std::move(result.snapshot);
+        requests_[index]=std::move(result.request);task.prepared_task=std::move(result.snapshot);task.prepared_checked=std::move(result.checked);
         producing_.erase(index);
     } catch (...) {producing_.erase(index);task.prepared_credit.reset();throw;}
 }
@@ -168,13 +170,13 @@ void TaskSetManager::discard_unreserved() {
     materialize_ = {};
     unprepared_.clear();pending_.clear();
     for(auto &task:tasks_)if(!task.active && !task.producing.valid()) {
-        task.prepared_credit.reset();task.prepared_task.reset();
+        task.prepared_credit.reset();task.prepared_task.reset();task.prepared_checked.reset();
     }
     for(auto i=producing_.begin();i!=producing_.end();) {
         auto &task=tasks_[*i];
         if(!reply_ready(task.producing)){++i;continue;}
         try{task.producing.get();}catch(...){}
-        task.prepared_credit.reset();task.prepared_task.reset();i=producing_.erase(i);
+        task.prepared_credit.reset();task.prepared_task.reset();task.prepared_checked.reset();i=producing_.erase(i);
     }
 }
 void TaskSetManager::enable_events(const NetworkOptions &options) {
@@ -562,7 +564,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             scheduler.wake_result_waiters();
         }
         discard_candidate(state);
-        state.prepared_task.reset();state.prepared_credit.reset();
+        state.prepared_task.reset();state.prepared_checked.reset();state.prepared_credit.reset();
         // Registered membership owns Worker liveness. An unknown RPC outcome
         // retires this Attempt, not the still-registered Worker. Its old slot
         // remains charged by the authoritative reservation below.
@@ -830,6 +832,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if(!state.send_credit)state.send_credit=scheduler.dispatch_budget_->send(scheduler.query_,state.dispatch_bytes,worker);
                     if(!state.send_credit)continue;
                     auto source=state.request_snapshot ? state.request_snapshot : state.prepared_task;
+                    auto checked=state.prepared_checked;
                     check(bool(source),"pipeline request template missing");
                     auto send=backend_->owned_submission_until(selected,state.deadline);auto validate=callbacks_.validate_worker;
                     auto admit=callbacks_.admit_attempt;const auto rejected=state.rejected_worker;
@@ -837,11 +840,23 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     const auto log_context=request.log_context;
                     auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;
                     auto completed=completion(i,scheduler);
-                    auto work=scheduler.sender_pool_->submit([source,send,validate,admit,rejected,worker,identity,registration,log_context,acquire,gate,completed]() mutable {
-                        auto request=*source;request.spec.identity=identity;request.registration=registration;request.log_context=log_context;
-                        if(validate)validate(request,worker);
-                        if(admit)admit(request,worker,rejected);
-                        auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
+                    auto work=scheduler.sender_pool_->submit([source,checked,send,validate,admit,rejected,worker,identity,registration,log_context,acquire,gate,completed]() mutable {
+                        std::shared_ptr<const RemoteTask> snapshot;
+                        if (checked) {
+                            check(checked->task()->spec.identity.query_id==identity.query_id &&
+                                checked->task()->spec.identity.stage_id==identity.stage_id &&
+                                checked->task()->spec.identity.task_id==identity.task_id,
+                                "checked preparation differs from Attempt Task");
+                            auto candidate=checked->bind_attempt(identity.attempt_id,registration,log_context);
+                            if(validate)validate(candidate.task(),worker);
+                            if(admit)admit(candidate.task(),worker,rejected);
+                            snapshot=std::move(candidate).finish();
+                        } else {
+                            auto request=*source;request.spec.identity=identity;request.registration=registration;request.log_context=log_context;
+                            if(validate)validate(request,worker);
+                            if(admit)admit(request,worker,rejected);
+                            snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
+                        }
                         auto reply=send(snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed]{
                           completed();});
                         return StartedSubmit{std::move(snapshot),std::move(reply)};
@@ -890,7 +905,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             state.submitted = true;
             state.reselecting=false;state.rejected_worker.reset();
-            state.prepared_task.reset();
+            state.prepared_task.reset();state.prepared_checked.reset();
             state.deadline = deadline_after(Clock::now(), options_.task_timeout_ms);
             record(state.history_index, "running");
             // A push-capable Worker will notify the terminal transition. Only
