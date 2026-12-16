@@ -4038,7 +4038,28 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
         auto revisions=[copy=*execution,facts](e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr plan,auto) {
             return std::make_unique<ResultDriverRevision>(access,plan,copy,facts);
         };
+        // The revision fixture above owns its independent baseline; this new
+        // attachment belongs only to the input consumed by the action factory.
+        check(execution->result_plan.matches_plan(access, view->region(), execution->query),
+            "source proof rejects its actual execution definition");
+        auto foreign_definition = static_cast<const ExecutionPlan &>(execution->query);
+        ++foreign_definition.result_stage;
+        check(!execution->result_plan.matches_plan(access, view->region(), foreign_definition),
+            "source proof accepted another execution definition");
+        auto preparation = std::move(execution->query.preparation);
+        auto unrelated = std::make_shared<int>(1);
+        std::weak_ptr<int> preparation_lifetime = unrelated;
+        execution->query.preparation = [unrelated]() -> std::unique_ptr<ExecutionPreparation> {
+            throw std::logic_error("source Result factory must not invoke unrelated preparation");
+        };
         factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,PlanningRequestContext::capture(context,conf));
+        execution->query.preparation = std::move(preparation); unrelated.reset();
+        check(preparation_lifetime.expired(), "source Result factory retained complete compilation attachments");
+        auto foreign = *execution;
+        auto foreign_job = std::make_shared<NativeJobCompilation>(*execution->query.native_job);
+        foreign_job->definition.reset(); foreign.query.native_job = std::move(foreign_job);
+        rejects([&] { (void)make_native_adaptive_result_action_factory(access,foreign,view,qe,plan_services,{},revisions,
+            PlanningRequestContext::capture(context,conf)); });
         rejects([&] { (void)make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{}, {},PlanningRequestContext::capture(context,conf)); });
         rejects([&] { (void)make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,
             PlanningRequestContext::capture(context,sql::internal::SQLConf::create_native_safe())); });

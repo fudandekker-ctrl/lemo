@@ -83,7 +83,7 @@ bool only_adds_shuffle_reads(e::PlanningOwnerAccess &access, const e::SparkPlan:
 // Bind by actual lowering lineage and child position. A deep-cloned Exchange
 // inside an ancestor region is never resolved by canonical name or hash.
 e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::PlanningRDD::Ptr source,
-        const NativeRDDExecution &lowered, std::vector<NativeShuffleQueryStageBinding> &bindings,
+        const NativeResultPlanBinding &lowered, const ExecutionPlan &definition, std::vector<NativeShuffleQueryStageBinding> &bindings,
         NativeSourceShuffleStageRegistry::Ptr registry = {}) {
     std::map<const NativeBatchPlanningRDD *,e::SparkPlan::Ptr> memo;
     std::set<const NativeBatchPlanningRDD *> active;
@@ -104,7 +104,7 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
             if (!exchange->child()->fast_equals(*reader->parent()->region()))
                 throw std::invalid_argument("source Hash child differs from its actual lowered parent");
             auto child = visit(reader->parent());
-            auto binding = lowered.result_plan.source_shuffle(access,reader,lowered.query);
+            auto binding = lowered.source_shuffle_plan(access,reader,definition);
             bindings.push_back(binding);
             const bool nested = child->exists([&](const auto &node) {
                 return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
@@ -678,13 +678,21 @@ NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(e::Planni
         std::shared_ptr<const ExecutionPlanSnapshot> definition, const NativeAQEControllerContext &controller,
         std::vector<NativeShuffleQueryStageBinding> bindings, NativeAdaptivePlanServices::Ptr services, e::PlanningRDD::Ptr source) {
     if (!definition || !services || !execution.query.native_job ||
-            !execution.result_plan.matches(access, input, execution.query) ||
-            !execution_plan_matches_validation(definition->plan(), execution.query.validation))
+            !execution.result_plan.matches(access, input, execution.query))
         throw std::invalid_argument("native adaptive factory requires its exact original lowered physical plan and execution definition");
+    return make_native_adaptive_spark_plan(access, execution.result_plan, input, context, std::move(definition),
+        controller, std::move(bindings), services, source);
+}
+NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(e::PlanningOwnerAccess &access,
+        const NativeResultPlanBinding &proof, e::SparkPlan::Ptr input, a::AdaptiveExecutionContext::Ptr context,
+        std::shared_ptr<const ExecutionPlanSnapshot> definition, const NativeAQEControllerContext &controller,
+        std::vector<NativeShuffleQueryStageBinding> bindings, NativeAdaptivePlanServices::Ptr services, e::PlanningRDD::Ptr source) {
+    if (!definition || !services || !proof.matches_plan(access, input, definition->plan()))
+        throw std::invalid_argument("native adaptive factory requires its original lowering and execution snapshot");
     if (source) {
         if (source->region() != input) throw std::invalid_argument("source lineage belongs to another lowered Result plan");
         std::vector<NativeShuffleQueryStageBinding> issued;
-        (void)bind_source_lineage(access,source,execution,issued);
+        (void)bind_source_lineage(access,source,proof,definition->plan(),issued);
         if (!bindings.empty()) {
             if (bindings.size() != issued.size()) throw std::invalid_argument("source bindings differ from lowering lineage");
             for (size_t i = 0; i < issued.size(); ++i)
@@ -697,10 +705,10 @@ NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(e::Planni
         bindings = std::move(issued);
     }
     auto ids = controller.ids(access, *definition);
-    auto registry = NativeSourceShuffleStageRegistry::create(access, std::move(definition), std::move(bindings));
+    auto registry = NativeSourceShuffleStageRegistry::create(access, definition, std::move(bindings));
     if (source) {
         std::vector<NativeShuffleQueryStageBinding> issued;
-        auto assembled = bind_source_lineage(access,source,execution,issued,registry);
+        auto assembled = bind_source_lineage(access,source,proof,definition->plan(),issued,registry);
         if (!issued.empty()) input = assembled;
     }
     return NativeAdaptiveSparkPlanExec::create(access, input, context, ids, registry, services);

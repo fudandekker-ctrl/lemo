@@ -179,7 +179,12 @@ void NativeRDDGraphCompiler::issue_read_bindings(NativeResultPlanBinding &result
 
 NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const CompiledQuery &query) const {
-    require(reader && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+    require(query.validation == validation_, "source Shuffle binding has another validation owner");
+    return source_shuffle_plan(access, reader, query);
+}
+NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle_plan(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const ExecutionPlan &query) const {
+    require(reader && validation_ && execution_plan_matches_validation(query,validation_),
         "source Shuffle binding requires its actual validated lowering");
     auto exchange = reader->actual_exchange();
     for (const auto &b : shuffles_) if (access.matches_identity(b.reader,reader)) {
@@ -207,6 +212,11 @@ bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::SparkPlan> plan, const CompiledQuery &query) const {
     return validation_ && plan && query.validation == validation_ &&
         access.matches_identity(plan_, plan) && execution_plan_matches_validation(query, validation_);
+}
+bool NativeResultPlanBinding::matches_plan(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::SparkPlan> plan, const ExecutionPlan &query) const {
+    return validation_ && plan && access.matches_identity(plan_, plan) &&
+        execution_plan_matches_validation(query, validation_);
 }
 const std::vector<NativeResultPlanBinding::ReadInput> &NativeResultPlanBinding::source_read(
         execution::PlanningOwnerAccess &access,const NativeRDDPath &path,e::PlanningRDD::Ptr occurrence,

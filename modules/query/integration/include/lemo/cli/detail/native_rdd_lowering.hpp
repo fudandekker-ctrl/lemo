@@ -32,7 +32,11 @@ public:
         uint32_t computation = 0, computation_port = 0;
     };
     NativeResultPlanBinding() = default;
+    const std::shared_ptr<const ExecutionPlanValidation> &validation() const { return validation_; }
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
+    bool matches_plan(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const ExecutionPlan &) const;
+    NativeShuffleQueryStageBinding source_shuffle_plan(execution::PlanningOwnerAccess &,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const ExecutionPlan &) const;
     NativeShuffleQueryStageBinding source_shuffle(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const CompiledQuery &) const;
     struct BroadcastCut {

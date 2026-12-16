@@ -95,9 +95,9 @@ struct Inputs {
             e::QueryExecution::Ptr qe, NativeAdaptivePlanServices::Ptr services,
             const std::vector<NativeShuffleQueryStageBinding> &bindings, NativeAdaptiveRevisionDriverFactory revisions,
             PlanningRequestContext request)
-        : owner(access.dispatcher()), execution(value), source(access.export_root(source)), qe(access.export_root(qe)),
+        : owner(access.dispatcher()), proof(value.result_plan), compilation(value.query.native_job), source(access.export_root(source)), qe(access.export_root(qe)),
           services(access.export_root(services)), revisions(std::move(revisions)), request(std::move(request)),
-          ids(NativeAQEControllerContext::create(access, value.query.validation)) {
+          ids(NativeAQEControllerContext::create(access, proof.validation())) {
         for (const auto &binding : bindings) {
             e::PlanningRoot<const NativeShuffledPlanningRDD> reader;
             if (binding.reader) reader = access.export_root(binding.reader);
@@ -112,7 +112,8 @@ struct Inputs {
         return values;
     }
     e::PlanningDispatcher owner;
-    NativeRDDExecution execution;
+    NativeResultPlanBinding proof;
+    std::shared_ptr<const NativeJobCompilation> compilation;
     e::PlanningRoot<const e::PlanningRDD> source;
     e::PlanningRoot<const e::QueryExecution> qe;
     e::PlanningRoot<const NativeAdaptivePlanServices> services;
@@ -217,7 +218,7 @@ struct State {
         auto actual_services = c::NodeFactory<DriverServices>::make(access, access.borrow(input->services), dispatch);
         actual_services->set_parallelism(parallelism);
         services = access.export_root(actual_services);
-        auto plan = make_native_adaptive_spark_plan(access, input->execution, access.borrow(input->source)->region(), context,
+        auto plan = make_native_adaptive_spark_plan(access, input->proof, access.borrow(input->source)->region(), context,
             definition, *input->ids, input->bindings(access), actual_services, access.borrow(input->source));
         controller = access.export_root(plan);
         revisions = input->revisions(access, plan, definition);
@@ -393,11 +394,12 @@ public:
         if (used_) throw std::logic_error("native adaptive Result action already consumed");
         used_ = true;
         if (definition.result_action_factory || !definition.plan || definition.plan->query() != coordinator.query_id() ||
-                definition.native_job != input_->execution.query.native_job ||
-                definition.native_job.owner_before(input_->execution.query.native_job) ||
-                input_->execution.query.native_job.owner_before(definition.native_job) ||
+                definition.native_job != input_->compilation ||
+                definition.native_job.owner_before(input_->compilation) ||
+                input_->compilation.owner_before(definition.native_job) ||
                 (definition.adaptive_controller && definition.adaptive_controller != input_->ids) ||
-                !execution_plan_matches_validation(definition.plan->plan(), input_->execution.query.validation))
+                input_->compilation->definition != input_->proof.validation() ||
+                !execution_plan_matches_validation(definition.plan->plan(), input_->proof.validation()))
             throw std::invalid_argument("native adaptive Result action received another lowering/query/controller");
         auto state = std::make_shared<State>(input_,coordinator);
         try {
@@ -455,6 +457,7 @@ std::shared_ptr<const ResultActionFactory> make_native_adaptive_result_action_fa
         NativeAdaptivePlanServices::Ptr services, std::vector<NativeShuffleQueryStageBinding> bindings,
         NativeAdaptiveRevisionDriverFactory revisions, PlanningRequestContext request) {
     if (!source || !qe || !services || !revisions || !execution.query.native_job || execution.query.result_action_factory ||
+            execution.query.native_job->definition != execution.query.validation ||
             !execution.result_plan.matches(access, source->region(), execution.query) ||
             !request.matches_sql_conf(qe->session()->sql_conf()) || qe->to_rdd() != source)
         throw std::invalid_argument("adaptive Result factory requires actual lowering, QueryExecution, services and revision driver");

@@ -181,4 +181,9 @@ NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
     execution::PlanningOwnerAccess &, const NativeRDDExecution &, execution::SparkPlan::Ptr,
     execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
     const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr, execution::PlanningRDD::Ptr source = {});
+// Consume the existing immutable execution snapshot with its lowering-issued lineage.
+NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
+    execution::PlanningOwnerAccess &, const NativeResultPlanBinding &, execution::SparkPlan::Ptr,
+    execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
+    const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr, execution::PlanningRDD::Ptr source = {});
 } // namespace lemo
