@@ -543,6 +543,10 @@ Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复�
 
 ### 多文件输入准备与元信息复用
 
+Worker 的 `execute_task` 按端口组装一次 `TaskInputBinding`：首个输入确定读取 Schema，后续输入逐项核对一致性，不重复复制相同 Schema。私有 `execute_fragment` 按值接收并消费这组描述，将位置列表、行范围及读取 Schema 移入 `NativeFileInput`，再由执行闭包持有。转换仍逐 occurrence 保留输入顺序和重复性，并补充原有物理块身份、私有 catalog 和 scan-key 信息；StorageScanSession、运行时 Shuffle 输入、取消与清理继续由原 owner 管理，不把租约变成借用，也不增加缓存。Region 内局部端口重绑定与 DuckDB 扫描状态的独立副本保持原机制。
+
+本项对照固定 DuckDB v2.0.0 原始源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `MultiFileBindData::Copy`、`test/sql/multi_file/multi_file_file_row_number.test` 、`test/parquet/parquet_bound_schema_validation.test` 和 `test/sql/copy/parquet/writer/parquet_write_field_id.test`：只转移调用方自有元数据，保留原生绑定/扫描状态复制、逐文件范围及完整类型校验。`worker_input_binding` 原多文件场景补充真实 `execute_task` 的 Immediate 普通读取 / Buffered 显式字段 ID 读取交接、独立 SQL 行袋对照、混合读取契约拒绝及清理后重试断言。源码已修改，未编译、未运行本项目或上游测试；不宣称总体性能收益。
+
 Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
 
 `NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。

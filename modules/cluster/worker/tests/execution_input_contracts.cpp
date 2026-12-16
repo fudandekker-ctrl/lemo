@@ -12,8 +12,8 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
     DuckDBExecutor executor((directory/"fan-in-spill").string());
     const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
     const auto source=directory/"fan-in.parquet",empty=directory/"fan-in-empty.parquet";
-    executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-    executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET, FIELD_IDS {k:1,s:2})");
+    executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET, FIELD_IDS {k:1,s:2})");
     const TableDefinition fixed({source},schema);
     const auto bound=test::scan_query_fixture("fan_in",fixed);
     auto fragment=test::fixed_task_fragment(bound,{{"fan_in",fixed}});
@@ -60,6 +60,49 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "multi-file input lost duplicates, NULLs, empty files or range coverage");
+        // Exercise the production Worker ownership handoff, not only native restore.
+        for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+            TaskSpec task;
+            task.identity = {"worker-input-handoff", uint32_t(ranged), uint32_t(mode == PartitionWriteMode::Buffered), 0};
+            task.native_fragment = fragment;
+            task.output_directory = directory / (std::string("worker-fan-in-") + (ranged ? "ranges-" : "whole-") +
+                (mode == PartitionWriteMode::Buffered ? "buffered" : "immediate"));
+            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+            TaskInputPort port; port.port = binding.port;
+            for (size_t i = 0; i < binding.locations.size(); ++i) {
+                TaskInput input;
+                input.path = binding.locations[i]; input.bytes = std::filesystem::file_size(input.path);
+                if (!binding.ranges.empty()) input.range = binding.ranges[i];
+                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+                task.inputs.push_back(std::move(input));
+            }
+            task.input_ports.push_back(std::move(port));
+            // An absent declaration and an explicit declaration are different
+            // contracts even when the explicit fields match the source schema.
+            task.inputs.back().parquet_read_schema = schema;
+            bool mixed_rejected = false;
+            try { execute_task(task, &executor, mode); }
+            catch (const std::invalid_argument &error) {
+                mixed_rejected = std::string(error.what()).find("mixed file read contracts") != std::string::npos;
+            }
+            require(mixed_rejected, "Worker accepted mixed read contracts on one port");
+            require(!std::filesystem::exists(task.output_directory) &&
+                !std::filesystem::exists(task.output_directory.string() + ".tmp"),
+                "Worker mixed-contract failure left a candidate or private directory");
+            task.inputs.back().parquet_read_schema.clear();
+            // Buffered exercises an explicit field-ID read declaration; the
+            // immediate path retains ordinary strict physical matching.
+            if (mode == PartitionWriteMode::Buffered)
+                for (auto &input : task.inputs) input.parquet_read_schema = schema;
+            execute_task(task, &executor, mode);
+            const auto manifest = read_result_manifest(task.output_directory / "manifest.txt");
+            require(manifest.identity == task.identity && manifest.outputs.size() == 1,
+                "Worker input handoff lost its output identity");
+            const auto worker_actual = "SELECT * FROM read_parquet(" + sql_string(manifest.outputs.front().path.string()) + ")";
+            require(executor.query("WITH e AS MATERIALIZED (" + expected + "),a AS MATERIALIZED (" + worker_actual +
+                ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
+                "Worker input handoff changed duplicate, NULL, empty or range rows");
+        }
         for(unsigned mismatch=0;mismatch<3;++mismatch) {
             const auto bad=directory/("fan-in-bad-"+std::to_string(mismatch)+".parquet");
             if(!std::filesystem::exists(bad)) {

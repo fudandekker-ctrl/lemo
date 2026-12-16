@@ -4,8 +4,8 @@
 #include "lemo/storage/storage.hpp"
 
 namespace lemo::worker_detail {
-// Fragment execution uses the bound inputs and output contract.
-std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &inputs,
+// Consumes task-local input descriptions; storage/runtime leases stay with their owners.
+std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskInputBinding> inputs,
     const TaskOutputPort &output, DuckDBExecutor &executor,
     const std::filesystem::path &temporary, const std::filesystem::path &committed,
     const std::shared_ptr<StorageScanSession> &storage, const std::optional<TableOutput> &table_output, PartitionWriteMode mode,
