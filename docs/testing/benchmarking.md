@@ -30,7 +30,7 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 任务内 SQL/原生算子的耗时不是请求总耗时。结果已经计算完成但客户端仍在下载或消费时，Coordinator 执行时间不能代替端到端请求时间。query ID、Worker incarnation、任务数与计数快照用于核对是否观测同一次执行，不赋予旧查询续跑资格。
 
-现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
+现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。 `LEMO_ARCHITECTURE_TIMING_TRACE=1` 仅在该计时调用内保存并开启 PG session trace，退出时恢复原值；样本另存 Unix/monotonic 起止锚点，以对齐已有日志，不把不同进程的未校准时钟直接相减。可用 `LEMO_ARCHITECTURE_TIMING_CASES=join,aggregate_join` 显式选择诊断子集，未知、空或重复项拒绝；默认仍执行全部三条，报告列出实际 SQL，局部成功不能覆盖其他 SQL 的失败。恢复 trace 的次生错误单列，保留原查询异常。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
 
 ## HDFS SELECT 结果写出对比
 
@@ -70,6 +70,8 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 `native_region.layout_prepare` 计时覆盖默认/显式输出值的资格与取值准备，既用于受管 layout 构造，也用于独立 schema 值准备，不等同于 layout 对象分配次数；`native_region.output_layout` 对应显式受管布局准备入口。字段读取和已准备对象传递不会重新进入这两个准备入口。编译复用命中仍核验输入布局与独立声明，不以计数下降证明运行资格或总体加速。
 
+
+规划入口的 `query.read_scope_create` 覆盖原读取作用域创建（包含同步恢复日志保存，未细分锁、编码和 I/O）；`query.prepare_native_read`、`spark_read.owner_setup`、`spark_read.roots_setup` 分别覆盖原查询准备调用、选择/创建原规划 heap 和默认 roots 组装。它们仅在既有 trace 开启时记录，与 `query.compile` 包含的后续准备 Job/等待分开解释；不改变资源创建、配置生效或 owner 入口。
 
 `native_region.*` 的 `startup_timing` 另覆盖 output layout 构造/校验，以及 Sort、CollectLimit、TopK、Aggregate、Window 绑定证书校验。它们是嵌套的本地墙钟区间，可能互相包含；先按 trace 及查询窗口关联，再核对重叠，不将累计校验耗时直接加到编译时间，也不据校验耗时判定可删除正确性检查。
 
@@ -178,3 +180,9 @@ Writer 的 `store_append_ns` / `store_seal_ns` 补足受管 sink 调用范围；
 fixture中的全局 `new` 观察器只计可拦截的C++分配请求次数及请求字节，已用固定4096字节单次请求校准；不覆盖malloc、DuckDB私有分配器、mmap、净存活量或RSS。计时轮关闭计数、分配轮不混入CPU汇总；两侧使用同一观察器和配置。默认本机Debug夹具只证明这些合成形状上的局部成本；集群Release、真实Q4及SQL总时间须另外成对验证，不外推编译阶段占比或整SQL收益。
 
 该 session/RPC 采样适配沿用 PostgreSQL 17.4 的 `DefineCustomBoolVariable`、assign hook 与 `SET LOCAL` GUC 栈恢复（`src/backend/utils/misc/guc.c`、`src/test/regress/sql/guc.sql`），以及 gRPC 1.76.0 固定提交的 client/server interceptor metadata 钩子和 end-to-end 测试；未改动依赖库或增加数据消息字段。
+
+`spark_read.request_capture` 单独记录原 `PlanningRequestContext::capture`，包含 call-site 捕获与线程属性快照；不代表纯属性复制耗时。
+
+`call_site.backtrace` 只覆盖原生栈地址采集；`call_site.symbolize_format` 覆盖后续逐帧 `dladdr` 查询、短/长式文本组装和返回值准备，不是符号查询的独占耗时。这两个 trace 区间嵌套于调用它们的请求捕获；不相加到外层墙钟，也不改变无 trace 时的来源采集。
+
+macOS 原生调用来源的正常记录与显式 trace 展示策略见 [RDD 来源参考](../reference/rdd-core.md#原生调用栈的记录与展示)。因此开启 trace 的符号计时不代表关闭 trace 后仍支付相同成本；端到端收益必须比较匹配条件下的无 trace 样本。

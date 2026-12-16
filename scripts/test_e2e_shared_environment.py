@@ -1283,3 +1283,56 @@ class LocalDdlHistoryContracts(unittest.TestCase):
                 changed['ice_reads'][-1] = (catalog, 'new-pin', 'sql_created', target, '/.tables/owned-id/metadata/0', released)
                 with self.assertRaises(AssertionError):
                     validate_ddl_transition(before, changed, columns, allowed)
+
+
+class ArchitectureTimingContracts(unittest.TestCase):
+    def run_measurement(self, query, *, report_error=False, missing_source=False):
+        from architecture_query_timing import measure
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / 'binary'
+            binary.write_bytes(b'fixed binary')
+            source = root / 'source'
+            if not missing_source:
+                source.write_bytes(b'fixed source')
+            environment = {'LEMO_ARCHITECTURE_TIMING_TRACE': '1', 'LEMO_ARCHITECTURE_TIMING_CASES': 'join'}
+            with patch.dict(os.environ, environment):
+                if report_error:
+                    with patch('architecture_query_timing.Path.write_text', side_effect=OSError('disk full')):
+                        measure(query, root / 'report.json', binary, {'items': source})
+                else:
+                    measure(query, root / 'report.json', binary, {'items': source})
+
+    def test_query_error_survives_report_failure_and_trace_is_restored(self):
+        calls = []
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['off']]
+            if sql.startswith('SET trace = '):
+                return []
+            raise RuntimeError('original query failed')
+        with self.assertRaisesRegex(RuntimeError, 'original query failed'):
+            self.run_measurement(query, report_error=True)
+        self.assertEqual(calls[-1], 'SET trace = off')
+        self.assertEqual(calls.count('SET trace = off'), 1)
+
+    def test_report_failure_after_success_still_restores_trace(self):
+        calls = []
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql.startswith('SET trace = '):
+                return []
+            return [['1', '10'], ['2', '20'], ['3', '30']]
+        with self.assertRaisesRegex(OSError, 'disk full'):
+            self.run_measurement(query, report_error=True)
+        self.assertEqual(calls[-1], 'SET trace = on')
+        self.assertEqual(sum(sql.startswith('SELECT ') for sql in calls), 11)
+
+    def test_source_read_failure_never_changes_trace(self):
+        query = Mock()
+        with self.assertRaises(FileNotFoundError):
+            self.run_measurement(query, missing_source=True)
+        query.assert_not_called()

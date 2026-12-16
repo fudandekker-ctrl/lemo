@@ -1,6 +1,8 @@
 """Opt-in PG request timing inside the existing resident optimizer fixture."""
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 import time
 
@@ -14,8 +16,17 @@ def measure(query, output, binary, sources):
         ('nested_order', 'SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id',
          [['1'], ['2'], ['3']]),
     )
+    selected = os.environ.get('LEMO_ARCHITECTURE_TIMING_CASES')
+    if selected is not None:
+        names = selected.split(',')
+        available = {case[0]: case for case in cases}
+        if not names or len(names) != len(set(names)) or any(name not in available for name in names):
+            raise ValueError('Unknown, empty or repeated architecture timing case selection')
+        cases = tuple(available[name] for name in names)
+    traced = os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1'
     report = {
-        'version': 1,
+        'version': 2,
+        'session_trace': traced,
         'scope': 'Small fixed-source SQL through PG; request through full row consumption; excludes fixture startup, oracle, result checks and shutdown',
         'binary_sha256': hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         'sources': {name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in sources.items()},
@@ -23,25 +34,58 @@ def measure(query, output, binary, sources):
         'cases': [{'name': name, 'sql': sql, 'expected': expected} for name, sql, expected in cases],
         'samples': [],
     }
+    failed = False
+    previous_trace = None
+    restore_trace = False
     try:
+        if traced:
+            previous_trace = query('SHOW trace')[0][0]
+            restore_trace = True
+            query('SET trace = on')
         for round_index in range(11):
             # Rotate query order without changing work or dropping slow samples.
             for offset in range(len(cases)):
                 name, sql, expected = cases[(round_index + offset) % len(cases)]
                 sample = {'case': name, 'round': round_index, 'warmup': round_index < 2, 'status': 'running'}
                 report['samples'].append(sample)
+                sample['begin_unix_ns'] = time.time_ns()
+                sample['begin_monotonic_ns'] = time.monotonic_ns()
                 begin = time.perf_counter_ns()
                 try:
                     rows = query(sql)
                 except Exception:
-                    sample.update(status='query-failed', elapsed_ns=time.perf_counter_ns() - begin)
+                    sample.update(status='query-failed', elapsed_ns=time.perf_counter_ns() - begin,
+                                  end_monotonic_ns=time.monotonic_ns(), end_unix_ns=time.time_ns())
                     raise
                 sample['elapsed_ns'] = time.perf_counter_ns() - begin
+                sample['end_monotonic_ns'] = time.monotonic_ns()
+                sample['end_unix_ns'] = time.time_ns()
                 sample['rows'] = rows
                 if rows != expected:
                     sample['status'] = 'result-mismatch'
                     raise AssertionError((name, rows, expected))
                 sample['status'] = 'passed'
+    except BaseException:
+        failed = True
+        raise
     finally:
-        Path(output).write_text(json.dumps(report, indent=2) + '\n')
+        restore_error = None
+        if restore_trace:
+            try:
+                query('SET trace = ' + previous_trace)
+            except BaseException as error:
+                report['trace_restore_error'] = str(error)
+                restore_error = error
+        try:
+            Path(output).write_text(json.dumps(report, indent=2) + '\n')
+        except BaseException as error:
+            if not failed and restore_error is None:
+                raise
+            # Report I/O must not mask the original query or restore failure.
+            try:
+                print('Architecture timing report write failed: ' + str(error), file=sys.stderr)
+            except BaseException:
+                pass
+        if not failed and restore_error is not None:
+            raise restore_error
     print('Architecture SQL timing: ' + str(output), flush=True)

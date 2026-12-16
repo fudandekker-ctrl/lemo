@@ -290,10 +290,16 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [provenance_test](../../modules/query/rdd/tests/provenance_test.cpp)使用源Suite:41–52的同值相等和三层祖先顺序oracle，补充字段差异、原父引用/结构相等、显式空文本/非数值ID、None/Some(null)、RDDInfo同对象交接及四线程共2000次ID分配。CallSite key/empty直接依据源定义。ID环绕是实现算术核查，未执行跨2^31次分配；没有运行JVM suite。
 
+### 原生调用栈的记录与展示
+
+生产 provider `native_read_stack_call_site_capture()` 在原调用线程采集真实栈地址，随后继续通过原 `CallSite` 文本、查询快照、属性作用域和 Stage/RDD 元数据交接，不增加缓存、线程或 wire 字段。macOS 正常查询使用系统 `backtrace_image_offsets` 批量记录每帧 Mach-O UUID、相对 `__TEXT` 的偏移及原始地址；短式为首个调用帧，长式保留原顺序的所有调用帧。UUID 用于匹配保留的二进制/dSYM，偏移避免仅有绝对地址时的 ASLR 歧义；源制品未保留时不能保证恢复函数名。开启现有 query trace 时仍生成原详细符号文本，未识别 UUID 的帧回退原 `dladdr` 路径。其他 Unix 平台保留原行为，不据 macOS 测量宣称收益。
+
+平台依据为 Apple Libc-1725.40.4 / `1103367a8dc1949a6f77e8f2d1ba16b24e803c7a` 的 `gen/backtrace.c:237–247` 与 `tests/backtrace.c:123–153`：系统批量返回 UUID 与 image offset；测试从实际模块头和基址独立核对身份/偏移。另核读固定 DuckDB 2.0.0 的 `StackTrace::GetStacktracePointers/ResolveStacktraceSymbols`、`Exception::ToJSON`、`ErrorData::ConstructFinalMessage/FinalizeError`，借鉴采集与展示分离，不引入 DuckDB 错误类型到 RDD 值合同，也不照搬其仅部分错误采栈的策略。Spark 固定版本的显式覆盖（含空文本）、缺字段时一次惰性采集和调用线程快照语义保持不变。正常事件的文本表示在 macOS 改为上述可定位记录，不再承诺每帧立即有函数名；它不影响查询规划、SQL 结果、来源覆盖或异常恢复。
+
 ### 尚未接入的主干和非阻塞细节
 
 - **JSON与withScope：** to_json/from_json/to_string目前明确拒绝，未安装Jackson对应的控制元数据映射，不引入引擎或临时JSON模型。withScope两重载尚未移植；归RDD来源模块。完成条件为源Suite:54–135的JSON顺序/祖先round-trip和嵌套属性行为，并补ignoreParent、body异常恢复及畸形旧scope的边界。源在try之前解析旧scope，noOverride按“存在”判断（包括空文本/false），finally恢复原始scope和noOverride字符串；allowNesting=true不清父noOverride。不能以typed scope构造证明这些入口已支持。
-- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；下节 NativeSparkContext 已提供 typed 属性继承与快照交接；生产 request thread 尚未接入，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
+- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；下节 NativeSparkContext 已提供 typed 属性继承与快照交接；生产原生读取 request 的来源采集与属性快照交接见[原生调用栈的记录与展示](#原生调用栈的记录与展示)；其他调用入口须分别核实，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
 - **fromRdd工厂：** [实际工厂已接入](#rdd-info-factory)，不再是统一拒绝入口；仍按所需来源、JSON/配置及类名角色的真实能力逐项拒绝。真实Stage/StageInfo工厂与退出依赖归[运行scheduler owner](spark-scheduler.md#native-scheduler-host)。
 - **展示细节：** JSON展示、JVM诊断/自动方法名、源class简单名formatter等按上述所属模块补齐；尚未支持的路径不得以typeid原字符串、空快照或假成功替代。先闭合真实创建元数据前置，再随Stage同批实现fromStage，不把补齐所有展示重载作为下一模块前提。
 
@@ -331,7 +337,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [SparkEnv.get/set](../../modules/query/rdd/src/spark_env.cpp)以atomic shared_ptr保留源进程级volatile强引用语义；替换/清空只解除该slot的持有，调用者取得原对象后继续保活。工厂读取该当前slot，而不是rdd.context.env，也不在RDD创建时缓存配置bool；没有环境时按源使用短式。有环境时必须由实际环境提供`event_log_callsite_long_form`配置角色（源key为`spark.eventLog.longForm.enabled`、默认false），缺配置绑定明确拒绝，不能用缺能力环境冒充配置false。仅移植此slot和配置接缝，不表示完整SparkEnv/应用生命周期或默认provider已迁入。
 
-**当前支持与待办：** 已安装显式来源/属性宿主、scope缺失且所需类名/配置角色可用的RDD可以形成真实RDDInfo。现有native类名反射未绑定时，缺显式名称的RDD明确拒绝；源码JVM getSimpleName/去美元符号不改用C++ mangled typeid。scope JSON/withScope、真实生产线程继承/来源采集与展示formatter继续归[创建来源待办](#rdd-provenance)；StageInfo.fromStage仍待真实Stage同批闭合。没有全局环境是合法源分支，与有环境但缺配置角色不同。
+**当前支持与待办：** 已安装显式来源/属性宿主、scope缺失且所需类名/配置角色可用的RDD可以形成真实RDDInfo。现有native类名反射未绑定时，缺显式名称的RDD明确拒绝；源码JVM getSimpleName/去美元符号不改用C++ mangled typeid。scope JSON/withScope及未覆盖入口的属性继承/来源展示继续归[创建来源待办](#rdd-provenance)，生产原生读取的已接边界见[原生调用栈的记录与展示](#原生调用栈的记录与展示)；StageInfo.fromStage仍待真实Stage同批闭合。没有全局环境是合法源分支，与有环境但缺配置角色不同。
 
 [info_factory_test](../../modules/query/rdd/tests/info_factory_test.cpp)验证全字段、重复父ID、构造来源不随context改变、当前环境长短式切换（context.env故意不可用）、显式空名绕过formatter、持久化level与旧快照分离、缓存观察初始零、全局slot强持有/释放、配置早于分区访问且保留原错误、分区错误传播、存在空scope的构造拒绝以及缺来源拒绝。测试只读元数据，不计算数据。受构造入口影响的RDD/Partitioner/Shuffle/Exchange/原生Shuffle交接夹具改为[显式来源context](../../modules/query/rdd/tests/context_fixture.hpp)，不代表生产ThreadLocal provider或自动继承实现；数据输入、预期结果和故障强度未变。
 
