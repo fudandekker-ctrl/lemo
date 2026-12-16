@@ -77,6 +77,12 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
                 task.inputs.push_back(std::move(input));
             }
             task.input_ports.push_back(std::move(port));
+            // Immediate retains the raw-fragment owning fallback. Buffered
+            // executes from the exact checked computation used by production.
+            if (mode == PartitionWriteMode::Buffered) {
+                task.computation_base = make_task_computation_base(*task.native_fragment);
+                task.native_fragment.reset();
+            }
             // An absent declaration and an explicit declaration are different
             // contracts even when the explicit fields match the source schema.
             task.inputs.back().parquet_read_schema = schema;

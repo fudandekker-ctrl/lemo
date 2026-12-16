@@ -543,6 +543,10 @@ Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复�
 
 ### 多文件输入准备与元信息复用
 
+Worker 的执行闭包已经持有受检 `TaskComputationBase` 时，恢复执行树、安装 metrics 和 offset/rank 分区绑定统一读取该基底的 fragment，不再另外复制完整 fragment。没有计算基底的普通原始请求保留闭包拥有的 fragment 后备；Region 和 Range sample/map 沿原入口创建所需基底。该持有方式不复用连接内执行树或扫描状态，不改变 Task 连接、取消订阅、Writer、输出发布及清理边界，也不新增缓存。固定 DuckDB v2.0.0 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection` 独立 ClientContext、`MultiFileBindData::Copy` 及逐文件行号测试仍作为保留连接/扫描状态隔离的依据；本项只整理 Lemo 不可变定义的持有，不迁移原生资源机制。
+
+`worker_input_binding` 的真实 execute_task 多文件场景以 Immediate 原始 fragment 和 Buffered 受检计算基底分别覆盖 whole/ranged 输入，并保留完整重复/NULL/空文件行袋、字段 ID 映射、混合读取契约拒绝及清理后重试断言。它不构成 offset/rank/metrics 的新增专项运行证据。源码已修改，未编译、未运行本项目或上游测试；取消与异常退出、专项算子及性能收益仍需实际验证。
+
 Worker 的 `execute_task` 按端口组装一次 `TaskInputBinding`：首个输入确定读取 Schema，后续输入逐项核对一致性，不重复复制相同 Schema。私有 `execute_fragment` 按值接收并消费这组描述，将位置列表、行范围及读取 Schema 移入 `NativeFileInput`，再由执行闭包持有。转换仍逐 occurrence 保留输入顺序和重复性，并补充原有物理块身份、私有 catalog 和 scan-key 信息；StorageScanSession、运行时 Shuffle 输入、取消与清理继续由原 owner 管理，不把租约变成借用，也不增加缓存。Region 内局部端口重绑定与 DuckDB 扫描状态的独立副本保持原机制。
 
 本项对照固定 DuckDB v2.0.0 原始源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `MultiFileBindData::Copy`、`test/sql/multi_file/multi_file_file_row_number.test` 、`test/parquet/parquet_bound_schema_validation.test` 和 `test/sql/copy/parquet/writer/parquet_write_field_id.test`：只转移调用方自有元数据，保留原生绑定/扫描状态复制、逐文件范围及完整类型校验。`worker_input_binding` 原多文件场景补充真实 `execute_task` 的 Immediate 普通读取 / Buffered 显式字段 ID 读取交接、独立 SQL 行袋对照、混合读取契约拒绝及清理后重试断言。源码已修改，未编译、未运行本项目或上游测试；不宣称总体性能收益。
