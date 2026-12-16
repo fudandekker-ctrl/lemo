@@ -54,6 +54,65 @@ inline bool coalescible_partial_region(const NativeTaskRegion &region) {
     }
     return true;
 }
+// A closed linear aggregate pipeline can consume unions of complete reducer
+// buckets. Each native node retains its checked computation; no aggregate state
+// is decoded or merged by this layout proof. The source driver separately
+// authenticates the physical grouped Final and Partial phases.
+inline bool coalescible_aggregate_region(const NativeTaskRegion &region) {
+    if (region.version != 3 || region.nodes.empty() || region.outputs.size() != 1 ||
+            region.outputs[0].port != 0 || region.outputs[0].node != region.nodes.size()) return false;
+    size_t aggregates = 0;
+    for (size_t i = 0; i < region.nodes.size(); ++i) {
+        const auto &node = region.nodes[i];
+        const auto &fragment = node.fragment;
+        const auto scope = fragment.partitioning.scope;
+        const bool aggregate = fragment.format_version == 3 &&
+            (scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashAggregate);
+        const bool local = fragment.format_version == 2 && scope == NativePartitionScope::RowLocal && !fragment.state_codec;
+        if ((!aggregate && !local) || !node.identity || node.shared || node.partition_id || node.computation_identity ||
+                fragment.sources.size() != 1 || !fragment.output_lineage.empty() || node.inputs.size() != 1 ||
+                fragment.partition_pairs || fragment.topn || fragment.offset || fragment.rank || fragment.range) return false;
+        const auto &input = node.inputs.front();
+        if (!input.nodes.empty() || input.read_group || input.port != fragment.sources.front().port ||
+                (i == 0 ? (input.node != 0 || input.external == 0) : (input.node != i || input.external != 0))) return false;
+        aggregates += aggregate;
+    }
+    return aggregates >= 2;
+}
+inline bool coalescible_join_fragment(const NativeTaskFragment &fragment) {
+    return fragment.partitioning.scope == NativePartitionScope::HashJoin &&
+        (fragment.format_version == 2 || fragment.format_version == 65) && fragment.sources.size() == 2 &&
+        fragment.output_lineage.empty() && !fragment.partition_pairs && !fragment.topn && !fragment.offset && !fragment.rank && !fragment.range;
+}
+// One qualified Hash Join leaf followed by a closed linear local/Partial
+// pipeline. The source adapter separately authenticates physical Join/read
+// identities and partial phases before granting a layout revision.
+inline bool coalescible_join_region(const NativeTaskRegion &region) {
+    if (region.version != 3 || region.nodes.empty() || region.outputs.size() != 1 ||
+            region.outputs[0].port != 0 || region.outputs[0].node != region.nodes.size()) return false;
+    for (size_t i = 0; i < region.nodes.size(); ++i) {
+        const auto &node = region.nodes[i]; const auto &fragment = node.fragment;
+        if (!node.identity || node.shared || node.partition_id || node.computation_identity ||
+                !fragment.output_lineage.empty() || fragment.partition_pairs || fragment.topn || fragment.offset || fragment.rank || fragment.range)
+            return false;
+        if (i == 0) {
+            if (!coalescible_join_fragment(fragment) || node.inputs.size() != 2) return false;
+            std::set<uint32_t> external, ports;
+            for (const auto &input : node.inputs) {
+                if (input.node || !input.nodes.empty() || input.read_group || !input.external ||
+                        !external.insert(input.external).second || !ports.insert(input.port).second ||
+                        std::none_of(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source) { return source.port == input.port; })) return false;
+            }
+        } else {
+            const bool local = fragment.format_version == 2 && fragment.partitioning.scope == NativePartitionScope::RowLocal && !fragment.state_codec;
+            const bool partial = fragment.format_version == 3 && fragment.partitioning.scope == NativePartitionScope::PartialAggregate;
+            if ((!local && !partial) || fragment.sources.size() != 1 || node.inputs.size() != 1) return false;
+            const auto &input = node.inputs.front();
+            if (input.node != i || input.external || !input.nodes.empty() || input.read_group || input.port != fragment.sources.front().port) return false;
+        }
+    }
+    return true;
+}
 // Within one terminal computation, a row-local reader must feed exactly
 // one real Broadcast Hash Join probe and must not publish its own output.
 inline bool broadcast_probe_leaf(const NativeTaskRegion &region, size_t leaf_index) {

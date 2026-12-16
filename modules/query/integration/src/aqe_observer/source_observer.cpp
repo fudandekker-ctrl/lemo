@@ -624,23 +624,25 @@ public:
         const auto &stages = proposed->plan().stages;
         auto stage = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == b.producer_stage; });
         nd::require(stage != stages.end() && stage->shuffle_reads.size() == 1 && stage->shuffle_reads[0].revision == 1 &&
-            stage->shuffle_reads[0].inputs.size() == 1 && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
+            !stage->shuffle_reads[0].inputs.empty() && stage->shuffle_reads[0].inputs.size() <= 2 && !stage->tasks.empty(),"installed intermediate read lacks its declared domain");
         std::vector<uint32_t> maps;
         for (const auto &task : stage->tasks) maps.push_back(task.id);
         std::sort(maps.begin(),maps.end());
         const auto &old = fields_.get<3>().at(b.exchange_id);
         nd::require(maps.size() < old.size() && std::includes(old.begin(),old.end(),maps.begin(),maps.end()),
             "installed intermediate mapper domain is not an original subset");
-        const auto input=stage->shuffle_reads[0].inputs[0].exchange;
-        nd::require(std::none_of(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second==input; }),
-            "installed intermediate read cannot share a distributed input domain");
+        std::set<uint32_t> inputs;
+        for (const auto &input : stage->shuffle_reads[0].inputs) {
+            nd::require(inputs.insert(input.exchange).second && !has_admitted_intermediate_input(input.exchange),
+                "installed intermediate read cannot share a distributed input domain");
+        }
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
-        coalesced_stages_.get<0>().emplace(b.producer_stage,input);
+        coalesced_stages_.get<0>().emplace(b.producer_stage,std::move(inputs));
     }
     bool has_admitted_intermediate_input(uint32_t exchange_id) const {
         return std::any_of(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),
-            [&](const auto &entry) { return entry.second == exchange_id; });
+            [&](const auto &entry) { return entry.second.count(exchange_id) != 0; });
     }
     bool matches_rectangular_writer(e::PlanningBorrow<const aq::AQEShuffleReadExec> read,
             std::optional<uint32_t> consumer = {}, bool installed_writer = false) const {
@@ -689,12 +691,12 @@ public:
         if (!stage) return false;
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto input=binding(stage->shuffle()).exchange_id;
-        auto admitted=std::find_if(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second==input; });
+        auto admitted=std::find_if(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second.count(input) != 0; });
         if (admitted==coalesced_stages_.get<0>().end()) return false;
         auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == admitted->first; });
         if (middle == stages.end()) return false;
         const auto &group = middle->shuffle_reads.front();
-        if (binding(stage->shuffle()).exchange_id != group.inputs.front().exchange ||
+        if (std::none_of(group.inputs.begin(),group.inputs.end(),[&](const auto &entry) { return entry.exchange == input; }) ||
                 read->partition_specs().size()+1 != group.boundaries.size()) return false;
         for (size_t i=0;i<read->partition_specs().size();++i) {
             const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs()[i].get());
@@ -749,7 +751,8 @@ public:
         e::PartitionSpecs specs;
         for (size_t i=1;i<group.boundaries.size();++i)
             specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(int32_t(group.boundaries[i-1]),int32_t(group.boundaries[i])));
-        size_t reads=0;
+        std::set<uint32_t> reads;
+        const auto &expected = coalesced_stages_.get<0>().at(consumer);
         const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> restore = [&](e::SparkPlan::Ptr node)->e::SparkPlan::Ptr {
             auto read = access.cast<const aq::AQEShuffleReadExec>(node);
             auto stage = access.cast<const aq::ShuffleQueryStageExec>(read ? read->child() : node);
@@ -758,13 +761,13 @@ public:
                 for (auto nested : node->children()) children.push_back(restore(nested));
                 return node->with_new_children(std::move(children));
             }
-            nd::require(binding(stage->shuffle()).exchange_id == group.inputs.front().exchange,
-                "admitted intermediate recovery found a foreign read domain");
-            ++reads;
+            const auto input = binding(stage->shuffle()).exchange_id;
+            nd::require(expected.count(input) && reads.insert(input).second,
+                "admitted intermediate recovery found a foreign or duplicate read domain");
             return c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,specs);
         };
         auto restored = restore(child);
-        nd::require(reads == 1,"admitted intermediate recovery requires one actual read");
+        nd::require(reads == expected,"admitted intermediate recovery requires every installed read");
         return with_source_child(exchange,restored);
     }
     void confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record, bool local_probe) const {
@@ -1103,7 +1106,8 @@ private:
     mutable bool source_graph_ = false;
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot, Parents> fields_;
-    mutable c::PlanningFields<std::map<uint32_t,uint32_t>> coalesced_stages_{std::tuple<std::map<uint32_t,uint32_t>>{}}; // Consumer -> signed input Exchange.
+    mutable c::PlanningFields<std::map<uint32_t,std::set<uint32_t>>> coalesced_stages_{
+        std::tuple<std::map<uint32_t,std::set<uint32_t>>>{}}; // Consumer -> authenticated input Exchanges.
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,

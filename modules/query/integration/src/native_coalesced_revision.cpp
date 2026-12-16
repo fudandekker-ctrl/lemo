@@ -1,4 +1,5 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
+#include "source_join_coalescing.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
@@ -333,14 +334,15 @@ public:
             if (boundaries.size() < 2 || boundaries.back() != buckets) return std::vector<uint32_t>{};
             return boundaries;
         };
-        if (reads.size() == 2 && !intermediate &&
-                access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,provisional))) {
+        auto join_computation = intermediate ? provisional->children().front() : provisional;
+        if (reads.size() == 2 && coalescible_source_join(access,join_computation,intermediate)) {
             std::vector<uint32_t> boundaries;
             std::vector<std::shared_ptr<const Materialization>> sources;
             for (const auto &read : reads) {
                 const auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
                 if (!source_stage || !source_stage->is_materialized()) return reject();
                 const auto binding = controller->registry()->binding_for(source_stage->shuffle());
+                if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
                 const auto interval = coalesced_boundaries(read->partition_specs(),binding.buckets);
                 if (interval.empty() || (!boundaries.empty() && interval != boundaries)) return reject();
                 boundaries = interval;
@@ -423,7 +425,9 @@ public:
         require(consumer != groups.end(),"source Result consumer is absent");
         if (consumer->shuffle_reads.size() != 1 || consumer->shuffle_reads[0].inputs.size() != 1 ||
                 consumer->shuffle_reads[0].inputs[0].exchange != binding.exchange_id) return reject();
-        if (intermediate && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
+        const auto region=base->task_base(stage,0)->region();
+        const bool aggregate_region=region && coalescible_aggregate_region(*region);
+        if (intermediate && !aggregate_region && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
             auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(before);
             auto node=exchange->child();
             while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
@@ -433,7 +437,6 @@ public:
             }
             if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
         }
-        const auto region=base->task_base(stage,0)->region();
         const bool sort_region=region && coalescible_sort_final_region(*region);
         if (intermediate && consumer->native_fragment) {
             const auto scope=consumer->native_fragment->partitioning.scope;
@@ -478,8 +481,33 @@ public:
                 }
                 return true;
             };
-            if (sort_region ? !final_supported(sorted,true) :
-                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false)) return reject();
+            if (aggregate_region) {
+                size_t finals=0,partials=0;
+                for (auto current=output->child(); current!=source_stage;) {
+                    if (current->children().size()!=1) return reject();
+                    for (const auto &expression:current->expressions())
+                        if (!expression || !expression->deterministic()) return reject();
+                    if (auto aggregate=access.cast<const e::aggregate::HashAggregateExec>(current)) {
+                        const auto calls=aggregate->aggregate_expressions();
+                        if (aggregate->is_streaming() || aggregate->grouping_expressions().empty() || calls.empty()) return reject();
+                        for (const auto &call:calls) {
+                            const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
+                                e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
+                            if (!call || call->is_distinct() || !function || function->order_dependent() ||
+                                    (call->mode()!=catalyst::AggregateMode::Final && call->mode()!=catalyst::AggregateMode::Partial)) return reject();
+                        }
+                        const bool final=calls.front()->mode()==catalyst::AggregateMode::Final;
+                        if (!std::all_of(calls.begin(),calls.end(),
+                                [&](const auto &call) { return call->mode()==(final?catalyst::AggregateMode::Final:catalyst::AggregateMode::Partial); })) return reject();
+                        if (final) { if (!final_supported(aggregate,false)) return reject(); ++finals; }
+                        else ++partials;
+                    } else if (!access.cast<const e::ProjectExec>(current) && !access.cast<const e::FilterExec>(current)) return reject();
+                    current=current->children()[0];
+                }
+                if (finals!=1 || !partials) return reject();
+            }
+            if (!aggregate_region && (sort_region ? !final_supported(sorted,true) :
+                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false))) return reject();
         }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();

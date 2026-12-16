@@ -1400,6 +1400,12 @@ macro(lemo_register_integration_tests_part_088)
       constant_frame_error
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case rank-frames)
     set_tests_properties(pg_rank_frames_composition PROPERTIES TIMEOUT 300)
+    add_test(NAME pg_resident_join_aggregate_loss_first COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_join_aggregate_loss_first -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-join-aggregate-loss-first --aqe-fixture $<TARGET_FILE:native_aqe_rdd_execution_test>)
+    set_tests_properties(pg_resident_join_aggregate_loss_first PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_resident_join_aggregate_loss_second COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_join_aggregate_loss_second -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-join-aggregate-loss-second --aqe-fixture $<TARGET_FILE:native_aqe_rdd_execution_test>)
+    set_tests_properties(pg_resident_join_aggregate_loss_second PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_resident_multi_hash_on COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_resident_multi_hash_on -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
       $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case spark-multi-hash-on)
     set_tests_properties(pg_resident_multi_hash_on PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)

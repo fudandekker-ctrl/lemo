@@ -31,7 +31,7 @@ inline execution::SparkPlan::Ptr rewrite_aqe_hash_cuts(
     });
 }
 
-enum class PgAqeScenario { ShuffleLoss, AdmissionRejection, InstallAbort, InstallCancel, SourceAdoptionFailure, PostInstallCancel, ResultRetentionLoss, ResultReadLoss, SiblingOrder, DirectJoin };
+enum class PgAqeScenario { ShuffleLoss, AdmissionRejection, InstallAbort, InstallCancel, SourceAdoptionFailure, PostInstallCancel, ResultRetentionLoss, ResultReadLoss, SiblingOrder, DirectJoin, DualJoinLossFirst, DualJoinLossSecond };
 void run_pg_aqe_recovery_master(const std::filesystem::path &, std::vector<std::filesystem::path>, PgAqeScenario);
 
 } // namespace lemo::test
