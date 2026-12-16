@@ -1523,7 +1523,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             summary.last_phase = "candidate_publication";
             auto result=read_result_manifest(spec.output_directory/"manifest.txt");
             auto blocks = materialize_shuffle_outputs(spec, result, check_cancel, output_mode,
-                written_hashes, written_blocks);
+                written_hashes, std::move(written_blocks));
             summary.output_known = true;
             summary.output_entries = result.outputs.size();
             for (const auto &file : result.outputs) {

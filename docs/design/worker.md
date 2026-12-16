@@ -537,6 +537,10 @@ master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation
 
 ### Task 私有执行准备复用
 
+Writer 的块 receipts 在执行完成后由 Worker 移动交给 `materialize_shuffle_outputs`。该函数按值消费 vector，沿原顺序核对 Manifest 布局、取消、receipt 完整性、摘要格式及对应关系、文件大小和区间覆盖，成功后直接返回同一份 vector 存储；不再为返回结果复制路径、摘要及块描述。普通左值调用仍复制并保留原值。失败释放已消费的 receipt 持有，Task 目录与未发布产物的清理仍由原调用方负责，不改变摘要生成、Manifest 落盘、表上传、artifact 发布或 Master 选中权威。
+
+对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `IndexShuffleBlockResolver.writeMetadataFileAndCommit/checkIndexAndDataFile` 及 `shuffle/sort/IndexShuffleBlockResolverSuite` 的重复提交、丢失文件和 checksum 元数据断言：保留输出元数据与数据文件的一致性核对、提交及清理边界。本项目仍强制完整 SHA256 receipts，不采用上游 checksum 的尽力而为语义。原 Shuffle 物化场景补充 vector 存储转移和取消后目录归属断言，缺失/损坏 receipt 拒绝与独立文件摘要核对保持。源码已修改，未编译、未运行本项目或上游测试；托管 buffer 的异常释放、真实发布及性能收益仍需运行验证。
+
 Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复共用该描述；连接内绑定、共享 CTE 一次求值及错误语义不变，不复用跨连接的已绑定计划。普通 Shuffle 输入在同一 Task 内按 owner/key、字节数、fallback/key 与 SHA256 合并物理副本；逻辑输入、读取范围和重复行袋保留，别名使用独立路由与失败回调。磁盘窗口的全局失败保留真正失败的输入索引；等待或读取其他逻辑输入时，不将该失败记到当前句柄。别名仅重映射自身物理输入的失败，最终通过原共享块路由交给 Master，避免撤销未失败的生产 Attempt。重试不跨 Attempt 复用，取消及额度归还仍等待原预取/磁盘窗口排空。广播对象保持既有独立生命周期。
 
 批次路由仅维护本批活跃桶的计数及稳定 selection，保持桶号顺序与桶内行序，Writer 仅访问活跃桶。依据固定 DuckDB v2.0.0 `PartitionedColumnData::BuildPartitionSel` 的活跃分区计数/selection 与 `partitioned_group_by.test`，保留 plain C++ 行号与既有 Parquet 批次机制；块持有参考 Spark v4.0.1 `ShuffleBlockFetcherIterator.releaseCurrentResultBuffer/cleanup` 及其 Suite 的关闭释放与失败断言，不迁移 Spark 记录解码或新增缓存权威。未运行上游测试，未据静态减少操作量断言吞吐收益。
