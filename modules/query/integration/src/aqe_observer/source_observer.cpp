@@ -570,7 +570,7 @@ public:
             [&](e::SparkPlan::Ptr node,size_t level,std::optional<uint32_t> consumer) -> std::set<uint32_t> {
             if (auto read=access.cast<const aq::AQEShuffleReadExec>(node))
                 nd::require((read->is_local_read() || read->has_skewed_partition()) ?
-                    consumer && matches_rectangular_writer(read,consumer,true) : admits_intermediate_read(read),
+                    consumer && matches_rectangular_writer(read,consumer,true) : admits_intermediate_read(read,consumer),
                     "historical Hash DAG has an unadmitted read rewrite");
             if (auto parent=access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto domain=binding(parent->shuffle());
@@ -633,8 +633,6 @@ public:
             "installed intermediate mapper domain is not an original subset");
         std::map<uint32_t,uint32_t> inputs;
         for (const auto &input : stage->shuffle_reads[0].inputs) {
-            nd::require(!has_admitted_intermediate_input(input.exchange),
-                "installed intermediate read cannot share a distributed input domain");
             ++inputs[input.exchange];
         }
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
@@ -683,17 +681,18 @@ public:
         }
         return false;
     }
-    bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read) const {
+    bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read, std::optional<uint32_t> consumer = {}) const {
         if (read && (read->is_local_read() || read->has_skewed_partition()))
-            return matches_rectangular_writer(read);
+            return matches_rectangular_writer(read,consumer);
         if (coalesced_stages_.get<0>().empty() || !read || closed_) return false;
         auto access = e::CurrentAccess::get();
         auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
         if (!stage) return false;
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto input=binding(stage->shuffle()).exchange_id;
-        auto admitted=std::find_if(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second.count(input) != 0; });
-        if (admitted==coalesced_stages_.get<0>().end()) return false;
+        if (!consumer) return false;
+        const auto admitted = coalesced_stages_.get<0>().find(*consumer);
+        if (admitted == coalesced_stages_.get<0>().end() || !admitted->second.count(input)) return false;
         auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == admitted->first; });
         if (middle == stages.end()) return false;
         const auto &group = middle->shuffle_reads.front();
@@ -857,7 +856,7 @@ public:
                     (consumer && rectangular_spec && matches_rectangular_writer(read,consumer,historical));
                 nd::require(rectangular_read || (rectangular_spec ? access.local(admitted_result_)==record :
                     !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
-                    (multiple_domains && level > 0 && admits_intermediate_read(read))),
+                    (multiple_domains && level > 0 && admits_intermediate_read(read,consumer))),
                     "multi-domain coalesced Result read lacks its installed terminal receipt");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
@@ -1128,8 +1127,8 @@ void NativeSourceShuffleStageRegistry::install_shuffle_revision(std::shared_ptr<
         std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr exchange) const {
     e::CurrentAccess::get().local(state_)->install_shuffle_revision(std::move(base),std::move(proposed),exchange);
 }
-bool NativeSourceShuffleStageRegistry::admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read) const {
-    return e::CurrentAccess::get().local(state_)->admits_intermediate_read(read);
+bool NativeSourceShuffleStageRegistry::admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read, std::optional<uint32_t> consumer) const {
+    return e::CurrentAccess::get().local(state_)->admits_intermediate_read(read,consumer);
 }
 bool NativeSourceShuffleStageRegistry::has_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->has_admitted_shuffle(exchange);

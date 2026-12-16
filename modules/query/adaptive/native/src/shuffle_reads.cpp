@@ -716,14 +716,17 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         // repair for one source decision, not another coalescing selection.
         size_t consumers=0;
         for (auto &downstream : result.plan.stages) {
+            const auto reads = downstream.shuffle_reads.empty() ?
+                analyze_physical_shuffle_reads(result.plan,downstream).groups : downstream.shuffle_reads;
             bool changed=false;
             for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
                 if (downstream.table_output ||
                         (downstream.id==plan.result_stage ? !downstream.exchanges.empty() :
                             downstream.exchanges.size()!=1 || downstream.exchanges[0].kind!=ExchangeKind::Hash) ||
-                        downstream.shuffle_reads.size() != 1 || downstream.shuffle_reads[0].revision || downstream.shuffle_reads[0].inputs.size() != 1 ||
-                        downstream.shuffle_reads[0].inputs[0].exchange != sink->exchanges[0].id ||
+                        reads.size() != 1 || reads[0].revision || reads[0].inputs.empty() || reads[0].inputs.size() > 2 ||
+                        std::none_of(reads[0].inputs.begin(),reads[0].inputs.end(),
+                            [&](const auto &port) { return port.exchange == sink->exchanges[0].id; }) ||
                         !input.shuffle || input.producer->port != sink->exchanges[0].port ||
                         input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.size() ||
                         input.producer->task_id != old_maps.front()) return {};

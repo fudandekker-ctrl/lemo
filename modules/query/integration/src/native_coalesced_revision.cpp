@@ -342,7 +342,6 @@ public:
                 const auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
                 if (!source_stage || !source_stage->is_materialized()) return reject();
                 const auto binding = controller->registry()->binding_for(source_stage->shuffle());
-                if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
                 const auto interval = coalesced_boundaries(read->partition_specs(),binding.buckets);
                 if (interval.empty() || (!boundaries.empty() && interval != boundaries)) return reject();
                 boundaries = interval;
@@ -372,7 +371,6 @@ public:
         // A reused Stage presents occurrence attributes through a leaf
         // wrapper. The runtime binding belongs to its actual Shuffle.
         const auto binding = controller->registry()->binding_for(source_stage->shuffle());
-        if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
         auto source = sources_.find(binding.producer_stage);
         require(source != sources_.end(),"source coalescing lacks its actual completed materialization");
         const auto &specs = read->partition_specs();

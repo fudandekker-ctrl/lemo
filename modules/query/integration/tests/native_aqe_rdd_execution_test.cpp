@@ -2582,7 +2582,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
             conf->set_conf_string("spark.sql.shuffle.partitions","4");
             conf->set_conf_string("spark.sql.adaptive.enabled",mode==4?"false":"true");
-            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",(mode==1 || shared_graph_loss)?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==1?"false":"true");
             conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
             conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
             if(hash_cuts>2)conf->set_conf_string("spark.sql.optimizer.excludedRules",
@@ -2619,9 +2619,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 if(!shared_graph_loss)right=make<c::Filter>(make<c::IsNotNull>(right_attrs[1]),right);
                 for(size_t i=0;i<2;++i) {
                     const auto field=i?0:1;
-                    logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,shared_graph_loss?std::optional<int32_t>(4):std::optional<int32_t>{},
+                    logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,std::optional<int32_t>{},
                         std::nullopt,c::PartitionExpressionOptions{4});
-                    right=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{right_attrs[field]},right,shared_graph_loss?std::optional<int32_t>(4):std::optional<int32_t>{},
+                    right=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{right_attrs[field]},right,std::optional<int32_t>{},
                         std::nullopt,c::PartitionExpressionOptions{4});
                     if(shared_graph_loss && i==0)right=make<c::Filter>(make<c::IsNotNull>(right_attrs[1]),right);
                 }
@@ -3010,6 +3010,13 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
             check(facts->jobs==1 && fetched && repaired && map_retries==1 && selected_branches==new_branches,
                 "expected one shared map retry and completed output from both installed branches");
+            for (auto branch : new_branches) {
+                const auto &stages = facts->admitted->plan().stages;
+                const auto installed = std::find_if(stages.begin(),stages.end(),[&](const auto &stage) { return stage.id == branch; });
+                check(installed != stages.end() && installed->shuffle_reads.size() == 1 &&
+                    installed->shuffle_reads.front().revision == 1 && installed->tasks.size() == 1,
+                    "both shared-input consumers must install their own coalesced read");
+            }
             std::cout<<"SOURCE_SHARED_GRAPH_RECOVERY map_retries="<<map_retries
                 <<" selected_branches="<<selected_branches.size()<<'\n';
             return;
@@ -3039,8 +3046,12 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     "each source decision must follow the latest exact installed snapshot");
             }
         }
-        if(mode<3)check(facts->proposals==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->installed==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->results==1 && facts->submitted==1 &&
-            facts->rejected==(hash_dag?(merged?3U:mode==2?4U:1U):(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U)) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
+        // Both independent row-local branches may now reduce their mapper
+        // domains before the common two-input Join. The Join's own output
+        // decision remains separately fenced.
+        const size_t dag_middle_merges=hash_dag && coalesce_intermediate && mode==0 ? 2U : 0U;
+        if(mode<3)check(facts->proposals==(size_t(merged)+dag_middle_merges+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->installed==(size_t(merged)+dag_middle_merges+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->results==1 && facts->submitted==1 &&
+            facts->rejected==(hash_dag?(merged?3U-dag_middle_merges:mode==2?4U:1U):(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U)) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
             ("chained source action must consume its receipt, submit one Result and publish actual native completion: mode=" + std::to_string(mode) +
              " loss_mode=" + std::to_string(loss_mode) + " jobs=" + std::to_string(facts->jobs) +
              " proposals=" + std::to_string(facts->proposals) + " installed=" + std::to_string(facts->installed) +
