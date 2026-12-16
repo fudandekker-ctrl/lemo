@@ -132,6 +132,13 @@ native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本�
 
 `native_aqe_read_occurrences`、`native_aqe_read_occurrences_loss`、`native_aqe_read_occurrences_coalesce_off` 和 `native_aqe_read_occurrences_missing_proof` 分别验收正常安装、文件丢失、关闭 coalesce 和缺少位置证明的回退。两个 Union 分支在同一消费 Stage 内执行 Join，每支的协同端口保持相同边界，两个分支读取同一个实际四桶 Hash cut。测试 Stage optimizer 为两个分支分别指定 `[0,4]` 与 `[0,2,4]`，字节取自实际 MapStats；这只认证 native 位置绑定，不声称默认大小策略会对相同输入自发选出不同区间。专项检查三个读取 Task、位置/布局错配拒绝、关闭 coalesce 的原域，以及安装后删除实际共享块时仅补算一个 map、恢复各自区间和独立 DuckDB 结果袋。
 
+
+普通按列 repartition 的 native 复用在 `prepare_native_batch_plan` 中完成 Project/Alias 输出映射后，再执行一次遵循原选项的 `RemoveRedundantProjects`，随后校验分布并交 RDD lowering。这样同身份 occurrence 的冗余视图在签发 Exchange 身份之前清理，AQE 初始准备不会因再次删除该视图而复制已登记的外层 Exchange。需要新 ExprId 或不同逻辑来源的视图仍按原规则保留；Registry 继续只接受 lowering 原对象及自行登记的派生对象，计划相等不能签发运行身份。
+
+依据为固定 Spark 4.0.1 的 `ReuseExchangeAndSubquery.apply`、`RemoveRedundantProjects.removeProject/isRedundant/canRemove` 和 `AdaptiveSparkPlanExec.initialPlan`。实读 `RemoveRedundantProjectsSuite` 的启停对照及 `AdaptiveQueryExecSuite` 的 SPARK-34980 Union coalesce 断言；上游套件未运行。Spark 直接使用 `ReusedExchangeExec`，Lemo 保留 native Project/Alias 适配，并在原生 lowering 之前完成必要的视图清理，不改变物化失败、取消或选中输出的权威。
+
+`native_aqe_repartition_shared`、`native_aqe_repartition_shared_loss`、`native_aqe_repartition_shared_coalesce_off` 和 `native_aqe_repartition_shared_reuse_off` 使用普通按列 repartition 的两个 Union 引用，不注入 Join 或 AQE 读取区间。场景以独立 DuckDB 行袋核对重复与 NULL，检查实际共享/独立生产域、source 控制器完成、默认 coalesce 的 Task 缩减及开关；丢块场景在共享中间消费者派发前删除已选块，核对只补算该 map 一次。具名用例与断言已接入，运行结果以实际报告为准。
+
 普通 PG 的 `pg_resident_cross_join_reuse_on/off/coalesce_off` 使用两个 UNION ALL 分支，各自执行等值 SHJ、按两侧 amount 分组，再按左侧 amount 求和。两侧都保留所需输出列，一支使用完整右输入，另一支过滤右侧 amount；共享左输入必须实际对应同一 producer/Exchange。固定数据包含重复文件 occurrence、NULL 和分布均衡的 BIGINT，初始六桶。默认 source coalesce 规则接收实际 MapStats 和调度容量，不注入规则或分区规格；开启时核对两个中间消费者分别选中一和两个 Task，并核对实际安装事件。关闭 reuse 时输入域独立；关闭 coalesce 时不缩减 Task。过程事件以普通 Observe 采集，定期保留 revision 事件，避免最终结果阶段的有限日志尾部覆盖早期安装证据；完整结果多重集独立对照 DuckDB。`pg_resident_cross_join_direct_reuse_on/off/coalesce_off` 省去外层聚合，直接把两个 Join 分支的分组结果汇入 UNION ALL，额外核对 Result 的多个独立读取组也减少任务。两个形态共用下述读取组交接，不以 SQL 形态选择安装路径。
 
 绑定新的重规划后缀时，持有实际 `read_source` 的 native ShuffleQueryStage 是固定执行边界：沿原 runtime 返回已签发读取，不重新绑定该 Stage 或其历史计划的 backend。普通未绑定 native 来源的 Stage 和算子继续使用原绑定校验，真实后缀的冲突及已执行节点重绑定仍拒绝。相关 Stage UT 在执行后核对来源 identity 不变、历史 backend 不被替换；PG reuse 关闭但 AQE 开启的对照覆盖独立输入在重规划中的实际交接。

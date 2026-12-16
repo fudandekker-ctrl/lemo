@@ -909,6 +909,12 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
         auto access = catalyst::CurrentAccess::get();
         auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);
         auto reused = rule->apply(result);
+        // Native reuse represents output remapping with Project/Alias. Finish
+        // redundant-view cleanup before RDD lowering signs Exchange identities;
+        // otherwise AQE's initial preparation can copy an enclosing signed
+        // Exchange when it removes an identity-only occurrence view.
+        reused = catalyst::NodeFactory<RemoveRedundantProjects>::make(access,
+            options.remove_redundant_projects)->apply(reused);
         if (!exchange::ValidateRequirements::validate(*reused))
             throw UnsupportedNativePreparation("native CTE/exchange sharing changed required properties");
         result = std::move(reused);

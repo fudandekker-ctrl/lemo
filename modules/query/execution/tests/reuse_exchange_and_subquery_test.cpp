@@ -4,6 +4,8 @@
 #include <limits>
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
@@ -967,5 +969,41 @@ TEST(SparkReuseExchangeAndSubquery, NativeHashJoinsShareOnlyEquivalentInputsAcro
         EXPECT_TRUE(occurrence->output()[0]->fast_equals(*second.left));
         EXPECT_TRUE(right->left_keys()[0]->fast_equals(*second.left));
         EXPECT_EQ(rule->apply(result),result);
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, NativeRepartitionIdentityViewSurvivesAqePreparation) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        auto attribute=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
+        auto logical=make<c::RepartitionByExpression>(Expressions{attribute},
+            make<c::LocalRelation>(Attributes{attribute}),std::optional<int32_t>{});
+        auto producer=NativeHashReuseFixture::exchange(attribute);
+        auto occurrence=NativeHashReuseFixture::exchange(attribute);
+        producer->set_logical_link(logical);occurrence->set_logical_link(logical);
+        auto root=make<Plan>("branches",Children{producer,occurrence},Expressions{},Attributes{attribute});
+        auto rule=make<Rule>(true,false,true);
+        auto reused=make<e::RemoveRedundantProjects>()->apply(rule->apply(root));
+        // Spark reuse retains one producer. With identical output and logical
+        // source, native execution needs no attribute-remapping Project.
+        EXPECT_EQ(reused->children()[0],producer);
+        EXPECT_EQ(reused->children()[1],producer);
+        auto outer=make<x::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{attribute},3),reused);
+        EXPECT_EQ(make<e::RemoveRedundantProjects>()->apply(outer),outer);
+        EXPECT_EQ(make<Rule>(false,false,true)->apply(root),root);
+        // A different logical source still owns its explicit view even
+        // when the output attributes happen to compare equal.
+        occurrence->set_logical_link(make<c::RepartitionByExpression>(Expressions{attribute},
+            make<c::LocalRelation>(Attributes{attribute}),std::optional<int32_t>{5}));
+        auto distinct=make<e::RemoveRedundantProjects>()->apply(rule->apply(root));
+        auto view=cast<e::ProjectExec>(distinct->children()[1]);
+        ASSERT_TRUE(view);EXPECT_EQ(view->child(),producer);
+        auto renamed=attribute->new_instance()->to_attribute();
+        auto remapped=NativeHashReuseFixture::exchange(renamed);remapped->set_logical_link(logical);
+        auto renamed_root=make<Plan>("branches",Children{producer,remapped});
+        auto renamed_result=make<e::RemoveRedundantProjects>()->apply(rule->apply(renamed_root));
+        auto renamed_view=cast<e::ProjectExec>(renamed_result->children()[1]);
+        ASSERT_TRUE(renamed_view);EXPECT_EQ(renamed_view->child(),producer);
+        EXPECT_TRUE(renamed_view->output()[0]->fast_equals(*renamed));
     });
 }

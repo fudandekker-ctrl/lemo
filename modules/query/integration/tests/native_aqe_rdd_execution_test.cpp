@@ -3534,10 +3534,11 @@ private:
 // One real shared cut, consumed twice inside the same native Stage. The
 // logical fixture changes only the input bag; expected results are independent.
 class SharedOccurrenceInput final : public c::Rule<c::LogicalPlan> {
-    using GCArgs=std::tuple<>;friend struct c::NodeFactory<SharedOccurrenceInput>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+    using GCArgs=std::tuple<bool>;friend struct c::NodeFactory<SharedOccurrenceInput>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,bool repartition=false) { return {repartition}; }
 public:
-    SharedOccurrenceInput(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : Rule(access,"test.SharedOccurrenceInput",true) {}
+    SharedOccurrenceInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,"test.SharedOccurrenceInput",true),repartition_(std::get<0>(args)) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         if (plan->exists([&](const Ptr &node) { return access.cast<const c::Union>(node) ||
@@ -3547,12 +3548,15 @@ public:
             if (!aggregate) return {};
             const auto attrs=aggregate->child()->output();
             auto shared=aggregate->child();
+            if (repartition_) shared=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[0]},shared,std::optional<int32_t>{});
             std::vector<e::PlanningBorrow<const c::NamedExpression>> aliases;
             for (const auto &attr : attrs) aliases.push_back(make<c::Alias>(attr,attr->name()));
             auto right=make<c::Project>(std::move(aliases),shared);
             return aggregate->with_new_children({make<c::Union>(c::LogicalPlan::Children{shared,right})});
         });
     }
+private:
+    bool repartition_;
 };
 class OccurrenceIntervals final : public c::Rule<e::SparkPlan> {
     using GCArgs=std::tuple<>;friend struct c::NodeFactory<OccurrenceIntervals>;
@@ -3684,6 +3688,93 @@ void source_occurrence_application(const Directory &directory,const TableDefinit
             }
             check(repairs==1,"shared occurrence loss must repair its one missing map exactly once");
         }
+    }
+}
+// Ordinary by-column repartition shared through Union, without a Join-specific
+// reuse qualification or a test-injected AQE read layout.
+void source_repartition_application(const Directory &directory,const TableDefinition &fixed,const std::string &source,
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,
+        const std::vector<std::pair<fs::path,std::string>> &files,int mode) {
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread=util::ThreadContext::bind_root();auto experimental=make<sql::ExperimentalMethods>();
+        test::ExperimentalMethodsAccess::set_extra_optimizations(experimental,{make<SharedOccurrenceInput>(true)});
+        roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+        roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+        roots.experimental=access.export_root(experimental);roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+    });
+    NativeReadPlanningApplication application(runtime,context,host,std::move(roots));
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    conf->set_conf_string("spark.sql.adaptive.enabled","true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==2?"false":"true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+    conf->set_conf_string("spark.sql.exchange.reuse",mode==3?"false":"true");
+    auto query=test::scan_query_fixture("orders",fixed);auto &block=query.native_blocks.front();
+    const auto key=test::query_column(query,1,"key");block.aggregation=true;block.groups={key};
+    block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    auto facts=std::make_shared<CoalescedDriverFacts>();
+    auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &) {
+        NativeReadPlanningConfiguration value;value.source_single_hash_aqe=true;
+        value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
+        value.session.preparations.optimize_out_repartition=false;
+        value.session.preparations.exchange_reuse=mode!=3;
+        value.session.preparations.requirements.num_shuffle_partitions=4;
+        value.session.preparations.requirements.default_num_shuffle_partitions=4;
+        value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
+            return [facts,next=std::move(next)](auto &access,auto controller,auto base) {
+                facts->result_stage=base->plan().result_stage;
+                return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
+            };
+        };
+        return value;
+    },{p::PlanId(950+mode),0},p::SessionId(960+mode),[] {},block.output_schema);
+    check(execution.query.stages.size()==size_t(mode==3?4:3),
+        "by-column reuse switch must retain the intended actual producer domains");
+    std::optional<TaskIdentity> removed;
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task) {
+        if (mode!=1 || removed || !facts->admitted || task.stage_id==facts->admitted->plan().result_stage) return true;
+        const auto consumer=facts->admitted->find_task(task.stage_id,task.task_id);
+        if (!consumer) return true;
+        for (const auto &input : consumer->inputs) if (input.producer && input.shuffle)
+            for (const auto &materialization : facts->generations) for (const auto &manifest : materialization->blocks.producers) {
+                if (manifest->identity.stage_id!=input.producer->stage_id || manifest->identity.task_id!=input.producer->task_id) continue;
+                for (const auto &output : manifest->outputs) {
+                    if (!output.rows || !output.bytes || output.partition<input.producer->partition || output.partition>=input.shuffle->bucket_end) continue;
+                    for (const auto &worker : files) {
+                        const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/output_file_name(output.port,output.partition);
+                        if (fs::is_regular_file(path) && fs::remove(path)) { removed=manifest->identity;return true; }
+                    }
+                }
+            }
+        return true;
+    };
+    NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
+    test::RegisteredCoordinator coordinator(directory.path/("repartition-shared-"+std::to_string(mode)),workers,options,hooks);
+    auto result=execute_source_action(coordinator,execution.query);
+    const auto expected="SELECT key,2*count(*) AS rows FROM "+source+" GROUP BY key";
+    const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+    check(oracle.query("WITH a AS ("+actual+"), e AS ("+expected+") (SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+        "shared by-column repartition changed the independent result bag");
+    check(facts->final && facts->results==1 && !facts->generations.empty(),
+        "by-column repartition must complete the actual source controller");
+    size_t reductions=0;
+    for (const auto &pair : facts->installations) for (const auto &after : pair.second->plan().stages)
+        for (const auto &before : pair.first->plan().stages) if (before.id==after.id && after.tasks.size()<before.tasks.size()) ++reductions;
+    check(mode==2?reductions==0:reductions>0,
+        "by-column repartition must honor the default coalesce switch");
+    if (mode==1) {
+        check(bool(removed),"shared repartition loss must remove a selected input before its consumer executes");
+        size_t repairs=0;
+        for (const auto &attempt : coordinator.attempts()) if (attempt.identity.stage_id==removed->stage_id && attempt.identity.attempt_id) {
+            check(attempt.identity.task_id==removed->task_id && attempt.identity.attempt_id==1,
+                "shared repartition loss repaired an unrelated map");++repairs;
+        }
+        check(repairs==1,"shared repartition loss must repair the one missing map exactly once");
     }
 }
 void source_chained_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -4760,7 +4851,9 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
         if (part==AqeFixturePart::ReadOccurrences) {
-            source_occurrence_application(directory,fixed,source,oracle,workers,
+            if (occurrence_mode>=4) source_repartition_application(directory,fixed,source,oracle,workers,
+                {{directory.path/"graph-worker-a",first.incarnation()},{directory.path/"graph-worker-b",second.incarnation()}},occurrence_mode-4);
+            else source_occurrence_application(directory,fixed,source,oracle,workers,
                 {{directory.path/"graph-worker-a",first.incarnation()},{directory.path/"graph-worker-b",second.incarnation()}},occurrence_mode);
             return;
         }
@@ -5452,7 +5545,9 @@ namespace {
 void run_selected_aqe(Directory &directory,int argc,char **argv) {
         if(argc==2 && std::string(argv[1]).rfind("--read-occurrences",0)==0) {
             const std::map<std::string,int> modes{{"--read-occurrences",0},{"--read-occurrences-loss",1},
-                {"--read-occurrences-coalesce-off",2},{"--read-occurrences-missing-proof",3}};
+                {"--read-occurrences-coalesce-off",2},{"--read-occurrences-missing-proof",3},
+                {"--read-occurrences-repartition",4},{"--read-occurrences-repartition-loss",5},
+                {"--read-occurrences-repartition-coalesce-off",6},{"--read-occurrences-repartition-reuse-off",7}};
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::All,false,AqeFixturePart::ReadOccurrences,modes.at(argv[1]));
             directory.success=true;return;
         }
