@@ -112,6 +112,10 @@ native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本�
 
 本次重新核对固定 Spark 的 CoalesceShufflePartitions 分组、AdaptiveSparkPlanExec 重规划/成本采用、DynamicJoinSelection 和 OptimizeSkewedJoin，以及 AdaptiveQueryExecSuite 的多 Join、空分区广播拒绝和 skew 断言；未运行上游测试。采用已有规则和 controller，不新增规则或执行阶段。Lemo 保留实际 native cut、选中 Attempt/generation、未启动前沿和安装回执围栏；这些本机聚焦结果不证明完整 Spark AQE、全部图形状、物理多机或性能收益。
 
+普通 PG SQL 的多层覆盖使用 `pg_resident_multi_hash_on/off/coalesce_off` 与 `pg_resident_join_aggregate_on/off/coalesce_off` 六个独立 E2E 入口。前者是按 user_id 计数再按计数分组；后者为显式 Shuffle 策略下的等值 Join，再按不同于连接键的 amount 分组。使用正式 master、PG Portal 与双注册 Worker，不注入规划扩展或候选。每个入口包含 normal/nulls/empty 三条 SQL，固定来源含重复文件 occurrence、重复行和 NULL，完整行袋由独立 DuckDB 查询对照。
+
+非空输入认证初始图至少两个实际 Shuffle cut；开启时要求真实 source 安装事件、Task 缩减及对应实际选中 Task 数，关闭总开关时保留原任务身份且无修订；仅关闭 coalesce 时非空输入不得合并读取或缩减任务数，允许保留 reducer 数量的其他合法重规划。空输入继续核对完整空结果；coalesce 子开关关闭时允许其他合法空传播，不把其当成整个 AQE 关闭。每次查询在 live Portal 内采集执行图、选中任务与安装事件，证据保存为夹具的 `composition-aqe.json`。只支持这些已登记查询形状的证据，不据此外推任意聚合/Join 组合或性能收益。
+
 `adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、COUNT 及 BIGINT 输入 SUM/MIN/MAX 的单独与混合聚合、全 NULL 分组、空输入、重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
 
 PG LP 转换后的 Aggregate 与结果槽使用 DuckDB 实际绑定的返回类型，PG 临时聚合返回描述不决定内部计算类型。整数 SUM 保持 `HUGEINT` 计算与状态；派生输入与其字段引用继承子 LP 的真实类型，仅在最外层公开结果投影复用已有 `HUGEINT` → 有界 `NUMERIC` / `DECIMAL(38,0)` 导出桥，其他公共类型不一致仍拒绝。该桥不代表完整 HUGEINT 公共输出域已支持；HUGEINT 集合分支尚未接入原生公共类型绑定，保持明确拒绝。Cast 若被优化器合入 Aggregate 结果表达式，其校验通过真实类型探针重绑定，并递归验证原聚合；不把未提取的 AggregateExpression 交给局部标量编译器。PG 场景同时核对 NUMERIC/BIGINT 返回 OID。

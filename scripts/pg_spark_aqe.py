@@ -646,6 +646,9 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case.startswith(('spark-multi-hash-', 'spark-join-aggregate-')):
+        from pg_spark_aqe_composition import run_composition
+        return run_composition(client, db, scan, root, endpoint, case)
     if case == 'spark-direct-join-aqe':
         return _check_direct_join(client, db, scan, root, endpoint)
     if case in ('spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse'):
