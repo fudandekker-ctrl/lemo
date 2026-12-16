@@ -516,7 +516,7 @@ def check_typed_membership(query):
         for list_tail, with_null in (("NULL", True), (candidate, False)):
             literal_list = f"({candidate},{list_tail})"
             subquery = f"(SELECT x FROM (VALUES ({candidate}),({list_tail})) AS candidates(x))"
-            for operator, right, match, miss in (
+            predicates = (
                 ("IN", literal_list, "t", "f"),
                 ("NOT IN", literal_list, "f", "t"),
                 ("IN", subquery, "t", "f"),
@@ -524,19 +524,28 @@ def check_typed_membership(query):
                 ("= ANY", subquery, "t", "f"),
                 ("= SOME", subquery, "t", "f"),
                 ("<> ALL", subquery, "f", "t"),
-            ):
-                sql = f"SELECT ({value}) {operator} {right} FROM orders WHERE user_id<3 ORDER BY user_id"
-                actual = query(sql)
-                expected = [[None], [match], [None if with_null else miss]]
-                assert actual == expected, (sql, actual, expected)
+            )
+            # Deterministic projections share the same three source rows. Keep
+            # every predicate and its independent expected value in column order.
+            columns = ", ".join(f"({value}) {operator} {right} AS c{index}"
+                                for index, (operator, right, _, _) in enumerate(predicates))
+            sql = f"SELECT {columns} FROM orders WHERE user_id<3 ORDER BY user_id"
+            actual = query(sql)
+            expected = [[None] * len(predicates),
+                        [match for _, _, match, _ in predicates],
+                        [None if with_null else miss for _, _, _, miss in predicates]]
+            assert actual == expected, (sql, actual, expected)
 
         empty = f"(SELECT x FROM (VALUES ({candidate})) AS candidates(x) WHERE FALSE)"
-        for operator, expected in (
+        predicates = (
             ("IN", "f"), ("NOT IN", "t"), ("= ANY", "f"), ("= SOME", "f"), ("<> ALL", "t"),
-        ):
-            sql = f"SELECT ({value}) {operator} {empty} FROM orders WHERE user_id<3 ORDER BY user_id"
-            actual = query(sql)
-            assert actual == [[expected]] * 3, (sql, actual, expected)
+        )
+        columns = ", ".join(f"({value}) {operator} {empty} AS c{index}"
+                            for index, (operator, _) in enumerate(predicates))
+        sql = f"SELECT {columns} FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        expected = [[result for _, result in predicates] for _ in range(3)]
+        assert actual == expected, (sql, actual, expected)
 
 
 def check_typed_extrema(query, client):
