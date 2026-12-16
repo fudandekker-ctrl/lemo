@@ -37,7 +37,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     const ResultManifest &manifest, const CancellationContext &check_cancelled,
     MaterializedShuffleMode mode,
     const std::vector<std::string> &written_hashes,
-    const std::vector<MaterializedShuffleBlock> &written_blocks) {
+    std::vector<MaterializedShuffleBlock> written_blocks) {
     // Preserve publication error precedence for a malformed manifest.
     validate_result_layout(spec, manifest);
     check_cancelled();

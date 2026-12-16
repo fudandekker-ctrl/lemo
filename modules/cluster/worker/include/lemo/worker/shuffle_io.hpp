@@ -39,12 +39,14 @@ struct MaterializedShuffleBlock {
 // Hash/Range streams into port containers in Consolidated mode.
 // Every output, including table files, requires a Writer receipt; publication
 // never reconstructs receipts by hashing ordinary closed files.
-// A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
+// Consumes rvalue receipts and returns that storage after validation; lvalues copy.
+// Failure releases consumed receipt holds and leaves the Attempt unpublished;
+// the caller still owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const CancellationContext &check_cancelled,
     MaterializedShuffleMode mode,
     const std::vector<std::string> &written_hashes,
-    const std::vector<MaterializedShuffleBlock> &written_blocks);
+    std::vector<MaterializedShuffleBlock> written_blocks);
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:

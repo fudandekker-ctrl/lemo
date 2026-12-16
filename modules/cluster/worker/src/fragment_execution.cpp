@@ -759,8 +759,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
         *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
     std::unique_ptr<NativeRangeSampleState> range_sample;
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fallback_fragment = computation ? std::optional<NativeTaskFragment>{} : std::optional<NativeTaskFragment>{fragment}, inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
         const auto bind_begin = now();
+        const auto &fragment = computation ? computation->fragment() : *fallback_fragment;
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
@@ -772,8 +773,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
             set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
-        auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition,spec.input_partition);
-        install_native_metrics(connection, root, computation?computation->fragment():fragment);
+        auto root = restore_native_task(connection,fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition,spec.input_partition);
+        install_native_metrics(connection, root, fragment);
         if(sample_spec)range_sample=std::make_unique<NativeRangeSampleState>(*connection.context,*sample_spec,*spec.input_partition);
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
