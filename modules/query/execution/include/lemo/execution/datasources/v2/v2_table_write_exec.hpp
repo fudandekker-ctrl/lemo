@@ -19,7 +19,6 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
-#include "lemo/execution/datasources/v2/data_writing_spark_task.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
 
 namespace lemo::execution::datasources::v2 {
@@ -32,7 +31,6 @@ public:
     // Native unary children are the immutable query field prepared by the
     // concrete node, not a second query Member. Retain the source getter bridge.
     virtual Ptr child() const { return query(); }
-    virtual AnyWritingSparkTask::Ptr writing_task() const { return DataWritingSparkTask::instance(); }
     Attributes output() const override { return {}; }
     metric::SQLMetricMap metrics() const override {
         auto &cached = fields_.get<0>();

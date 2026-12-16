@@ -50,8 +50,6 @@
 #include "lemo/catalyst/connector/write/batch_write.hpp"
 #include "lemo/catalyst/catalog/byte_array.hpp"
 #include "lemo/catalyst/connector/write/data_writer_factory.hpp"
-#include "lemo/execution/datasources/v2/data_writing_spark_task_result.hpp"
-#include "lemo/execution/datasources/v2/data_writing_spark_task.hpp"
 #include "lemo/execution/datasources/v2/v2_table_write_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_existing_table_write_exec.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
@@ -4064,13 +4062,11 @@ void v2_table_write_definition(Borrow<Session> session) {
     check(base->output().empty() && base->produced_attributes().empty() && base->output_ordering().empty() &&
           base->output_partitioning()->num_partitions() == 0 && base->metrics().empty(),
         "empty output/custom metrics retain SparkPlan property defaults");
-    check(base->writing_task() == e::datasources::v2::DataWritingSparkTask::instance(),
-        "default writingTask is the exact source singleton, not null or an abstract placeholder");
     auto hash = plan->hash_code();
     auto copied = access.cast<const TableWriteDefinition>(plan->clone());
     check(copied && copied != plan && copied->fast_equals(*plan) &&
-          copied->hash_code() == hash && copied->writing_task() == base->writing_task(),
-        "fresh node construction preserves structural fields and default task");
+          copied->hash_code() == hash,
+        "fresh node construction preserves structural fields");
     auto metric = e::metric::SQLMetric::create_native("sum");
     metric->set(int64_t(23));
     e::metric::SQLMetricMap custom{{"first", metric}, {"second", metric}};
@@ -5210,147 +5206,6 @@ void v2_existing_write_definition(Borrow<Session> session, e::CollectedPlanResul
     write->set_metrics({});
 }
 
-template<class T, class = void> struct HasPublicWritingTaskWrite : std::false_type {};
-template<class T> struct HasPublicWritingTaskWrite<T, std::void_t<decltype(&T::write)>> : std::true_type {};
-// Fixed WritingSparkTask trait and DataWritingSparkTask singleton. All actual
-// execution stays mock; counters check refusal, not a successful Task path.
-void writing_spark_task_definition() {
-    using Writer = lemo::connector::DataWriter<c::InternalRow>;
-    using Task = e::datasources::v2::WritingSparkTask<Writer>;
-    using View = e::datasources::v2::AnyWritingSparkTask;
-    using Singleton = e::datasources::v2::DataWritingSparkTask;
-    static_assert(std::is_same_v<typename Task::Writer, Writer> && std::is_abstract_v<Task>);
-    static_assert(std::is_base_of_v<Task, Singleton> && std::is_final_v<Singleton> && !std::is_abstract_v<Singleton>);
-    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Task> && !std::is_base_of_v<e::SparkPlan, Singleton>);
-    static_assert(!std::is_default_constructible_v<Singleton> && !std::is_copy_constructible_v<Singleton>);
-    static_assert(!HasPublicWritingTaskWrite<Task>::value && !HasPublicWritingTaskWrite<Singleton>::value);
-    static_assert(!std::is_same_v<View::RowIterator, View::JavaRowIterator>);
-    static_assert(std::is_same_v<decltype(std::declval<const Task &>().run(
-        std::shared_ptr<lemo::connector::DataWriterFactory>{}, std::shared_ptr<lemo::TaskContext>{},
-        View::RowIterator{}, false, std::declval<const e::metric::SQLMetricMap &>())),
-        e::datasources::v2::DataWritingSparkTaskResult::Ptr>);
-    struct Provider final : lemo::connector::DataWriterFactory {
-        std::shared_ptr<Writer> create_writer(int32_t, int64_t) override {
-            ++calls; throw std::logic_error("mock fixture must not create writer");
-        }
-        int calls = 0;
-    };
-    struct Input final : lemo::Iterator<c::InternalRow> {
-        bool has_next() override { ++reads; throw std::logic_error("mock fixture must not inspect input"); }
-        std::shared_ptr<c::InternalRow> next() override { ++reads; throw std::logic_error("mock fixture must not read rows"); }
-        int reads = 0;
-    };
-    struct Probe final : Task {
-        mutable int writes = 0;
-        void write(std::shared_ptr<Writer>, JavaRowIterator) const override {
-            ++writes; throw std::logic_error("mock fixture must not call write");
-        }
-    } probe;
-    auto factory = std::make_shared<Provider>();
-    auto input = std::make_shared<Input>();
-    auto context = std::make_shared<lemo::TaskContextImpl>(1, 0, 0, int64_t(1), 0, 1,
-        std::shared_ptr<lemo::memory::TaskMemoryManager>{}, std::make_shared<lemo::LocalProperties>(),
-        std::shared_ptr<lemo::metrics::MetricsSystem>{}, std::shared_ptr<lemo::executor::TaskMetrics>{}, 1);
-    auto metric = e::metric::SQLMetric::create_native("sum");
-    metric->set(int64_t(17));
-    e::metric::SQLMetricMap metrics{{"unchanged", metric}};
-    auto singleton = Singleton::instance(), same = Singleton::instance();
-    View::Ptr erased = singleton;
-    check(singleton == same && erased.get() == static_cast<const View *>(singleton.get()),
-        "source object retains one instance and wildcard view is the same runtime object");
-    for (bool coordinator : {false, true}) {
-        for (const View *view : {static_cast<const View *>(&probe), erased.get()}) {
-            bool mocked = false;
-            try { view->run(factory, context, input, coordinator, metrics); }
-            catch (const std::logic_error &error) { mocked = std::string(error.what()) == "WritingSparkTask.run is definition-only"; }
-            check(mocked, "run explicitly refuses before interpreting coordinator, input, factory or metrics");
-        }
-    }
-    check(factory->calls == 0 && input->reads == 0 && probe.writes == 0 && metric->value() == 17,
-        "mock cannot report successful writer, consume rows, commit or mutate counters");
-}
-
-// Spark WriteToDataSourceV2Exec.scala:706-708; Scala2.13.16
-// SyntheticMethods.equalsCore/equalsCaseClassMethod; Java17 Object defaults.
-void data_writing_spark_task_result_definition() {
-    using Result = e::datasources::v2::DataWritingSparkTaskResult;
-    using Message = lemo::connector::WriterCommitMessage;
-    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Result> &&
-        !std::is_base_of_v<e::SparkPlan, Result> && !std::is_final_v<Result>);
-    static_assert(!std::is_default_constructible_v<Result> && !std::is_constructible_v<Result, int64_t>);
-    struct ValueMessage final : Message {
-        explicit ValueMessage(int value) : value(value) {}
-        bool equals(const Message *other) const override {
-            const auto value_message = dynamic_cast<const ValueMessage *>(other);
-            return value_message && value == value_message->value;
-        }
-        size_t hash_code() const override { ++hash_calls; return std::hash<int>{}(value); }
-        int value;
-        mutable int hash_calls = 0;
-    };
-    struct RejectingResult final : Result {
-        using Result::Result;
-        bool can_equal(const Result *) const override { return false; }
-    };
-    struct FailingMessage final : Message {
-        bool equals(const Message *) const override { throw std::domain_error("message equality failure"); }
-        size_t hash_code() const override { throw std::domain_error("message hash failure"); }
-    };
-    auto message = std::make_shared<ValueMessage>(7);
-    auto equal_message = std::make_shared<ValueMessage>(7);
-    auto different_message = std::make_shared<ValueMessage>(8);
-    Result first(4, message), equal(4, equal_message), different_rows(5, equal_message), different_value(4, different_message);
-    check(first == equal && first.hash_code() == equal.hash_code() && first != different_rows && first != different_value,
-        "both source fields participate in result equality and provider hash, including distinct value-equal messages");
-    check(message->hash_calls == 1 && equal_message->hash_calls == 1 && different_message->hash_calls == 0,
-        "result hash observes its actual provider instead of substituting pointer identity");
-    auto identity_a = std::make_shared<Message>(), identity_b = std::make_shared<Message>();
-    check(identity_a->equals(identity_a.get()) && !identity_a->equals(identity_b.get()) && !identity_a->equals(nullptr),
-        "message providers without overrides retain Object identity equality and null rejection");
-    check(Result(1, identity_a) == Result(1, identity_a) && Result(1, identity_a) != Result(1, identity_b),
-        "result equality respects actual identity-only providers");
-    for (int64_t rows : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(2147483648LL), std::numeric_limits<int64_t>::max()}) {
-        Result null_result(rows, nullptr), same(rows, nullptr);
-        check(null_result.num_rows() == rows && !null_result.writer_commit_message() && null_result == same &&
-              null_result.hash_code() == same.hash_code() && null_result != Result(rows, message),
-            "full signed Long domain and nullable message field survive without normalization");
-    }
-    auto copy = first.copy();
-    auto cleared = first.copy(int64_t(0), Result::Message{});
-    auto replaced = first.copy(std::nullopt, different_message);
-    check(copy.get() != &first && *copy == first && copy->writer_commit_message() == message &&
-          cleared->num_rows() == 0 && !cleared->writer_commit_message() &&
-          replaced->num_rows() == 4 && replaced->writer_commit_message() == different_message,
-        "copy defaults retain source references; explicit null replacement differs from omitted message");
-    message->value = 9;
-    check(copy->writer_commit_message() == message && first == *copy && first != equal,
-        "copy is shallow and does not snapshot provider values or cache equality/hash");
-    RejectingResult rejecting(4, message);
-    check(!first.equals(&rejecting) && rejecting.equals(&rejecting) && !first.equals(nullptr) && !first.can_equal(nullptr),
-        "non-final case class retains other.canEqual and identity shortcut");
-    auto failing_message = std::make_shared<FailingMessage>();
-    Result failing(4, failing_message), failing_other(4, std::make_shared<FailingMessage>());
-    check(failing.equals(&failing) && failing != Result(5, equal_message),
-        "result identity and primitive comparisons precede provider equality");
-    Result aliased_message(4, failing_message), null_message(4, nullptr);
-    rejects<std::domain_error>([&] { failing.equals(&failing_other); });
-    rejects<std::domain_error>([&] { failing.equals(&aliased_message); });
-    rejects<std::domain_error>([&] { failing.equals(&null_message); });
-    check(null_message != failing, "null left message rejects before calling the non-null right provider");
-    rejects<std::domain_error>([&] { failing.hash_code(); });
-    std::weak_ptr<Message> lifetime;
-    Result::Ptr retained;
-    {
-        auto owned = std::make_shared<ValueMessage>(11); lifetime = owned;
-        auto result = std::make_shared<Result>(12, owned); retained = result->copy();
-    }
-    check(!lifetime.expired() && retained->num_rows() == 12, "runtime result copy retains its actual message");
-    retained.reset();
-    check(lifetime.expired(), "last runtime result releases message; no planning root or native qualification is introduced");
-}
-
-// The fixed case class has one Long field and no validation. Commit success
-// ordering is owned by writeWithV2, not by this description object's constructor.
 // DataWriterFactory.java uses Int partitionId and Long taskAttemptId, not a
 // partition-local attempt number. Definition fixture throws before any writer exists.
 void data_writer_factory_definition() {
@@ -5418,8 +5273,6 @@ void code_byte_array_definition() {
 void contracts(){
     code_byte_array_definition();
     data_writer_factory_definition();
-    data_writing_spark_task_result_definition();
-    writing_spark_task_definition();
     physical_write_info_definition();
     batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
