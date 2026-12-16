@@ -29,7 +29,7 @@ struct Fixture {
     }
 };
 
-TEST(ExtractPythonJoinCondition, SplitsConjunctionAndPreservesJoinIdentityFields) {
+TEST(ExtractNativeScalarJoinCondition, SplitsConjunctionAndPreservesJoinIdentityFields) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &access) {
         Fixture f;
@@ -52,7 +52,7 @@ TEST(ExtractPythonJoinCondition, SplitsConjunctionAndPreservesJoinIdentityFields
     });
 }
 
-TEST(ExtractPythonJoinCondition, UdfOnlyConditionBecomesFilterAboveConditionlessJoin) {
+TEST(ExtractNativeScalarJoinCondition, UdfOnlyConditionBecomesFilterAboveConditionlessJoin) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &access) {
         Fixture f; auto udf = f.udf({f.a, f.b});
@@ -68,7 +68,7 @@ TEST(ExtractPythonJoinCondition, UdfOnlyConditionBecomesFilterAboveConditionless
     });
 }
 
-TEST(ExtractPythonJoinCondition, SingleSideAndNoInputCallsRemainAtJoin) {
+TEST(ExtractNativeScalarJoinCondition, SingleSideAndNoInputCallsRemainAtJoin) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
         Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
@@ -82,7 +82,7 @@ TEST(ExtractPythonJoinCondition, SingleSideAndNoInputCallsRemainAtJoin) {
     });
 }
 
-TEST(ExtractPythonJoinCondition, DisjunctionMovesAsWhole) {
+TEST(ExtractNativeScalarJoinCondition, DisjunctionMovesAsWhole) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &access) {
         Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
@@ -96,7 +96,7 @@ TEST(ExtractPythonJoinCondition, DisjunctionMovesAsWhole) {
     });
 }
 
-TEST(ExtractPythonJoinCondition, UnsupportedJoinReportsStructuredAnalysisFailure) {
+TEST(ExtractNativeScalarJoinCondition, UnsupportedJoinReportsStructuredAnalysisFailure) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
         Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
@@ -107,6 +107,8 @@ TEST(ExtractPythonJoinCondition, UnsupportedJoinReportsStructuredAnalysisFailure
             catch (const AnalysisException &error) {
                 EXPECT_EQ(error.condition, "UNSUPPORTED_FEATURE.PYTHON_UDF_IN_ON_CLAUSE");
                 EXPECT_EQ(error.sql_state, "0A000");
+                EXPECT_EQ(std::string(error.what()), "Native scalar UDF in the ON clause of a " +
+                    type->sql() + " join is not supported.");
                 EXPECT_EQ(error.parameters, (std::map<std::string, std::string>{{"joinType", type->sql()}}));
             }
             EXPECT_EQ(input->join_type(), type); ASSERT_TRUE(input->condition());

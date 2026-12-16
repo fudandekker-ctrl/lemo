@@ -22,7 +22,7 @@ LogicalPlan::Ptr ExtractNativeScalarUDFFromJoinCondition::apply(const Ptr &plan)
         if (!access.cast<const InnerLike>(join->join_type())) {
             throw AnalysisException("UNSUPPORTED_FEATURE.PYTHON_UDF_IN_ON_CLAUSE", "0A000",
                 {{"joinType", join->join_type()->sql()}}, join->origin(),
-                "Python UDF in the ON clause of a " + join->join_type()->sql() + " join is not supported.");
+                "Native scalar UDF in the ON clause of a " + join->join_type()->sql() + " join is not supported.");
         }
         Expression::Children udf, rest;
         for (auto predicate : split_conjunctive_predicates(*join->condition())) {
