@@ -492,8 +492,10 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     require(node && parent, "native narrow RDD requires its real node and parent");
     execution::SparkPlan::Ptr region;
     const auto parent_region = parent->region();
-    if ((access.cast<const execution::ProjectExec>(node) || access.cast<const execution::FilterExec>(node)) &&
-            access.cast<const execution::ProjectExec>(parent_region)) {
+    const bool is_project = bool(access.cast<const execution::ProjectExec>(node));
+    const bool is_filter = bool(access.cast<const execution::FilterExec>(node));
+    if (((is_project || is_filter) && access.cast<const execution::ProjectExec>(parent_region)) ||
+            (is_project && access.cast<const execution::FilterExec>(parent_region))) {
         // Prove the original child before replacing it with the actual parent
         // region; checking only afterwards would compare the parent to itself.
         require(node->children().size() == 1 &&
