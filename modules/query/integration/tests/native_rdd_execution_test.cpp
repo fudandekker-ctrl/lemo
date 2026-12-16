@@ -1590,6 +1590,41 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         auto thread_context=util::ThreadContext::bind_root();
         test::initialize_planner_conf();
 
+    for (const bool custom_storage : {false, true}) {
+        const auto name = custom_storage ? "inputless-custom" : "inputless-default";
+        auto leaf_session = make<Session>(directory.path/name);
+        auto logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value(int64_t(17))), "answer")}, make<c::OneRowRelation>());
+        auto leaf_query = make<e::QueryExecution>(leaf_session, logical);
+        auto leaf_wrapper = cast<e::SQLPlanningRDD>(leaf_query->to_rdd());
+        auto leaf = cast<NativeBatchPlanningRDD>(leaf_wrapper->sql_rdd());
+        auto storage = prepare_native_rdd_output_schema(*leaf);
+        if (custom_storage) storage[0].name = "explicit_direct_boundary";
+        check(leaf_session->trace()->compilations == 0, "inputless planning compiled before lowering");
+        auto lowered = lower_native_rdd_execution(leaf_wrapper, {p::PlanId(custom_storage ? 190 : 188),0},
+            p::SessionId(custom_storage ? 191 : 189), storage);
+        const auto expected_compilations = custom_storage ? 2 : 1;
+        check(leaf_session->trace()->compilations == expected_compilations &&
+            leaf_session->trace()->executors == 0 && leaf_session->trace()->leases == 0,
+            "inputless handoff recompiled an equivalent contract or reused an explicit storage override");
+        check(e::export_execution_rdd(leaf_wrapper) == leaf_wrapper->sql_core() &&
+            leaf_session->trace()->compilations == expected_compilations,
+            "inputless handoff did not publish the original sealed core");
+        auto task = std::make_shared<Context>(0, leaf->get_num_partitions());
+        Rows direct_rows;
+        try {
+            auto core = leaf->native_core();
+            direct_rows = drain(core->compute(*core->partitions()->at(0), *task));
+            task->mark_task_completed();
+        } catch (...) {
+            try { task->mark_task_completed(); } catch (...) {}
+            throw;
+        }
+        check(direct_rows == Rows{"17"} && leaf_session->trace()->compilations == expected_compilations,
+            "inputless sealed capsule changed its result or compiled during direct compute");
+        checks.push_back({std::move(lowered),directory.path/name,Rows{"17"},0,
+            "inputless handoff changed its native result"});
+    }
     auto session=make<Session>(directory.path/"services");session->conf()->set_conf_string("spark.sql.optimizer.maxIterations","101");
     session->set_source_split(NativeFixedSplitProvider::make(access,std::tuple<>{},
         [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){

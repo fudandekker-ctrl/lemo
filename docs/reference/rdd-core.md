@@ -546,6 +546,14 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定依据为 DuckDB 2.0.0 归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection::Interrupt/~Connection`、`ClientContext::Interrupt/InterruptCheck/Destroy` 和 `test/api/test_api.cpp` 的运行中中断及连接/数据库退出用例。保留逐连接中断与原生资源析构机制；弱作用域句柄及会话订阅是 Lemo 查询生命周期适配，不新增取消权威。已有 `native_rdd_layout_reuse` UT 注册入口补充取消拒绝、原生检查点、独立会话隔离、异常退出撤销、请求释放和迟到取消用例源码；`native_read_planning` 的独立查询 owner 场景在真实编译配置回调抛出中断，区分原查询已取消与未取消的异常交接。该场景验证出口分类，不替代真实 RDD 编译期间中断的整合运行。本增量未编译或运行，取消延迟、CPU/内存收益及完整 AQE/Worker 交接仍未验证。
 
+### 无外部输入的编译产物交接
+
+EP 编码成功后，仅对实际结果 root、无 selected 输入/端口/来源、无内部 phase/marker/keyed 角色的唯一完整区域，在同次 owner frame 内保留已认证编译产物。EP 和 Shuffle 读取策略校验成功后，原 GraphCompiler 经封存端私有入口交接；不在 RDD 上登记候选、不新增缓存或 Task 协议，也不跳过原封存。
+
+封存仅在 OneRow 支持链、空结果支持链及实际 LocalTable/Range 叶子的既有无源域内考虑候选，重验 owner 和默认存储契约。合法显式布局与默认契约不同时仍独立编译。端口/来源、原生 Region recipe、分区数和来源类型证明仍经原胶囊准备及 core 单次发布；异常、取消及重入状态沿原处理。其他域、切分区域、歧义候选及未取得候选的路径继续原编译/export，不提前发布半成品。
+
+依据固定 DuckDB 2.0.0 的 LogicalOperator::ResolveOperatorTypes、PhysicalPlanGenerator::ResolveAndPlan：保留实际原生类型/列绑定验证，只交接已有不可变且认证的 Task computation，不复用 Connection/Binder。此为 Lemo 两条执行合同间的适配，不是上游缓存迁移。既有 native_rdd_execution 的 actual_ep 场景新增无源默认/显式布局、编译次数、重复 export、编译阶段无 executor/lease、直接 compute 不再编译及双路径完整结果断言源码。本增量未编译、未运行；失败注入、其它叶子组合、实际回收与性能收益仍无本轮运行证据。
+
 ### 输出布局的显式准备与编译复用
 
 职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。 公共结果列及 TopK/Sort 键装配在一次有效 owner frame 内取得所需属性/排序 Borrow 向量并局部复用，避免循环中重复构造整组向量；不跨回调或 frame 保存，也不改变身份、槽位、类型、NULL 性与排序校验。此局部读取整理尚未编译或运行，未证明总体性能收益。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
