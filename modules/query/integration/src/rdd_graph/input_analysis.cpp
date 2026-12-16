@@ -12,7 +12,7 @@
 
 namespace lemo::native_rdd_execution_detail {
 InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
-        const std::vector<NativeRDDPath> &source_read_paths) {
+        const std::vector<NativeRDDPath> &source_read_paths, bool capture_occurrences) {
     const auto conf=::lemo::sql::internal::SQLConf::get();
     AdaptiveShuffleReadPolicy read_policy;
     read_policy.enabled=conf->adaptive_execution_enabled();
@@ -53,6 +53,33 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
         require(unique_read_paths.insert(path).second,"duplicate source read occurrence path");
         requested_reads.push_back(locate_read(root,lineage,path));
     }
+    // Capture ordinary Hash read occurrences on the actual lowering tree.
+    // Explicit source-replan cuts keep their original physical paths and clip
+    // historical producer subtrees; optional captures never enable a read.
+    NativeRDDPath read_path;
+    const std::function<void(e::PlanningBorrow<const NativeBatchPlanningRDD>)> capture =
+        [&](e::PlanningBorrow<const NativeBatchPlanningRDD> node) {
+        if (unique_read_paths.count(read_path) || requested_reads.size() >= 10000) return;
+        if (const auto reader = e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(node);
+                reader && reader->hash_binding()) {
+            auto requested = locate_read(root,lineage,read_path);
+            requested.required = false;
+            requested_reads.push_back(std::move(requested));
+        }
+        if (const auto join = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(node)) {
+            for (uint32_t i=0;i<2;++i) {
+                read_path.push_back(i);capture(join->logical_input(i==1));read_path.pop_back();
+            }
+            return;
+        }
+        const auto children = node->inputs();
+        for (size_t i=0;i<children.size();++i) {
+            const auto child = e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[i]);
+            if (!child) continue;
+            read_path.push_back(uint32_t(i));capture(child);read_path.pop_back();
+        }
+    };
+    if (capture_occurrences && read_policy.enabled && read_policy.coalesce) capture(root);
     // Selected grouped Final and inherited Window input chains publish their
     // actual native field lineage. A Partial may retain an existing complete
     // Hash domain; an arbitrary map input still cannot acquire bucket lineage.

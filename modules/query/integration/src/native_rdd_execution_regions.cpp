@@ -906,7 +906,7 @@ RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
             if (e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(current)) port = child;
             std::optional<size_t> selected;
             for (auto parent : record.parents) if (lineage.at(parent).root == next) {
-                require(!selected,"source read path has ambiguous region parent identity"); selected = parent;
+                require(!selected || *selected==parent,"source read path has ambiguous region parent identity"); selected = parent;
             }
             if (selected) { region = *selected; port.reset(); }
         }

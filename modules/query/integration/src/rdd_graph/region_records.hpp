@@ -18,5 +18,6 @@ struct RequestedRead {
     e::PlanningObjectIdentity occurrence;
     size_t region;
     std::optional<uint32_t> port;
+    bool required = true;
 };
 } // namespace lemo::native_rdd_execution_detail

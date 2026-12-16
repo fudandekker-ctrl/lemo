@@ -31,7 +31,13 @@ public:
         std::optional<uint32_t> read_group;
         uint32_t computation = 0, computation_port = 0;
     };
+    struct ReadOccurrence {
+        NativeRDDPath path;
+        execution::PlanningObjectIdentity occurrence;
+        std::shared_ptr<const std::vector<ReadInput>> inputs;
+    };
     NativeResultPlanBinding() = default;
+    const std::vector<ReadOccurrence> &read_occurrences() const { return reads_; }
     const std::shared_ptr<const ExecutionPlanValidation> &validation() const { return validation_; }
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
     bool matches_plan(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const ExecutionPlan &) const;
@@ -46,11 +52,6 @@ public:
     const std::vector<ReadInput> &source_read(execution::PlanningOwnerAccess &, const NativeRDDPath &,
         execution::PlanningRDD::Ptr occurrence, const CompiledQuery &) const;
 private:
-    struct ReadBinding {
-        NativeRDDPath path;
-        execution::PlanningObjectIdentity occurrence;
-        std::shared_ptr<const std::vector<ReadInput>> inputs;
-    };
     struct ShuffleBinding {
         execution::PlanningObjectIdentity reader, exchange;
         int32_t shuffle;
@@ -62,7 +63,7 @@ private:
         BroadcastCut cut;
     };
     std::vector<BroadcastBinding> broadcasts_;
-    std::vector<ReadBinding> reads_;
+    std::vector<ReadOccurrence> reads_;
     friend struct NativeRDDGraphCompiler;
     friend class NativeResultStageExecution;
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)

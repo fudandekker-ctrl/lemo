@@ -128,7 +128,9 @@ native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本�
 
 固定上游依据为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitionsWithoutSkew` 和 `ShuffledRowRDD.getPartitions/compute`，以及 `AdaptiveQueryExecSuite` 的 SPARK-34980 Union 独立合并、SPARK-34899 无缩减保留原计划和 SPARK-42101 混合非 Shuffle 分支断言。采用按兼容组统一选择区间、逐读取节点消费原 Shuffle 的机制；Lemo 将读取安排重放为固定 native Task，并继续使用原有物化围栏。上游测试仅阅读，未执行。
 
-此入口仍只接纳经过 native 计算/完整读取域认证的连续完整 reducer 合并，local/skew 使用既有独立路径；部分 map 读取不能因 map 数变化被当作完整域改写。同一个实际 Exchange 在同一候选中若需要不同区间、却缺少可区分输入位置的证据，保守保留原计划；source graph 编译已有的按 occurrence 重放不受此限制。这些边界不通过算子名称或 SQL 文本放行。
+此入口仍只接纳经过 native 计算/完整读取域认证的连续完整 reducer 合并，local/skew 使用既有独立路径；部分 map 读取不能因 map 数变化被当作完整域改写。普通读取编译保存实际 RDD 消费路径及 lowering 发出的 Stage/Task/输入端口/read_group 证明；source graph 安装后按已认证的 prefix 重映射这些坐标。coalesce 按原物理计算中的消费路径匹配读取组，同一个实际 Exchange 在一个消费者内可有不同完整区间；协同端口仍要求同一读取组边界一致。没有实际位置证明时只允许不存在冲突的既有 cut 匹配，冲突或不完整证明保守保留原计划。Registry 将各位置的已安装区间与原消费 Stage 一起保存，恢复按位置及 Exchange 重建读取；不能用另一个位置的合法区间替代当前读取。这些边界不通过算子名称或 SQL 文本放行。
+
+`native_aqe_read_occurrences`、`native_aqe_read_occurrences_loss`、`native_aqe_read_occurrences_coalesce_off` 和 `native_aqe_read_occurrences_missing_proof` 分别验收正常安装、文件丢失、关闭 coalesce 和缺少位置证明的回退。两个 Union 分支在同一消费 Stage 内执行 Join，每支的协同端口保持相同边界，两个分支读取同一个实际四桶 Hash cut。测试 Stage optimizer 为两个分支分别指定 `[0,4]` 与 `[0,2,4]`，字节取自实际 MapStats；这只认证 native 位置绑定，不声称默认大小策略会对相同输入自发选出不同区间。专项检查三个读取 Task、位置/布局错配拒绝、关闭 coalesce 的原域，以及安装后删除实际共享块时仅补算一个 map、恢复各自区间和独立 DuckDB 结果袋。
 
 普通 PG 的 `pg_resident_cross_join_reuse_on/off/coalesce_off` 使用两个 UNION ALL 分支，各自执行等值 SHJ、按两侧 amount 分组，再按左侧 amount 求和。两侧都保留所需输出列，一支使用完整右输入，另一支过滤右侧 amount；共享左输入必须实际对应同一 producer/Exchange。固定数据包含重复文件 occurrence、NULL 和分布均衡的 BIGINT，初始六桶。默认 source coalesce 规则接收实际 MapStats 和调度容量，不注入规则或分区规格；开启时核对两个中间消费者分别选中一和两个 Task，并核对实际安装事件。关闭 reuse 时输入域独立；关闭 coalesce 时不缩减 Task。过程事件以普通 Observe 采集，定期保留 revision 事件，避免最终结果阶段的有限日志尾部覆盖早期安装证据；完整结果多重集独立对照 DuckDB。`pg_resident_cross_join_direct_reuse_on/off/coalesce_off` 省去外层聚合，直接把两个 Join 分支的分组结果汇入 UNION ALL，额外核对 Result 的多个独立读取组也减少任务。两个形态共用下述读取组交接，不以 SQL 形态选择安装路径。
 
