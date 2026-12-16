@@ -588,12 +588,14 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     require(sink != plan.stages.end(), "unknown source coalescing consumer");
     const bool intermediate = stage_id != plan.result_stage;
     if (secondary) {
-        if (secondary->statistics.stage_id == producer.statistics.stage_id) return {};
         require(secondary->statistics.query_id == original->query() &&
             secondary->statistics.plan_sha256 == original->sha256() && secondary->generation > 0,
             "source coalescing uses another query/unversioned secondary producer");
         require(encode_stage_statistics(summarize_materialized_stage(plan,*secondary)) ==
             encode_stage_statistics(secondary->statistics), "source coalescing secondary statistics differ from selected blocks");
+        if (secondary->statistics.stage_id == producer.statistics.stage_id)
+            require(secondary->generation == producer.generation && secondary->statistics.selected == producer.statistics.selected,
+                "reused Join ports require the same selected materialization");
     }
     if (intermediate && !sink->native_variants.empty()) return {};
     const auto region=base->task_base(stage_id,0)->region();
@@ -664,15 +666,19 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
                     require(explicit_maps.insert(input.producer->task_id).second,"duplicate source coalescing mapper");
                 }
             }
-            if (!domain || (shared && explicit_read) || !stages.insert(task.inputs.at(port.inputs.front()).producer->stage_id).second) return {};
+            if (!domain || (shared && explicit_read)) return {};
+            stages.insert(task.inputs.at(port.inputs.front()).producer->stage_id);
             if (shared) { if (!coverage.complete(bucket,bucket+1,true)) return {}; }
             else if (explicit_maps != std::set<uint32_t>(domain->maps->begin(),domain->maps->end())) return {};
         }
+        std::set<uint32_t> expected{producer.statistics.stage_id};
+        if (secondary) expected.insert(secondary->statistics.stage_id);
+        if (stages != expected) return {};
     }
     if (boundaries.size() == read.boundaries.size()) return {};
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
         producer.statistics.plan_sha256,producer.statistics.selected,{}};
-    if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,
+    if (secondary && secondary->statistics.stage_id != producer.statistics.stage_id) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,
         secondary->generation,secondary->statistics.selected};
     result.consumer_stage = stage_id; result.revised_stages = {stage_id};
     auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
@@ -710,14 +716,17 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         // repair for one source decision, not another coalescing selection.
         size_t consumers=0;
         for (auto &downstream : result.plan.stages) {
+            const auto reads = downstream.shuffle_reads.empty() ?
+                analyze_physical_shuffle_reads(result.plan,downstream).groups : downstream.shuffle_reads;
             bool changed=false;
             for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
                 if (downstream.table_output ||
                         (downstream.id==plan.result_stage ? !downstream.exchanges.empty() :
                             downstream.exchanges.size()!=1 || downstream.exchanges[0].kind!=ExchangeKind::Hash) ||
-                        downstream.shuffle_reads.size() != 1 || downstream.shuffle_reads[0].revision || downstream.shuffle_reads[0].inputs.size() != 1 ||
-                        downstream.shuffle_reads[0].inputs[0].exchange != sink->exchanges[0].id ||
+                        reads.size() != 1 || reads[0].revision || reads[0].inputs.empty() || reads[0].inputs.size() > 2 ||
+                        std::none_of(reads[0].inputs.begin(),reads[0].inputs.end(),
+                            [&](const auto &port) { return port.exchange == sink->exchanges[0].id; }) ||
                         !input.shuffle || input.producer->port != sink->exchanges[0].port ||
                         input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.size() ||
                         input.producer->task_id != old_maps.front()) return {};

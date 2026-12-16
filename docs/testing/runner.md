@@ -281,6 +281,8 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 Spark source AQE 的正式 PG 聚焦入口使用 `--tests pg_resident_direct_join_aqe pg_resident_shared_aqe_rejection pg_resident_shared_branches_aqe_off pg_resident_shared_aqe_recovery`，分别核对双输入读取合并、共享图拒绝后继续、AQE 关闭与共享 Shuffle 丢失恢复。使用当前已注册入口，不将脚本内部保留的旧 case 名直接作为 runner 可选承诺。普通 PG 多层 Hash 聚合与 Join 后聚合使用 `--tests pg_resident_multi_hash_on pg_resident_multi_hash_off pg_resident_multi_hash_coalesce_off pg_resident_join_aggregate_on pg_resident_join_aggregate_off pg_resident_join_aggregate_coalesce_off`；双输入中间 Join 的两侧独立丢失/旧通知恢复用 `--tests pg_resident_join_aggregate_loss_first pg_resident_join_aggregate_loss_second`；各入口核对正常、NULL、空输入的完整结果和 live Portal 任务/安装观测。`native_aqe_source_drivers` 继续补充底层交接，不替代 PG E2E。适用边界与历史证据见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
 
+同一 Join 复用输入的 PG 专项使用 `--tests pg_resident_join_aggregate_reuse_on pg_resident_join_aggregate_reuse_off pg_resident_join_aggregate_reuse_aqe_off pg_resident_join_aggregate_reuse_coalesce_off pg_resident_join_aggregate_reuse_terminal_on pg_resident_join_aggregate_reuse_loss_first`。普通场景沿正式 master；最后一项使用原 AQE 故障夹具，在两个端口共用块被删除后核对单 map 补算与旧通知围栏。
+
 `--tests pg_resident --case spark-ordered-region` 只运行一条 PG 自连接聚合，检查 Spark 执行计划中有序 Inner Join Region 的 Task86 能力和 DuckDB 完整行袋。
 
 `--tests pg_resident --case spark-shared-shuffle` 显式启用 Spark Exchange 复用，检查自连接两个输入端口引用同一个 Hash Shuffle 生产 Stage，并核对 DuckDB 完整行袋。

@@ -282,7 +282,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
                                 binding->second.exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS;
                         });
                 };
-                if (left != right && matches(left) && matches(right)) {
+                if (matches(left) && matches(right)) {
                     // The source controller jointly authenticates both selected reads.
                     stage.shuffle_reads = std::move(analysis.groups);
                     read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);

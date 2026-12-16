@@ -426,7 +426,20 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
 }
 bool NativeAdaptiveSparkPlanExec::can_restore_admitted_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) const {
     if (!registry()) { services()->validate_prepared_candidate(read); return true; }
-    return registry()->admits_intermediate_read(read);
+    auto access = e::CurrentAccess::get();
+    bool found = false, valid = true;
+    const std::function<void(e::SparkPlan::Ptr,std::optional<uint32_t>)> visit =
+        [&](e::SparkPlan::Ptr node,std::optional<uint32_t> consumer) {
+            if (auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(node))
+                consumer=registry()->binding_for(exchange).producer_stage;
+            if (node == read) {
+                found=true;
+                valid &= registry()->admits_intermediate_read(read,consumer);
+            }
+            for (auto child:node->children()) visit(child,consumer);
+        };
+    visit(executed_plan(),{});
+    return found && valid;
 }
 int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
     return services()->runtime_default_parallelism();
