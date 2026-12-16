@@ -534,6 +534,11 @@ NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution
         binding->validate(*source, parent->region()->output(), native_rdd_task_output_schema(*parent));
         const auto frozen = binding->actual_plan();
         region = frozen->make_copy(frozen->children().to_vector());
+    } else if (const auto source = access.cast<const execution::aggregate::SortAggregateExec>(node);
+            source && binding->is_sort_aggregate() && binding->distinct_role() == NativeCountDistinctRole::None) {
+        binding->validate(*source, parent->region()->output(), native_rdd_task_output_schema(*parent));
+        const auto frozen = binding->actual_plan();
+        region = frozen->make_copy(frozen->children().to_vector());
     } else {
         region = clone_native_region(node);
     }
