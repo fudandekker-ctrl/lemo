@@ -343,7 +343,7 @@ def main():
             raise ValueError('Shared DDL fixture requires a reviewed SQL DDL environment')
     if shared_reads:
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
-        if shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
+        if shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
             raise ValueError('Unknown shared Iceberg read group')
     join_cases = None
     if '--shared-join-cases' in sys.argv:
@@ -1187,7 +1187,7 @@ def main():
                              retry_metadata_busy=True, timeout=45)
         client = new_ddl_client()
         timings.switch('scenario_execution')
-        if shared_reads and shared_family not in ('cow', 'basic:seeded'):
+        if shared_reads and shared_family not in ('cow', 'basic:seeded', 'ddl:all'):
             run_shared_reads()
             return
         if shared_rejections:
@@ -1210,7 +1210,7 @@ def main():
             else:
                 rejection_session(root, store, new_ddl_client, reads_drained, check_shared_health)
             return
-        if sql_only and not schema_recovery_only and (ddl_case is None or ddl_case.startswith('identity_')):
+        if sql_only and not schema_recovery_only and not (shared_reads and shared_family == 'ddl:all') and (ddl_case is None or ddl_case.startswith('identity_')):
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
                                                       exercise_text, exercise_time_uuid_smallint)
@@ -2524,6 +2524,25 @@ def main():
                                          dict(child_env, LEMO_WORKER_SLOTS='1', LEMO_STORAGE_HDFS_USER='worker-reader'))
                 assert reported == worker_endpoint, (reported, worker_endpoint)
                 workers[index]=worker
+            if shared_reads and shared_family == 'ddl:all':
+                from iceberg_ddl_environment import serve_ddl_cases
+                from iceberg_read_environment import close_connection
+                close_connection(client)
+                client = None
+                def activate(peer):
+                    nonlocal client
+                    client = peer
+                try:
+                    serve_ddl_cases(root=root, store=store, binary=binary, endpoint=endpoint,
+                        schema=schema, frontend=frontend, run=run, query=query,
+                        new_client=new_ddl_client, activate=activate, reads_drained=reads_drained,
+                        faults=faults, children=children, workers=workers,
+                        shared_workers=shared_workers, master_endpoint=master_ep, object_path=object_path,
+                        restart_frontend=restart_ddl_frontend, restart_metadata=restart_metadata,
+                        restart_master=restart_master, fixture=fixture)
+                finally:
+                    client = None
+                return
             if os.environ.get('LEMO_DDL_ADMISSION_FD'):
                 from iceberg_ddl_admission_cases import shared_case_group
                 from iceberg_ddl_admission_fixture import serve_admission
@@ -2572,18 +2591,18 @@ def main():
                 else:
                     raise AssertionError(('unsupported shared DDL case', ddl_case))
                 return
-            if ddl_case in (None, 'optional_column_schema_change'):
+            if not create_recovery_only and ddl_case in (None, 'optional_column_schema_change'):
                 query('ALTER TABLE business.orders ADD COLUMN empty_note text')
                 assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
                 schema_case(True)
             if ddl_case in ADD_COLUMN_DDL_CASES:
                 schema_case(True, case=ddl_case)
-            if ddl_case in (None, *DROP_TABLE_DDL_CASES):
+            if not schema_recovery_only and ddl_case in (None, *DROP_TABLE_DDL_CASES):
                 from metadata_drop_sql_cases import exercise as exercise_drop
                 exercise_drop(binary, endpoint, store, root, schema, run, object_path, query, client,
                               frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
                               fixture, case=ddl_case)
-            if ddl_case in (None, *CREATE_TABLE_DDL_CASES):
+            if (not schema_recovery_only or create_recovery_only) and ddl_case in (None, *CREATE_TABLE_DDL_CASES):
                 from metadata_create_sql_cases import exercise as exercise_create
                 exercise_create(binary, endpoint, store, root, schema, run, query, client, new_ddl_client,
                                 faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained,

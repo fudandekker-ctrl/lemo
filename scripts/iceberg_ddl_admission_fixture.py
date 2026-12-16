@@ -9,7 +9,7 @@ import tempfile
 import traceback
 import time
 
-from iceberg_ddl_admission_cases import ADD_SHARED_CASES, CREATE_SHARED_CASES, DROP_SHARED_CASES, LOCAL_CREATE_SHARED_CASES, shared_case_group
+from iceberg_ddl_admission_cases import ADD_SHARED_CASES, CREATE_SHARED_CASES, DROP_SHARED_CASES, shared_case_group
 
 CASE_IDS = frozenset((*ADD_SHARED_CASES, *CREATE_SHARED_CASES, *DROP_SHARED_CASES))
 
@@ -24,8 +24,8 @@ def shared_admission_command(command):
         return False
     if '--hdfs' in command and '--sql-ddl-only' in command:
         return command[-1] in CASE_IDS
-    return (list(command[6:-2]) == ['--sql-ddl-only']
-            and command[-1] in LOCAL_CREATE_SHARED_CASES)
+    # The local entry uses the common E2E process owner for all shared DDL.
+    return False
 
 
 def serve_admission(fd, check):

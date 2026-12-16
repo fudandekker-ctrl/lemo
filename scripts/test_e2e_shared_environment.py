@@ -41,20 +41,29 @@ class SharedSelection(unittest.TestCase):
         admission.run.assert_not_called()
         standalone.assert_called_once()
 
-    def test_local_positive_create_pool_is_limited_to_its_reviewed_topology(self):
+    def test_local_ddl_uses_one_process_identity_and_preserves_other_topologies(self):
         from iceberg_ddl_admission_fixture import shared_admission_command
-        from iceberg_ddl_admission_cases import LOCAL_CREATE_SHARED_CASES
-        for case in LOCAL_CREATE_SHARED_CASES:
-            self.assertTrue(shared_admission_command(command(case)))
-        for case in ('create_managed_table_lifecycle', 'create_crash_before_publication',
-                     'create_reject_default', 'add_column_reject_reader'):
+        from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES
+        identities = set()
+        for case in LOCAL_DDL_SHARED_CASES:
             self.assertFalse(shared_admission_command(command(case)))
-        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
-            self.assertFalse(shared_admission_command(command('create_basic_column_lifecycle')))
-            self.assertFalse(shared_admission_command(command('create_basic_column_lifecycle', hdfs=True)))
+            identity, selected = shared.shared_command(command(case))
+            self.assertEqual(selected, case)
+            self.assertEqual(identity[-2:], ('--shared-family', 'ddl:all'))
+            identities.add(identity)
+        self.assertEqual(len(identities), 1)
+        for case in ('optional_column_schema_change', 'create_managed_table_lifecycle',
+                     'create_crash_before_publication', 'add_column_recover_after_frontend_restart'):
+            self.assertIsNone(shared.shared_command(command(case)))
+        self.assertTrue(shared_admission_command(command('create_basic_column_lifecycle', hdfs=True)))
+        self.assertNotEqual(shared.shared_command(command('create_reject_default', hdfs=True))[0],
+                            next(iter(identities)))
         changed = command('create_basic_column_lifecycle')
-        changed[-2:-2] = ['--real-hdfs', '--webhdfs-read']
-        self.assertFalse(shared_admission_command(changed))
+        changed[-2:-2] = ['--unexpected']
+        self.assertIsNone(shared.shared_command(changed))
+        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+            self.assertIsNone(shared.shared_command(command('create_basic_column_lifecycle')))
+            self.assertFalse(shared_admission_command(command('create_basic_column_lifecycle', hdfs=True)))
 
     def test_only_reviewed_non_mutating_cases_share(self):
         self.assertIsNotNone(shared.shared_command(command('create_reject_default')))
@@ -122,11 +131,11 @@ class SharedSelection(unittest.TestCase):
                 cmd=command(case)
                 cmd[-2:-2]=flags
                 identity, selected=shared.shared_command(cmd)
-                self.assertEqual(identity, tuple([*cmd[:-2], '--shared-family', group]))
+                self.assertEqual(identity, tuple([*cmd[:-2], '--shared-family', group if flags else 'ddl:all']))
                 self.assertEqual(selected, case)
             missing=command(case);missing.remove('--sql-ddl-only')
             self.assertIsNone(shared.shared_command(missing))
-        for case in ('drop_abort_before_publication','add_column_owner_search_path','create_published_restart_recovery'):
+        for case in ('drop_abort_before_publication','create_managed_table_lifecycle','create_published_restart_recovery'):
             self.assertIsNone(shared.shared_command(command(case)))
 
     def test_pg_snapshot_observes_owned_ddl_residue(self):
@@ -199,7 +208,7 @@ class SharedSelection(unittest.TestCase):
             self.assertIsNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
         create, _ = shared.shared_command(command('create_reject_default'))
         alter, _ = shared.shared_command(command('add_column_reject_default'))
-        self.assertNotEqual(create, alter)
+        self.assertEqual(create, alter)
 
     def test_additional_read_cases_require_exact_reviewed_ids(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, can_share_native_case
@@ -1163,3 +1172,110 @@ class ResidentSpecializedSelection(unittest.TestCase):
         changed = snapshot(peer_with(['owner=X/owner']))
         self.assertEqual(first, restored)
         self.assertNotEqual(first, changed)
+
+
+class LocalDdlHistoryContracts(unittest.TestCase):
+    def test_registration_keeps_all_cases_and_closes_shared_host_before_faults(self):
+        from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES, LOCAL_DDL_INDEPENDENT_CASES
+        text = (ROOT / 'modules/storage/tests/registration/main.cmake').read_text()
+        body = text.split('lemo_add_e2e_workflows(pg_iceberg_sql_ddl --cases', 1)[1].split('-- "${LEMO_S3_TEST_PYTHON}"', 1)[0]
+        cases = body.split()
+        self.assertEqual(len(cases), len(set(cases)))
+        self.assertFalse(LOCAL_DDL_SHARED_CASES & LOCAL_DDL_INDEPENDENT_CASES)
+        self.assertEqual(set(cases), LOCAL_DDL_SHARED_CASES | LOCAL_DDL_INDEPENDENT_CASES)
+        self.assertEqual(set(cases[:len(LOCAL_DDL_SHARED_CASES)]), LOCAL_DDL_SHARED_CASES)
+        self.assertRegex(text, r'set_tests_properties\(pg_iceberg_sql_ddl PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE\)')
+
+    def state(self):
+        columns = {
+            'ice_catalogs': ['id', 'name'],
+            'ice_tables': ['catalog', 'ns', 'name', 'table_id', 'metadata'],
+            'ice_operations': ['catalog', 'operation', 'table_id', 'ns', 'name', 'state'],
+            'ice_commits': ['catalog', 'operation', 'table_id', 'ns', 'name', 'metadata'],
+            'ice_drops': ['operation', 'catalog', 'ns', 'name', 'table_id', 'state'],
+            'ice_schema_clients': ['catalog', 'operation', 'acknowledged'],
+            'ice_objects': ['catalog', 'path', 'operation'],
+            'unknown_history': ['value'],
+        }
+        before = {name: [] for name in columns}
+        before['ice_catalogs'] = [('catalog-id', 'local')]
+        before['ice_tables'] = [('catalog-id', 'default', 'fixed', 'seed', '/.tables/seed/metadata/0')]
+        before['ice_operations'] = [('catalog-id', 'old-create', 'old-id', 'sql_created', 'decimal_column', 'committed')]
+        after = {name: list(rows) for name, rows in before.items()}
+        after['ice_operations'].append(('catalog-id', 'create', 'owned-id', 'sql_created', 'decimal_column', 'committed'))
+        after['ice_commits'].append(('catalog-id', 'create', 'owned-id', 'sql_created', 'decimal_column', '/.tables/owned-id/metadata/0'))
+        after['ice_drops'].append(('drop', 'catalog-id', 'sql_created', 'decimal_column', 'owned-id', 'done'))
+        after['ice_schema_clients'].append(('catalog-id', 'create', 1))
+        after['ice_objects'].append(('catalog-id', '/.tables/owned-id/data/0', 'create'))
+        return before, after, columns
+
+    def test_only_exact_owned_terminal_history_may_grow(self):
+        from iceberg_ddl_environment import validate_ddl_transition
+        before, after, columns = self.state()
+        validate_ddl_transition(before, after, columns, {('sql_created', 'decimal_column')})
+        with self.assertRaises(AssertionError):
+            validate_ddl_transition(before, after, columns, set())
+
+    def test_cross_case_history_and_unfinished_work_are_rejected(self):
+        import copy
+        from iceberg_ddl_environment import validate_ddl_transition
+        before, after, columns = self.state()
+        mutations = {
+            'old_same_name_operation_changed': lambda s: s['ice_operations'].__setitem__(0,
+                ('catalog-id', 'old-create', 'old-id', 'sql_created', 'decimal_column', 'aborted')),
+            'foreign_table': lambda s: s['ice_operations'].append(
+                ('catalog-id', 'other', 'other-id', 'sql_created', 'unowned', 'committed')),
+            'foreign_catalog': lambda s: s['ice_operations'].append(
+                ('foreign', 'other', 'owned-id', 'sql_created', 'decimal_column', 'committed')),
+            'unknown_receipt': lambda s: s['ice_schema_clients'].append(('catalog-id', 'unknown', 1)),
+            'unacknowledged': lambda s: s['ice_schema_clients'].__setitem__(0, ('catalog-id', 'create', 0)),
+            'unfinished_drop': lambda s: s['ice_drops'].__setitem__(0,
+                ('drop', 'catalog-id', 'sql_created', 'decimal_column', 'owned-id', 'queued')),
+            'unfinished_operation': lambda s: s['ice_operations'].__setitem__(1,
+                ('catalog-id', 'create', 'owned-id', 'sql_created', 'decimal_column', 'committing')),
+            'unknown_state': lambda s: s['unknown_history'].append(('unexpected',)),
+            'lost_seed': lambda s: s['ice_tables'].clear(),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                changed = copy.deepcopy(after)
+                mutate(changed)
+                with self.assertRaises(AssertionError):
+                    validate_ddl_transition(before, changed, columns, {('sql_created', 'decimal_column')})
+
+    def test_retired_prior_case_reads_remain_immutable_without_becoming_current_seeds(self):
+        import copy
+        from iceberg_ddl_environment import validate_ddl_transition
+        before, after, columns = self.state()
+        read_columns = {
+            'ice_reads': ['catalog', 'read_id', 'ns', 'name', 'metadata', 'released'],
+            'ice_read_transactions': ['catalog', 'transaction_id', 'ns', 'name', 'pin_id', 'state'],
+            'ice_read_identity': ['catalog', 'transaction_id', 'table_id', 'metadata'],
+        }
+        prior = {
+            'ice_reads': [('catalog-id', 'old-pin', 'sql_created', 'retired', '/.tables/retired/metadata/0', 1)],
+            'ice_read_transactions': [('catalog-id', 'old-read', 'sql_created', 'retired', 'old-pin', 'committed')],
+            'ice_read_identity': [('catalog-id', 'old-read', 'retired', '/.tables/retired/metadata/0')],
+        }
+        columns.update(read_columns)
+        for name, rows in prior.items():
+            before[name] = list(rows)
+            after[name] = list(rows)
+        after['ice_reads'].append(('catalog-id', 'new-pin', 'sql_created', 'decimal_column', '/.tables/owned-id/metadata/0', 1))
+        after['ice_read_transactions'].append(('catalog-id', 'new-read', 'sql_created', 'decimal_column', 'new-pin', 'committed'))
+        after['ice_read_identity'].append(('catalog-id', 'new-read', 'owned-id', '/.tables/owned-id/metadata/0'))
+        allowed = {('sql_created', 'decimal_column')}
+        validate_ddl_transition(before, after, columns, allowed)
+        for name in read_columns:
+            with self.subTest(changed_prior=name):
+                changed = copy.deepcopy(after)
+                row = list(changed[name][0]); row[1] = 'changed-prior-identity'; changed[name][0] = tuple(row)
+                with self.assertRaises(AssertionError):
+                    validate_ddl_transition(before, changed, columns, allowed)
+        for catalog, target, released in [('foreign', 'decimal_column', 1),
+                                          ('catalog-id', 'unowned', 1), ('catalog-id', 'decimal_column', 0)]:
+            with self.subTest(new_read=(catalog, target, released)):
+                changed = copy.deepcopy(after)
+                changed['ice_reads'][-1] = (catalog, 'new-pin', 'sql_created', target, '/.tables/owned-id/metadata/0', released)
+                with self.assertRaises(AssertionError):
+                    validate_ddl_transition(before, changed, columns, allowed)
