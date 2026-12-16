@@ -166,7 +166,12 @@ struct ResultProgressProbe {
     }
     static void serial_and_timer() {
         Fixture f(100,4,"hash-ready");f.hold_confirm=true;
+        const auto *candidate_storage=f.manager->tasks_[0].candidate->manifest.outputs.data();
+        const auto *waiting_storage=f.manager->tasks_[1].candidate->manifest.outputs.data();
         f.step();
+        check(f.manager->tasks_[0].candidate->manifest.outputs.data()==candidate_storage &&
+            f.manager->tasks_[1].candidate->manifest.outputs.data()==waiting_storage,
+            "confirmation admission/wait rebuilt candidate output storage");
         await([&]{return f.confirms==1;});
         check(f.query->validation_busy_ && f.manager->tasks_[0].validating.valid() &&
             !f.manager->tasks_[1].validating.valid(),"confirmation was not Query-serial");
@@ -184,6 +189,8 @@ struct ResultProgressProbe {
             f.manager->tasks_[1].wake_at==deadline,"completion notification queued unrelated confirmation waiters");
         f.manager->completion(0,*f.query)(); // Restore the inspected own event.
         f.step();
+        check(f.manager->tasks_[1].candidate->manifest.outputs.data()==waiting_storage,
+            "confirmation completion rebuilt a waiting candidate");
         check(!f.query->validation_busy_ && f.manager->tasks_[1].work_queued && !f.manager->tasks_[1].wake_at &&
             !f.manager->tasks_[2].work_queued,"confirmation release did not notify one dependent before its deadline");
         for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();

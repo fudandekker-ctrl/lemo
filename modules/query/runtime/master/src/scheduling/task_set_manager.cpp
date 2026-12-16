@@ -973,8 +973,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             };
             RemoteStatus status;
             const bool pushed=scheduler.uses_task_status_updates(state.node);
-            if (state.candidate) status = {"succeeded", 0, {}, state.candidate->manifest, {}, state.candidate->observation_sequence};
-            else {
+            if (!state.candidate) {
                 if (!state.reading.valid()) {
                     if(pushed) {
                         const auto *notice=scheduler.task_status_notice(state.node,request.spec.identity);
@@ -989,12 +988,16 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(notice && status.state==notice->state,"terminal status notice/result mismatch");
                 }
             }
-            if(status.state!="succeeded")validate_remote_status(status);
-            if (status.state == "succeeded") {
+            if(!state.candidate && status.state!="succeeded")validate_remote_status(status);
+            if (state.candidate || status.state == "succeeded") {
+                const auto observation_sequence = state.candidate ? state.candidate->observation_sequence : status.observation_sequence;
                 try {
-                    validate_remote_status(status);
-                    check(status.result.has_value(), "successful status missing manifest");
-                    state.candidate = CandidateOutput{*status.result, status.observation_sequence};
+                    if (!state.candidate) {
+                        validate_remote_status(status);
+                        check(status.result.has_value(), "successful status missing manifest");
+                        state.candidate = CandidateOutput{std::move(*status.result), observation_sequence};
+                    }
+                    const auto &result = state.candidate->manifest;
                     if (!state.output_hashes) {
                         {
                             if (!state.reading_result.valid()) {
@@ -1005,7 +1008,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 scheduler.cancel_result_wait(*this, i, false);
                                 auto read = callbacks_.read_result;
                                 const auto worker = nodes_[state.node].descriptor();
-                                auto work = scheduler.result_pool_->submit([read, request, worker, result = *status.result] {
+                                auto work = scheduler.result_pool_->submit([read, request, worker, result = result] {
                                     return read(request, worker, result);
                                 }, completion(i, scheduler));
                                 if (work) {
@@ -1047,7 +1050,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             scheduler.cancel_result_wait(*this, i, true);
                             auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
-                            auto work = scheduler.result_pool_->submit([confirm = std::move(confirm), request, worker, result = *status.result] {
+                            auto work = scheduler.result_pool_->submit([confirm = std::move(confirm), request, worker, result = result] {
                                 return std::make_shared<PreparedTaskResult>(confirm(request, worker, result));
                             }, completion(i, scheduler));
                             if (work) {
@@ -1065,12 +1068,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(bool(prepared.selected), "missing result selection callback");
                     bool retry_metrics = false;
                     const auto publish = [&] {
-                        check(bool(state.request_snapshot) && status.result->identity == state.request_snapshot->spec.identity,
+                        check(bool(state.request_snapshot) && result.identity == state.request_snapshot->spec.identity,
                             "selection identity/operation mismatch");
                         if (prepared.before_selected && !prepared.before_selected()) { retry_metrics = true; return; }
                         prepared.selected();
                         if (prepared.compact_receipt) state.selected = std::move(*prepared.compact_receipt);
-                        else state.selected = *status.result;
+                        else state.selected = result;
                     };
                     const auto select = [&] {
                         if (scheduling_.accept) {
@@ -1084,12 +1087,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
                     if (retry_metrics) { state.prepared_result.reset(); continue; }
-                    release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity, status.observation_sequence);
+                    release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity, observation_sequence);
                     discard_candidate(state);
                 } catch (const Cancelled &) { throw; }
                 catch (const NetworkError &) { throw; }
                 catch (const std::exception &error) {
-                    release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
+                    release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, observation_sequence);
                     remove_running_attempt(i, scheduler, occupied, offers);
                     record(state.history_index, "invalid_result", error.what());
                     fail(TaskFailureKind::InvalidResult, error.what(), i); break;
