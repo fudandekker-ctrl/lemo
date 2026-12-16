@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/spark_planner.hpp"
@@ -73,15 +74,15 @@ void clone_and_live_consumer() {
     auto methods = make<s::ExperimentalMethods>();
     auto first = make<Strategy>(), second = make<Strategy>();
     auto rule = make<c::RemoveNoopOperators>();
-    methods->set_extra_strategies({first, second, first});
-    methods->set_extra_optimizations({rule, rule});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(methods, {first, second, first});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(methods, {rule, rule});
     auto fork = methods->clone();
     check(fork != methods && fork->extra_strategies() == methods->extra_strategies() &&
         fork->extra_optimizations() == methods->extra_optimizations(), "clone preserves order, duplicates and item identities");
-    fork->set_extra_strategies({second}); fork->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(fork, {second}); lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(fork, {});
     check(methods->extra_strategies().size() == 3 && methods->extra_optimizations().size() == 2,
         "fork changes do not mutate original volatile sequences");
-    methods->set_extra_strategies({first});
+    lemo::test::ExperimentalMethodsAccess::set_extra_strategies(methods, {first});
     check(fork->extra_strategies() == s::ExperimentalMethods::Strategies{second}, "original later updates do not mutate fork");
     auto one = make<c::OneRowRelation>();
     auto project = make<c::Project>(c::Project::ProjectList{}, one);
@@ -93,10 +94,10 @@ void clone_and_live_consumer() {
     check(batch.name == "User Provided Optimizers" && batch.strategy.max_iterations == 7 && batch.rules.size() == 2,
         "source user batch uses optimizer fixed point and current ordered sequence");
     check(optimizer->execute(project) == one, "actual RuleExecutor consumes source user batch and real RemoveNoopOperators");
-    methods->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(methods, {});
     check(optimizer->execute(project) == project && batch.rules.size() == 2,
         "subsequent assembly reads latest list while existing batch keeps immutable snapshot");
-    fork->set_extra_optimizations({rule});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(fork, {rule});
     auto forked = make<Host>(fork, settings, Host::Selection::User);
     check(forked->execute(project) == one && optimizer->execute(project) == project, "cloned optimizer state remains independent");
     const auto configuration = lemo::sql::internal::SQLConf::get();
@@ -496,11 +497,11 @@ void publication() {
     auto writer = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto local = access.borrow(methods);
-            local->set_extra_optimizations(i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
+            lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(local, i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
         });
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto local = access.borrow(methods);
-            local->set_extra_strategies(i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
+            lemo::test::ExperimentalMethodsAccess::set_extra_strategies(local, i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
         });
     }});
     auto reader = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {

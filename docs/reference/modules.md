@@ -1580,3 +1580,5 @@ LateralJoin/LateralSubquery 的完整 native Product 诊断及 AsOfJoin 的 deri
 
 
 RowToColumnar/ColumnarToRow 及其 Transition 专属类型、缓存解包已删除；现有缓存批次、列式执行和 AQE 能力协商仍归原模块。通用复制上下文断言使用 execution/tests/copy_context_guard_fixture.hpp 测试专用 unary 夹具，不向产品增加转换节点。
+
+ExperimentalMethods 的扩展列表只读消费继续归 execution；两个 setter 已设为私有，clone 在类内复制。测试注入仅经 tests/experimental_methods_access.hpp 的具名友元夹具，不新增产品加载器或扩展注册入口。现有规则与策略顺序、规划堆 Trace 和复制语义保留；本次未编译、未运行测试。

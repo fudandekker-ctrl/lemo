@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
@@ -1367,9 +1368,9 @@ void closure_and_guards(Fixture &f) {
     rejects<std::invalid_argument>([&] { optimizer->execute(project(equality->with_native_binding(stale), source)); });
     // Actual extension executes through ExperimentalMethods in the original
     // user batch; post-proof refuses its unsupported output.
-    f.extensions->set_extra_optimizations({node<Escape>()});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(f.extensions, {node<Escape>()});
     rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(plan); });
-    f.extensions->set_extra_optimizations({});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(f.extensions, {});
     // Explicit exclusion of another optional rule retains a correct conservative
     // plan and all required preparation/proof stages.
     auto excluded = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");

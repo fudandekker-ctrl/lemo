@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
@@ -1031,7 +1032,7 @@ Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third
     auto extension=make<PostCBOHashHint>(enabled && !unknown?
         std::set<std::string>{"cbo_b","cbo_c"}:std::set<std::string>{"cbo_a","cbo_b"});
     auto experimental=make<sql::ExperimentalMethods>();
-    experimental->set_extra_optimizations({extension});
+    lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {extension});
     NativeReadSessionOptions options;
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     options.preparations.requirements.num_shuffle_partitions=4;

@@ -1,3 +1,4 @@
+#include "../../../../tests/experimental_methods_access.hpp"
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "file_backed_aqe_fixture.hpp"
@@ -1007,7 +1008,7 @@ void prepared_round_robin_local_read(const Directory &directory, bool scalar_onl
                 repartition=make<c::Project>(std::move(columns),repartition);
             }
             auto experimental = make<sql::ExperimentalMethods>();
-            experimental->set_extra_optimizations({make<PreparedSingleInput>(repartition)});
+            lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<PreparedSingleInput>(repartition)});
             roots.catalog = access.export_root(make_bound_native_read_catalog(access));
             roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
             roots.experimental = access.export_root(experimental);
@@ -1265,7 +1266,7 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
             const auto logical=make<c::Sort>(c::SortOrder::Ordering{order},true,hashed);
             check(logical->resolved(),"Single/Union/Hash/Range fixture must be resolved");
             auto experimental=make<sql::ExperimentalMethods>();
-            experimental->set_extra_optimizations({make<PreparedSingleInput>(logical)});
+            lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<PreparedSingleInput>(logical)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
             roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
             roots.experimental=access.export_root(experimental);
@@ -1399,7 +1400,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
                 logical = make<c::Filter>(predicate, logical);
             }
             check(logical->resolved(),"ordinary Sort test extension must provide a resolved plan");
-            auto experimental=make<sql::ExperimentalMethods>();experimental->set_extra_optimizations({make<OrdinarySortInput>(logical)});
+            auto experimental=make<sql::ExperimentalMethods>();lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<OrdinarySortInput>(logical)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
             roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));roots.experimental=access.export_root(experimental);
             roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
