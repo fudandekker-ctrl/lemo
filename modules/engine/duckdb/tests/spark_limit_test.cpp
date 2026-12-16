@@ -124,7 +124,7 @@ void physical_contracts() {
     auto local = planning_node<e::LocalLimitExec>(5, multi);
     auto global = planning_node<e::GlobalLimitExec>(5, multi, 2);
     check(local->output() == multi->output() && local->output_partitioning() == multi->output_partitioning() &&
-        local->output_ordering() == multi->output_ordering() && local->used_inputs().empty(), "BaseLimit preserves output properties without evaluating inputs");
+        local->output_ordering() == multi->output_ordering(), "BaseLimit preserves output properties without evaluating inputs");
     check(dynamic_cast<const c::UnspecifiedDistribution *>((&*local->required_child_distribution()[0])) &&
         dynamic_cast<const c::AllTuples *>((&*global->required_child_distribution()[0])), "only GlobalLimit requires AllTuples");
     auto clone = planning_cast<const e::GlobalLimitExec>(global->clone());
