@@ -71,6 +71,13 @@ def run_composition(client, db, scan, root, endpoint, case):
                 assert revisions, (sql, observation.events)
                 reductions = [event for event in revisions if event['tasks_after'] < event['tasks_before']]
                 assert reductions, (sql, revisions)
+                if not joined:
+                    intermediate = {parent for parents in shuffle_parents.values() for parent in parents
+                                    if shuffle_parents[parent]}
+                    assert intermediate, shuffle_parents
+                    for stage in intermediate:
+                        assert effective.get(stage, original[stage]) < original[stage], (original, effective, revisions)
+                        assert any(event['stage_id'] == stage for event in reductions), revisions
                 latest = {event['stage_id']: event for event in reductions}
                 for stage, event in latest.items():
                     assert effective.get(stage) == event['tasks_after'], (effective, event)

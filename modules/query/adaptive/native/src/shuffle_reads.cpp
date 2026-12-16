@@ -599,14 +599,15 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     const auto region=base->task_base(stage_id,0)->region();
     const bool sort_final=intermediate && region && coalescible_sort_final_region(*region);
     const bool partial_region=intermediate && region && coalescible_partial_region(*region);
+    const bool aggregate_region=intermediate && region && coalescible_aggregate_region(*region);
     if (sink->table_output || sink->shuffle_reads.size() != 1) return {};
     if (intermediate) {
         if (sink->exchanges.size() != 1 || sink->exchanges[0].kind != ExchangeKind::Hash || !sink->native_fragment) return {};
         const auto scope=sink->native_fragment->partitioning.scope;
-        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal && scope!=NativePartitionScope::HashAggregate && !sort_final && !partial_region) return {};
+        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal && scope!=NativePartitionScope::HashAggregate && !sort_final && !partial_region && !aggregate_region) return {};
         if (scope==NativePartitionScope::HashAggregate && (sink->native_fragment->partitioning.keys.empty() ||
                 (sink->native_fragment->format_version!=2 && sink->native_fragment->format_version!=3))) return {};
-        if (scope==NativePartitionScope::RowLocal) {
+        if (scope==NativePartitionScope::RowLocal && !aggregate_region) {
             const auto ordinary=[](const NativeTaskFragment &fragment) {
                 return fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.format_version<=2 && !fragment.state_codec;
             };

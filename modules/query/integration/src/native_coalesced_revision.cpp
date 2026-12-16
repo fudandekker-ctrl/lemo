@@ -423,7 +423,9 @@ public:
         require(consumer != groups.end(),"source Result consumer is absent");
         if (consumer->shuffle_reads.size() != 1 || consumer->shuffle_reads[0].inputs.size() != 1 ||
                 consumer->shuffle_reads[0].inputs[0].exchange != binding.exchange_id) return reject();
-        if (intermediate && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
+        const auto region=base->task_base(stage,0)->region();
+        const bool aggregate_region=region && coalescible_aggregate_region(*region);
+        if (intermediate && !aggregate_region && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
             auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(before);
             auto node=exchange->child();
             while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
@@ -433,7 +435,6 @@ public:
             }
             if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
         }
-        const auto region=base->task_base(stage,0)->region();
         const bool sort_region=region && coalescible_sort_final_region(*region);
         if (intermediate && consumer->native_fragment) {
             const auto scope=consumer->native_fragment->partitioning.scope;
@@ -478,8 +479,33 @@ public:
                 }
                 return true;
             };
-            if (sort_region ? !final_supported(sorted,true) :
-                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false)) return reject();
+            if (aggregate_region) {
+                size_t finals=0,partials=0;
+                for (auto current=output->child(); current!=source_stage;) {
+                    if (current->children().size()!=1) return reject();
+                    for (const auto &expression:current->expressions())
+                        if (!expression || !expression->deterministic()) return reject();
+                    if (auto aggregate=access.cast<const e::aggregate::HashAggregateExec>(current)) {
+                        const auto calls=aggregate->aggregate_expressions();
+                        if (aggregate->is_streaming() || aggregate->grouping_expressions().empty() || calls.empty()) return reject();
+                        for (const auto &call:calls) {
+                            const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
+                                e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
+                            if (!call || call->is_distinct() || !function || function->order_dependent() ||
+                                    (call->mode()!=catalyst::AggregateMode::Final && call->mode()!=catalyst::AggregateMode::Partial)) return reject();
+                        }
+                        const bool final=calls.front()->mode()==catalyst::AggregateMode::Final;
+                        if (!std::all_of(calls.begin(),calls.end(),
+                                [&](const auto &call) { return call->mode()==(final?catalyst::AggregateMode::Final:catalyst::AggregateMode::Partial); })) return reject();
+                        if (final) { if (!final_supported(aggregate,false)) return reject(); ++finals; }
+                        else ++partials;
+                    } else if (!access.cast<const e::ProjectExec>(current) && !access.cast<const e::FilterExec>(current)) return reject();
+                    current=current->children()[0];
+                }
+                if (finals!=1 || !partials) return reject();
+            }
+            if (!aggregate_region && (sort_region ? !final_supported(sorted,true) :
+                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false))) return reject();
         }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();

@@ -301,7 +301,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         const auto region = checked_stage_computation(stage, 0)->region();
         if (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::PartialAggregate ||
                 scope == NativePartitionScope::HashAggregate || (region &&
-                    (coalescible_sort_final_region(*region) || coalescible_partial_region(*region)))) {
+                    (coalescible_sort_final_region(*region) || coalescible_partial_region(*region) ||
+                     coalescible_aggregate_region(*region)))) {
             stage.shuffle_reads = std::move(analysis.groups);
             read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);
         }
