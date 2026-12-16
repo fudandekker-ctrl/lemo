@@ -30,6 +30,8 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 任务内 SQL/原生算子的耗时不是请求总耗时。结果已经计算完成但客户端仍在下载或消费时，Coordinator 执行时间不能代替端到端请求时间。query ID、Worker incarnation、任务数与计数快照用于核对是否观测同一次执行，不赋予旧查询续跑资格。
 
+现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
+
 ## HDFS SELECT 结果写出对比
 
 显式入口与配置见[runner](runner.md#hdfs-select-结果写出性能对比)。同一 Release 制品只切换本地封存后 WebHDFS 上传与原生 HDFS 直写，两套计算实例使用相同数据、SQL、资源和读取后端；一次只运行一条查询。记录 Shuffle 输出内存配置，不能把禁用内存存储的磁盘路径结果外推为所有默认配置收益。热缓存预热和交替顺序固定，不清共享缓存；单机 NN/DN、同一数据盘及复制数1的观察不外推物理多机。

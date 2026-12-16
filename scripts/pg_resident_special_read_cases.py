@@ -1252,6 +1252,9 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         forced=explain_native(command+['--join-strategy','shuffle'])
         assert 'auto MapJoin build=' not in forced and 'native_fragment' in forced,forced
         assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
+        if case_id == 'money_left_input' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1':
+            from architecture_query_timing import measure
+            measure(query, root / 'architecture-timing.json', binary, {'items': typed, 'money': money})
     if args.subcase in (None, 'variable_width_payload'):
         # Native selection uses fixed Parquet stored bytes even for variable-width payloads.
         missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'
