@@ -8,6 +8,8 @@
 
 ## Exchange 准备 action 与混合图接入
 
+准备编译的内部入口 `lower_native_exchange_preparation` 直接交回已拥有的 `CompiledQuery`，沿公共路径完成输入分析、区域编译、依赖/端口及执行计划验证，但不生成 Result 专用绑定、公共输出元数据、分区裁剪结果和 AQE 观察附件。必要 Shuffle 读取策略仍在原边界验证，真实 RDD/Job 捕获和无害 Result 描述保留。Shuffle/Broadcast 宿主移动计划，绑定实际 writer、现有 `ExchangePreparation` action 及精确目标后发布；执行端核验后直接执行。完整 Result、Range 采样、子查询和 cache-fill 使用原入口。共享 SQL 域、物化回执、取消及失败恢复权威不变，不增加缓存、执行阶段或 Worker wire 协议。此处描述源码边界；验证和性能变化以对应制品的报告为准。
+
 **状态：限定范围实现、聚焦验证及最终 Release SF10 Q2 通过。** 本增量承接 Q2 的准备 Job、分区合并及自适应连接交接。最终制品为 `20261204t000035z-fc7477ef`，运行 `20261204t000928z-3690bdde`，包含 LocalKeys 复用准入限制。完整 AQE 及稳定性能收益未获认证，`EPIC-AQE` 保持开放。
 
 | 交付边界 | 完成条件 | 当前证据及剩余范围 |
@@ -1619,6 +1621,10 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的 lazy accumulator、withNewChildInternal=copy、copyAndReset/TaskCompletionListener/setState/merge 与 collect 最终 PP 观测；AggregatingAccumulatorSuite.scala:133–156 的真实 Job 注册/更新和既有 copy/reset/merge 断言。项目实读 AggregatingAccumulatorLease、native actual_input_regions、clone_native_region、metrics Job capture 与 MetricsCompletion 的原 handle/动态登记查找，以及原 native_rdd_execution_test 的原 accumulator/Task 配方断言。采用源观测/完成语义；显式视图是 C++ native 输入对齐适配，不冒称上游通用 copy 会共享 accumulator。
 
 源码已以 `8b917d374` 发布，合并 main `28704e68e` 保留共享 Hash Shuffle 恢复；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；此处覆盖已有生产重连。两条 lowering 的统一仍待验证。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
+
+### 已校验计算产物的指标访问
+
+`TaskComputationBase` 在校验构造时持有不可变指标绑定。Job 捕获通过 `checked_stage_computation` 取得实际主 fragment 和各 variant 的绑定；该入口核对内容，不能以旧产物遮蔽已改变的载荷。首次 Job 登记及 AQE 替换登记从各自不可变 `ExecutionPlanSnapshot::task_base` 取得相同事实，不再为判断有无指标而递归解码原始计算载荷。没有匹配计算产物的编译输入仍走原校验构造，原始 wire 解析和指标定义校验不变。这是消费已有所有者的事实，不新增缓存或第二份指标权威；原 accumulator 身份认证、completion adapter、回执幂等和失败恢复合同继续保留。
 
 ### 候选编译器的指标视图、配方与安装后保活
 

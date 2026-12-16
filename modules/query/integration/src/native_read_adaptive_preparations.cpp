@@ -270,6 +270,16 @@ private:
         require_prepared(query_->native_job && validation_ && !query_->adaptive && !query_->preparation &&
             !query_->lifecycle && !query_->result_action_factory && !query_->subquery_preparation,
             "prepared action retained an unqualified execution owner");
+        if (query_->native_job->action == NativeJobCompilation::Action::Result) {
+            auto native = std::make_shared<NativeJobCompilation>(*query_->native_job);
+            native->action = NativeJobCompilation::Action::ExchangePreparation;
+            native->preparation_stages = {target_};
+            query_->native_job = std::move(native);
+        }
+        require_prepared(query_->native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
+            query_->native_job->preparation_stages == std::vector<uint32_t>{target_} &&
+            !query_->native_job->make_result_observer,
+            "prepared action requires its exact Exchange target without a Result observer");
         for (const auto &stage : query_->stages) if (stage.id == target_) {
             for (const auto &task : stage.tasks) maps_.push_back(task.id);
         }
@@ -426,22 +436,20 @@ public:
         auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, schema_only, *session()->sql_conf());
         auto lowered = [&] {
             StartupTrace timing("master", "spark_read.lower_prepared_shuffle");
-            return lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
-                physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get(),
+            return lower_native_exchange_preparation(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+                physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), ids().get(),
                 &exchange_compilation_);
         }();
         uint32_t target = 0, port = 0;
         size_t matches = 0;
         const auto cut = ids()->exchange(reader->handle()->shuffle_id());
-        for (const auto &stage : lowered.query.stages) for (const auto &output : stage.exchanges) if (output.id == cut) {
+        for (const auto &stage : lowered.stages) for (const auto &output : stage.exchanges) if (output.id == cut) {
             target = stage.id; port = output.port; ++matches;
         }
         require_prepared(matches == 1, "prepared Shuffle has no unique native writer");
         auto runtime = PreparedRuntime::create(access.identity_key(exchange), reader->handle()->shuffle_id(),
             reader->parent()->get_num_partitions(), reader->handle()->num_partitions());
-        CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
-        action.validation = lowered.query.validation; action.native_job = lowered.query.native_job;
-        action.cache_generations = std::move(lowered.query.cache_generations);
+        CompiledQuery action(std::move(lowered));
         auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target, port, runtime));
         data->issued_ = data;
         entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), access.member(reader), c::qualify_native(data),
@@ -480,12 +488,12 @@ public:
         });
         auto lowered = [&] {
             StartupTrace timing("master", "spark_read.lower_prepared_broadcast");
-            return lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
-                physical::SessionId(native_physical::compilation_identity()), result_storage, access.dispatcher(), nullptr, {}, ids().get(),
-                &exchange_compilation_, nullptr, native_hugeint ? NativeRDDResultPurpose::PreparedBroadcastHugeint : NativeRDDResultPurpose::Public);
+            return lower_native_exchange_preparation(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+                physical::SessionId(native_physical::compilation_identity()), result_storage, access.dispatcher(), ids().get(),
+                &exchange_compilation_, native_hugeint ? NativeRDDResultPurpose::PreparedBroadcastHugeint : NativeRDDResultPurpose::Public);
         }();
-        CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
-        action.cache_generations = std::move(lowered.query.cache_generations);
+        const auto previous_validation = lowered.validation;
+        CompiledQuery action(std::move(lowered));
         auto target = std::find_if(action.stages.begin(), action.stages.end(), [&](const auto &stage) { return stage.id == action.result_stage; });
         require_prepared(target != action.stages.end() && target->exchanges.empty() && !target->table_output,
             "prepared broadcast child has another output action");
@@ -494,9 +502,11 @@ public:
         const auto previous = target->id;
         target->id = ids()->producer({}, *target, {parent->id()}); action.result_stage = target->id;
         PlanValidationReuse reuse;
-        validate_plan_reusing(action, lowered.query.validation, action.validation, reuse);
-        auto native = std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
-        native->definition = action.validation; native->make_result_observer = {};
+        validate_plan_reusing(action, previous_validation, action.validation, reuse);
+        auto native = std::make_shared<NativeJobCompilation>(*action.native_job);
+        native->definition = action.validation;
+        native->action = NativeJobCompilation::Action::ExchangePreparation;
+        native->preparation_stages = {target->id};
         for (auto &stage : native->stages) if (stage.id == native->result_stage) {
             require_prepared(stage.execution_stage == previous, "prepared build changed its original Result provenance");
             stage.execution_stage = target->id; stage.exchange = cut; stage.broadcast = true;
@@ -504,8 +514,9 @@ public:
         action.native_job = std::move(native);
         auto runtime = PreparedRuntime::create(access.identity_key(exchange), -1, parent->get_num_partitions(), 1);
         const auto target_id = target->id;
+        const auto result_port = action.result_port;
         auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target_id,
-            lowered.query.result_port, runtime));
+            result_port, runtime));
         data->issued_ = data;
         entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), {}, c::qualify_native(data),
             access.member(outcome(access, runtime->signal())), {}});

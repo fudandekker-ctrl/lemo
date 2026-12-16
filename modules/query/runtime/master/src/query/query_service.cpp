@@ -1677,15 +1677,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 using Receipt = std::variant<DeliveredQueryResult, PreparedExchangeOutputs, bool>;
                 PreparedExchangeOutputs run_exchanges(CompiledQuery compiled, const std::vector<uint32_t> &targets) override {
                     require(compiled.native_job && !targets.empty(), "Exchange preparation requires a native Job and targets");
-                    auto native = std::make_shared<NativeJobCompilation>(*compiled.native_job);
-                    require(native->action == NativeJobCompilation::Action::Result,
-                        "Exchange preparation requires an ordinary read computation");
-                    native->action = NativeJobCompilation::Action::ExchangePreparation;
-                    native->preparation_stages = targets;
-                    native->make_result_observer = {};
-                    compiled.native_job = std::move(native);
-                    compiled.result_action_factory.reset();
-                    compiled.adaptive.reset(); // The continuation consumes these facts; this prefix is fixed.
+                    require(compiled.native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
+                        compiled.native_job->preparation_stages == targets &&
+                        !compiled.native_job->make_result_observer && !compiled.result_action_factory && !compiled.adaptive,
+                        "Exchange preparation requires its bound targets without Result attachments");
                     return std::get<PreparedExchangeOutputs>(run_preparation(std::move(compiled), Action::Exchanges));
                 }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {

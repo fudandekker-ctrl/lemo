@@ -106,8 +106,8 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
     std::map<int64_t, execution::metric::SQLMetric::Ptr> original_row_counts;
-    const auto retain_metrics = [&](const NativeTaskFragment &fragment) {
-        for (const auto &binding : task_metrics_bindings(fragment)) {
+    const auto retain_metrics = [&](const std::vector<TaskMetricsBinding> &bindings) {
+        for (const auto &binding : bindings) {
             auto original = std::dynamic_pointer_cast<execution::AggregatingAccumulator>(util::AccumulatorContext::get(binding.accumulator));
             if (!original) {
                 auto counter = std::dynamic_pointer_cast<execution::metric::SQLMetric>(util::AccumulatorContext::get(binding.accumulator));
@@ -121,8 +121,9 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
         }
     };
     for (const auto &stage : query.stages) {
-        if (stage.native_fragment) retain_metrics(*stage.native_fragment);
-        for (const auto &fragment : stage.native_variants) retain_metrics(fragment);
+        if (stage.native_fragment) retain_metrics(checked_stage_computation(stage,0)->metrics());
+        for (uint32_t variant = 1; variant <= stage.native_variants.size(); ++variant)
+            retain_metrics(checked_stage_computation(stage,variant)->metrics());
     }
     std::vector<execution::AggregatingAccumulator::NativePtr> metrics_originals;
     for (auto &entry : original_metrics) metrics_originals.push_back(std::move(entry.second));
