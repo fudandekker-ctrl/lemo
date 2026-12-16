@@ -1336,3 +1336,64 @@ class ArchitectureTimingContracts(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.run_measurement(query, missing_source=True)
         query.assert_not_called()
+
+    def test_duckdb_path_order_results_and_failures_are_recorded(self):
+        from architecture_query_timing import measure
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary, source, output = root / 'binary', root / 'source', root / 'report.json'
+            binary.write_bytes(b'binary')
+            source.write_bytes(b'source')
+            calls = []
+            def query(sql):
+                calls.append('lemo')
+                return [['1', '10'], ['2', '20'], ['3', '30']]
+            def reference(sql):
+                calls.append('duckdb')
+                return [(1, 10), (2, 20), (3, 30)]
+            with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'join'}):
+                measure(query, output, binary, {'items': source}, reference_query=reference,
+                        reference_metadata={'version': 'test-only'})
+                report = json.loads(output.read_text())
+                self.assertEqual(calls[:4], ['duckdb', 'lemo', 'lemo', 'duckdb'])
+                self.assertEqual(len(report['samples']), 11)
+                self.assertEqual(len(report['reference_samples']), 11)
+                self.assertTrue(all(s['status'] == 'passed' for s in report['reference_samples']))
+                self.assertEqual(report['reference_samples'][0]['rows'], [['1', '10'], ['2', '20'], ['3', '30']])
+                failure = RuntimeError('reference failed')
+                with self.assertRaises(RuntimeError) as caught:
+                    measure(query, output, binary, {'items': source}, reference_query=Mock(side_effect=failure))
+                self.assertIs(caught.exception, failure)
+                self.assertEqual(json.loads(output.read_text())['reference_samples'][0]['status'], 'query-failed')
+                with self.assertRaises(AssertionError):
+                    measure(query, output, binary, {'items': source}, reference_query=lambda sql: [(999,)])
+                self.assertEqual(json.loads(output.read_text())['reference_samples'][0]['status'], 'result-mismatch')
+
+    def test_duckdb_path_comparison_rejects_trace(self):
+        from architecture_query_timing import measure
+        query = Mock()
+        with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '1'}):
+            with self.assertRaisesRegex(ValueError, 'untraced'):
+                measure(query, 'unused', 'unused', {}, reference_query=query)
+        query.assert_not_called()
+
+
+    def test_two_sql_paths_each_alternate_order_across_rounds(self):
+        from architecture_query_timing import measure
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary, source = root / 'binary', root / 'source'
+            binary.write_bytes(b'binary')
+            source.write_bytes(b'source')
+            calls = []
+            def query(path, sql):
+                case = 'aggregate_join' if 'COUNT(*)' in sql else 'join'
+                calls.append((case, path))
+                return [['3', '60']] if case == 'aggregate_join' else [['1', '10'], ['2', '20'], ['3', '30']]
+            with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'join,aggregate_join'}):
+                measure(lambda sql: query('lemo', sql), root / 'report.json', binary, {'items': source},
+                        reference_query=lambda sql: query('duckdb', sql))
+            for case in ('join', 'aggregate_join'):
+                order = [path for name, path in calls if name == case]
+                self.assertEqual(order[:4], ['duckdb', 'lemo', 'lemo', 'duckdb'])
+                self.assertEqual(len(order), 22)

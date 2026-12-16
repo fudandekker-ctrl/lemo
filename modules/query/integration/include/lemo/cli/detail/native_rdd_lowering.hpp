@@ -93,4 +93,10 @@ NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike>,
     execution::PlanningRDD::Ptr, const std::vector<int32_t> &, const sql::internal::SQLConf &,
     physical::PlanIdentity, physical::SessionId, NativeJobStageIds *stage_ids = nullptr);
+// Compile the checked producer graph without Result-only bindings/observers.
+// The preparation host binds its actual writer and target before publication.
+CompiledQuery lower_native_exchange_preparation(execution::PlanningRDD::Ptr,
+    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &,
+    execution::PlanningDispatcher, NativeJobStageIds *,
+    native_rdd_execution_detail::RangeCompilationReuse *, NativeRDDResultPurpose = NativeRDDResultPurpose::Public);
 } // namespace lemo

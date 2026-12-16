@@ -52,7 +52,18 @@ NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
         return make_native_shuffle_query_stage_observer(std::move(bindings), std::move(dispatcher), request);
     };
     return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
-        captures, source_read_paths, build_observer, stage_ids, range_reuse, purpose);
+        captures, source_read_paths, build_observer, stage_ids, range_reuse, purpose, true);
+}
+CompiledQuery lower_native_exchange_preparation(execution::PlanningRDD::Ptr root,
+        physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
+        execution::PlanningDispatcher owner, NativeJobStageIds *stage_ids,
+        native_rdd_execution_detail::RangeCompilationReuse *reuse, NativeRDDResultPurpose purpose) {
+    if (purpose != NativeRDDResultPurpose::Public && purpose != NativeRDDResultPurpose::PreparedBroadcastHugeint)
+        throw std::invalid_argument("Exchange preparation requires its ordinary or qualified broadcast output");
+    NativeRDDGraphCompiler::ObserverBuilder no_result_observer;
+    auto lowered = NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
+        nullptr, {}, no_result_observer, stage_ids, reuse, purpose, false);
+    return std::move(lowered.query);
 }
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike> scan,
         execution::PlanningRDD::Ptr rdd, const std::vector<int32_t> &ids, const sql::internal::SQLConf &conf,

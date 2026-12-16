@@ -18,6 +18,12 @@ namespace s = scheduler;
 void require(bool value, const char *message) {
     if (!value) throw std::invalid_argument(message);
 }
+bool stage_has_metrics(const ExecutionPlanSnapshot &snapshot, const PlanStage &stage) {
+    bool metrics = stage.native_fragment && !snapshot.task_base(stage.id,0)->computation()->metrics().empty();
+    for (uint32_t variant = 1; variant <= stage.native_variants.size(); ++variant)
+        metrics |= !snapshot.task_base(stage.id,variant)->computation()->metrics().empty();
+    return metrics;
+}
 int32_t count(size_t value) {
     require(value <= size_t(std::numeric_limits<int32_t>::max()), "native Job exceeds source Int domain");
     return static_cast<int32_t>(value);
@@ -326,8 +332,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     }
     require(impl_->definitions.count(impl_->compilation->result_stage), "native Job missing final source Stage");
     for (const auto &stage : impl_->initial->plan().stages) {
-        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
-        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        const bool metrics = stage_has_metrics(*impl_->initial,stage);
         if (!metrics) continue;
         bool source_result = false, source_map = false;
         for (const auto &source : impl_->compilation->stages) if (source.execution_stage == stage.id) {
@@ -434,8 +439,7 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         "native replacement has incomplete execution Stage coverage");
     bool has_metric_targets=false;
     for (const auto &stage : next->plan().stages) {
-        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
-        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        const bool metrics = stage_has_metrics(*next,stage);
         if (!metrics) continue;
         has_metric_targets=true;
         bool source_result = false, source_map = false;

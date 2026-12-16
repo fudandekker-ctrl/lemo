@@ -186,3 +186,9 @@ fixture中的全局 `new` 观察器只计可拦截的C++分配请求次数及请
 `call_site.backtrace` 只覆盖原生栈地址采集；`call_site.symbolize_format` 覆盖后续逐帧 `dladdr` 查询、短/长式文本组装和返回值准备，不是符号查询的独占耗时。这两个 trace 区间嵌套于调用它们的请求捕获；不相加到外层墙钟，也不改变无 trace 时的来源采集。
 
 macOS 原生调用来源的正常记录与显式 trace 展示策略见 [RDD 来源参考](../reference/rdd-core.md#原生调用栈的记录与展示)。因此开启 trace 的符号计时不代表关闭 trace 后仍支付相同成本；端到端收益必须比较匹配条件下的无 trace 样本。
+
+### 同一固定 SQL 的 DuckDB 路径参考
+
+在已有 `pg_optimizer / money_left_input` 入口启用 `LEMO_ARCHITECTURE_TIMING=1 LEMO_ARCHITECTURE_TIMING_DUCKDB=1`，可与相同 Parquet 文件的 DuckDB 进程内连接交替计时。沿用已有 `LEMO_ARCHITECTURE_TIMING_CASES`、2 轮预热、9 轮正式样本和完整结果 expected；路径先后顺序逐轮交替。DuckDB 连接、视图和配置准备不计入 SQL 时间，`execute + fetchall` 计入，结果文本归一及核对在计时之外；Lemo 沿用 PG 请求到完整结果消费。参考连接由该诊断作用域创建和关闭，固定 4 线程、512000000 字节内存上限，不修改既有 oracle 连接。
+
+原始 JSON 保留 Lemo `samples`，另记 `reference_samples`、Python DuckDB 实际版本/模块摘要及有效线程和内存配置；任一侧失败或结果错误均保留并使该场景失败。此模式拒绝同时启用 trace。计时后另存 `architecture-duckdb-plans.json` 的 `EXPLAIN ANALYZE`，不得混入正式样本。两个接口和原生制品不同，PG/服务/调度/结果交付开销也不同；这是完整调用路径参考，不能把耗时差直接称为纯引擎或纯框架成本，更不能只凭版本号声称使用同一个二进制。

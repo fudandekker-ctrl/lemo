@@ -61,6 +61,8 @@
 #include "lemo/table/parquet.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/query/native_job.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <duckdb/main/config.hpp>
 #include <algorithm>
@@ -1269,6 +1271,8 @@ void expand_composition(const Directory &directory) {
 }
 void metrics_completion(const Directory &directory) {
     std::optional<NativeRDDExecution> compiled;
+    std::optional<CompiledQuery> variant_plan;
+    NativeJobCompilation::MetricsPreparation captured_metrics;
     e::AggregatingAccumulator::NativePtr original;
     Directory input_directory;
     const auto fixed = files(input_directory);
@@ -1289,10 +1293,29 @@ void metrics_completion(const Directory &directory) {
         check(bool(physical), "logical CollectMetrics did not reach its actual physical node");
         original = physical->accumulator();
         compiled = lower_native_rdd_execution(wrapper, {p::PlanId(188), 0}, p::SessionId(189));
+        // Only the variant contains metrics; both saved bases deliberately
+        // describe the metric-free version. A stale hint must not hide the
+        // variant's authentic original accumulator during Job capture.
+        auto variant_query = compiled->query;
+        for (auto &stage : variant_query.stages) {
+            const auto measured = stage.native_fragment.value();
+            stage.native_fragment = strip_task_metrics(measured);
+            stage.native_variants = {measured};
+            const auto empty = make_task_computation_base(*stage.native_fragment);
+            stage.checked_computations = {empty, empty};
+            for (auto &task : stage.tasks) task.native_variant = 1;
+        }
+        PlanValidationReuse reuse;
+        validate_plan_reusing(variant_query, compiled->query.validation, variant_query.validation, reuse);
+        const auto recaptured = capture_native_job_compilation(wrapper->sql_core(), variant_query, {}, {});
+        captured_metrics = recaptured->make_metrics_completion();
+        variant_query.native_job = recaptured;
+        variant_query.adaptive.reset(); // This case exercises the fixed variant, without an AQE policy.
+        variant_plan = std::move(variant_query);
     });
     host.collect(); host.close();
     const auto &stage = compiled->query.stages.front();
-    e::MetricsCompletion gate({original});
+    check(bool(captured_metrics), "variant capture retained its original metric completion adapter");
     for (const auto &task : stage.tasks) {
         auto spec = plan_task_spec(compiled->query, stage, task, {"metrics-local", stage.id, task.id, 0},
             directory.path / "metrics-local" / std::to_string(task.id));
@@ -1309,12 +1332,12 @@ void metrics_completion(const Directory &directory) {
         const auto wire = protobuf::from_wire(protobuf::to_wire(result));
         check(!result.metrics.empty() && legacy.metrics.size() == result.metrics.size() && wire.metrics.size() == result.metrics.size(),
             "result transport lost metric states");
-        check(gate.prepare(spec, result, true)(), "metric completion did not commit");
+        check(captured_metrics(spec, result, true)(), "metric completion did not commit");
         const auto before = original->value()->GetValue(0, 0).ToString();
-        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+        check(captured_metrics(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
             "duplicate result receipt appended metrics");
         ++spec.identity.attempt_id; result.identity = spec.identity;
-        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+        check(captured_metrics(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
             "ResultTask recomputation appended an already finished output");
         auto bad = result; bad.metrics[0].definition = std::string(64, 'f');
         rejects([&] { validate_result_layout(spec, bad); }, "unknown or duplicate");
@@ -1339,8 +1362,16 @@ void metrics_completion(const Directory &directory) {
         original->value()->GetValue(0, 0).GetValue<int64_t>() == 2 * n, "map recomputation or duplicate delivery changed source count policy");
     original->reset();
     WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", directory.path / "metrics-worker"); worker.start();
+    {
+        auto missing = *variant_plan;
+        auto native = std::make_shared<NativeJobCompilation>(*missing.native_job);
+        native->make_metrics_completion = {};
+        missing.native_job = std::move(native);
+        test::RegisteredCoordinator rejected(directory.path / "metrics-missing-adapter", {worker.endpoint()});
+        rejects([&] { rejected.execute(missing); }, "completion adapter");
+    }
     test::RegisteredCoordinator coordinator(directory.path / "metrics-network", {worker.endpoint()});
-    const auto path = coordinator.execute(compiled->query);
+    const auto path = coordinator.execute(*variant_plan);
     DuckDBExecutor reader((directory.path / "metrics-reader").string());
     check(reader.query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")").rows == 6,
         "metrics changed remote business row count");
