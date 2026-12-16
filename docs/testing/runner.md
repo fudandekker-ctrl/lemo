@@ -98,6 +98,8 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 拒绝及独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+`pg_resident_protocol_recovery --case worker_replacement` 使用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；不缩短成员租约或 Task 超时。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
+
 ### 手动原生分配诊断
 
 `native_allocation_probe` 是需要显式输入的诊断程序，不注册为 CTest，

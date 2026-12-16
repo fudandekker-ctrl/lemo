@@ -254,7 +254,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     DefinitionCache definitions;
     worker_detail::TaskMetadataCache<std::string> replay_fragments{"LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES"};
     uint64_t next_observation_sequence = 0;
-    std::function<void()> task_status_callback;
+    std::function<void(const TaskStatusUpdate &)> task_status_callback;
     bool cluster_managed = false;
     uint64_t registration_sequence = 0, registration_request_sequence = 0;
     uint64_t cache_registration_epoch = 1;
@@ -404,7 +404,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.identity)]={registration,
             {++next_observation_sequence,entry.identity,entry.state(),entry.trace_parent}};
-        if(task_status_callback)task_status_callback();
+        if(task_status_callback)task_status_callback(pending_status.at(remote_task_key(entry.identity)).update);
     }
     LogContext worker_context() const {
         LogContext context;context.worker=transport.endpoint().str();context.worker_id=stable_worker_id;
@@ -1780,9 +1780,11 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
     impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
     lock.unlock();impl_->definitions.clear(registration);impl_->broadcast_metadata.clear(registration);impl_->replay_fragments.clear(registration);
 }
-void WorkerServer::set_task_status_callback(std::function<void()> callback) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);
-    if(impl_->task_status_callback && !impl_->pending_status.empty())impl_->task_status_callback();
+WorkerServer::TaskStatusCallback WorkerServer::set_task_status_callback(TaskStatusCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto previous=std::move(impl_->task_status_callback);impl_->task_status_callback=std::move(callback);
+    if(impl_->task_status_callback && !impl_->pending_status.empty())impl_->task_status_callback(impl_->pending_status.begin()->second.update);
+    return previous;
 }
 std::vector<TaskStatusUpdate> WorkerServer::task_status_updates(const std::string &registration,size_t maximum) {
     require(maximum>0 && maximum<=64,"invalid task status batch size");

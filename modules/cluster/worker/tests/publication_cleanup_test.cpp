@@ -86,7 +86,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     std::atomic<unsigned> notifications{0};
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);
     worker.set_cluster_registration("test-registration");
-    worker.set_task_status_callback([&]{++notifications;});worker.start();
+    worker.set_task_status_callback([&](const TaskStatusUpdate &){++notifications;});worker.start();
     ReleaseGate release{fault}; // Always unblock before Worker joins its threads.
     NetworkClient client(worker.endpoint(),1000);
     const auto folder=root/("session-"+worker.incarnation())/"tasks"/fault.key;

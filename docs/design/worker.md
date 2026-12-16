@@ -4,6 +4,8 @@
 
 Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与输出契约由 master 固定。测试复用生产 Worker，故障注入只放在测试宿主。实现归属见[模块参考](../reference/modules.md)。
 
+Worker 本地状态通知回调同步接收对应 `TaskStatusUpdate` 的只读借用；回调不得重入 Worker 或保留该引用，需要异步消费时复制状态值。替换回调时返回原回调，允许宿主组合既有通知；注册循环仍只唤醒原通知线程，线上状态协议与 Attempt 选择权不变。恢复测试在专用 Worker 宿主组合该回调，在实际 running 通知处暂停自身进程，不在生产 Worker 安装故障开关。
+
 ## Worker 内部职责与依赖边界
 
 按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；结果保留、资源配置、Task/Attempt 状态和普通产物生命周期已分别拥有独立组件，`WorkerServer::Impl` 仍承担执行驱动及查询/注册清理协调等组合职责，不能把目标表视为全部完成。
