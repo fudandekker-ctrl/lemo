@@ -245,7 +245,8 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         else if(limit)native=compile_native_limit(*limit,std::move(native));
         else {
             const auto request=aggregate?aggregate_request(*aggregate):aggregate_request(*hash);
-            if(hash)require(qualify_native_hash_aggregate(connection,request)==hash->native_support(),
+            if(hash)require((options.qualify_hash_aggregate ? options.qualify_hash_aggregate(connection,*hash) :
+                qualify_native_hash_aggregate(connection,request))==hash->native_support(),
                 "Native hash aggregate qualification changed; replan its binding environment");
             const auto domain=options.distinct_inputs?options.distinct_inputs(*node):NativeAggregateDistinctInput::NoDistinct;
             native=compile_native_aggregate_phase(connection,request,std::move(native),{allocate(),allocate(),allocate(),allocate()},domain);
