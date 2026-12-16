@@ -526,7 +526,8 @@ NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution
         Ptr parent, NativePlanningServicesAttachment services, NativeAggregatePhaseBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
     const auto role = binding->distinct_role();
-    const bool reuse_detached_children = role == NativeCountDistinctRole::None || role == NativeCountDistinctRole::LocalKeys;
+    const bool reuse_detached_children = role == NativeCountDistinctRole::None ||
+        role == NativeCountDistinctRole::LocalKeys || role == NativeCountDistinctRole::GlobalKeys;
     execution::SparkPlan::Ptr region;
     if (const auto source = access.cast<const execution::aggregate::HashAggregateExec>(node);
             source && !binding->is_sort_aggregate() && reuse_detached_children) {

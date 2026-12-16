@@ -731,7 +731,7 @@ Hash 使用默认 BaseAggregateExec 分区保持基类，不混入排序保持�
 
 批处理 HashAggregate 在 [QueryExecution](../../modules/query/execution/src/query_execution.cpp) 核对单输入和实际子节点分布，再由 [NativeAggregatePhaseBinding](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 校验具体阶段。单 DISTINCT 键集合沿 AggUtils 四阶段处理，局部键阶段保留普通聚合状态，跨分区合并阶段证明完整键已全局去重，混合阶段分别合并普通状态和更新 DISTINCT 状态，Final 消费对应的 Partial 状态。绑定验明实际生产者、键和状态身份后才编译 Task。片段分类将 DuckDB 的状态导出和已绑定、输入输出状态类型一致的单参数 `system.main.combine_aggr` 都识别为中间状态计算。是否已完成去重及分布是否满足要求，仍由实际 RDD 绑定证明。
 
-HashAggregate/SortAggregate（绑定角色为 None 或 LocalKeys）的绑定证书与 Planning RDD 保留独立聚合根；RDD 的根从证书已准备的区域复制，复用其脱离原计划的子树，不再递归复制第二份子树。证书只读子树的结构事实，不执行该子树；根的执行状态仍独立。构造前仍验证调用方计划，构造后及编译时仍核对当前父输入、布局和原生资格。LocalKeys 仍是同一个实际局部生产者，不授予全局去重资格；GlobalKeys、PartialCount 和 FinalCount 保留原递归复制及生产者证明链。本调整尚未编译或运行验证，不代表已测性能收益。
+HashAggregate/SortAggregate（绑定角色为 None、LocalKeys 或 GlobalKeys）的绑定证书与 Planning RDD 保留独立聚合根；RDD 的根从证书已准备的区域复制，复用其脱离原计划的子树，不再递归复制第二份子树。证书只读子树的结构事实，不执行该子树；根的执行状态仍独立。构造前仍验证调用方计划，构造后及编译时仍核对当前父输入、布局和原生资格。LocalKeys 仍是同一个实际局部生产者，不授予全局去重资格；GlobalKeys 同样复用准备子树，但其实际 LocalKeys 生产者、完整键、Shuffle/输入域及状态资格仍沿原证明链重验；PartialCount 和 FinalCount 保留原递归复制及生产者证明链。本调整尚未编译或运行验证，不代表已测性能收益。
 
 
 带 collation 的原始 group 必须先经过已有必要 LP 键/代表值适配。准备后键在后续 PartialMerge/Final 属性中可能仍带 collation 类型标记，不能凭类型当作原始列；资格沿永久 PP 的分组/Project ExprId 及身份保持的 unary 输出追溯准备事实，名称或同物理类型不构成证明。原始未准备键拒绝；已准备的跨 phase 属性接受，完整函数定义仍由标量/聚合恢复验证。
