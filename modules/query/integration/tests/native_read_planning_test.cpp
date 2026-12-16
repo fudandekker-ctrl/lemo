@@ -1964,7 +1964,8 @@ void contracts() {
         caller_ready[ordinal].set_value();
         start_callers.wait();
         auto compile_request = [&](const NativeQuery &input, bool inject_failure, bool missing_source = false) {
-            int observed_checks = 0;
+            int observed_checks = 0, observed_request_checks = 0, observed_execution_checks = 0;
+            sql::internal::SQLConf::Ptr execution_conf;
             PlanningCheck observe = [&] {
                 if (std::this_thread::get_id() == caller_thread) return;
                 ++observed_checks;
@@ -1976,9 +1977,18 @@ void contracts() {
                     if (!observed_owner) observed_owner = std::this_thread::get_id();
                     check(*observed_owner == std::this_thread::get_id(), "explicit same-Host callers retain their supplied owner");
                 }
-                check(sql::internal::SQLConf::get() == request_conf &&
-                    sql::internal::SQLConf::get()->optimizer_max_iterations() == 100 + ordinal,
-                    "actual application retains each request SQLConf identity and values");
+                const auto active_conf = sql::internal::SQLConf::get();
+                check(active_conf->get_all_confs() == request_conf->get_all_confs() &&
+                    active_conf->optimizer_max_iterations() == 100 + ordinal,
+                    "owner and execution snapshot retain every request SQLConf value");
+                if (active_conf == request_conf) ++observed_request_checks;
+                else {
+                    // EP lowering activates the actual SQLExecutionRDD's captured
+                    // executor conf, a distinct object with the same frozen values.
+                    if (!execution_conf) execution_conf = active_conf;
+                    check(active_conf == execution_conf, "one SQLExecutionRDD retains its exact executor snapshot");
+                    ++observed_execution_checks;
+                }
                 check(request_marker.value() == 50 + ordinal && context->get_local_property("request-label") == label,
                     "actual application does not mix concurrent caller dynamic variables or properties");
                 check(context->get_call_site() == util::CallSite{label, label + " stack"},
@@ -1986,14 +1996,17 @@ void contracts() {
                 context->set_local_property("owner-only", label);
                 if (inject_failure) throw ClusterQueryError("42501", "request callback denied");
             };
-            auto planned = application.compile(input, missing_source ? TableCatalog{} : TableCatalog{{"orders", fixed}}, request_conf, [](e::PlanningOwnerAccess &access) {
+            auto planned = application.compile(input, missing_source ? TableCatalog{} : TableCatalog{{"orders", fixed}}, request_conf, [&](e::PlanningOwnerAccess &access) {
+                    check(sql::internal::SQLConf::get() == request_conf,
+                        "application configuration uses the exact captured request SQLConf");
                     return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
                         [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
                             return p::fixed_source_domain_partitions(domain);
                         })}; },
                 identity(), session_identity(), observe, input.native_blocks[0].output_schema);
-            check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5,
-                "concurrent real application compilation returns fully validated native artifact");
+            check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5 &&
+                observed_request_checks > 0 && observed_execution_checks > 0,
+                "real compilation observes both request identity and captured RDD configuration");
         };
         auto check_caller_restored = [&] {
             check(util::ThreadContext::is_bound() && request_marker.value() == 50 + ordinal &&

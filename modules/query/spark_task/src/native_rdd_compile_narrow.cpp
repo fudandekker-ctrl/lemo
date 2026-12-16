@@ -235,9 +235,13 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     }
     if (const auto sampled = native_sample_input(rdd)) {
         auto producer = compile_native_rdd_region(*narrow->parent());
-        if (sampled == rdd.self())
-            return compose_expand_output(std::move(producer), compile_native_sample_body(*narrow, NativeRDDRegionInput{narrow->region()->children()[0], narrow->parent(),
-                producer.output_layout->storage_schema(), NativeRDDRegionInputRole::Boundary, producer.output_layout}, storage_schema));
+        if (sampled == rdd.self()) {
+            // Finish reading the producer layout before transferring ownership.
+            // Function arguments may construct the moved producer first.
+            auto body = compile_native_sample_body(*narrow, NativeRDDRegionInput{narrow->region()->children()[0], narrow->parent(),
+                producer.output_layout->storage_schema(), NativeRDDRegionInputRole::Boundary, producer.output_layout}, storage_schema);
+            return compose_expand_output(std::move(producer), std::move(body));
+        }
         NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children()[0], narrow->parent(),
             producer.output_layout->storage_schema()}}};
         // Never recurse through the sampler when compiling its consumer.
