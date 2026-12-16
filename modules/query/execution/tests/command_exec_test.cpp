@@ -50,7 +50,6 @@
 #include "lemo/catalyst/connector/write/batch_write.hpp"
 #include "lemo/catalyst/catalog/byte_array.hpp"
 #include "lemo/catalyst/connector/write/data_writer_factory.hpp"
-#include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
 #include "lemo/execution/datasources/v2/data_writing_spark_task_result.hpp"
 #include "lemo/execution/datasources/v2/data_writing_spark_task.hpp"
 #include "lemo/execution/datasources/v2/v2_table_write_exec.hpp"
@@ -4324,7 +4323,6 @@ template<class T> struct HasPublicCustomWriteMetrics<T, std::void_t<decltype(&T:
 void v2_table_write_definition(Borrow<Session> session) {
     using Base = e::datasources::v2::V2TableWriteExec;
     using Role = e::datasources::v2::V2CommandExec;
-    using Progress = e::datasources::v2::StreamWriterCommitProgress;
     static_assert(std::is_abstract_v<Base> && std::is_base_of_v<e::UnaryExecNode, Base> && std::is_base_of_v<Role, Base>);
     static_assert(std::is_convertible_v<const Base *, const e::SparkPlan *> &&
                   std::is_convertible_v<const Base *, const e::PlanningHeapObject *>);
@@ -4340,24 +4338,15 @@ void v2_table_write_definition(Borrow<Session> session) {
           role->spark_plan() == access.cast<const e::SparkPlan>(plan),
         "query, child, unary traversal and V2 role refer to the same actual plan/child field");
     check(base->output().empty() && base->produced_attributes().empty() && base->output_ordering().empty() &&
-          base->output_partitioning()->num_partitions() == 0 && base->metrics().empty() && !base->commit_progress(),
-        "source empty output/custom metrics and None progress retain SparkPlan property defaults");
+          base->output_partitioning()->num_partitions() == 0 && base->metrics().empty(),
+        "empty output/custom metrics retain SparkPlan property defaults");
     check(base->writing_task() == e::datasources::v2::DataWritingSparkTask::instance(),
         "default writingTask is the exact source singleton, not null or an abstract placeholder");
     auto hash = plan->hash_code();
-    auto progress = make<Progress>(int64_t(-7));
-    base->set_commit_progress(Base::Progress{progress});
-    check(base->commit_progress() && *base->commit_progress() == progress && plan->hash_code() == hash,
-        "progress retains actual signed descriptor reference and is not a structural key");
-    base->set_commit_progress(Base::Progress{Progress::Ptr{}});
-    check(base->commit_progress().has_value() && !*base->commit_progress(), "Some(null) progress is distinct from None");
-    base->set_commit_progress(std::nullopt);
-    check(!base->commit_progress(), "public progress var can be reset to source None");
-    base->set_commit_progress(Base::Progress{progress});
     auto copied = access.cast<const TableWriteDefinition>(plan->clone());
-    check(copied && copied != plan && !copied->commit_progress() && copied->fast_equals(*plan) &&
+    check(copied && copied != plan && copied->fast_equals(*plan) &&
           copied->hash_code() == hash && copied->writing_task() == base->writing_task(),
-        "fresh node construction resets progress while preserving structural fields and default task");
+        "fresh node construction preserves structural fields and default task");
     auto metric = e::metric::SQLMetric::create_native("sum");
     metric->set(int64_t(23));
     e::metric::SQLMetricMap custom{{"first", metric}, {"second", metric}};
@@ -4372,17 +4361,16 @@ void v2_table_write_definition(Borrow<Session> session) {
     bool mocked = false;
     try { plan->invoke_write(batch); }
     catch (const std::logic_error &error) { mocked = std::string(error.what()) == "V2TableWriteExec.writeWithV2 is definition-only"; }
-    check(mocked && batch->factory_calls == 0 && batch->commit_calls == 0 && batch->abort_calls == 0 &&
-          base->commit_progress() && *base->commit_progress() == progress,
-        "write mock refuses before batch factory/commit/abort, retaining previous progress");
+    check(mocked && batch->factory_calls == 0 && batch->commit_calls == 0 && batch->abort_calls == 0,
+        "write mock refuses before batch factory/commit/abort");
     for (int attempt = 0; attempt < 2; ++attempt) {
         mocked = false;
         try { role->execute_collect(); }
         catch (const std::logic_error &error) { mocked = std::string(error.what()) == "V2TableWriteExec.writeWithV2 is definition-only"; }
         check(mocked, "public V2 collection retains exact write mock failure");
     }
-    check(plan->calls() == 2 && base->commit_progress() && *base->commit_progress() == progress,
-        "failed run is not cached as success or allowed to clear previous progress");
+    check(plan->calls() == 2,
+        "failed run is not cached as success");
 }
 
 // Only control-flow fixtures. A supplied immutable completed empty result
@@ -5655,24 +5643,6 @@ void data_writing_spark_task_result_definition() {
 
 // The fixed case class has one Long field and no validation. Commit success
 // ordering is owned by writeWithV2, not by this description object's constructor.
-void stream_writer_commit_progress_definition() {
-    using Progress = e::datasources::v2::StreamWriterCommitProgress;
-    static_assert(std::is_final_v<Progress> && !std::is_base_of_v<e::SparkPlan, Progress>);
-    static_assert(std::is_convertible_v<const Progress *, const e::PlanningHeapObject *>);
-    static_assert(std::is_same_v<decltype(std::declval<const Progress &>().num_output_rows()), int64_t>);
-    for (int64_t count : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(1),
-                         int64_t(1) << 40, std::numeric_limits<int64_t>::max()}) {
-        auto progress = make<Progress>(count), same = make<Progress>(count), copy = progress->copy();
-        check(progress->num_output_rows() == count && same != progress && copy != progress &&
-            *same == *progress && *copy == *progress && same->hash_code() == progress->hash_code(),
-            "commit progress retains full source Long domain and single-field structural equality/copy");
-        const int64_t replacement = count == 0 ? 1 : 0;
-        auto changed = progress->copy(replacement);
-        check(changed->num_output_rows() == replacement && *changed != *progress && progress->num_output_rows() == count,
-            "commit progress copy preserves explicit zero replacement and original immutable field");
-    }
-}
-
 // DataWriterFactory.java uses Int partitionId and Long taskAttemptId, not a
 // partition-local attempt number. Definition fixture throws before any writer exists.
 void data_writer_factory_definition() {
@@ -5740,7 +5710,6 @@ void code_byte_array_definition() {
 void contracts(){
     code_byte_array_definition();
     data_writer_factory_definition();
-    stream_writer_commit_progress_definition();
     data_writing_spark_task_result_definition();
     writing_spark_task_definition();
     physical_write_info_definition();
@@ -5957,7 +5926,6 @@ void retained_v2_role_result() {
 }
 void retained_v2_table_write_definition() {
     using Role = e::datasources::v2::V2CommandExec;
-    using Progress = e::datasources::v2::StreamWriterCommitProgress;
     e::PlanningHeapHost host;
     std::weak_ptr<e::metric::SQLMetric> metric;
     auto root = host.export_root([&](e::PlanningOwnerAccess &access) {
@@ -5971,7 +5939,6 @@ void retained_v2_table_write_definition() {
         auto handle = e::metric::SQLMetric::create_native("sum");
         handle->set(int64_t(37)); metric = handle;
         auto plan = make<TableWriteDefinition>(make<Session>(backend), query, "kept", e::metric::SQLMetricMap{{"kept", handle}});
-        plan->set_commit_progress(TableWriteDefinition::Progress{make<Progress>(int64_t(-22))});
         check(plan->metrics().at("kept") == handle, "resolve actual metric map before exporting only the V2 role root");
         return access.cast<const Role>(plan);
     });
@@ -5982,10 +5949,9 @@ void retained_v2_table_write_definition() {
         lemo::test::initialize_planner_conf();
         auto role = access.borrow(root);
         auto plan = access.cast<const TableWriteDefinition>(role->spark_plan());
-        auto progress = plan->commit_progress();
-        check(role->session() && plan->query()->output()[0]->name() == "kept" && progress && *progress &&
-              (*progress)->num_output_rows() == -22 && plan->metrics().at("kept")->value() == 37,
-            "one role root traces Session, query, optional progress and cached native metrics");
+        check(role->session() && plan->query()->output()[0]->name() == "kept" &&
+              plan->metrics().at("kept")->value() == 37,
+            "one role root traces Session, query and cached native metrics");
     });
     root.reset(); host.collect();
     check(metric.expired(), "last table write role root releases custom and cached metric ownership");
