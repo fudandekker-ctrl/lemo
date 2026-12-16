@@ -31,6 +31,7 @@ class NetworkClient : public RpcClient {
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation = true, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(), bool broadcast_metadata = false);
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
+    ShuffleOutputState check_shuffle_output(const ShuffleBlockIdentity &, const CancellationContext & = {});
     ShuffleMetadataPage shuffle_metadata(const ShuffleMetadataRequest &request,
         const std::function<void()> &check_cancelled = {});
     // A legacy Worker returns unsupported. Transport uncertainty is preserved

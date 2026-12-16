@@ -406,6 +406,23 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     const auto broadcast = equivalent(request); // Remote7 fills selected digests.
     require(broadcast.input_sha256 == request.broadcast_inputs, "snapshot lost legacy digest normalization");
     request.input_sha256 = request.broadcast_inputs;
+    {
+        auto qualified = request;
+        qualified.input_checks.emplace(0,ShuffleOutputCheck{{"127.0.0.1",9000},
+            {{request.spec.identity.query_id,4,5,6},"producer-instance",0,7,{}}});
+        const auto checked = equivalent(qualified);
+        const auto text = encode_remote_task(checked);
+        require(text.find("LEMO_REMOTE 15\n")==0 &&
+            encode_remote_task(protobuf::from_wire(protobuf::to_wire(checked)))==text,
+            "qualified Shuffle identity lost in canonical or protobuf roundtrip");
+        auto invalid = qualified; invalid.input_checks.begin()->second.block.producer.query_id="foreign";
+        rejected(invalid);
+        invalid=qualified; invalid.input_checks.begin()->second.block.incarnation.clear(); rejected(invalid);
+        invalid=qualified; invalid.input_checks.emplace(99,invalid.input_checks.begin()->second); rejected(invalid);
+        auto wire = protobuf::to_wire(qualified); *wire.add_input_checks()=wire.input_checks(0);
+        rejects([&] { (void)protobuf::from_wire(wire); });
+    }
+
     auto snapshot = equivalent(request); // Remote8.
     {
     BroadcastObject object;object.id=std::string(64,'b');object.port=request.spec.input_ports.front().port;

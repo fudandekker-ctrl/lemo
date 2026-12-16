@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <csignal>
 #include <fcntl.h>
@@ -504,6 +505,9 @@ void run_memory_state(const fs::path &root) {
 }
 void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
     using namespace lemo;
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::pair<std::string, Clock::time_point>> timing{{"begin", Clock::now()}};
+    const auto mark = [&](const std::string &name) { timing.emplace_back(name, Clock::now()); };
     fs::create_directories(root);
     DuckDBExecutor db((root / "spill").string());
     const auto source = root / "input.parquet";
@@ -511,6 +515,7 @@ void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
     Worker primary(executable, root / "primary"), replacement(executable, root / "replacement");
     NetworkClient client(primary.endpoint, 500);
     const auto incarnation = client.health();
+    mark("data_and_workers_ready");
     constexpr uint32_t buckets = 65;
     auto plan = aggregate_plan({source}, buckets);
     bool lost = false, replay_reserved = false;
@@ -521,6 +526,7 @@ void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
             if (!lost) return original;
             if (original) return false;
             check(id.attempt_id == 1, "sparse producer did not advance its Attempt");
+            if (!replay_reserved) mark("replacement_producer_reserved");
             replay_reserved = true;
             return true;
         }
@@ -533,7 +539,9 @@ void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
             const auto empty = std::count_if(status.result->outputs.begin(), status.result->outputs.end(),
                 [](const auto &file) { return !file.rows && !file.bytes; });
             check(empty == buckets - 1, "worker loss fixture did not produce sparse buckets");
+            mark("producer_selected_and_manifest_checked");
             primary.stop();
+            mark("producer_killed");
             lost = true;
         }
         // The existing consumer can still read the accepted empty buckets.
@@ -541,16 +549,31 @@ void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
         return !original;
     };
     test::RegisteredCoordinator query(root / "query", {primary.endpoint, replacement.endpoint}, {}, hooks);
-    verify(db, {source}, query.execute(plan));
+    mark("execution_begin");
+    const auto output = query.execute(plan);
+    mark("execution_complete");
+    verify(db, {source}, output);
+    mark("oracle_complete");
     check(lost && replay_reserved, "worker loss did not exercise sparse producer re-dispatch");
-    unsigned invalidated = 0, selected = 0;
+    check(std::any_of(query.attempts().begin(),query.attempts().end(),[](const auto &attempt) {
+        return attempt.state=="fetch_failed" && attempt.detail.find("selected Shuffle output revoked by Master")!=std::string::npos;
+    }),"confirmed Worker loss did not terminate the failed Shuffle read early");
+    unsigned invalidated = 0, selected = 0, initial_consumers = 0;
     for (const auto &attempt : query.attempts()) {
+        if (attempt.identity.stage_id == 1 && attempt.identity.attempt_id == 0) ++initial_consumers;
         if (attempt.identity.stage_id != 0) continue;
         if (attempt.identity.attempt_id == 0 && attempt.state == "invalidated") ++invalidated;
         if (attempt.identity.attempt_id == 1 && attempt.state == "selected" &&
             attempt.worker.str() == replacement.endpoint.str()) ++selected;
     }
     check(invalidated == 1 && selected == 1, "lost sparse producer did not converge on exactly one replacement");
+    check(initial_consumers == buckets,"sparse recovery did not execute the original full consumer domain");
+    mark("assertions_complete");
+    for (size_t i = 1; i < timing.size(); ++i) {
+        const auto seconds = std::chrono::duration<double>(timing[i].second - timing[i-1].second).count();
+        std::cout << "NETWORK_TIMING sparse " << timing[i-1].first << " " << timing[i].first
+                  << " " << std::setprecision(9) << seconds << '\n';
+    }
     std::cout << "PASS sparse Shuffle producer re-dispatched after Worker SIGKILL\n";
 }
 int main(int argc, char **argv) {
@@ -558,9 +581,18 @@ int main(int argc, char **argv) {
     try {
         if (argc == 3 && std::string(argv[1]) == "--memory") {
             check(fs::create_directory(root), "fresh memory directory required");
+            const auto begin = std::chrono::steady_clock::now();
             run_memory_state(root);
+            const auto memory_done = std::chrono::steady_clock::now();
             run_sparse_worker_loss(fs::canonical(argv[2]), root / "sparse-loss");
+            const auto sparse_done = std::chrono::steady_clock::now();
             fs::remove_all(root);
+            const auto cleanup_done = std::chrono::steady_clock::now();
+            const auto seconds = [](auto end, auto start) { return std::chrono::duration<double>(end-start).count(); };
+            std::cout << "NETWORK_TIMING total memory " << seconds(memory_done, begin) << '\n'
+                      << "NETWORK_TIMING total sparse " << seconds(sparse_done, memory_done) << '\n'
+                      << "NETWORK_TIMING total cleanup " << seconds(cleanup_done, sparse_done) << '\n'
+                      << "NETWORK_TIMING total all " << seconds(cleanup_done, begin) << '\n';
             return 0;
         }
         if (argc == 3 && std::string(argv[1]) == "--lifecycle") {

@@ -3,6 +3,7 @@
 #include "lemo/master/materialization.hpp"
 #include "lemo/cluster/resources.hpp"
 #include <tuple>
+#include <atomic>
 
 namespace lemo {
 struct SelectedTaskOutput {
@@ -19,12 +20,18 @@ struct SelectedTaskOutput {
     // Derived once when accepting the immutable selection; never wire authority.
     std::map<std::pair<uint32_t,uint32_t>,size_t> output_indices;
     size_t output_index(uint32_t port,uint32_t partition) const;
+    std::optional<bool> revoked() const {
+        if (!revoked_) return {};
+        return revoked_->load();
+    }
     bool has_compact_empty_buckets() const { return bool(empty_); }
     bool is_compact_empty(uint32_t port, uint32_t partition) const;
     const EmptyShuffleBuckets *empty_buckets() const { return empty_.get(); }
 private:
     friend class OutputTracker;
     std::shared_ptr<const EmptyShuffleBuckets> empty_;
+    // Written only by OutputTracker; retained leases observe revocation, not a new selection.
+    std::shared_ptr<std::atomic<bool>> revoked_;
 };
 struct TrackedOutputBlock {
     TaskIdentity producer;

@@ -29,6 +29,39 @@ public:
         return preferred;
     }
 
+    struct View;
+    void track(const OutputTracker::InputSnapshot &outputs) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        for (auto it = checks_.begin(); it != checks_.end();)
+            if (it->second.expired()) it = checks_.erase(it); else ++it;
+        for (const auto &item : outputs) {
+            const auto &selected = item.second;
+            const auto &id = selected->local.identity;
+            checks_[{id.query_id,id.stage_id,id.task_id,id.attempt_id,selected->worker.incarnation}] = selected;
+        }
+    }
+    ShuffleOutputState check_output(const ShuffleBlockIdentity &block) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const auto &id = block.producer;
+        if (id.query_id.empty() || id.query_id.size()>80 || block.incarnation.empty() ||
+                block.incarnation.size()>256 || block.snapshot.size()>64) return ShuffleOutputState::Unknown;
+        const auto found = checks_.find({id.query_id,id.stage_id,id.task_id,id.attempt_id,block.incarnation});
+        if (found == checks_.end()) return ShuffleOutputState::Unknown;
+        const auto selected = found->second.lock();
+        if (!selected || (!selected->output_indices.count({block.port,block.bucket}) &&
+                !selected->is_compact_empty(block.port,block.bucket))) return ShuffleOutputState::Unknown;
+        if (!block.snapshot.empty()) {
+            const auto view = views_.find(block.snapshot);
+            const auto lease = view == views_.end() ? std::shared_ptr<const View>{} : view->second.lock();
+            if (!lease || lease->query != id.query_id || lease->domain.port != block.port ||
+                    block.bucket >= lease->domain.buckets ||
+                    std::find(lease->selected.begin(),lease->selected.end(),selected) == lease->selected.end())
+                return ShuffleOutputState::Unknown;
+        }
+        const auto revoked = selected->revoked();
+        if (!revoked) return ShuffleOutputState::Unknown;
+        return *revoked ? ShuffleOutputState::Revoked : ShuffleOutputState::Selected;
+    }
     struct View {
         std::string token, query;
         PlanShuffleDomains::Domain domain;
@@ -216,6 +249,8 @@ private:
     }
     using PublicationKey = std::tuple<std::string,uint32_t,uint32_t,uint32_t,uint32_t,ExchangeKind>;
     std::map<PublicationKey,std::weak_ptr<const View>> publications_;
+    std::map<std::tuple<std::string,uint32_t,uint32_t,uint32_t,std::string>,
+        std::weak_ptr<const SelectedTaskOutput>> checks_;
     mutable std::mutex mutex_;
     std::map<std::string,std::weak_ptr<const View>> views_;
 };

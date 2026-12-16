@@ -75,6 +75,7 @@ void cancellation_event_contracts() {
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
+void shuffle_output_check_contracts(const std::filesystem::path &);
 namespace lemo::test {
 void artifact_lifecycle_contracts(const std::filesystem::path &);
 void resource_configuration_contracts(const std::filesystem::path &,const std::string &);
@@ -818,6 +819,10 @@ TEST_F(WorkerInputBudget, ShuffleBusy) {
     shuffle_busy_contracts(directory / "busy-contract", false);
 }
 
+
+TEST_F(WorkerInputBudget, ShuffleOutputCheck) {
+    shuffle_output_check_contracts(directory / "qualification");
+}
 
 TEST_F(WorkerInputBudget, ShuffleIoRetry) {
     using namespace lemo;

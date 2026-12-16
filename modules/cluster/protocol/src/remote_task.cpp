@@ -96,6 +96,17 @@ bool disk_cache_artifact(std::string_view key) {
 // envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
     validate_scan_key_domains(task.scan_keys, task.spec);
+    require(task.input_checks.size() <= 10000, "too many Shuffle output checks");
+    for (const auto &[index, check] : task.input_checks) {
+        const auto &id = check.block.producer;
+        require(index < task.files.size() && index < task.spec.inputs.size() &&
+            task.files[index].origin == InputOrigin::ExchangeOutput && !task.spec.inputs[index].empty &&
+            task.spec.inputs[index].uri.empty() && task.input_sha256.count(index), "invalid Shuffle check input");
+        require(check.tracker.port && !check.tracker.host.empty() && id.query_id == task.spec.identity.query_id &&
+            !check.block.incarnation.empty() && check.block.incarnation.size() <= 256 &&
+            check.block.snapshot.empty(), "invalid concrete Shuffle check identity");
+        (void)remote_task_key(id);
+    }
     require(task.shuffle_reads.size() <= 10000, "too many shared Shuffle reads");
     std::set<uint32_t> shared_inputs;
     for (const auto &read : task.shuffle_reads) {
@@ -231,7 +242,8 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     const std::function<void(std::ostringstream &)> &spec,
     const std::function<void(std::ostringstream &,size_t,const BroadcastObject &,bool)> &broadcast_body = {}) {
     validate_remote_envelope(task);
-    const bool formatted = std::any_of(task.files.begin(), task.files.end(),
+    const bool checking = !task.input_checks.empty();
+    const bool formatted = checking || std::any_of(task.files.begin(), task.files.end(),
         [](const auto &file) { return file.format != ShuffleFormat::Parquet; });
     const bool multipart = formatted || std::any_of(task.files.begin(), task.files.end(),
         [](const auto &file) { return !file.parquet_parts.empty(); });
@@ -243,7 +255,7 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "LEMO_REMOTE " << (formatted ? 14 : multipart ? 13 : shared_v12 ? 12 : scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
+    out << "LEMO_REMOTE " << (checking ? 15 : formatted ? 14 : multipart ? 13 : shared_v12 ? 12 : scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
     spec(out);out << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
@@ -293,6 +305,15 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
                 << ' ' << read.map_begin << ' ' << read.map_end
                 << ' ' << read.bucket_begin << ' ' << read.bucket_end << ' ' << read.broadcast << '\n';
     }
+    if (checking) {
+        out << "input_checks " << task.input_checks.size() << '\n';
+        for (const auto &[index, check] : task.input_checks) {
+            const auto &id = check.block.producer;
+            out << index << ' ' << std::quoted(check.tracker.str()) << ' ' << std::quoted(id.query_id)
+                << ' ' << id.stage_id << ' ' << id.task_id << ' ' << id.attempt_id
+                << ' ' << std::quoted(check.block.incarnation) << ' ' << check.block.port << ' ' << check.block.bucket << '\n';
+        }
+    }
 }
 } // namespace
 std::string encode_remote_task(const RemoteTask &task) {
@@ -333,7 +354,8 @@ RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
     require(bool(in >> name >> version) && name == "LEMO_REMOTE", "invalid remote task header");
-    const bool formatted = version == "14";
+    const bool checking = version == "15";
+    const bool formatted = checking || version == "14";
     const bool multipart = formatted || version == "13";
     if (multipart) version = "12";
     require((version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))), "unsupported remote task");
@@ -453,6 +475,18 @@ RemoteTask decode_remote_task(const std::string &text) {
             task.shuffle_reads.push_back(std::move(read));
         }
     }
+    if (checking) {
+        require(bool(in >> name) && name == "input_checks", "missing Shuffle output checks");
+        const auto number = [&](uint64_t maximum) { std::string text; require(bool(in >> text),"missing Shuffle check field"); return integer(text,maximum); };
+        for (uint64_t n = number(10000); n; --n) {
+            const auto index = number(UINT32_MAX);
+            ShuffleOutputCheck check; check.tracker = Endpoint::parse(quoted(in));
+            auto &id = check.block.producer; id.query_id = quoted(in);
+            id.stage_id = number(UINT32_MAX); id.task_id = number(UINT32_MAX); id.attempt_id = number(UINT32_MAX);
+            check.block.incarnation = quoted(in); check.block.port = number(UINT32_MAX); check.block.bucket = number(UINT32_MAX);
+            require(task.input_checks.emplace(index,std::move(check)).second,"duplicate Shuffle check input");
+        }
+    }
     finish(in);
     validate_remote_envelope(task);
     return task;
@@ -462,6 +496,7 @@ RemoteTask make_remote_task_snapshot(RemoteTask task) {
     task.spec = make_task_spec_snapshot(task.spec);
     validate_remote_envelope(task);
     for (auto &read : task.shuffle_reads) read.tracker=Endpoint::parse(read.tracker.str());
+    for (auto &[index, check] : task.input_checks) check.tracker=Endpoint::parse(check.tracker.str());
     // Match the Remote decoder's canonical values and endpoint checks. Source
     // placeholders and absent fallbacks have no serialized endpoint fields.
     for (size_t i = 0; i < task.files.size(); ++i) {

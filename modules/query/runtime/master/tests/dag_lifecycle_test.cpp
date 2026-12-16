@@ -3,6 +3,7 @@
 #include "../../../../../tests/selected_output_fixture.hpp"
 #include "../../../../../tests/scheduler_backend_fixture.hpp"
 #include "lemo/master/dag_scheduler.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -320,6 +321,32 @@ TEST_F(DagRecoveryContracts, FetchFailureRepairsOnlyItsProducerAndPreservesSibli
     ASSERT_NE(initial_source, nullptr); EXPECT_EQ(initial_source->generation, 1u);
     EXPECT_EQ(generation(0), 2u);
     EXPECT_EQ(generation(1), 1u);
+}
+
+TEST_F(DagRecoveryContracts, RevocationCheckKeepsExactAttemptAndIncarnationFences) {
+    ASSERT_NO_THROW(execute());
+    auto selected = outputs->inputs(1);
+    ASSERT_FALSE(selected.empty());
+    ShuffleMetadataRegistry registry; registry.track(selected);
+    const auto retained = selected.begin()->second;
+    const auto &output = retained->local.outputs.front();
+    ShuffleBlockIdentity block{retained->local.identity,retained->worker.incarnation,output.port,output.partition,{}};
+    EXPECT_EQ(registry.check_output(block),ShuffleOutputState::Selected);
+    const auto foreign = [&](auto change) {
+        auto copy = block; change(copy);
+        EXPECT_EQ(registry.check_output(copy),ShuffleOutputState::Unknown);
+    };
+    foreign([](auto &b) { b.incarnation += "-old"; });
+    foreign([](auto &b) { ++b.producer.attempt_id; });
+    foreign([](auto &b) { b.producer.query_id += "-foreign"; });
+    foreign([](auto &b) { b.bucket = 9999; });
+    foreign([](auto &b) { b.snapshot = "unknown-snapshot"; });
+    ASSERT_TRUE(outputs->invalidate(block.producer));
+    EXPECT_EQ(registry.check_output(block),ShuffleOutputState::Revoked);
+    // Ordinary completed consumers retain their own independently selected result.
+    EXPECT_TRUE(outputs->ready(1));
+    foreign([](auto &b) { ++b.producer.attempt_id; });
+    foreign([](auto &b) { b.incarnation += "-replacement"; });
 }
 
 TEST_F(DagRecoveryContracts, CompletedOrdinaryConsumerDoesNotRequireLostParentToBeRecomputed) {

@@ -636,6 +636,10 @@ ShuffleBlockMetadata from_wire(const wire::ShuffleBlockMetadata &value) {
 wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation, const SharedBroadcastDescription *shared = nullptr) {
     validate_scan_key_domains(value.scan_keys,value.spec);
     wire::RemoteTask result;
+    for (const auto &[index, check] : value.input_checks) {
+        auto *entry = result.add_input_checks(); entry->set_input(index);
+        *entry->mutable_tracker() = to_wire(check.tracker); *entry->mutable_block() = to_wire(check.block);
+    }
     for (const auto &read : value.shuffle_reads) *result.add_shuffle_reads() = to_wire(read);
     if(!value.scan_keys.empty())result.set_scan_keys(encode_scan_key_domains(value.scan_keys));
     *result.mutable_spec() = task_spec_to_wire(value.spec,computation,shared);
@@ -666,6 +670,10 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
     const CheckedBroadcastMetadata *metadata = nullptr) {
     RemoteTask decoded{};
     decoded.spec = task_spec_from_wire(value.spec(),std::move(base),metadata);
+    if (value.input_checks_size() > 10000) throw std::invalid_argument("too many Shuffle checks");
+    for (const auto &check : value.input_checks())
+        if (!decoded.input_checks.emplace(check.input(),ShuffleOutputCheck{from_wire(check.tracker()),from_wire(check.block())}).second)
+            throw std::invalid_argument("duplicate Shuffle check input");
     if (value.shuffle_reads_size() > 10000) throw std::invalid_argument("too many shared Shuffle reads");
     for (const auto &read : value.shuffle_reads()) decoded.shuffle_reads.push_back(from_wire(read));
     decoded.scan_keys=decode_scan_key_domains(value.scan_keys());

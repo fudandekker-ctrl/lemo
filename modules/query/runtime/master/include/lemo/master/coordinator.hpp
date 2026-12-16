@@ -93,6 +93,7 @@ public:
     const std::string &query_id() const;
     bool adaptive_replanning_enabled() const;
     uint32_t adaptive_default_parallelism() const;
+    ShuffleOutputState check_shuffle_output(const ShuffleBlockIdentity &) const;
     ShuffleMetadataPage shuffle_metadata(const ShuffleMetadataRequest &request) const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:

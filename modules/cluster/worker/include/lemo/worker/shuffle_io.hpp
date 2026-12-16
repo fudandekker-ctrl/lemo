@@ -98,6 +98,7 @@ struct ShuffleReadRequest {
     std::filesystem::path destination;
     std::string expected_sha256 = {};
     std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
+    std::optional<ShuffleOutputCheck> output_check = {};
 };
 // Borrow only this Worker's selected immutable artifact; validate its receipt
 // (or compute one for legacy callers). Miss/fallback retains the fetch path.
@@ -165,6 +166,7 @@ public:
     // Verify an optional selected-output digest before accepting an owner.
     // Hold the successful owner's lease through validation. Failed primary
     // attempts release both quotas before reserving the actual fallback owner.
+    std::shared_ptr<void> fetch(const ShuffleReadRequest &, const CancellationContext &, ShuffleReadBudget &) const;
     std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
         const CancellationContext &check_cancelled, ShuffleReadBudget &budget,
         const std::string &expected_sha256 = {}) const;

@@ -69,6 +69,11 @@ struct ShuffleBlockIdentity {
     uint32_t port = 0, bucket = 0;
     std::string snapshot;
 };
+enum class ShuffleOutputState { Unknown = 0, Selected = 1, Revoked = 2 };
+struct ShuffleOutputCheck {
+    Endpoint tracker;
+    ShuffleBlockIdentity block;
+};
 struct ShuffleBlockMetadata {
     ShuffleBlockIdentity identity;
     RemoteFile file;
@@ -138,6 +143,8 @@ struct RemoteTask {
     std::shared_ptr<const SharedBroadcastDescription> broadcast_description = {};
     bool broadcast_metadata_eligible = false; // Master-local hint; never bypasses wire validation.
     std::vector<RemoteShuffleRead> shuffle_reads = {};
+    // Optional failure-path qualification; no effect on successful reads.
+    std::map<uint32_t, ShuffleOutputCheck> input_checks = {};
     // Sender-local lifetime only; excluded from wire/canonical comparison.
     std::shared_ptr<const void> shuffle_snapshot_hold = {};
     // Sender-local process placement hints from that same selected snapshot.

@@ -1212,6 +1212,22 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             response->set_result(std::move(result));
         });
     }
+    grpc::ServerUnaryReactor *CheckShuffleOutput(grpc::CallbackServerContext *context,
+        const wire::ShuffleBlockIdentity *request,wire::ShuffleOutputStatus *response) override {
+        return server->dispatch(context,[this,request,response] {
+            std::shared_ptr<NetworkCoordinator> execution;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                require(!stopping,"Coordinator stopping");
+                for (const auto &entry : queries) if (entry.second->execution &&
+                    entry.second->execution->query_id() == request->producer().query_id()) {
+                    execution = entry.second->execution; break;
+                }
+            }
+            require(bool(execution),"unknown/retired Shuffle query");
+            response->set_state(static_cast<uint32_t>(execution->check_shuffle_output(protobuf::from_wire(*request))));
+        });
+    }
     grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
         const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
         return server->dispatch(context,[this,request,response] {

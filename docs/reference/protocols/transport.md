@@ -4,6 +4,8 @@
 Protobuf 包名统一为 `lemo.wire`，所有角色必须使用匹配制品；旧产品包名及 RPC 路径不提供别名。部署和存储迁移边界见[部署命名约定](../../guides/deployment/cluster.md#名称与兼容入口)。
 项目内部的 frontend–master、master–Worker、Worker 状态通知、Catalog/独立元信息，以及 Shuffle 和结果文件传输统一使用 gRPC。PostgreSQL 客户端协议、S3/HDFS 原生服务协议及表格式适配器的本机子进程接口保持现状；HDFS 通过进程内原生文件系统会话读取所选后端，不新增跨角色 RPC 或本机 HTTP 转接服务。源码入口为 `modules/foundation/transport/src/`，协议源归各模块，组装清单为 `cmake/protocol_sources.json`，构建输出仍为 `transport.proto`；上游依据和验证范围见[迁移记录](../../work-items/grpc-transport.md)。
 
+Shuffle 输出资格核验使用 Cluster 的 `CheckShuffleOutput(ShuffleBlockIdentity)`，返回 `Unknown=0`、`Selected=1` 或 `Revoked=2`。仅 `Revoked` 是提前结束失败读取重试的肯定事实；未知身份、已退休快照及不支持接口不等价于撤销。固定元数据快照本身不证明当前资格。普通控制 RPC 预算不变，核验不缓存肯定或否定结果。直接输入通过可选 `RemoteTask.input_checks` 携带 tracker 和精确生产身份；共享输入沿原元数据块携带身份。protobuf 字段可选，旧 Worker 忽略后保持原重试；本地规范文本有核验字段时使用 Remote15，仍读取旧版本，无字段时原规范文本不变。行为所有权见[执行管理设计](../../design/master.md)。
+
 ## 服务与消息
 
 固定 gRPC 1.76.0，源码提交 `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`；依赖版本沿该提交的 gitlink 固定，官方源码归档 SHA-256 记录于 `scripts/grpc-sources.json`；BoringSSL 同一固定提交使用官方 GitHub 镜像的固定 SHA-256 归档，保留 main 的可选完整归档树摘要校验能力。准备及配置核对实际源码 provenance。主 C++17 与独立元信息 C++23 各自构建，不跨工具链链接对象。
