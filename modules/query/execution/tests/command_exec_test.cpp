@@ -4948,8 +4948,6 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
     const auto overwrite = c::OverwriteByExpression::by_position(relation, query, c::Literal::true_literal());
     const auto dynamic = c::OverwritePartitionsDynamic::by_position(relation, query);
     const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    check(strategy->apply(append).empty() && strategy->apply(overwrite).empty() && strategy->apply(dynamic).empty(),
-        "ordinary writes without a prepared Write are declined before physical construction");
     const auto context_calls = session->spark_context_calls;
     const auto verify = [&](c::LogicalPlan::Ptr logical, const std::string &name) {
         check(logical->resolved(), "ordinary write dispatch fixture enters resolved");
@@ -4960,6 +4958,9 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
         }
         check(rejected, "prepared connector writes reject explicitly before execution");
     };
+    verify(append, "AppendData");
+    verify(overwrite, "OverwriteByExpression");
+    verify(dynamic, "OverwritePartitionsDynamic");
     verify(append->with_write_and_query(write, query), "AppendData");
     verify(overwrite->with_write_and_query(write, query), "OverwriteByExpression");
     verify(dynamic->with_write_and_query(write, query), "OverwritePartitionsDynamic");

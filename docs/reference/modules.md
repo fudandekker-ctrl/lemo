@@ -43,7 +43,7 @@ V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoop
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
-V2 写入分布配置的 connector 描述归 Catalyst；`V2ExpressionUtils` 与 `DistributionAndOrderingUtils` 归 `lemo_spark_execution`，共享 resolved 转换并保实际类型规则提供边界，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
+写入分布配置的共享 connector 描述归 Catalyst；`V2ExpressionUtils` 归 `lemo_spark_execution`，保留读侧 resolved 转换。专属 DistributionAndOrderingUtils 与 Session 类型规则注入已删除，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
 
 V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
 
@@ -59,7 +59,7 @@ V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst e
 
 V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connector 引用解析归 Catalyst plans；execution 转换工具委派 pure resolver，无 plans → execution 反链，见[模型 owner](spark-plan.md#v2-batch-write-model)。
 
-V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，通过 Session 的受管类型规则服务接写分布准备；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
+WritePreparation 的文件输出准备与 metadata-delete 逻辑规则归 `lemo_spark_execution`；connector builder 协商和 Session 写分布注入已删除；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
 
 静态文件裁剪及 Catalog/InMemory/PartitioningAware 索引、FileStatusCache、路径/分区元信息算法归 `lemo_spark_execution`；原目录统计逆向映射仍归 Catalyst plans，文件 IO/native 运算由明确provider承担，见[静态裁剪 owner](spark-plan.md#static-file-partition-pruning)。
 

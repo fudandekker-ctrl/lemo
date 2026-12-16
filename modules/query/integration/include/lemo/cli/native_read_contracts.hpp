@@ -61,7 +61,6 @@ struct NativeReadSessionOptions {
     execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cache_serializer;
     execution::PlanningBorrow<const execution::CacheManagerHost> cache_host;
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_command_host;
-    execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_resolution;
     execution::PlanningBorrow<const execution::command::ViewCommandHost> view_host;
     using ViewLookup = catalyst::RelationResolutionSettings::LookupPersistentView;
     ViewLookup persistent_view_lookup;
@@ -78,7 +77,6 @@ struct NativeReadSessionOptions {
         cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>,
         cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
         cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>,
-        cppgc::Member<const execution::datasources::v2::DistributionAndOrderingResolution>,
         cppgc::Member<const execution::command::ViewCommandHost>, catalyst::FieldCodec<ViewLookup>::Stored, bool>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);

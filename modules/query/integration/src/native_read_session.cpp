@@ -24,7 +24,6 @@
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
 #include "lemo/cli/native_metadata_only_query_host.hpp"
-#include "lemo/execution/datasources/v2/distribution_and_ordering_utils.hpp"
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -415,7 +414,7 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
         access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
         access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
-        access.member(write_resolution), access.member(view_host),
+        access.member(view_host),
         c::FieldCodec<ViewLookup>::store(access, persistent_view_lookup), catalog_commands};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
@@ -431,8 +430,8 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
         access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
         access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
-        access.local(std::get<15>(stored)), access.local(std::get<16>(stored)),
-        c::FieldRead<c::FieldCodec<ViewLookup>::Stored>::read(access, std::get<17>(stored)), std::get<18>(stored)};
+        access.local(std::get<15>(stored)),
+        c::FieldRead<c::FieldCodec<ViewLookup>::Stored>::read(access, std::get<16>(stored)), std::get<17>(stored)};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -619,7 +618,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
                     const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
                 const auto active = e::QueryExecutionSession::active_session();
                 if (const auto native = owner.cast<const NativeReadSession>(active)) {
-                    const bool catalog_commands = std::get<3>(captured) && std::get<18>(native->fields_.get<7>()) &&
+                    const bool catalog_commands = std::get<3>(captured) && std::get<17>(native->fields_.get<7>()) &&
                         native->analyzer()->catalog_manager() == std::get<2>(captured);
                     const auto &cache_host = std::get<4>(captured);
                     const bool refresh_resource = cache_host && native->cache_manager_host() == cache_host;
@@ -680,9 +679,6 @@ e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
 }
 std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
-e::PlanningBorrow<const e::datasources::v2::DistributionAndOrderingResolution> NativeReadSession::write_distribution_resolution() const {
-    return e::CurrentAccess::get().local(std::get<15>(fields_.get<7>()));
-}
 e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_only_query_host() const {
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<NativeMetadataOnlyQueryHost>::make(access, fields_.get<0>().get());
@@ -734,7 +730,7 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
         if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
     });
     const auto self = local_self<NativeReadSession>();
-    if (session_control_plan(plan, self, std::get<18>(fields_.get<7>()), bool(cache_manager_host()))) return;
+    if (session_control_plan(plan, self, std::get<17>(fields_.get<7>()), bool(cache_manager_host()))) return;
     const auto definition = view_command_definition(plan, self);
     validate_native_optimizer_read_plan(*connection(), definition ? definition : plan, c::OptimizerReadPhase::Before);
 }
@@ -764,7 +760,7 @@ e::PlanningBorrow<const e::datasources::v2::CacheTableCommandHost> NativeReadSes
     return e::CurrentAccess::get().local(std::get<14>(fields_.get<7>()));
 }
 e::PlanningBorrow<const e::command::ViewCommandHost> NativeReadSession::view_command_host() const {
-    return e::CurrentAccess::get().local(std::get<16>(fields_.get<7>()));
+    return e::CurrentAccess::get().local(std::get<15>(fields_.get<7>()));
 }
 e::PlanningBorrow<const e::command::CommandStringResultRuntime> NativeReadSession::command_string_result_runtime() const {
     auto access = e::CurrentAccess::get();

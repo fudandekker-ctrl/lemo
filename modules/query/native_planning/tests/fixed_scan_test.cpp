@@ -250,9 +250,8 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
     const auto without_scan = cast<const c::ReplaceData>(
         make<v::WritePreparation>()->apply(replace->with_new_query(local)));
     check(bool(without_scan), "WritePreparation lost the empty replacement command");
-    const auto local_write = cast<const FixedReplacementWrite>(without_scan->write());
-    check(local_write && !local_write->scan() && without_scan->query() == local,
-        "eliminated target scan did not retain its existing output query");
+    check(!without_scan->write() && without_scan->query() == local,
+        "file-only preparation leaves the replacement query unconfigured");
 
     const auto merge_info = make<c::connector::RowLevelOperationInfoImpl>(
         c::connector::RowLevelOperation::Command::MERGE, c::CaseInsensitiveStringMap{});
@@ -270,16 +269,15 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
     const auto merge = cast<const c::ReplaceData>(replace->with_new_table(merge_relation));
     const auto insert_only = merge->with_new_query(inserted);
     const auto planned_insert = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(insert_only));
-    check(planned_insert && planned_insert->write() && planned_insert->query() == inserted &&
+    check(planned_insert && !planned_insert->write() && planned_insert->query() == inserted &&
         planned_insert->operation()->command() == c::connector::RowLevelOperation::Command::MERGE,
         "scan-free MERGE lost its nonempty insertion query");
     const auto prepared = make<v::GroupBasedRowLevelOperationScanPlanning>()->apply(replace);
     const auto planned = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(prepared));
     check(bool(planned), "WritePreparation lost the fixed replacement command");
-    const auto actual_write = cast<const FixedReplacementWrite>(planned->write());
     const auto planned_scan = cast<const c::DataSourceScanRelation>(planned->query()->children()[0]);
-    check(actual_write && planned_scan && actual_write->scan() == planned_scan->scan(),
-        "RewriteUpdateTable and WritePreparation disagreed on the configured group scan");
+    check(!planned->write() && planned_scan && planned == prepared,
+        "file-only preparation preserves the group scan without constructing a connector write");
 }
 void real_catalog_and_lifetimes() {
     Temporary temporary;execution::PlanningHeapHost host;
