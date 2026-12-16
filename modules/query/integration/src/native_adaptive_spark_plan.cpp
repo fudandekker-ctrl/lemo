@@ -432,6 +432,11 @@ bool NativeAdaptiveSparkPlanExec::can_restore_admitted_read(e::PlanningBorrow<co
         [&](e::SparkPlan::Ptr node,std::optional<uint32_t> consumer) {
             if (auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(node))
                 consumer=registry()->binding_for(exchange).producer_stage;
+            if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(node)) {
+                const auto owner=registry()->binding_for(stage->shuffle()).producer_stage;
+                visit(stage->shuffle()->child(),owner);
+                return;
+            }
             if (node == read) {
                 found=true;
                 valid &= registry()->admits_intermediate_read(read,consumer);

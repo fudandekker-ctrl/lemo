@@ -2535,7 +2535,7 @@ private:
 
 void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
-        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false,bool hash_dag=false,bool shared_graph_loss=false) {
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false,bool hash_dag=false,bool shared_graph_loss=false,bool after_sibling=false) {
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
@@ -2834,6 +2834,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             return false;
         };
         std::set<uint32_t> new_branches;
+        std::optional<uint32_t> preserved_sibling;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
             if(shared_graph_loss) {
@@ -2857,6 +2858,14 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     for(const auto &stage:stages)
                         if(!was_present(stage.id) && parents(stage).count(parent))new_branches.insert(stage.id);
                     if(new_branches.size()!=2) {new_branches.clear();continue;}
+                    if (after_sibling) {
+                        const auto healthy=*new_branches.begin();
+                        if (consumer.stage_id==healthy) return true;
+                        const auto complete=std::find_if(facts->generations.begin(),facts->generations.end(),
+                            [&](const auto &value) { return value->statistics.stage_id==healthy; });
+                        if (complete==facts->generations.end()) return false;
+                        preserved_sibling=healthy;
+                    }
                     const auto &task=task_for(consumer.stage_id,consumer.task_id);
                     for(const auto &generation:facts->generations)if(generation->statistics.stage_id==parent)
                         for(const auto &manifest:generation->blocks.producers)for(const auto &file:manifest->outputs)
@@ -2942,7 +2951,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
             return true; // An empty reducer has no payload to remove; try the next Task.
         };
-        const auto suffix=loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode);
+        const auto suffix=(loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode))+(after_sibling?"-after-sibling":"");
         test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(hash_dag?"dag-":"")+(sort_final?"sorted-":"")+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
         std::future<bool> cancellation;
         struct StopCancellation {
@@ -3010,6 +3019,19 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
             check(facts->jobs==1 && fetched && repaired && map_retries==1 && selected_branches==new_branches,
                 "expected one shared map retry and completed output from both installed branches");
+            if (after_sibling) {
+                check(preserved_sibling.has_value(),"loss must follow completed sibling publication");
+                size_t publications=0, selected=0, attempts=0;
+                for (const auto &value:facts->generations)
+                    publications+=value->statistics.stage_id==*preserved_sibling;
+                for (const auto &attempt:coordinator.attempts()) if (attempt.identity.stage_id==*preserved_sibling) {
+                    check(attempt.identity.attempt_id<=1 && attempt.state!="fetch_failed",
+                        "completed sibling must rebuild once without a read failure");
+                    selected+=attempt.state=="selected";
+                    ++attempts;
+                }
+                check(publications==2 && selected==1 && attempts==2,"shared generation invalidation must rebuild the completed sibling exactly once");
+            }
             for (auto branch : new_branches) {
                 const auto &stages = facts->admitted->plan().stages;
                 const auto installed = std::find_if(stages.begin(),stages.end(),[&](const auto &stage) { return stage.id == branch; });
@@ -4505,6 +4527,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             const std::vector<std::pair<fs::path,std::string>> files{
                 {directory.path/"graph-worker-a",first.incarnation()},{directory.path/"graph-worker-b",second.incarnation()}};
             source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true);
+            source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true,true);
             return;
         }
         if(!graph_loss) {
