@@ -618,6 +618,8 @@ lemo 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 lemo_plan 经 lemo_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属。CTest 将该检查注册为 `module_boundaries`。通过项目入口运行 `python3 scripts/run_tests.py --tests module_boundaries`。
 
+检查器在一次调用内复用文件文本、include 解析、目标路径和模块归属，并一次统计 CMake 来源引用数；各规则仍独立检查其依赖闭包。缓存不跨调用保留，每次调用重新建立公共头索引，保证隔离夹具切换源码目录或在调用之间新增、修改、删除文件后重新检查。
+
 `PUBLIC` 只传播公共头实际需要的编译依赖，角色实现或编码适配所需依赖使用 `PRIVATE`。主要接口边界如下；静态库的私有依赖仍通过 CMake 的 link-only 机制参与最终链接，不表示删除运行依赖。
 
 | 构建库 | 公开编译依赖 | 私有实现依赖 |
