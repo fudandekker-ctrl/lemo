@@ -2546,7 +2546,7 @@ ScanBuilderHolder 的三字段 Product 与七个非 Product 可变字段逐项�
 
 复制更换 query，通用解析性沿 query；clone 按源 TreeNode.scala:789–817 的结构 containsChild 判断，隐藏 Some(relation) 若结构等于 query，也单独 clone；Origin/tag 保留。完整四字段 code/JSON 用 provider 身份作不透明元描述，没有 row/value codec。正式 Analyzer/Optimizer 三处拒绝此节点，物理写出/提交、cache invalidation 及源弃用替代路线都未接。本批聚焦与独立审查已完成，`runs/test-runner/20261201T180546Z-c21ba948/report.json` 的完整实例、provider 零回调、实际三门拒绝、模块与文档全部通过。
 
-实读固定 LP 类、DataSourceV2Strategy.scala:179–184 选择分支、BatchWrite.java 与 CustomMetric.java 接口和 DataSourceV2Suite 的 simple counter/onDataWriterCommit 六分区案例；未运行 Spark，不以该上游用例证明本项目 writer 实现。当前 native strategy 无该写入分支，也无 WriteToDataSourceV2Exec 定义。
+实读固定 LP 类、DataSourceV2Strategy.scala:179–184 选择分支、BatchWrite.java 与 CustomMetric.java 接口和 DataSourceV2Suite 的 simple counter/onDataWriterCommit 六分区案例；未运行 Spark，不以该上游用例证明本项目 writer 实现。当前 native strategy 对该命令明确拒绝；WriteToDataSourceV2Exec 物理外壳已[删除](spark-plan.md#v2-table-write-definition)，逻辑描述不代表真实 writer 执行能力。
 
 ### Inline/TVF/transpose 完整 Product 诊断补验
 

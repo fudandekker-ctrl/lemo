@@ -304,12 +304,12 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 090 | 范围外 | AtomicCreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:102 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
 | 091 | 范围外 | ReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:141 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
 | 092 | 范围外 | AtomicReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:190 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
-| 093 | 待讨论 | AppendDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:237 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：run 已执行 to_batch→write_with_v2、finally 指标回报、成功后刷新；缺 BatchWrite Task/提交消费者与生产 post_driver_metrics。；OPERATOR-AppendDataExec |
-| 094 | 待讨论 | OverwriteByExpressionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:255 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：复用 V2 写入命令顺序；缺由覆盖 Write 生成的 BatchWrite 的生产消费者及 driver 指标发布，普通追加不能替代覆盖。；OPERATOR-OverwriteByExpressionExec |
-| 095 | 待讨论 | OverwritePartitionsDynamicExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:272 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：复用 V2 写入命令顺序；缺动态分区覆盖 Write 的生产消费者及 driver 指标发布，分区替换边界仍由 provider 承担。；OPERATOR-OverwritePartitionsDynamicExec |
-| 096 | 待讨论 | ReplaceDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:283 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 任务外壳及 writing_task 选择已移除；投影描述保留，真实 BatchWrite 执行尚未闭合。；OPERATOR-ReplaceDataExec |
-| 097 | 待讨论 | WriteDeltaExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:308 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 任务外壳及 delta task 缓存已移除；投影描述保留，真实 delta 写入及 BatchWrite commit/abort 尚未闭合。；OPERATOR-WriteDeltaExec |
-| 098 | 待讨论 | WriteToDataSourceV2Exec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:329 | V2TableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：run 已尝试 write_with_v2(batch_write())，成功后刷新；当前直接落入父类默认拒绝，缺既有 BatchWrite 到 writer factory、选中 attempt 回执与 commit/abort 的生产绑定。；OPERATOR-WriteToDataSourceV2Exec |
+| 093 | 范围外 | AppendDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:237 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
+| 094 | 范围外 | OverwriteByExpressionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:255 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
+| 095 | 范围外 | OverwritePartitionsDynamicExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:272 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
+| 096 | 范围外 | ReplaceDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:283 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
+| 097 | 范围外 | WriteDeltaExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:308 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
+| 098 | 范围外 | WriteToDataSourceV2Exec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:329 | V2TableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
 | 099 | 待讨论 | DebugExec | sql/core/src/main/scala/org/apache/spark/sql/execution/debug/package.scala:232 | UnaryExecNode, CodegenSupport | **调试消费与统计合同待接。** **单 child 定义/派生指标状态及接口已翻译**；行执行与 dumpStats 明确 mock，codegen 输入/生成/消费、列式/广播保源委托；未安装 debug 用户入口或 evaluator，见[定义边界](#debug-exec-definition)。 本轮源码核对：列式和广播已委托 child；行执行和 dump_stats 明确拒绝，缺采集行数和每列运行时类型并由调试入口汇总的执行宿主。；OPERATOR-DebugExec |
 | 100 | 方案成型 | BroadcastExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala:125 | BroadcastExchangeLike | PP 委托 native backend 生成同查询的 build 声明；原 DAG 选中输出后由 NativeJobExecution 收集元数据，DuckDB 在 Worker 消费。现有失败通知用例原先未启用日志尾部缓存，已修正夹具，关闭后的通知次数仍待运行确认。超时、容量及 null-aware Join 准入待独立核验。；OPERATOR-BroadcastExchangeExec |
 | 101 | 方案成型 | ReusedExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala:48 | LeafExecNode | 复用规则生成包装，包装重写输出属性并委托同一 Exchange 的普通、列式和广播入口。真实多消费者共享同一 Task 输出、失败取消及保留期限仍需匹配制品验证。；OPERATOR-ReusedExchangeExec |
@@ -2988,7 +2988,7 @@ getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存�
 <a id="batch-write-prerequisite"></a>
 ## V2 写 PP 的 BatchWrite 前置抽象（定义完成，执行未接）
 
-[BatchWrite 与提交消息数组 owner](catalyst-catalog.md#batch-write-definition)补齐五方法接口、两个真实默认方法和运行期数组引用适配，供后续 WriteToDataSourceV2Exec/V2TableWriteExec 使用；这是必要抽象，不计作新增 PP；后续 [V2TableWriteExec 抽象定义](#v2-table-write-definition)已单独补齐、writeWithV2 仍默认拒绝，WriteToDataSourceV2Exec 已有物理描述和策略选择。[DataWriterFactory 接口](catalyst-catalog.md#data-writer-factory-definition)已补，DataWriter、实际 writingTask/writeWithV2、提交协调及回调/异常驱动等仍需逐项处理；接口/默认 task 与 mock 见 [V2TableWriteExec 定义](#v2-table-write-definition)；进度状态已[移除](#stream-writer-commit-progress-definition)。
+[BatchWrite 与提交消息数组](catalyst-catalog.md#batch-write-definition)作为共享 connector 接口保留。原 V2 物理写基类、具体命令和任务外壳已[移除](#v2-table-write-definition)，不再将其占位执行列为待接通目标。
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala 中 V2TableWriteExec.writeWithV2 先将零分区输入转换成一个实际空分区，创建 factory，再读 useCommitCoordinator；任务结果回调先写 messages(index)，再加总行数，最后调用 onDataWriterCommit。commit 成功后才记录 commitProgress；任何写入/callback/commit 异常进入同一 messages 数组的 abort，abort 异常作为 suppressed 附到原异常并包装失败。这里仅核读该完整调用链，不声称已经移植或验证；本轮抽象不创建第二提交权威，也不增加 Task/Worker wire 或本地计算实现。
 
@@ -2997,7 +2997,7 @@ getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存�
 <a id="stream-writer-commit-progress-definition"></a>
 ## 写入进度描述（已移除）
 
-StreamWriterCommitProgress 及 V2TableWriteExec 的 commit_progress 状态已删除。该状态在本项目没有生产读写消费者，不能证明真实提交成功；不为批处理写入保留手工赋值的进度模型。既有 SQLMetric、Session、查询 child、复制及失败缓存边界继续保留。正式表写入和提交回执沿[受管写入合同](../design/managed-tables.md)，未接通的 writeWithV2 不因此获得执行能力。
+StreamWriterCommitProgress 及 V2TableWriteExec 的 commit_progress 状态已删除。该状态在本项目没有生产读写消费者，不能证明真实提交成功；不为批处理写入保留手工赋值的进度模型。既有 SQLMetric、Session、查询 child、复制及失败缓存边界继续保留。正式表写入和提交回执沿[受管写入合同](../design/managed-tables.md)，原 writeWithV2 物理外壳亦已[删除](#v2-table-write-definition)。
 
 <a id="join-codegen-support-definition"></a>
 ## JoinCodegenSupport：Join 的 codegen 抽象（范围外，已移除）
@@ -3065,42 +3065,14 @@ Spark/JVM 代码生成不属于当前执行职责；该专属节点/接口及测
 WritingSparkTask、普通与 row-level 任务、通配视图、专属 lease 和物理节点的 writing_task 选择／缓存已删除。它们没有生产执行调用，run/write 仅拒绝执行；正式 Worker 写出直接消费 DuckDB DataChunk，不经过 InternalRow 或 Java iterator 适配。投影描述、SQLMetric、Session、普通节点复制及失败边界保留；不新增替代任务抽象。
 
 <a id="v2-table-write-definition"></a>
-## V2TableWriteExec（抽象定义完成，writeWithV2 mock）
+## V2 物理写命令（已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala:384–459 全 trait；已实读对应 writeWithV2 正常/失败完整分支、WritingSparkTask 及其单例，BatchWrite/DataWriter 接口与 DataSourceV2Suite 的 onDataWriterCommit 分区计数案例。另核对固定 TreeNode.scala:1226–1250 的 UnaryLike child/children/mapChildren 合同。上游源码/用例仅用于取证，未运行；回调成功、提交成功或错误恢复不能据定义推断为本项目能力。
-
-[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/v2_table_write_exec.hpp)沿[已批准单根组合](#v2-command-composition)直接使用 V2CommandExecNode<UnaryExecNode>，不替成 UnaryLike/SparkPlan 或叶命令。保留 public 抽象 query、非 final child→query ；专属 writing_task 已[移除](#writing-spark-task-definition)。output 默认空，producedAttributes 沿 V2 outputSet，partitioning/ordering 保留 SparkPlan 默认，未透传 query 的属性；Session、成功结果缓存及执行环境继续仅由既有 V2 角色持有，不新增第二份。
-
-**沿用的树存储适配**：本项目 UnaryExecNode 在 prepare 阶段将实际唯一 query 字段作为 immutable child 存于 Member/Trace；具体节点的 query getter 必须观察这个字段，不另存一个 query。新抽象的 public virtual child 桥接 query；UnaryExecNode 视图、children/mapChildren/clone 仍沿既有准备字段和 NodeFactory 合同，未全局改变 UnaryLike 的非虚便捷 getter、提前准备/null 校验或 Source lazy children 的求值时机。这是既有[受管树构造合同](catalyst-trees.md)的 native 适配，不宣称任意脱离该构造约束的派生 getter 或 JVM 反射/ABI 都已等价。
-
-本项目不保留上游 commitProgress 附件；删除范围与理由见[进度描述](#stream-writer-commit-progress-definition)。
-
-protected customMetrics 的默认 protected 只读属性为 Map.empty；native 以可覆写只读 getter 观察具体节点准备好的 immutable metric map，默认空值不额外保存一份可变 map。public metrics 按源惰性读取该属性，通过既有 SQLMetricMapLease/封闭资格保存 canonical native 句柄；成功后复用，属性取得或资格校验失败不发布缓存。lease 只保存已有 SQLMetric，不创建 Context、不注册新指标或导入 Task 指针。native map 按值返回，保留 metric 引用/别名和值变化，未模拟 Scala immutable Map 的引用 eq 或 JVM 数字 hash。默认值、metrics/Session/cache 均不变成额外 case 参数。
-
-protected 非 final writeWithV2(BatchWrite) 的签名保留，方法在 query.execute、零分区补一个分区、factory、Task/runJob、结果数组、callback、commit/abort、累计行数及进度更新之前明确抛 definition-only 错误；不会返回伪空成功。上述整个执行/异常实现（包括 abort 失败的 suppressed/wrapper）均未迁移。继承的 public collect/take/tail/iterator/row action 只有在具体 run 成功后才能消费结果；此抽象仍要求具体 run、query 及其他树字段实现，不能独立实例化。
-
-[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)用完整现有单根 V2/Unary fixture 覆盖实际继承/可见性、唯一 query、输出/属性默认、clone 冷状态与结构 key、真实 metric 句柄/别名及 reset、mock 无 factory/commit/abort 调用和失败不缓存。另以只导出 V2 角色的根跨 frame/GC 保留 Session/query/metrics，并核对最后根释放。这些断言覆盖描述层和受管生命周期，不是实际表写入、提交恢复或 ABI 认证；执行结果以对应 runner 报告为准。
-
-V2ExistingTableWriteExec 已在[后续独立定义](#v2-existing-table-write-definition)补齐抽象及 run 控制流、指标发布仍 mock；WriteToDataSourceV2Exec 及已有表具体写 PP 已有描述与策略选择，但真实 writer 执行尚未闭合，完整 DataWriter/CustomTaskMetric runtime 角色决策仍待处理；本增量只补齐该抽象定义，不新增 Task/Worker 协议、提交状态权威、物理数据编码或真实生产接线，四处自定义 PP 不变。
+AppendDataExec、OverwriteByExpressionExec、OverwritePartitionsDynamicExec、ReplaceDataExec、WriteDeltaExec、WriteToDataSourceV2Exec 及 V2TableWriteExec/V2ExistingTableWriteExec 已删除。它们没有真实 writer 执行实现。策略保留原有输入资格门禁，对已准备的对应命令明确拒绝；不创建候选、读取写指标或获取 BatchWrite。逻辑模型、WritePreparation、共享 connector 接口与正式 TableOutput／Worker／metadata 提交链保留。DELETE／TRUNCATE、MergeRows 和普通建表不属于本次删除范围。缓存刷新测试改由保留的 DELETE 回调承接，依赖缓存失效测试由替换表回调承接。
 
 <a id="v2-existing-table-write-definition"></a>
-## V2ExistingTableWriteExec（抽象定义与 run 控制流完成，指标发布 mock）
+## 已有表物理写基类（已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala:351–379 全 trait；已核同文件父 V2TableWriteExec 和已有表写的 concrete trait 组合/字段，Write.java 的 supportedCustomMetrics/reportDriverMetrics 默认、SQLMetrics.scala:151–155 createV2CustomMetric，以及 DataSourceV2Suite 的 onDataWriterCommit 分区计数消费用例。上游源码/用例仅取证、未运行；不是 driver 指标、实际表写或提交恢复已经迁移的证明。
-
-[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/v2_existing_table_write_exec.hpp)直接继承 [V2TableWriteExec](#v2-table-write-definition)，保留 public 纯虚 refreshCache: Function0[Unit] 与 write: Write；回调复用既有受管 UnitFunction0，write 采用既有受管 connector Write，不换成 V1Write/BatchWrite 或裸 native callback。父 query/child、输出/属性、V2 Session/result 角色与唯一根保持原合同，本抽象仍不可单独实例化。源本层 `override val customMetrics` 未带 protected，将父只读属性提升为 public；native 的 custom_metrics 覆写也保持公开，不沿用父层的 protected 可见性。
-
-**eager customMetrics**：通过受保护、构造封闭的 PreparedExisting 在 GC 分配前读取实际 write.supportedCustomMetrics 一次，再按原序逐个读取 name、实际 Session 的 SparkContext、调用现有 createV2CustomMetric，按 name 后值覆盖形成 map；空序列不访问 Context。结果用现有封闭 SQLMetricMapLease 保存，之后 lazy metrics 不重新调 provider。helper 将 concrete write 字段存为唯一 Member；具体节点的 write getter 必须观察 protected prepared_write，不另存另一份 write，重建时重新做这次 eager 捕获。这沿用 NodeFactory 的 prepare/消费构造与[原父树准备适配](#v2-table-write-definition)，不是在构造器内调用尚未初始化的派生虚字段。prepare 失败不分配半成品节点，name/context/工厂错误原样传播。
-
-现有 SQLMetrics.createV2CustomMetric 仍为明确 mock（JVM class-name/plugin 适配未提供），所以非空 supported metrics 当前在构造时失败；不能据空序列定义可用宣称非空指标已经支持，也不能为避免失败将 eager 初始化改为 lazy、静默丢指标或填假零。此定义不修改 CustomMetric/CustomTaskMetric 的公共角色，后者的 Task runtime 决策保持待决。
-
-protected 非 final run 已保留源控制流：write.toBatch 和 writeWithV2 在 try 范围内；成功或异常都调用 postDriverMetrics 一次，只有这一阶段成功后才执行 refreshCache 并返回同一 writtenRows。写失败而 post 成功时重抛原异常；两者均失败则按 Scala finally 语义由 post 异常替代原异常，不添加 suppressed/wrapper，也不重复 post。refresh 自身失败不会再触发 post。native 空 receiver 用明确异常拒绝，不产生 C++ 空指针解引用；这不是 JVM 异常 ABI 等价声明。
-
-protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDriverMetrics、metrics 名称查找/set、executionId 读取和 driver post 之前抛 definition-only；父 writeWithV2 仍整体 mock。本抽象默认 run 因而不能完成实际写入或指标发布；post mock 在 finally 内失败时会遮盖此前的 write/toBatch 错误，这是源 finally 合同的明确结果，不将其写成原写入错误已消失或提交成功。
-
-[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖真实继承/字段引用、customMetrics 的父 protected/本层 public 可见性及实际公开读取、空 metrics 的 eager 单次捕获且不读 Context、后续 lazy 读取不重采、clone 重采、name→Context→工厂的非空构造失败次序，以及正常/toBatch/write/post/refresh 分支的严格日志顺序与 finally 错误优先级。夹具仅为控制流覆盖覆写 helper，提供真实不可变的已完成零列空结果；没有运行 writer/Task/commit，也没有把 null/伪空结果当完成数据。默认实际 mock 路径另检查无 report/factory/commit/abort/refresh 成功。只导出 V2 角色的 frame/GC 断言检查 write/eager map、Session/query/callback 和既有结果 backing 的持有/最后释放。
-
-上述 C++ 全部未编译/运行，不能当成 GC/ABI、成功数据写入、并发指标初始化、异常清理或真实 cache invalidation 的运行认证。脚本文档/模块与固定快照独立审查分开报告。WriteToDataSourceV2Exec、AppendData/Overwrite/Replace/Delta 等具体写 PP、实际 post、完整 DataWriter/CustomTaskMetric runtime 与四处自定义 PP 替换继续留在剩余范围，无新执行阶段/Task wire/提交或恢复权威。
+删除范围及保留职责见[统一说明](#v2-table-write-definition)。原 writeWithV2/postDriverMetrics 占位和专属定义测试不再作为迁移目标；不据此扩大正式 SQL 写入能力。
 
 <a id="sort-task-resource-decision"></a>
 ### 待决：SortExec 的 Task sorter 资源引用

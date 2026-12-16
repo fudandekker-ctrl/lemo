@@ -1,3 +1,5 @@
+#include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
+#include "lemo/catalyst/catalog/supports_delete_v2.hpp"
 #include "../../catalyst/tests/cache_description_fixture.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
@@ -11,14 +13,12 @@
 #include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
-#include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "../../integration/src/native_disk_cache_runtime.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "gtest_runner.hpp"
@@ -739,7 +739,7 @@ private:
     cppgc::Member<const e::CacheManagerHost> delegate_;
     mutable cppgc::Member<const c::LogicalPlan> last_right_;
 };
-class CallbackWriteTable final : public c::Table, public c::SupportsWrite {
+class CallbackWriteTable final : public c::Table, public c::SupportsWrite, public c::SupportsDeleteV2 {
     struct GCArgs {}; friend struct c::NodeFactory<CallbackWriteTable>;
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
@@ -754,24 +754,8 @@ public:
     c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
         throw std::logic_error("callback fixture must not build a writer");
     }
-    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsWrite::Trace(visitor); }
-};
-class CallbackMetadataWrite final : public c::connector::Write {
-    struct GCArgs {}; friend struct c::NodeFactory<CallbackMetadataWrite>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    CallbackMetadataWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Write(access) {}
-};
-class CallbackMetadataBatchWrite final : public c::connector::BatchWrite {
-    struct GCArgs {}; friend struct c::NodeFactory<CallbackMetadataBatchWrite>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    CallbackMetadataBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
-    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr) const override {
-        throw std::logic_error("callback fixture must not create writer factory");
-    }
-    void commit(lemo::connector::WriterCommitMessageArray::Ptr) const override { throw std::logic_error("callback fixture must not commit"); }
-    void abort(lemo::connector::WriterCommitMessageArray::Ptr) const override { throw std::logic_error("callback fixture must not abort"); }
+    void delete_where(const Predicates &) const override { throw std::logic_error("callback fixture must not execute DELETE"); }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsWrite::Trace(visitor); c::SupportsDeleteV2::Trace(visitor); }
 };
 class CallbackTableCatalog final : public c::CatalogPlugin, public c::TableCatalog {
     struct GCArgs {}; friend struct c::NodeFactory<CallbackTableCatalog>;
@@ -813,34 +797,15 @@ void registered_cache_and_write_callback(const Directory &directory) {
     const auto table = make<CallbackWriteTable>();
     const auto target = make<c::DataSourceRelation>(table, c::LogicalPlan::Attributes{
         make<c::AttributeReference>("key", d::LogicalType::BIGINT, true)});
-    const auto query = make<c::LocalRelation>(target->output());
-    const auto append = c::AppendData::by_position(target, query)->with_write_and_query(make<CallbackMetadataWrite>(), query);
-    const auto candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(append);
-    check(candidates.size() == 1, "prepared append has one physical candidate");
-    const auto physical = access.cast<const e::datasources::v2::AppendDataExec>(candidates[0]);
-    check(physical && physical->refresh_cache(), "strategy supplies its actual private refresh callback");
+    const auto removal = make<c::DeleteFromTableWithFilters>(target, c::DeleteFromTableWithFilters::Predicates{});
+    const auto candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(removal);
+    check(candidates.size() == 1, "metadata DELETE has one physical candidate");
+    const auto physical = access.cast<const e::datasources::v2::DeleteFromTableExec>(candidates[0]);
+    check(physical && physical->refresh_cache(), "DELETE strategy supplies the retained refresh callback");
     host->reset();
     physical->refresh_cache()->apply();
     check(host->comparisons == 1 && host->last_right() == target && manager->cached_data().size() == 1 &&
         manager->cached_data()[0] == replacement, "actual callback matches retained target relation and leaves unrelated registered cache intact");
-    const auto batch = make<CallbackMetadataBatchWrite>();
-    const auto batch_command = make<e::datasources::v2::WriteToDataSourceV2>(target, batch, query,
-        std::vector<Borrow<c::connector::CustomMetric>>{});
-    const auto batch_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(batch_command);
-    check(batch_candidates.size() == 1, "batch write has one physical candidate");
-    const auto batch_physical = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(batch_candidates[0]);
-    check(batch_physical && batch_physical->batch_write() == batch, "batch write dispatch retains actual provider");
-    host->reset();
-    batch_physical->refresh_cache()->apply();
-    check(host->comparisons == 1 && host->last_right() == target && manager->cached_data()[0] == replacement,
-        "actual write invalidation callback matches exact retained relation and preserves unrelated cached entry");
-    const auto absent_relation = make<e::datasources::v2::WriteToDataSourceV2>(Borrow<c::DataSourceRelation>{}, batch, query,
-        std::vector<Borrow<c::connector::CustomMetric>>{});
-    const auto no_target = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(
-        make<e::datasources::v2::DataSourceV2Strategy>()->apply(absent_relation).at(0));
-    host->reset();
-    no_target->refresh_cache()->apply();
-    check(host->comparisons == 0 && manager->cached_data()[0] == replacement, "optional absent relation skips invalidation matching");
     const auto catalog = make<CallbackTableCatalog>();
     const auto id = c::Identifier::of({"MiXed"}, "old");
     const auto resolved = make<c::ResolvedTable>(catalog, id, table, target->output());
@@ -941,14 +906,10 @@ void registered_cache_and_write_callback(const Directory &directory) {
     check(manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
         "actual replaced-table callback reconstructs supplied native source key and removes matched registered cache");
     manager->cache_query(session, derived, std::optional<std::string>{"write-dependent"}, level);
-    const auto invalidate_command = make<e::datasources::v2::WriteToDataSourceV2>(cached_source, batch, query,
-        std::vector<Borrow<c::connector::CustomMetric>>{});
-    const auto invalidate = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(
-        make<e::datasources::v2::DataSourceV2Strategy>()->apply(invalidate_command).at(0));
-    check(invalidate && manager->cached_data().size() == 2, "write-dependent native cache exists before invalidation");
-    invalidate->refresh_cache()->apply();
+    check(manager->cached_data().size() == 2, "dependent native cache exists before table invalidation");
+    replace->invalidate_cache()->apply(catalog, cached_source->table(), cached_id);
     check(manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
-        "actual write invalidation callback cascades through dependent native cache and retains unrelated entry");
+        "actual table invalidation callback cascades through dependent native cache and retains unrelated entry");
     check(splits->value == 0 && owner.trace->compilations == 0,
         "source cache registration, recache and cascade prepare metadata without splitting files or compiling Tasks");
     manager->clear_cache();

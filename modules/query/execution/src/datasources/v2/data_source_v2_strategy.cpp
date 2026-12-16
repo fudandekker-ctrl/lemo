@@ -43,8 +43,6 @@
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/catalyst/plans/logical/set_variable.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
-#include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
-#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
 #include "lemo/catalyst/plans/logical/create_index.hpp"
@@ -128,35 +126,6 @@ c::ColumnArray::Ptr convert_table_columns(PlanningOwnerAccess &access, const c::
     for (const auto &column : definitions) columns.push_back(column->to_v2_column(statement));
     return c::NodeFactory<c::ColumnArray>::make(access, std::move(columns));
 }
-class InvalidateWriteRelation final : public UnitFunction0 {
-    friend struct c::NodeFactory<InvalidateWriteRelation>;
-    struct GCArgs {
-        cppgc::Member<const QueryExecutionSession> session;
-        cppgc::Member<const c::DataSourceRelation> relation;
-    };
-    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
-            PlanningBorrow<const c::DataSourceRelation> relation) {
-        return {access.member(session), access.member(relation)};
-    }
-public:
-    InvalidateWriteRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnitFunction0(access), session_(args.session), relation_(args.relation) {}
-    void Trace(cppgc::Visitor *visitor) const override {
-        UnitFunction0::Trace(visitor);
-        visitor->Trace(session_);
-        visitor->Trace(relation_);
-    }
-    void apply() const override {
-        auto access = c::CurrentAccess::get();
-        const auto relation = access.local(relation_);
-        if (!relation) return;
-        const auto session = access.local(session_);
-        session->cache_manager()->uncache_query(session, relation, true);
-    }
-private:
-    cppgc::Member<const QueryExecutionSession> session_;
-    cppgc::Member<const c::DataSourceRelation> relation_;
-};
 class InvalidateReplacedTable final : public InvalidateTableCacheFunction3 {
     friend struct c::NodeFactory<InvalidateReplacedTable>;
     struct GCArgs { cppgc::Member<const QueryExecutionSession> session; };
@@ -480,61 +449,39 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
-        const auto session = active_session();
-        const auto invalidate = c::NodeFactory<InvalidateWriteRelation>::make(access, session, write->relation());
-        return {c::NodeFactory<WriteToDataSourceV2Exec>::make(access, session, write->batch_write(),
-            invalidate, write->custom_metrics(), plan_later(write->query()))};
+        throw UnsupportedQueryExecutionPath("Connector batch write execution is unsupported");
     }
     if (const auto append = access.cast<const c::AppendData>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(append->table());
         const auto write = append->write();
         if (!relation || !write) return {};
-        const auto session = active_session();
-        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
-
-        const auto query = c::NodeFactory<PlanLater>::make(access, append->query());
-        return {c::NodeFactory<AppendDataExec>::make(access, session, refresh, write, query)};
+        throw UnsupportedQueryExecutionPath("AppendData execution is unsupported");
     }
     if (const auto overwrite = access.cast<const c::OverwriteByExpression>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
         const auto write = overwrite->write();
         if (!relation || !write) return {};
-        const auto session = active_session();
-        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
-
-        return {c::NodeFactory<OverwriteByExpressionExec>::make(access, session, refresh, write,
-            c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
+        throw UnsupportedQueryExecutionPath("OverwriteByExpression execution is unsupported");
     }
     if (const auto overwrite = access.cast<const c::OverwritePartitionsDynamic>(plan)) {
         const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
         const auto write = overwrite->write();
         if (!relation || !write) return {};
-        const auto session = active_session();
-        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
-        return {c::NodeFactory<OverwritePartitionsDynamicExec>::make(access, session, refresh, write,
-            c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
+        throw UnsupportedQueryExecutionPath("OverwritePartitionsDynamic execution is unsupported");
     }
     if (const auto command = access.cast<const c::ReplaceData>(plan)) {
         const auto target = access.cast<const c::DataSourceRelation>(command->table());
         const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
         const auto write = command->write();
         if (!target || !original || !write) return {};
-        const auto session = active_session();
-        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, original);
-        const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
-        return {c::NodeFactory<ReplaceDataExec>::make(access, session, refresh,
-            command->projections(), write, query)};
+        throw UnsupportedQueryExecutionPath("ReplaceData execution is unsupported");
     }
     if (const auto command = access.cast<const c::WriteDelta>(plan)) {
         const auto target = access.cast<const c::DataSourceRelation>(command->table());
         const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
         const auto write = command->write();
         if (!target || !original || !write) return {};
-        const auto session = active_session();
-        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, original);
-        const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
-        return {c::NodeFactory<WriteDeltaExec>::make(access, session, refresh,
-            command->projections(), write, query)};
+        throw UnsupportedQueryExecutionPath("WriteDelta execution is unsupported");
     }
     if (const auto removal = access.cast<const c::DeleteFromTable>(plan)) {
         const auto scan = access.cast<const c::DataSourceScanRelation>(removal->table());
