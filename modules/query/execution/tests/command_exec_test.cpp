@@ -101,10 +101,6 @@
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
-#include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/replace_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/atomic_replace_table_as_select_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -3333,278 +3329,6 @@ void atomic_replace_table_definition(Borrow<Session> session) {
     check(make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate)->metrics().empty(), "failed constructor does not poison later complete construction");
 }
 
-class CreateAsSelectBaseProbe final : public e::datasources::v2::V2CreateTableAsSelectBaseExec {
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedSession session; };
-    friend struct c::NodeFactory<CreateAsSelectBaseProbe>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, e::QueryExecutionSession::Ptr session) { return {capture_origin(), prepare_children(access, {}), prepare_session(access, session)}; }
-public:
-    CreateAsSelectBaseProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : V2CreateTableAsSelectBaseExec(access, std::move(args.children), std::move(args.origin), args.session) {}
-    using V2CreateTableAsSelectBaseExec::get_v2_columns;
-    using V2CreateTableAsSelectBaseExec::write_to_table;
-    std::string node_name() const override { return "CreateAsSelectBaseProbe"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { check(children.empty(), "probe leaf"); return make<CreateAsSelectBaseProbe>(session()); }
-    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "probe expressions"); return copy_with_children({}); }
-    bool same_parameters(const e::SparkPlan &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
-    e::CollectedPlanResult::Ptr run() const override { throw std::logic_error("unused probe run"); }
-};
-void create_table_as_select_definition(Borrow<Session> session) {
-    using Create = e::datasources::v2::CreateTableAsSelectExec;
-    using Base = e::datasources::v2::V2CreateTableAsSelectBaseExec;
-    static_assert(std::is_base_of_v<Base, Create> && std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Base>);
-    auto access = c::CurrentAccess::get();
-    auto catalog = make<DefinitionTableCatalog>("ctas"); auto capability = access.cast<const c::TableCatalog>(catalog);
-    auto id = c::Identifier::of({"Mixed", ""}, "T");
-    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
-    auto ref = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
-    auto partition = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{ref});
-    Create::Partitioning parts{partition, partition};
-    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"),
-        c::TableSpec::Properties{{"same", "table-option"}}, std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    c::TableSpec::Properties options{{"same", "write-option"}, {"", ""}};
-    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
-    auto context_before = session->spark_context_calls;
-    auto plan = make<Create>(session, capability, id, parts, logical, spec, options, false);
-    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == logical && plan->table_spec() == spec &&
-        plan->write_options() == options && !plan->if_not_exists() && plan->session() == session && plan->properties().at("owner") == "pg_alice" &&
-        plan->properties().at("option.same") == "table-option" && plan->write_options().at("same") == "write-option" && session->spark_context_calls == context_before,
-        "CreateTableAsSelect retains seven fields, separate write options and eager table properties; non-atomic node adds no context/metric eager calls");
-    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->produced_attributes().empty() &&
-        plan->references().empty() && plan->metrics().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "logical query remains an opaque case field of a physical leaf, with empty source output and conservative defaults");
-    auto empty_query = make<c::LocalRelation>(e::SparkPlan::Attributes{});
-    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    check(!make<Create>(session, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("ctas")), id, parts, logical, spec, options, false)->fast_equals(*plan) &&
-        !make<Create>(session, capability, c::Identifier::of({}, "T"), parts, logical, spec, options, false)->fast_equals(*plan) &&
-        !make<Create>(session, capability, id, Create::Partitioning{partition}, logical, spec, options, false)->fast_equals(*plan) &&
-        !make<Create>(session, capability, id, parts, empty_query, spec, options, false)->fast_equals(*plan) &&
-        !make<Create>(session, capability, id, parts, logical, other_spec, options, false)->fast_equals(*plan) &&
-        !make<Create>(session, capability, id, parts, logical, spec, c::TableSpec::Properties{}, false)->fast_equals(*plan), "catalog/identifier/partitions/query/TableSpec/writeOptions form independent source keys");
-    auto if_exists = make<Create>(session, capability, id, parts, logical, spec, options, true);
-    check(!if_exists->fast_equals(*plan), "ifNotExists is the seventh key, not a constructor-time catalog lookup");
-    {
-        c::CurrentUserContext::Scope bob(std::string("pg_bob")); auto copy = cast<Create>(plan->clone());
-        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session && copy->query() == logical &&
-            copy->partitioning() == parts && copy->write_options() == options && copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice",
-            "clone retains seven raw fields and actual Session while recomputing eager owner outside the case key");
-    }
-    size_t visits = 0; auto changed = cast<Create>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
-    check(changed && visits == 0 && changed->query() == logical, "metadata traversal does not rewrite logical query expressions as physical fields");
-    auto probe = make<CreateAsSelectBaseProbe>(session);
-    for (bool nullable : {false, true}) rejects<std::logic_error>([&] { probe->get_v2_columns(c::PlanSchema{}, nullable); });
-    for (bool overwrite : {false, true}) rejects<std::logic_error>([&] { probe->write_to_table(capability, {}, options, id, logical, overwrite); });
-    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, if_exists}) {
-        bool mock = false;
-        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "CreateTableAsSelectExec execution is not implemented (definition-only translation)"; }
-        check(mock && catalog->calls == 0 && session->execute_plan_calls == 0 && session->spark_context_calls == context_before,
-            "run/helpers do not look up/create/load/drop tables, execute logical writes, fetch context or fake empty success under either flag");
-    }
-}
-
-void atomic_create_table_as_select_definition(Borrow<Session> session) {
-    using Atomic = e::datasources::v2::AtomicCreateTableAsSelectExec;
-    using Plain = e::datasources::v2::CreateTableAsSelectExec;
-    static_assert(std::is_same_v<c::Table::Ptr, Borrow<c::Table>>);
-    static_assert(std::is_base_of_v<e::datasources::v2::V2CreateTableAsSelectBaseExec, Atomic> && !std::is_base_of_v<Plain, Atomic>);
-    static_assert(std::is_same_v<decltype(std::declval<const Atomic &>().catalog()), Borrow<c::StagingTableCatalog>>);
-    auto access = c::CurrentAccess::get();
-    auto staged = make<DefinitionStagedTable>();
-    auto array = make<c::TransformArray>(c::TransformArray::Values{});
-    auto catalog = make<DefinitionStagingCatalog>(staged, array); auto capability = access.cast<const c::StagingTableCatalog>(catalog);
-    auto id = c::Identifier::of({"Mixed", ""}, "T");
-    auto query = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
-    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
-    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
-    Atomic::Partitioning parts{transform, transform};
-    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{{"k", "table"}},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    c::TableSpec::Properties options{{"k", "write"}, {"", ""}};
-    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
-    auto contexts = session->spark_context_calls, declarations = catalog->metric_reads;
-    auto plan = make<Atomic>(session, capability, id, parts, query, spec, options, false);
-    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == query && plan->table_spec() == spec &&
-        plan->write_options() == options && !plan->if_not_exists() && plan->session() == session && plan->properties().at("owner") == "pg_alice" &&
-        plan->properties().at("option.k") == "table" && plan->write_options().at("k") == "write" && plan->metrics().empty() &&
-        session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1,
-        "AtomicCTAS retains seven fields and independent options; properties precede actual Context and eager catalog commit metrics even when empty");
-    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty() &&
-        plan->produced_attributes().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "AtomicCTAS logical query remains a nonphysical source field on a leaf with conservative defaults");
-    auto plain = make<Plain>(session, access.cast<const c::TableCatalog>(catalog), id, parts, query, spec, options, false);
-    check(!plain->fast_equals(*plan) && !plan->fast_equals(*plain), "atomic CTAS has its own source type rather than inheriting the ordinary node");
-    auto other_catalog = make<DefinitionStagingCatalog>(staged, array);
-    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    check(!make<Atomic>(session, access.cast<const c::StagingTableCatalog>(other_catalog), id, parts, query, spec, options, false)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, c::Identifier::of({}, "Other"), parts, query, spec, options, false)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, Atomic::Partitioning{transform}, query, spec, options, false)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, make<c::LocalRelation>(e::SparkPlan::Attributes{}), spec, options, false)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, query, other_spec, options, false)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, query, spec, c::TableSpec::Properties{}, false)->fast_equals(*plan), "first six source fields independently affect structural identity");
-    auto if_not_exists = make<Atomic>(session, capability, id, parts, query, spec, options, true);
-    check(!if_not_exists->fast_equals(*plan), "ifNotExists is the seventh independent source key");
-    {
-        c::CurrentUserContext::Scope bob(std::string("pg_bob")); contexts = session->spark_context_calls; declarations = catalog->metric_reads;
-        auto copy = cast<Atomic>(plan->clone());
-        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->query() == query && copy->session() == session &&
-            copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice" &&
-            session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1, "copy preserves seven keys but recaptures owner and real context/catalog declarations");
-    }
-    size_t visits = 0; auto rewritten = cast<Atomic>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
-    check(rewritten && visits == 0 && rewritten->query() == query, "metadata traversal does not rewrite the logical query");
-    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, if_not_exists}) {
-        bool mock = false;
-        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "AtomicCreateTableAsSelectExec execution is not implemented (definition-only translation)"; }
-        check(mock && catalog->catalog_calls == 0 && catalog->creates == 0 && catalog->replaces == 0 && catalog->upserts == 0 &&
-            staged->commits == 0 && staged->aborts == 0 && session->execute_plan_calls == 0, "both flags reject before lookup/stage/create/write/commit/abort and do not fabricate atomic publication");
-    }
-    auto custom = make<DefinitionCustomMetric>(); catalog->set_metric(custom); declarations = catalog->metric_reads;
-    check(plan->metrics().empty() && catalog->metric_reads == declarations, "eager metric snapshot does not reread catalog mutations");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && catalog->metric_reads == declarations + 1 && custom->name_calls == 1, "clone reads actual changed declarations and rejects nonempty custom factory explicitly");
-    catalog->set_metric({}); declarations = catalog->metric_reads; session->fail_context = true;
-    rejects<std::runtime_error>([&] { make<Atomic>(session, capability, id, parts, query, spec, options, false); });
-    session->fail_context = false;
-    check(catalog->metric_reads == declarations && make<Atomic>(session, capability, id, parts, query, spec, options, false)->metrics().empty(),
-        "context failure precedes catalog read and cannot poison later construction");
-}
-
-void replace_table_as_select_definition(Borrow<Session> session) {
-    using Replace = e::datasources::v2::ReplaceTableAsSelectExec;
-    using Create = e::datasources::v2::CreateTableAsSelectExec;
-    static_assert(std::is_base_of_v<e::datasources::v2::V2CreateTableAsSelectBaseExec, Replace> && !std::is_base_of_v<Create, Replace>);
-    auto access = c::CurrentAccess::get();
-    auto catalog = make<DefinitionTableCatalog>("rtas"); auto capability = access.cast<const c::TableCatalog>(catalog);
-    auto id = c::Identifier::of({"Mixed", ""}, "T");
-    auto old_table = make<DefinitionTable>("old");
-    auto invalidate = make<DefinitionInvalidateTableCache>(capability, old_table, id);
-    auto query = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
-    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
-    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
-    Replace::Partitioning parts{transform, transform};
-    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{{"k", "table"}},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    c::TableSpec::Properties options{{"k", "write"}, {"", ""}};
-    c::CurrentUserContext::Scope alice(std::string("pg_alice")); auto contexts = session->spark_context_calls;
-    auto plan = make<Replace>(session, capability, id, parts, query, spec, options, false, invalidate);
-    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == query && plan->table_spec() == spec &&
-        plan->write_options() == options && !plan->or_create() && plan->invalidate_cache() == invalidate && plan->session() == session &&
-        plan->properties().at("owner") == "pg_alice" && plan->properties().at("option.k") == "table" && plan->write_options().at("k") == "write" &&
-        session->spark_context_calls == contexts, "RTAS keeps eight source fields and typed invalidation callback, derives properties without eager context/metrics");
-    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty() &&
-        plan->produced_attributes().empty() && plan->metrics().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "RTAS remains a physical leaf with a raw logical query field and conservative defaults");
-    auto create = make<Create>(session, capability, id, parts, query, spec, options, false);
-    check(!create->fast_equals(*plan) && !plan->fast_equals(*create), "RTAS retains independent source type despite common seven field domains");
-    auto other_callback = make<DefinitionInvalidateTableCache>(capability, old_table, id);
-    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    check(!make<Replace>(session, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("rtas")), id, parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, c::Identifier::of({}, "Other"), parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, id, Replace::Partitioning{transform}, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, id, parts, make<c::LocalRelation>(e::SparkPlan::Attributes{}), spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, id, parts, query, other_spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, id, parts, query, spec, c::TableSpec::Properties{}, false, invalidate)->fast_equals(*plan) &&
-        !make<Replace>(session, capability, id, parts, query, spec, options, false, other_callback)->fast_equals(*plan), "seven independent keys include callback identity distinct from its captures");
-    auto or_create = make<Replace>(session, capability, id, parts, query, spec, options, true, invalidate);
-    check(!or_create->fast_equals(*plan), "orCreate is the eighth source key, not CTAS ifNotExists");
-    {
-        c::CurrentUserContext::Scope bob(std::string("pg_bob")); auto copy = cast<Replace>(plan->clone());
-        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->query() == query && copy->invalidate_cache() == invalidate &&
-            copy->write_options() == options && copy->session() == session && copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice",
-            "copy preserves eight raw fields and Session while recomputing only eager properties outside source key");
-    }
-    size_t visits = 0; auto rewritten = cast<Replace>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
-    check(rewritten && visits == 0 && rewritten->query() == query && rewritten->invalidate_cache() == invalidate, "metadata rewrite leaves LP and callback opaque");
-    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, or_create}) {
-        bool mock = false;
-        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "ReplaceTableAsSelectExec execution is not implemented (definition-only translation)"; }
-        check(mock && catalog->calls == 0 && invalidate->calls == 0 && old_table->schema_reads == 0 && old_table->property_reads == 0 &&
-            session->execute_plan_calls == 0 && session->spark_context_calls == contexts,
-            "both flags reject before lookup/invalidate/drop/create/write or failure cleanup; no atomicity or recovery is fabricated");
-    }
-}
-
-void atomic_replace_table_as_select_definition(Borrow<Session> session) {
-    using Atomic = e::datasources::v2::AtomicReplaceTableAsSelectExec;
-    using Plain = e::datasources::v2::ReplaceTableAsSelectExec;
-    static_assert(std::is_base_of_v<e::datasources::v2::V2CreateTableAsSelectBaseExec, Atomic> && !std::is_base_of_v<Plain, Atomic>);
-    static_assert(std::is_same_v<decltype(std::declval<const Atomic &>().catalog()), Borrow<c::StagingTableCatalog>>);
-    auto access = c::CurrentAccess::get();
-    auto staged = make<DefinitionStagedTable>();
-    auto array = make<c::TransformArray>(c::TransformArray::Values{});
-    auto catalog = make<DefinitionStagingCatalog>(staged, array); auto capability = access.cast<const c::StagingTableCatalog>(catalog);
-    auto id = c::Identifier::of({"Mixed", ""}, "T");
-    auto old_table = make<DefinitionTable>("old");
-    auto invalidate = make<DefinitionInvalidateTableCache>(access.cast<const c::TableCatalog>(catalog), old_table, id);
-    auto query = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
-    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
-    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
-    Atomic::Partitioning parts{transform, transform};
-    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{{"k", "table"}},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    c::TableSpec::Properties options{{"k", "write"}, {"", ""}};
-    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
-    auto contexts = session->spark_context_calls, declarations = catalog->metric_reads;
-    auto plan = make<Atomic>(session, capability, id, parts, query, spec, options, false, invalidate);
-    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == query && plan->table_spec() == spec &&
-        plan->write_options() == options && !plan->or_create() && plan->invalidate_cache() == invalidate && plan->session() == session && plan->properties().at("owner") == "pg_alice" &&
-        plan->properties().at("option.k") == "table" && plan->write_options().at("k") == "write" && plan->metrics().empty() &&
-        session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1,
-        "AtomicRTAS retains eight fields and independent options; properties precede actual Context and eager catalog commit metrics even when empty");
-    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty() &&
-        plan->produced_attributes().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "AtomicRTAS logical query remains a nonphysical source field on a leaf with conservative defaults");
-    auto plain = make<Plain>(session, access.cast<const c::TableCatalog>(catalog), id, parts, query, spec, options, false, invalidate);
-    check(!plain->fast_equals(*plan) && !plan->fast_equals(*plain), "atomic RTAS has its own source type rather than inheriting the ordinary node");
-    auto other_catalog = make<DefinitionStagingCatalog>(staged, array);
-    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
-        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
-    check(!make<Atomic>(session, access.cast<const c::StagingTableCatalog>(other_catalog), id, parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, c::Identifier::of({}, "Other"), parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, Atomic::Partitioning{transform}, query, spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, make<c::LocalRelation>(e::SparkPlan::Attributes{}), spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, query, other_spec, options, false, invalidate)->fast_equals(*plan) &&
-        !make<Atomic>(session, capability, id, parts, query, spec, c::TableSpec::Properties{}, false, invalidate)->fast_equals(*plan), "first six source fields independently affect structural identity");
-    auto other_callback = make<DefinitionInvalidateTableCache>(access.cast<const c::TableCatalog>(catalog), old_table, id);
-    check(!make<Atomic>(session, capability, id, parts, query, spec, options, false, other_callback)->fast_equals(*plan), "callback identity is the eighth source field independently of its captured values");
-    auto or_create = make<Atomic>(session, capability, id, parts, query, spec, options, true, invalidate);
-    check(!or_create->fast_equals(*plan), "orCreate retains its independent source identity");
-    {
-        c::CurrentUserContext::Scope bob(std::string("pg_bob")); contexts = session->spark_context_calls; declarations = catalog->metric_reads;
-        auto copy = cast<Atomic>(plan->clone());
-        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->query() == query && copy->invalidate_cache() == invalidate && copy->session() == session &&
-            copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice" &&
-            session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1, "copy preserves eight keys but recaptures owner and real context/catalog declarations");
-    }
-    size_t visits = 0; auto rewritten = cast<Atomic>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
-    check(rewritten && visits == 0 && rewritten->query() == query && rewritten->invalidate_cache() == invalidate, "metadata traversal does not rewrite the logical query");
-    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, or_create}) {
-        bool mock = false;
-        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "AtomicReplaceTableAsSelectExec execution is not implemented (definition-only translation)"; }
-        check(mock && catalog->catalog_calls == 0 && catalog->creates == 0 && catalog->replaces == 0 && catalog->upserts == 0 &&
-            staged->commits == 0 && staged->aborts == 0 && invalidate->calls == 0 && old_table->schema_reads == 0 && session->execute_plan_calls == 0, "both flags reject before lookup/stage/create/write/commit/abort and do not fabricate atomic publication");
-    }
-    auto custom = make<DefinitionCustomMetric>(); catalog->set_metric(custom); declarations = catalog->metric_reads;
-    check(plan->metrics().empty() && catalog->metric_reads == declarations, "eager metric snapshot does not reread catalog mutations");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && catalog->metric_reads == declarations + 1 && custom->name_calls == 1, "clone reads actual changed declarations and rejects nonempty custom factory explicitly");
-    catalog->set_metric({}); declarations = catalog->metric_reads; session->fail_context = true;
-    rejects<std::runtime_error>([&] { make<Atomic>(session, capability, id, parts, query, spec, options, false, invalidate); });
-    session->fail_context = false;
-    check(catalog->metric_reads == declarations && make<Atomic>(session, capability, id, parts, query, spec, options, false, invalidate)->metrics().empty(),
-        "context failure precedes catalog read and cannot poison later construction");
-}
-
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -5301,17 +5025,6 @@ void ctas_strategy_dispatch(Borrow<Session> session) {
     const auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{
         make<c::connector::FieldReference>(std::vector<std::string>{"key"})});
     const c::V2CreateTablePlan::Transforms transforms{transform};
-    const auto only = [&](c::LogicalPlan::Ptr logical) {
-        const auto candidates = strategy->apply(logical);
-        check(candidates.size() == 1, "analyzed CTAS/RTAS has one physical candidate");
-        return candidates[0];
-    };
-    const auto verify = [&](auto physical) {
-        check(physical && physical->ident()->equals(*id) && physical->query() == query &&
-            physical->partitioning() == transforms && physical->table_spec() == spec &&
-            physical->write_options() == options && physical->session() == session,
-            "CTAS/RTAS dispatch preserves identifier, logical query, transforms, spec, write options and session");
-    };
     const auto execution_calls = session->execute_plan_calls;
     for (const bool atomic : {false, true}) {
         Borrow<c::CatalogPlugin> plugin = atomic ? Borrow<c::CatalogPlugin>(staging) : Borrow<c::CatalogPlugin>(catalog);
@@ -5325,19 +5038,14 @@ void ctas_strategy_dispatch(Borrow<Session> session) {
         const auto analyzed_replace = cast<c::ReplaceTableAsSelect>(replace->mark_as_analyzed(*context));
         check(analyzed_create && analyzed_replace && analyzed_create->is_analyzed() && analyzed_replace->is_analyzed() &&
             analyzed_create->children().empty() && analyzed_replace->children().empty(), "actual analysis transition hides query children");
-        if (atomic) {
-            const auto created = cast<e::datasources::v2::AtomicCreateTableAsSelectExec>(only(analyzed_create));
-            const auto replaced = cast<e::datasources::v2::AtomicReplaceTableAsSelectExec>(only(analyzed_replace));
-            verify(created); verify(replaced);
-            check(created->catalog() == staging && replaced->catalog() == staging && created->if_not_exists() &&
-                !replaced->or_create() && replaced->invalidate_cache(), "staging catalog selects Atomic CTAS/RTAS and preserves flags/callback");
-        } else {
-            const auto created = cast<e::datasources::v2::CreateTableAsSelectExec>(only(analyzed_create));
-            const auto replaced = cast<e::datasources::v2::ReplaceTableAsSelectExec>(only(analyzed_replace));
-            verify(created); verify(replaced);
-            check(created->catalog() == catalog && replaced->catalog() == catalog && created->if_not_exists() &&
-                !replaced->or_create() && replaced->invalidate_cache(), "ordinary catalog selects non-atomic CTAS/RTAS and preserves flags/callback");
-        }
+        const auto expect_unsupported = [&](c::LogicalPlan::Ptr command, const std::string &message) {
+            bool rejected = false;
+            try { strategy->apply(command); }
+            catch (const e::UnsupportedQueryExecutionPath &error) { rejected = std::string(error.what()) == "Unsupported QueryExecution path: " + message; }
+            check(rejected, "CTAS/RTAS rejects explicitly before catalog or query execution");
+        };
+        expect_unsupported(analyzed_create, "CREATE TABLE AS SELECT is unsupported");
+        expect_unsupported(analyzed_replace, "REPLACE TABLE AS SELECT is unsupported");
         check(!create->is_analyzed() && !replace->is_analyzed(), "analysis transition leaves input commands unchanged");
     }
     check(session->execute_plan_calls == execution_calls && catalog->load_calls == 0 && staging->creates == 0 && staging->replaces == 0 && staging->upserts == 0 &&
@@ -5744,10 +5452,6 @@ void contracts(){
     debug_metric_lease_definition(session);
     debug_column_metrics_definition(session);
     debug_exec_definition(session);
-    atomic_replace_table_as_select_definition(session);
-    replace_table_as_select_definition(session);
-    atomic_create_table_as_select_definition(session);
-    create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
     drop_variable_definition(session);
     set_variable_definition(session);

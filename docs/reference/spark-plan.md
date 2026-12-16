@@ -300,10 +300,10 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 086 | 方案成型 | TruncateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/TruncateTableExec.scala:27 | LeafV2CommandExec | **节点已接，生产策略待接。** 命令调用已绑定 TruncatableTable，只在 provider 返回 true 时刷新缓存，正常返回原生空结果。生产原子清空能力和策略仍待接。 新增断言未运行。见[执行边界](#truncate-table-definition)。  已复核正／负布尔分支和只刷新成功变更的原合同；生产原子清空能力仍由实际表 provider 决定。 OPERATOR-TruncateTableExec |
 | 087 | 待讨论 | AppendDataExecV1 | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:35 | V1FallbackWriters, SupportsV1Write | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留 SupportsWrite table、LogicalPlan plan、refreshCache、V1Write 四字段及 sealed V1FallbackWriters 实际组合；eager 自定义指标接口保留，非空指标工厂明确 mock。实际写入、刷新和 finally 回报未接，见[定义边界](#append-data-v1-definition)。 本轮源码核对：V1Write 已声明 to_insertable_relation，但 InsertableRelation 只有前置声明；追加缺实际 relation 与 query 消费宿主，SupportsV1Write 默认拒绝。；OPERATOR-AppendDataExecV1 |
 | 088 | 待讨论 | OverwriteByExpressionExecV1 | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:52 | V1FallbackWriters, SupportsV1Write | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留 table、plan、refreshCache、write 四字段及独立 Overwrite 类型，不新增 filter/overwrite 字段；复用 sealed V1FallbackWriters 的 eager 指标与明确 mock，见[定义边界](#overwrite-by-expression-v1-definition)。实际覆盖/刷新/finally 指标与生产入口未接。 本轮源码核对：与追加共用 V1FallbackWriters，覆盖由传入的 V1Write 决定；缺可消费查询的 relation 和实际覆盖 provider，不能用普通 append 代替。；OPERATOR-OverwriteByExpressionExecV1 |
-| 089 | 待讨论 | CreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:67 | V2CreateTableAsSelectBaseExec | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留七字段，query 是 LogicalPlan 字段而非物理 child，writeOptions 与 TableSpec options 独立；完整父类两个 protected helper 签名保留且明确 mock，见[定义边界](#create-table-as-select-definition)。建表/写入/失败删除和生产入口未接。 本轮源码核对：get_v2_columns 与 write_to_table 均为占位；缺查询 schema 转列与建表后 V2 写入入口，当前无法覆盖写失败后的新表清理。；OPERATOR-CreateTableAsSelectExec |
-| 090 | 待讨论 | AtomicCreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:102 | V2CreateTableAsSelectBaseExec | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留七字段与实际 StagingTableCatalog，query 是 LP 非物理 child，properties/commitMetrics eager，独立于普通 CTAS；父 helper 与非空 custom 工厂继续 mock。stageCreate/写入/commit/abort 未接，见[定义边界](#atomic-create-table-as-select-definition)。 本轮源码核对：有 StagingTableCatalog 接口；缺 staged table 的实际 writer 与发布实现，必须先能写入暂存目标并由同一 provider 处理 commit/abort。；OPERATOR-AtomicCreateTableAsSelectExec |
-| 091 | 待讨论 | ReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:141 | V2CreateTableAsSelectBaseExec | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留八字段及三参数 invalidateCache，query 是 LP 非物理 child，properties eager，orCreate 与 CTAS ifNotExists 不混用；普通替换/drop-create-write 及清理未执行，见[定义边界](#replace-table-as-select-definition)。 本轮源码核对：缺 V2 schema/分区转换与写入链；不能在后续 create/write 仍然不可用时启用前置 drop。；OPERATOR-ReplaceTableAsSelectExec |
-| 092 | 待讨论 | AtomicReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:190 | V2CreateTableAsSelectBaseExec | **写入／事务 provider 与策略待接。** **定义已翻译，run mock**；保留八字段、实际 StagingTableCatalog、原三参数 invalidateCache 和 eager properties/commitMetrics；query 保持 LP 非物理 child。stage/写入/commit/abort 未接，父 helper 与非空指标工厂仍 mock，见[定义边界](#atomic-replace-table-as-select-definition)。 本轮源码核对：缺 staged replace/create 后写入、发布及失败处置的实际 provider；普通替换不能承担该节点的暂存与原子发布。；OPERATOR-AtomicReplaceTableAsSelectExec |
+| 089 | 范围外 | CreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:67 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
+| 090 | 范围外 | AtomicCreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:102 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
+| 091 | 范围外 | ReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:141 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
+| 092 | 范围外 | AtomicReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:190 | V2CreateTableAsSelectBaseExec | 已移除；见[边界](#create-table-as-select-definition) |
 | 093 | 待讨论 | AppendDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:237 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：run 已执行 to_batch→write_with_v2、finally 指标回报、成功后刷新；缺 BatchWrite Task/提交消费者与生产 post_driver_metrics。；OPERATOR-AppendDataExec |
 | 094 | 待讨论 | OverwriteByExpressionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:255 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：复用 V2 写入命令顺序；缺由覆盖 Write 生成的 BatchWrite 的生产消费者及 driver 指标发布，普通追加不能替代覆盖。；OPERATOR-OverwriteByExpressionExec |
 | 095 | 待讨论 | OverwritePartitionsDynamicExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:272 | V2ExistingTableWriteExec | **写入／事务 provider 与策略待接。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认 DataSourceV2Strategy 已有对应物理选择；writeWithV2 仍默认拒绝，driver metrics 与 row-level writing 任务生产执行尚未闭合；本批不新增Task/wire/提交权威。见[本批边界](#batch-pp-definitions-20261203) 本轮源码核对：复用 V2 写入命令顺序；缺动态分区覆盖 Write 的生产消费者及 driver 指标发布，分区替换边界仍由 provider 承担。；OPERATOR-OverwritePartitionsDynamicExec |
@@ -403,7 +403,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | LeafV2CommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2CommandExec.scala:72 | V2CommandExec, LeafLike |
 | V2ExistingTableWriteExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:349 | V2TableWriteExec |
 | V2TableWriteExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:384 | V2CommandExec, UnaryExecNode |
-| V2CreateTableAsSelectBaseExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:669 | LeafV2CommandExec |
+| V2CreateTableAsSelectBaseExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:669 | 已移除；见[边界](#create-table-as-select-definition) |
 | BroadcastExchangeLike | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala:47 | Exchange |
 | Exchange | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala:36 | UnaryExecNode |
 | ShuffleExchangeLike | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala:49 | Exchange |
@@ -2646,57 +2646,24 @@ output/producedAttributes/references/expressions 为空，物理叶无 query chi
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增七字段/独立键、类型区别、eager 空指标/Context 获取顺序及失败、clone owner/指标重算、数组槽位和 staging 默认重载/允许空返回、mock 无 provider/提交动作断言；C++ 未编译/未运行。四个自定义 PP 偏差未替换。
 
 <a id="create-table-as-select-definition"></a>
-### CreateTableAsSelectExec 与 V2CreateTableAsSelectBaseExec（定义完成，run/helper mock）
+### CreateTableAsSelectExec 与 V2CreateTableAsSelectBaseExec（物理外壳已移除）
 
-固定依据 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `WriteToDataSourceV2Exec.scala:67–93/669–704`。核读 DataSourceV2SQLSuite 的 CTAS V2 选择、重复 collect/take、已存在报错、IF NOT EXISTS 保留旧数据及 nullable schema；未运行 Spark 用例，未以这些运行测试认证本项目 CTAS。
-
-[CreateTableAsSelectExec](../../modules/query/execution/include/lemo/execution/datasources/v2/create_table_as_select_exec.hpp)直接继承 [V2CreateTableAsSelectBaseExec](../../modules/query/execution/include/lemo/execution/datasources/v2/v2_create_table_as_select_base_exec.hpp)，父类保留 LeafV2CommandExec 家族及空 output。七个源字段为 TableCatalog catalog、Identifier ident、Seq[connector.Transform] partitioning、**LogicalPlan query**、TableSpec、Map writeOptions、ifNotExists；query 没有改为 SparkPlan 或 physical child，writeOptions 与 TableSpec.options 不合并。catalog 按引用身份，identifier/Transform 有序序列/query/TableSpec/options/flag 按既有值或结构合同参与键。字段均 Trace，Session 保留在 V2 基类，不进入源 case key。
-
-properties val 构造时沿现有 CatalogV2Util 从 TableSpec 转换并捕获当前可信 owner；writeOptions 保持原始空键/值，独立交给未来写路径。clone 保留七字段与原 Session并重算 properties，派生 owner 不进入相等/hash。空 output/producedAttributes/references/expressions、物理叶及保守 partition/order 默认值保留；本节点不增加 metrics 或 eager SparkContext 调用。表达式重写不下钻 query LP。
-
-父类完整保留 protected 可覆写 getV2Columns(StructType, forceNullable): Array[Column]、writeToTable(TableCatalog, Table, writeOptions, Identifier, LogicalPlan, overwrite): Seq[InternalRow]。native 复用 PlanSchema、ColumnArray、实际目录/Table 和受管 LP，以及既有 CollectedPlanResult 行结果合同；两方法均明确 mock，不返回假空 schema/行。源前者 removeInternalMetadata→CharVarchar raw schema→可空调整→Column 转换，后者建立 V2 relation/按 overwrite 选择命令、executePlan/assertCommandExecuted、提交 staging，失败则 staged abort 或普通 drop。本次只核读该调用链，未移植内部 helper 算法、提交或失败回滚。
-
-源 run 会检查表存在及 ifNotExists，建表或按 INSERT privilege 回读，再调用 writeToTable(overwrite=false)。当前 run 在目录查找、建表、query 分析、数据写入及清理前明确 mock；生产 COMMAND/CTAS 前端门禁不变，普通 CTAS 无源原子保证，[原子 CTAS 定义](#atomic-create-table-as-select-definition)已随后补齐，[普通 RTAS 定义](#replace-table-as-select-definition)已随后补齐，[原子 RTAS 定义](#atomic-replace-table-as-select-definition)也已补齐；四种 CTAS/RTAS 的执行均未开放。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增七字段独立键、LP/物理叶边界、options 隔离、owner/clone、父 helper 两 flag 下拒绝和 run 无调用断言，C++ 未编译/未运行。四个自定义 PP 偏差未替换。
+该物理描述及专属定义测试已删除。CTAS／替换表的逻辑描述保留；DataSourceV2Strategy 对已分析、已解析的对应命令明确拒绝，不创建物理候选或调用目录、query、stage/commit/abort。未分析或未解析的命令仍不由此策略选择。普通建表、共享 Catalog/Staging 接口与既有表写入不受影响；不宣称支持 CTAS 或原子替换表。
 
 <a id="atomic-create-table-as-select-definition"></a>
-### AtomicCreateTableAsSelectExec（定义完成，run mock）
+### AtomicCreateTableAsSelectExec（物理外壳已移除）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `WriteToDataSourceV2Exec.scala:102–132`、同文件 V2CreateTableAsSelectBaseExec 全文，以及 DataSourceV2Utils.commitMetrics/commitStagedChanges 的已核读调用链。DataSourceV2SQLSuite 的 V2 CTAS、重复结果入口、nullable schema、IF NOT EXISTS 用例包含普通/atomic 目录或其公共边界；仅核读，未运行或据此认证本项目原子写入。
-
-[AtomicCreateTableAsSelectExec](../../modules/query/execution/include/lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp)直接继承 [同一 CTAS 父类](#create-table-as-select-definition)，与普通 CreateTableAsSelectExec 互不继承。七字段为 **StagingTableCatalog** catalog、Identifier ident、Seq[connector.Transform] partitioning、LogicalPlan query、TableSpec、writeOptions、ifNotExists；不把目录缩为普通 TableCatalog、LP 改成 physical child、或将 writeOptions 合入 TableSpec.options。所有字段受管保留并 Trace，七项独立参与 key/hash，Session 和派生 val 在 case key 外。
-
-构造先计算 properties（含当前可信 owner），再读取实际 Session SparkContext 并调用既有 commitMetrics；空指标也获取 context，非空项仍在 SQLMetrics.createV2CustomMetric 明确 mock，不伪造反射类型名/注册。已构造 map 不随 catalog 后续声明变化重读；copy 保留七字段和原 Session，但重新取得 owner/context/指标。空 output、references、producedAttributes、expressions 和叶子默认 partition/order 不变；clone/表达式遍历不下钻 LP。
-
-源 run 先检查存在/ifNotExists，stageCreate，若返回 null 则按 INSERT privilege load，最后 writeToTable(overwrite=false)；共享父 helper 按 staged 表 commit 或失败 abort。当前 run 在目录查找、stage/回读、query 执行、commit/abort 前拒绝，父两个 helper 也仍 mock。没有建立原子发布/未知结果恢复或修改 metadata 服务职责，生产 COMMAND/CTAS 门禁继续保留。
-
-同一受管目录类型的 `Table::Ptr = PlanningBorrow<const Table>` native 别名补齐了已被 invalidate-cache 接口及共享夹具使用、但原 Table 头未声明的拼写；只为既有 Table 引用域命名，不新增源字段、对象布局、所有权或 wire 类型。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增别名类型断言、七键/类型区别、eager/copy/context 失败与 source mock 边界；C++ 未编译/未运行，stage/数据提交和失败清理未验证。四个自定义 PP 偏差未替换。
+该物理描述及专属定义测试已删除。CTAS／替换表的逻辑描述保留；DataSourceV2Strategy 对已分析、已解析的对应命令明确拒绝，不创建物理候选或调用目录、query、stage/commit/abort。未分析或未解析的命令仍不由此策略选择。普通建表、共享 Catalog/Staging 接口与既有表写入不受影响；不宣称支持 CTAS 或原子替换表。
 
 <a id="replace-table-as-select-definition"></a>
-### ReplaceTableAsSelectExec（定义完成，run mock）
+### ReplaceTableAsSelectExec（物理外壳已移除）
 
-固定依据 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `WriteToDataSourceV2Exec.scala` 的 ReplaceTableAsSelectExec 全文及同文件 CTAS 父类。核读 DataSourceV2SQLSuite 的 RTAS 替换 schema/数据、CREATE OR REPLACE 缺表、缺表报错、重复结果入口及 SPARK-33492 缓存失效。原子目录的并发掉表场景不用于认证本节点；全部用例只读，未运行。
-
-[ReplaceTableAsSelectExec](../../modules/query/execution/include/lemo/execution/datasources/v2/replace_table_as_select_exec.hpp)直接继承既有 V2CreateTableAsSelectBaseExec，与 CTAS 互不继承。八字段依次为 TableCatalog catalog、Identifier ident、Seq[connector.Transform] partitioning、LogicalPlan query、TableSpec、writeOptions、**orCreate**、`(TableCatalog, Table, Identifier) => Unit` invalidateCache；保留既有 InvalidateTableCacheFunction3，未改为无参刷新或增添 staged 目录字段。LP 不是物理 child/inner child/expression，writeOptions 与 TableSpec.options 独立。
-
-catalog/回调按引用身份，其他字段沿既有 identifier/Transform 值、LP/TableSpec 结构、Map/flag 合同参与 key/hash，全部受管持有/Trace；相同回调捕获的两个函数对象仍是不同字段身份。properties val 构造时转换 TableSpec 并捕获当前可信 owner，copy 保留八字段和实际 Session、重算 properties；不增加 metrics 或 eager SparkContext 调用。空 output/producedAttributes/references/expressions 及叶子默认 partition/order 保留，元数据遍历不下钻 LP/回调。
-
-源运行是存在则 load→invalidateCache→drop，不存在且 !orCreate 则报错，之后 create（或按 INSERT privilege 回读）→writeToTable(overwrite=true)。源码明确这一普通路径可能在后续创建/写入失败或新表不支持写时失去已删除的旧表，不能给它添加原子回滚承诺。当前 run 在这些动作前明确 mock；父类 schema/write 两 helper 也仍 mock，没有查表、回调、drop/create、query 执行或失败清理，生产 COMMAND/RTAS 未接。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增八字段独立键、与 CTAS 类型区别、回调类型/身份、eager owner/copy、LP 边界/默认属性及两种 orCreate 无调用拒绝断言，未编译/未运行；实际替换、缓存和恢复未验证，四个自定义 PP 偏差未替换。
+该物理描述及专属定义测试已删除。CTAS／替换表的逻辑描述保留；DataSourceV2Strategy 对已分析、已解析的对应命令明确拒绝，不创建物理候选或调用目录、query、stage/commit/abort。未分析或未解析的命令仍不由此策略选择。普通建表、共享 Catalog/Staging 接口与既有表写入不受影响；不宣称支持 CTAS 或原子替换表。
 
 <a id="atomic-replace-table-as-select-definition"></a>
-### AtomicReplaceTableAsSelectExec（定义完成，run mock）
+### AtomicReplaceTableAsSelectExec（物理外壳已移除）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `WriteToDataSourceV2Exec.scala` 的 AtomicReplaceTableAsSelectExec 全文、CTAS 父类，以及已核读的 DataSourceV2Utils.commitMetrics/commitStagedChanges。DataSourceV2SQLSuite 的原子/普通 RTAS 替换、缺表、提交前掉表、CREATE OR REPLACE、重复结果入口和 SPARK-33492 失效案例仅作来源证据，未运行或认证本项目提交语义。
-
-[AtomicReplaceTableAsSelectExec](../../modules/query/execution/include/lemo/execution/datasources/v2/atomic_replace_table_as_select_exec.hpp)直接继承既有 V2CreateTableAsSelectBaseExec，与普通 RTAS 互不继承。八字段为 **StagingTableCatalog** catalog、Identifier ident、Seq[connector.Transform] partitioning、LogicalPlan query、TableSpec、writeOptions、orCreate、`(TableCatalog, Table, Identifier) => Unit` invalidateCache。目录不降为普通 TableCatalog，回调仍接受源 TableCatalog/实际旧 Table/Identifier 三域；LP 不变成物理 child，writeOptions 与 TableSpec.options 独立。
-
-字段均受管持有/Trace，catalog/回调引用身份及其他值/结构字段独立参与 key/hash；Session 和派生 properties/metrics 不进入 case key。构造先转换 TableSpec/properties，再读取实际 Session SparkContext、调用既有 commitMetrics；空声明也读取 context，非空项明确在现有 custom factory mock 拒绝。clone 保留八字段/原 Session，重算可信 owner 与指标声明；已构造 map 不随 catalog 后续改变重读。output/producedAttributes/references/expressions 为空，物理叶及默认 partition/order 保留，表达式遍历不下钻 query 或回调。
-
-源 run 先 getV2Columns，再在存在时 load→invalidateCache；orCreate 选 stageCreateOrReplace，否则在存在时 stageReplace 并转换 NoSuchTable 异常，不存在则 missing-table；staged 为 null 时按 INSERT privilege 回读，最后 writeToTable(overwrite=true)。当前 run 在列准备/目录/回调/stage/写入/commit/abort 前明确 mock，共享 schema/write helper 也仍 mock；没有原子发布、并发掉表处理、失败回滚或未知结果恢复，不修改 metadata 服务的提交权威。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增八字段/类型区别、独立键与回调身份、eager/copy/context 失败顺序、指标快照和两个 orCreate 分支的无调用拒绝断言。C++ 未编译/未运行，实际 stage/写入/提交/回滚未验证；四个自定义 PP 偏差未替换。
-
+该物理描述及专属定义测试已删除。CTAS／替换表的逻辑描述保留；DataSourceV2Strategy 对已分析、已解析的对应命令明确拒绝，不创建物理候选或调用目录、query、stage/commit/abort。未分析或未解析的命令仍不由此策略选择。普通建表、共享 Catalog/Staging 接口与既有表写入不受影响；不宣称支持 CTAS 或原子替换表。
 
 <a id="script-transformation-definition"></a>
 ### SparkScriptTransformationExec 与 BaseScriptTransformationExec（范围外）

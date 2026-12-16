@@ -56,10 +56,6 @@
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
-#include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/replace_table_as_select_exec.hpp"
-#include "lemo/execution/datasources/v2/atomic_replace_table_as_select_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
@@ -925,20 +921,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
         if (!resolved || !spec || !create->is_analyzed() || !create->resolved()) return {};
 
-        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
-        if (!catalog) throw UnsupportedQueryExecutionPath("CREATE TABLE AS SELECT requires a table catalog");
-        const auto &location = (*spec)->location();
-        if (location && !location->empty() && location->front() == '/')
-            throw UnsupportedQueryExecutionPath("CREATE TABLE AS SELECT requires a qualified URI for an absolute location");
-
-        const auto session = active_session();
-        if (const auto staging = access.cast<const c::StagingTableCatalog>(resolved->catalog())) {
-            return {c::NodeFactory<AtomicCreateTableAsSelectExec>::make(access, session, staging,
-                resolved->identifier(), create->partitioning(), create->query(), *spec, create->write_options(),
-                create->ignore_if_exists())};
-        }
-        return {c::NodeFactory<CreateTableAsSelectExec>::make(access, session, catalog, resolved->identifier(),
-            create->partitioning(), create->query(), *spec, create->write_options(), create->ignore_if_exists())};
+        throw UnsupportedQueryExecutionPath("CREATE TABLE AS SELECT is unsupported");
     }
     if (const auto replace = access.cast<const c::ReplaceTableAsSelect>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(replace->name());
@@ -946,21 +929,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
         if (!resolved || !spec || !replace->is_analyzed() || !replace->resolved()) return {};
 
-        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
-        if (!catalog) throw UnsupportedQueryExecutionPath("REPLACE TABLE AS SELECT requires a table catalog");
-        const auto &location = (*spec)->location();
-        if (location && !location->empty() && location->front() == '/')
-            throw UnsupportedQueryExecutionPath("REPLACE TABLE AS SELECT requires a qualified URI for an absolute location");
-
-        const auto session = active_session();
-        const auto invalidate = c::NodeFactory<InvalidateReplacedTable>::make(access, session);
-        if (const auto staging = access.cast<const c::StagingTableCatalog>(resolved->catalog())) {
-            return {c::NodeFactory<AtomicReplaceTableAsSelectExec>::make(access, session, staging,
-                resolved->identifier(), replace->partitioning(), replace->query(), *spec, replace->write_options(),
-                replace->or_create(), invalidate)};
-        }
-        return {c::NodeFactory<ReplaceTableAsSelectExec>::make(access, session, catalog, resolved->identifier(),
-            replace->partitioning(), replace->query(), *spec, replace->write_options(), replace->or_create(), invalidate)};
+        throw UnsupportedQueryExecutionPath("REPLACE TABLE AS SELECT is unsupported");
     }
     if (const auto drop = access.cast<const c::DropTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
