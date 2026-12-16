@@ -139,7 +139,7 @@ PosExplode 位置沿既有原生生成路径保留零基 INTEGER；Map 的 key/v
 <a id="project-filter-native-contract"></a>
 ### Project/Filter 的源角色与原生执行边界
 
-Project/Filter → Project 以及 Project → Filter 的 native narrow 准备保留独立当前根，复用实际父 RDD 已准备的区域；替换前先验证原孩子的结构和完整输出属性，现有查询依赖、布局及构造后校验仍保留。父区域及其后代仍由实际父 RDD 持有，不为当前算子再递归复制；不合并表达式或改变求值阶段。仅匹配真实 ProjectExec/FilterExec，不包括其他 native projection 适配节点。当前 Filter 根仍通过原复制上下文创建，保留 Session 关联，延迟指标缓存从空态开始，不复制原根的 metric cell。Project → Filter 保留父 Filter 的实际区域及指标/Session 身份，不重新复制父根。Filter → Filter 及其他未列出的组合仍走原递归复制路径；父区域中的后代不因此转交执行或关闭责任。该整理尚未编译或运行验证，未证明性能收益。
+Project/Filter → Project/Filter 四种组合的 native narrow 准备保留独立当前根，复用实际父 RDD 已准备的区域；替换前先验证原孩子的结构和完整输出属性，现有查询依赖、布局及构造后校验仍保留。父区域及其后代仍由实际父 RDD 持有，不为当前算子再递归复制；不合并表达式或改变求值阶段。仅匹配真实 ProjectExec/FilterExec，不包括其他 native projection 适配节点。当前 Filter 根仍通过原复制上下文创建，保留 Session 关联，延迟指标缓存从空态开始，不复制原根的 metric cell。父 Filter 保留实际区域及指标/Session 身份，不重新复制父根；Filter → Filter 的两层根和指标缓存仍独立，条件不合并、NULL 性逐层推导。其他未列出的算子组合仍走原递归复制路径；父区域中的后代不因此转交执行或关闭责任。该整理尚未编译或运行验证，未证明性能收益。
 
 
 ProjectExec 直接使用 PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>，FilterExec 使用 UnaryExecNode。输出 NULL 性、分布、排序及实际槽位 NULL 证明保留；EXPLAIN 展示实际表达式和输入。代码生成混入角色、inputRDDs/produce/consume 协议已删除。
