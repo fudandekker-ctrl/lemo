@@ -45,12 +45,12 @@ NativeCollectTailBinding::GCArgs NativeCollectTailBinding::prepare(e::PlanningOw
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
     require(node && parent, "Tail requires its actual parent");
     auto actual = access.cast<const e::CollectTailExec>(clone_native_region(node));
-    auto layout = native_rdd_output_layout(parent);
+    auto layout = prepare_native_rdd_output_layout(parent);
     // Validation is shared with every later consumer; the immutable input owner
     // prevents a candidate/final certificate from being attached to another RDD.
     auto args = GCArgs{Fields(std::make_tuple(access.member(actual), scope, access.member(parent), access.member(layout)))};
     validate_tail_parent(*node, scope, *parent);
-    layout->validate(*parent, native_rdd_task_output_schema(*parent));
+    layout->validate(*parent, prepare_native_rdd_output_schema(*parent));
     return args;
 }
 e::PlanningBorrow<const e::CollectTailExec> NativeCollectTailBinding::actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
@@ -59,7 +59,7 @@ NativeRDDOutputLayout::Ptr NativeCollectTailBinding::input_layout() const { retu
 void NativeCollectTailBinding::validate(const e::CollectTailExec &node, const NativeBatchPlanningRDD &input) const {
     require(actual()->fast_equals(node) && (parent() ? &*parent() : nullptr) == &input && node.limit() > 0,
         "Tail immutable owner or bounds changed");
-    input_layout()->validate(input, native_rdd_task_output_schema(input));
+    input_layout()->validate(input, prepare_native_rdd_output_schema(input));
     validate_tail_parent(node, scope(), input);
 }
 NativeBatchPlanningRDD::Ptr NativeCollectTailPlanningRDD::parent() const {
@@ -104,8 +104,9 @@ NativeRDDCompiledRegion compile_native_tail_phase(const NativeCollectTailPlannin
     require(actual && selection.inputs.size() == 1 && selection.inputs[0].owner == rdd.parent() &&
         selection.inputs[0].boundary == rdd.region()->children()[0], "Tail requires its exact computed cutoff");
     rdd.phase_binding()->validate(*actual, *rdd.parent());
-    auto schema = native_rdd_task_output_schema(*rdd.parent(), selection.inputs[0].storage_schema);
-    auto layout = native_rdd_output_layout(rdd.self(), storage);
+    const auto prepared_input = prepare_native_rdd_input_layout(selection.inputs[0]);
+    const auto &schema = prepared_input->storage_schema();
+    auto layout = prepare_native_rdd_output_layout(rdd.self(), storage);
     require(schema == layout->storage_schema(), "Tail must retain the entire storage row domain");
     auto session = rdd.planning_services()->open_compile_session(); require(bool(session), "Tail compile session unavailable");
     auto &connection = session->connection(); auto binder = d::Binder::CreateBinder(*connection.context);

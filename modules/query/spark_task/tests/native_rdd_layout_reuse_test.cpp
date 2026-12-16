@@ -1,10 +1,11 @@
 #include "gtest_runner.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/spark_task/native_rdd_planning_bindings.hpp"
-#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 
@@ -21,7 +22,7 @@ lemo::NativeBatchPlanningRDD::Ptr empty_rdd(e::PlanningOwnerAccess &access,
     auto physical = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
     return c::NodeFactory<lemo::NativeEmptyPlanningRDD>::make(access, physical, services);
 }
-TEST(NativeRDDLayoutReuse, ExactOwnerAndLexicalIsolationPreserveValidation) {
+TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread = lemo::util::ThreadContext::bind_root();
@@ -30,44 +31,66 @@ TEST(NativeRDDLayoutReuse, ExactOwnerAndLexicalIsolationPreserveValidation) {
             lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
         auto owner = empty_rdd(access, services);
         auto other = empty_rdd(access, services);
-        auto uncached = lemo::native_rdd_output_layout(owner);
-        EXPECT_NE(uncached, lemo::native_rdd_output_layout(owner));
-        lemo::NativeRDDLayoutReuseScope scope;
-        auto first = lemo::native_rdd_output_layout(owner);
-        EXPECT_EQ(first, lemo::native_rdd_output_layout(owner));
-        EXPECT_NE(first, lemo::native_rdd_output_layout(other));
+        auto uncached = lemo::prepare_native_rdd_output_layout(owner);
+        EXPECT_NE(uncached, lemo::prepare_native_rdd_output_layout(owner));
+        auto first = lemo::prepare_native_rdd_output_layout(owner);
+        EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(owner));
+        EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(other));
+        EXPECT_TRUE(first->is_default_storage());
+        EXPECT_NO_THROW(first->validate_owner(*owner));
         EXPECT_NO_THROW(first->validate(*owner, first->storage_schema()));
         EXPECT_ANY_THROW(first->validate(*other, first->storage_schema()));
         {
-            lemo::NativeRDDLayoutReuseScope inner;
-            auto nested = lemo::native_rdd_output_layout(owner);
+            auto nested = lemo::prepare_native_rdd_output_layout(owner);
             EXPECT_NE(first, nested);
-            EXPECT_EQ(nested, lemo::native_rdd_output_layout(owner));
+            EXPECT_NE(nested, lemo::prepare_native_rdd_output_layout(owner));
         }
-        EXPECT_EQ(first, lemo::native_rdd_output_layout(owner));
+        EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(owner));
         auto custom = first->storage_schema(); custom[0].name = "custom";
-        auto override_layout = lemo::native_rdd_output_layout(owner, custom);
+        auto override_layout = lemo::prepare_native_rdd_output_layout(owner, custom);
         EXPECT_EQ(custom, override_layout->storage_schema());
-        EXPECT_NE(override_layout, lemo::native_rdd_output_layout(owner, custom));
+        EXPECT_FALSE(override_layout->is_default_storage());
+        EXPECT_NE(override_layout, lemo::prepare_native_rdd_output_layout(owner, custom));
         auto bad_type = custom; bad_type[0].type.kind = lemo::TypeKind::Varchar;
         auto bad_null = custom; bad_null[0].nullable = false;
         for (int attempt = 0; attempt < 2; ++attempt) {
-            EXPECT_ANY_THROW(lemo::native_rdd_output_layout(owner, bad_type));
-            EXPECT_ANY_THROW(lemo::native_rdd_output_layout(owner, bad_null));
-            EXPECT_ANY_THROW(lemo::native_rdd_output_layout(owner, lemo::Schema{}));
+            EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, bad_type));
+            EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, bad_null));
+            EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, lemo::Schema{}));
         }
-        EXPECT_EQ(first, lemo::native_rdd_output_layout(owner));
+        EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(owner));
         EXPECT_NE(custom, first->storage_schema());
         auto zero = empty_rdd(access, services, true);
-        auto row_domain = lemo::native_rdd_output_layout(zero);
+        auto row_domain = lemo::prepare_native_rdd_output_layout(zero);
         EXPECT_TRUE(row_domain->business_attributes().empty());
         EXPECT_EQ(row_domain->row_carrier_ordinal(), std::optional<uint32_t>(0));
         EXPECT_EQ(row_domain->storage_schema(), (lemo::Schema{{1, "__native_rdd_row_domain", {lemo::TypeKind::BigInt}, false}}));
-        EXPECT_EQ(row_domain, lemo::native_rdd_output_layout(zero));
-        EXPECT_ANY_THROW(lemo::native_rdd_output_layout(zero, lemo::Schema{}));
+        EXPECT_NE(row_domain, lemo::prepare_native_rdd_output_layout(zero));
+        EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(zero, lemo::Schema{}));
     });
 }
-TEST(NativeRDDLayoutReuse, UnwindAndNewOwnerFramesReleaseAllCacheRoots) {
+TEST(NativeRDDLayoutReuse, SortRejectsLayoutWithDifferentInputAttributes) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services);
+        auto other = empty_rdd(access, services);
+        auto layout = lemo::prepare_native_rdd_output_layout(owner);
+        auto foreign_layout = lemo::prepare_native_rdd_output_layout(other);
+        ASSERT_EQ(layout->storage_schema(), foreign_layout->storage_schema());
+        EXPECT_NE(owner->region()->output()[0]->expr_id(), other->region()->output()[0]->expr_id());
+        auto sort = c::NodeFactory<e::SortExec>::make(access, c::SortOrder::Ordering{}, false, owner->region());
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        EXPECT_ANY_THROW(c::NodeFactory<lemo::NativeSortBinding>::make(access, connection, sort, foreign_layout));
+        auto binding = c::NodeFactory<lemo::NativeSortBinding>::make(access, connection, sort, layout);
+        EXPECT_EQ(binding->input_layout(), layout);
+    });
+}
+TEST(NativeRDDLayoutReuse, ExplicitRootsRetainPreparedLayoutsAcrossFrames) {
     e::PlanningHeapHost heap;
     std::weak_ptr<lemo::NativePlanningRuntime> runtime_lifetime;
     e::PlanningRoot<const lemo::NativeRDDOutputLayout> prior_layout;
@@ -79,11 +102,10 @@ TEST(NativeRDDLayoutReuse, UnwindAndNewOwnerFramesReleaseAllCacheRoots) {
             lemo::NativeSparkContext::create_native_safe(&call_site));
         auto owner = empty_rdd(access, services);
         try {
-            lemo::NativeRDDLayoutReuseScope scope;
-            prior_layout = access.export_root(lemo::native_rdd_output_layout(owner));
+            prior_layout = access.export_root(lemo::prepare_native_rdd_output_layout(owner));
             throw std::runtime_error("abort compilation");
         } catch (const std::runtime_error &) {}
-        EXPECT_NE(access.borrow(prior_layout), lemo::native_rdd_output_layout(owner));
+        EXPECT_NE(access.borrow(prior_layout), lemo::prepare_native_rdd_output_layout(owner));
         return owner;
     });
     heap.collect();
@@ -91,16 +113,66 @@ TEST(NativeRDDLayoutReuse, UnwindAndNewOwnerFramesReleaseAllCacheRoots) {
     heap.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread = lemo::util::ThreadContext::bind_root();
         lemo::test::initialize_planner_conf();
-        lemo::NativeRDDLayoutReuseScope scope;
         auto owner = access.borrow(root);
-        auto fresh = lemo::native_rdd_output_layout(owner);
+        auto fresh = lemo::prepare_native_rdd_output_layout(owner);
         EXPECT_NE(access.borrow(prior_layout), fresh);
-        EXPECT_EQ(fresh, lemo::native_rdd_output_layout(owner));
+        EXPECT_NE(fresh, lemo::prepare_native_rdd_output_layout(owner));
         EXPECT_NO_THROW(access.borrow(prior_layout)->validate(*owner, fresh->storage_schema()));
     });
-    prior_layout.reset(); root.reset(); heap.collect();
+    root.reset(); heap.collect();
+    EXPECT_FALSE(runtime_lifetime.expired());
+    prior_layout.reset(); heap.collect();
     EXPECT_TRUE(runtime_lifetime.expired());
 }
+TEST(NativeRDDLayoutReuse, CompilationScopeUnwindReleasesRetainedOutputOwner) {
+    struct AbortScope {};
+    e::PlanningHeapHost heap;
+    std::weak_ptr<lemo::NativePlanningRuntime> lifetime;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto runtime = lemo::NativePlanningRuntime::create_native_safe(); lifetime = runtime;
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(runtime,
+            lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services);
+        try {
+            lemo::NativeRDDCompilationReuseScope scope;
+            const auto compiled = lemo::compile_native_rdd_region(*owner);
+            lemo::NativeRDDRegionSelection selected{owner, {}};
+            lemo::NativeRDDCompilationReuseScope::publish_compilation(selected,
+                compiled.output_layout->storage_schema(), compiled);
+            throw AbortScope{};
+        } catch (const AbortScope &) {}
+    });
+    heap.collect();
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(NativeRDDLayoutReuse, PreparedInputsRejectForeignOwnersAndStorageDrift) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services), other = empty_rdd(access, services);
+        const auto layout = lemo::prepare_native_rdd_output_layout(owner);
+        lemo::NativeRDDRegionInput input{owner->region(), owner, {}, lemo::NativeRDDRegionInputRole::Boundary, layout};
+        EXPECT_EQ(lemo::prepare_native_rdd_input_layout(input), layout);
+        input.owner = other;
+        EXPECT_ANY_THROW(lemo::prepare_native_rdd_input_layout(input));
+        input.owner = owner;
+        auto custom = layout->storage_schema(); custom[0].name = "boundary_slot";
+        input.storage_schema = custom;
+        EXPECT_ANY_THROW(lemo::prepare_native_rdd_input_layout(input));
+        const auto explicit_layout = lemo::prepare_native_rdd_output_layout(owner, custom);
+        input.prepared_layout = explicit_layout;
+        EXPECT_EQ(lemo::prepare_native_rdd_input_layout(input), explicit_layout);
+        input.storage_schema.reset();
+        EXPECT_ANY_THROW(lemo::prepare_native_rdd_input_layout(input));
+    });
+}
+
 TEST(NativeRDDLayoutReuse, CompilationRequiresExactInputsAndLexicalScope) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &access) {
@@ -113,13 +185,18 @@ TEST(NativeRDDLayoutReuse, CompilationRequiresExactInputsAndLexicalScope) {
         const auto schema = compiled.output_layout->storage_schema();
         lemo::NativeRDDRegionSelection selected{owner, {{owner->region(), owner, schema}}};
         lemo::NativeRDDCompiledRegion found;
-        using Scope = lemo::NativeRDDLayoutReuseScope;
+        using Scope = lemo::NativeRDDCompilationReuseScope;
         EXPECT_FALSE(Scope::find_compilation(selected, schema, found));
         {
             Scope scope;
             Scope::publish_compilation(selected, schema, compiled);
             ASSERT_TRUE(Scope::find_compilation(selected, schema, found));
             EXPECT_EQ(found.computation, compiled.computation);
+            auto prepared = selected;
+            prepared.inputs[0].prepared_layout = compiled.output_layout;
+            ASSERT_TRUE(Scope::find_compilation(prepared, schema, found));
+            prepared.inputs[0].prepared_layout = lemo::prepare_native_rdd_output_layout(other);
+            EXPECT_ANY_THROW(Scope::find_compilation(prepared, schema, found));
             auto changed = schema; changed[0].name = "different";
             EXPECT_FALSE(Scope::find_compilation(selected, changed, found));
             auto input = selected; input.inputs[0].owner = other;

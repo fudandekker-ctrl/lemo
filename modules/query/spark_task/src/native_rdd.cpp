@@ -375,7 +375,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
         "native global Sort requires its already prepared OrderedDistribution");
     auto session = services()->open_compile_session();
     require(bool(session), "native Sort metadata compile session unavailable");
-    auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, native_rdd_task_output_schema(*parent));
+    auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, prepare_native_rdd_output_layout(parent));
     return narrow(node, input, binding);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchange(
@@ -430,7 +430,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     }
     require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
-    const auto schema = native_rdd_task_output_schema(*parent);
+    const auto schema = prepare_native_rdd_output_schema(*parent);
     if (ordinary_round_robin) {
         const auto attributes = parent->region()->output();
         require(!schema.empty() && schema.size() == attributes.size() &&
@@ -460,7 +460,7 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
         (node->child()->fast_equals(*parent->region()) || node->child()->execute()==parent) &&
         same_attributes(node->output(),parent->region()->output()),
         "native BroadcastExchange requires its actual same-query hashed/identity build child");
-    NativeBroadcastBuild value(parent->native_core(),native_rdd_task_output_schema(*parent));
+    NativeBroadcastBuild value(parent->native_core(),prepare_native_rdd_output_schema(*parent));
     return e::NativeBroadcastPayload::make(c::qualify_native(std::move(value)));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nested_loop_join(
@@ -474,7 +474,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
     require(build && declaration.parent()==build->native_core() &&
-        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast declaration changed its actual build");
     NativeBatchPlanningRDD::Ptr complete=build;
     if(build->get_num_partitions()==0) {
         // Existing Coalesce(1) supplies one typed empty partition for an empty
@@ -483,7 +483,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
         auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
         auto groups=coalescer()->coalesce(1,*build->partitions());
         complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
-        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+        declaration=NativeBroadcastBuild(complete->native_core(),prepare_native_rdd_output_schema(*complete));
     }
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
         std::move(declaration),services_attachment());
@@ -502,7 +502,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
     require(build && declaration.parent()==build->native_core() &&
-        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast declaration changed its actual build");
     NativeBatchPlanningRDD::Ptr complete=build;
     if(build->get_num_partitions()==0) {
         // Existing Coalesce(1) supplies one typed empty partition for an empty
@@ -511,7 +511,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
         auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
         auto groups=coalescer()->coalesce(1,*build->partitions());
         complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
-        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+        declaration=NativeBroadcastBuild(complete->native_core(),prepare_native_rdd_output_schema(*complete));
     }
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
         std::move(declaration),services_attachment());
@@ -553,7 +553,7 @@ NativeBatchPlanningRDD::Ptr prepare_aggregate_rdd(e::PlanningBorrow<const Aggreg
     auto session = services.get()->open_compile_session();
     require(bool(session), session_error);
     auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node,
-        parent, native_rdd_task_output_schema(*parent));
+        parent, prepare_native_rdd_output_layout(parent));
     if constexpr (is_sort) {
         if (native_expand_in_local_lineage(*parent))
             require(binding->phase() == c::AggregateMode::Partial,
@@ -676,7 +676,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
                 if (sort) {
                     require(bool(narrow->sort_binding()), "Cartesian Sort input lost its native binding");
                     narrow->sort_binding()->validate(*sort, narrow->parent()->region()->output(),
-                        native_rdd_task_output_schema(*narrow->parent()));
+                        prepare_native_rdd_output_schema(*narrow->parent()));
                 } else {
                     require(bool(narrow->limit_binding()), "Cartesian Limit input lost its phase binding");
                     narrow->limit_binding()->validate(*limit, *narrow->parent());

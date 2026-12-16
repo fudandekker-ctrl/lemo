@@ -223,7 +223,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool local_after_cutoff=range_value_body || (collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
-            native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
+            prepare_native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
         layout->validate(*region.root,layout->storage_schema());
         const bool actual_phase_layout=topk_body || (shuffle && shuffle->take_ordered_origin());
         require((layout->owner() ? &*layout->owner() : nullptr)==(region.root ? &*region.root : nullptr) &&
@@ -435,7 +435,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto &parent = outputs.at(region.parents[0]);
                 require(parent.layout->owner() == expand_boundary &&
                     same_attributes(current, parent.layout->business_attributes()) &&
-                    parent.schema == native_rdd_task_output_schema(*expand_boundary),
+                    parent.schema == prepare_native_rdd_output_schema(*expand_boundary),
                     "Expand consumer changed its complete generated ordinal layout");
                 // Expanded ordinals can share an ExprId without sharing a
                 // value. Bind through AttributeSeq's first-ordinal rule.
@@ -447,7 +447,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto &parent=outputs.at(region.parents.front());
                 require((parent.layout->owner() ? &*parent.layout->owner() : nullptr)==(window ? &*window : nullptr) &&
                     same_attributes(current,parent.layout->business_attributes()) &&
-                    parent.schema==native_rdd_task_output_schema(*window),
+                    parent.schema==prepare_native_rdd_output_schema(*window),
                     "native Window consumer changed its complete common output layout");
                 value_references=pass_through(current,input_columns);
             } else if(union_after_cutoff) {
@@ -456,7 +456,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto &parent=outputs.at(region.parents.front());
                 require((parent.layout->owner() ? &*parent.layout->owner() : nullptr)==(united ? &*united : nullptr) &&
                     same_attributes(current,parent.layout->business_attributes()) &&
-                    parent.schema==native_rdd_task_output_schema(*united),
+                    parent.schema==prepare_native_rdd_output_schema(*united),
                     "native Union consumer changed its complete common ordinal layout");
                 // Union's common output keeps distinct ValueIds for every slot,
                 // including repeated ExprIds. Project binds an AttributeReference
@@ -703,14 +703,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             united->validate();
             require(region.root==united && region.parents.size()==united->parents().size() && region.steps.empty(),
                 "native Union lost its actual root/branch occurrences");
-            const auto common_layout=(native_rdd_output_layout(united));
+            const auto common_layout=(prepare_native_rdd_output_layout(united));
             common_layout->validate(*united,common_layout->storage_schema());
             require(common_layout->business_to_storage()==layout->business_to_storage(),
                 "native Union common output differs from its actual business layout");
             for(size_t side=0;side<region.parents.size();++side) {
                 const auto &parent=outputs.at(region.parents[side]);
                 require((parent.layout->owner() ? &*parent.layout->owner() : nullptr)==(united->parents()[side] ? &*united->parents()[side] : nullptr) &&
-                    parent.schema==native_rdd_task_output_schema(*united->parents()[side]),
+                    parent.schema==prepare_native_rdd_output_schema(*united->parents()[side]),
                     "native Union branch input belongs to another actual producer");
                 require(parent.output.columns.size()==description.outputs[0].columns.size(),
                     "native Union branch has an unqualified storage layout");
@@ -807,7 +807,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 for(size_t side=0;side<2;++side) {
                     const auto &parent=outputs.at(region.parents.at(side));
                     const auto input=broadcast->logical_input(side!=0);
-                    require(parent.layout->owner()==input && parent.schema==native_rdd_task_output_schema(*input),
+                    require(parent.layout->owner()==input && parent.schema==prepare_native_rdd_output_schema(*input),
                         "native broadcast input lost its complete actual producer layout");
                     add_input(uint32_t(side),parent.ref,parent.output,parent.schema,
                         (side==size_t(broadcast->sides().build_index))?p::ConsumptionDomain::ReplicatedBuild:p::ConsumptionDomain::PerPartition);
@@ -817,7 +817,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     const auto &parent=outputs.at(region.parents.at(side));
                     if(join->computed_input(side!=0)) {
                         const auto input=side?join->right_input():join->left_input();
-                        require(parent.layout->owner()==input && parent.schema==native_rdd_task_output_schema(*input),
+                        require(parent.layout->owner()==input && parent.schema==prepare_native_rdd_output_schema(*input),
                             "native Join computed input lost its actual producer layout");
                     } else require(parent.schema==(side?join->right():join->left())->input_schema(),
                         "native Join reader schema differs from actual map output");
@@ -861,7 +861,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 require(body && region.root == region.boundary && region.steps.empty() && region.parents.size() == 1 &&
                     body->parent() == lineage.at(region.parents[0]).root && description.inputs.size() == 1 &&
                     outputs.at(region.parents[0]).layout->owner() == body->parent() &&
-                    outputs.at(region.parents[0]).schema == native_rdd_task_output_schema(*body->parent()),
+                    outputs.at(region.parents[0]).schema == prepare_native_rdd_output_schema(*body->parent()),
                     "Expand requires its actual complete immediate-parent partition domain");
                 one_to_one(body, body->parent());
                 if (merge_rows && merge_rows->check_cardinality()) {
@@ -890,7 +890,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto &actual=*candidate->actual();
                 const auto &input=description.inputs.front();
                 const auto &parent=outputs.at(region.parents.at(0));
-                require(parent.schema==native_rdd_task_output_schema(*candidate->parent()),
+                require(parent.schema==prepare_native_rdd_output_schema(*candidate->parent()),
                     "WindowGroupLimit changed its complete actual parent storage schema");
                 p::WindowGroupLimitSpec spec;
                 spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
@@ -1498,6 +1498,20 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         if(keyed_readers.count((region.root ? &*region.root : nullptr))) {
             require(shuffle && region.root==shuffle,"keyed reader lineage lost its actual Hash Shuffle root");
             selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
+        }
+        if (selection) {
+            for (auto &input : selection->inputs) {
+                for (const auto parent_id : region.parents) {
+                    const auto &producer = outputs.at(parent_id);
+                    if (!producer.layout || producer.layout->owner() != input.owner) continue;
+                    // Internal marker/core outputs have their own storage declaration;
+                    // attach a business layout only when it describes this exact edge.
+                    if (input.storage_schema ? *input.storage_schema != producer.layout->storage_schema() :
+                            !producer.layout->is_default_storage()) continue;
+                    input.prepared_layout = producer.layout;
+                    break;
+                }
+            }
         }
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout,{},{}});
         encodings.at(node_id).full_outer_stage=bool(full_stage);

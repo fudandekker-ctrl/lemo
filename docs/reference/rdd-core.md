@@ -536,13 +536,15 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。本批五项通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
-### 编译作用域内的默认输出 layout 复用
+### 输出布局的显式准备与编译复用
 
-`NativeRDDLayoutReuseScope` 仅在一次 `to_rdd` 或一次 `lower_native_rdd_execution` 的词法作用域内，按实际 NativeBatchPlanningRDD 的精确对象身份复用默认 `NativeRDDOutputLayout`。两个阶段、嵌套编译及后续 AQE 编译各建空 scope；显式 storage schema 既不命中也不写入默认缓存。首次请求仍走完整 `prepare`，成功后才发布；错误不缓存，现有 `validate` / `validate_native` 仍复核实际 owner、属性、类型、NULL 和行域。该复用不缓存 RDD 执行结果、不改变 Task/Shuffle 协议或 local/final TopK 顺序。
+职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
 
-缓存只在 owner 线程上使用；原生容器保存受控 `PlanningRoot` 及无图引用、可防 ABA 的 `PlanningObjectIdentity`，不保存图裸指针或跨回调 Borrow。scope 退出（含异常展开）释放 roots。RDD 和 layout 的受管字段不因本优化发生变化。
+Aggregate/Sort binding 接收已准备布局并保留可追踪引用。region 输入可携带生产者已准备布局，仍保留独立存储声明；`prepare_native_rdd_input_layout` 核对真实 owner、当前属性和声明，缺少现成布局时明确准备。编码器的预期布局与编译器对真实原生输出的证明仍各负其责；零列、显式 override、TopK/Shuffle 阶段资格和跨连接重验沿原边界保留。
 
-源码依据为 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [QueryPlan.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala) 派生属性延迟复用、[QueryPlanSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/plans/QueryPlanSuite.scala) 的属性更新及新计划身份，以及 [limit.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 的局部候选到单分区最终 TopK 链。采用已构造对象的不可变派生值复用原则；这里缩短为单阶段词法作用域，不迁移 Spark 的对象级 lazy 生命周期、异常缓存或行格式。未运行上游测试。本地验证由 `native_rdd_layout_reuse` 覆盖身份隔离、显式 override、零列行载体、异常和跨帧 GC 生命周期；性能仅按同制品条件的独立对照报告解释。
+`NativeRDDCompilationReuseScope` 只管理已有固定源编译结果复用，不缓存默认布局；保留完整输入身份、角色、存储声明、有效输出 schema、固定环境及词法生命周期限制。没有新增对象级布局缓存或执行阶段。 Range/PreparedExchange 的现有编译复用同样在查找前验证提供的输入布局，不能用命中绕过存储声明漂移或 owner 错配。
+
+固定依据为项目 DuckDB 2.0.0 源码归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）中的 `LogicalOperator::ResolveOperatorTypes`、`PhysicalPlanGenerator::ResolveAndPlan`、`BoundStatement` 及 set-operation 用例。保留 DuckDB 对真实原生类型/列绑定的验证，Lemo 的布局和存储交接是本项目职责适配，不是移植上游布局缓存。契约用例归现有 `native_rdd_layout_reuse` 注册入口；本整理尚未编译或运行验证，也未证明性能收益。
 
 ### Native Context 的 Shuffle 声明宿主
 

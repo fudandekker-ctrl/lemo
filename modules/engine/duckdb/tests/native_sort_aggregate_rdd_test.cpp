@@ -97,7 +97,7 @@ void restore_lineage(const std::shared_ptr<const NativeRDDPlanningServices> &ser
         "local Sort lineage restore changed its output layout");
 }
 void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> rdd) {
-    const auto schema=native_rdd_task_output_schema(*rdd);
+    const auto schema=prepare_native_rdd_output_schema(*rdd);
     const auto selected = compile_native_aggregate_output_sort(*rdd, schema).computation->fragment();
     auto session = rdd->services()->open_compile_session();
     auto plan = restore_native_task_plan(session->connection(), selected);
@@ -206,7 +206,7 @@ void exercise(const TableDefinition &fixed,bool complete) {
         f::check(binding.phase()==(complete?catalyst::AggregateMode::Complete:
             (rdd==fixture.aggregates.at(0)?catalyst::AggregateMode::Final:catalyst::AggregateMode::Partial)),
             "original replacement changed aggregate phase identity");
-        const auto schema=native_rdd_task_output_schema(*rdd);
+        const auto schema=prepare_native_rdd_output_schema(*rdd);
         const auto core=compile_native_aggregate_core(*rdd,schema);
         const auto order=compile_native_aggregate_output_sort(*rdd,schema);
         f::check(core.computation && order.computation && core.output_layout && order.output_layout,
@@ -248,7 +248,7 @@ void exercise(const TableDefinition &fixed,bool complete) {
             f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),rdd->parent());});
         }
         auto input=rdd->parent()->region()->output();input.at(0)=input.at(0)->with_nullability(!input.at(0)->nullable());
-        f::rejects([&]{binding.validate(*actual,input,native_rdd_task_output_schema(*rdd->parent()));});
+        f::rejects([&]{binding.validate(*actual,input,prepare_native_rdd_output_schema(*rdd->parent()));});
         if(auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(rdd->parent())) {
             request=f::request(*actual);request.child=sorted->parent()->region();
             f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),sorted->parent());});
@@ -339,7 +339,7 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
             if(sorted) {
                 const auto parent=sorted->parent();
                 NativeRDDRegionSelection selection{sorted,{{sorted->region()->children()[0],parent,
-                    native_rdd_task_output_schema(*parent),test::native_rdd::cast<NativeDataSourcePlanningRDD>(parent)?
+                    prepare_native_rdd_output_schema(*parent),test::native_rdd::cast<NativeDataSourcePlanningRDD>(parent)?
                         NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
                 const auto ordinary=compile_native_rdd_region(selection).computation->fragment();
                 const auto inherited=compile_native_local_sort_lineage(selection).computation->fragment();
@@ -350,7 +350,7 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
             if(aggregate->phase_binding()->phase()==catalyst::AggregateMode::Partial) {
                 const auto parent=aggregate->parent();
                 NativeRDDRegionSelection selection{aggregate,{{aggregate->region()->children()[0],parent,
-                    native_rdd_task_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
+                    prepare_native_rdd_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
                 f::rejects([&]{compile_native_keyed_chain_lineage(selection);});
                 const auto compiled=aggregate->phase_binding()->is_sort_aggregate()?
                     compile_native_aggregate_core(*aggregate):compile_native_rdd_region(selection);
@@ -384,7 +384,7 @@ void sampled_partial_cutoff(const TableDefinition &fixed) {
             if (enabled) {
                 f::check(region->nodes.size() >= 4 && region->nodes.back().fragment.state_codec &&
                     region->nodes.at(region->nodes.size()-2).fragment.partitioning.scope == NativePartitionScope::PartialAggregate &&
-                    region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*aggregate),
+                    region->nodes.back().fragment.output_schema == prepare_native_rdd_output_schema(*aggregate),
                     "sampled Sort Partial lost its state core or public output ordering computation");
                 const auto parent = aggregate->parent();
                 f::check(bool(test::native_rdd::cast<execution::SortExec>(parent->region())),
@@ -472,7 +472,7 @@ void sampled_complete_domain(const TableDefinition &fixed) {
                     try {
                         const auto parent = aggregate->parent();
                         compiled = compile_native_rdd_region(NativeRDDRegionSelection{aggregate, {{
-                            aggregate->region()->children()[0], parent, native_rdd_task_output_schema(*parent)}}});
+                            aggregate->region()->children()[0], parent, prepare_native_rdd_output_schema(*parent)}}});
                     } catch (const std::exception &error) {
                         throw std::runtime_error("compile Hash reducer phase " + std::to_string(static_cast<int>(binding.phase())) +
                             ", cleanup=" + std::to_string(cleanup) + ", empty=" + std::to_string(empty) +
@@ -551,8 +551,8 @@ void generate_partial_cutoff() {
                 if (node.fragment.format_version == 41 || node.fragment.format_version == 42) ++generators;
             const auto &core = region->nodes.at(region->nodes.size() - 2);
             f::check(generators == 1 && core.fragment.sources.size() == 1 &&
-                core.fragment.sources.at(0).schema == native_rdd_task_output_schema(*parent) &&
-                region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*native),
+                core.fragment.sources.at(0).schema == prepare_native_rdd_output_schema(*parent) &&
+                region->nodes.back().fragment.output_schema == prepare_native_rdd_output_schema(*native),
                 "SortAggregate duplicated Generate or read its seed instead of its complete sorted output");
         }
         // Carry the exact native state occurrences through a real Hash

@@ -40,7 +40,7 @@ NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd
     rdd.validate();
     require(!branch || *branch<rdd.parents().size(),"native Union branch occurrence is outside its actual parent domain");
     if (rdd.parents().empty()) {
-        auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+        auto layout=prepare_native_rdd_output_layout(rdd.self(),storage_schema);
         auto session=rdd.planning_services()->open_compile_session();require(bool(session),"empty Union compile session unavailable");
         auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
         NativeLogicalPlan plan;plan.root=compile_native_empty_output(rdd.region()->output(),binder->GenerateTableIndex());
@@ -51,9 +51,9 @@ NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd
         return {std::move(checked),0,{},std::move(layout)};
     }
     const auto &input=branch?*rdd.parents()[*branch]:static_cast<const NativeBatchPlanningRDD &>(rdd);
-    const auto input_layout=native_rdd_output_layout(input.self());
-    input_layout->validate(input,native_rdd_task_output_schema(input));
-    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    const auto input_layout=prepare_native_rdd_output_layout(input.self());
+    input_layout->validate_owner(input);
+    auto layout=(prepare_native_rdd_output_layout(rdd.self(),storage_schema));
     const auto output=rdd.region()->output();
     require(input_layout->business_attributes().size()==output.size(),"native Union actual positional input width changed");
     NativeTaskSource source;source.port=1;
@@ -249,7 +249,7 @@ bool native_coalesced_source_input(const NativeCoalescedPlanningRDD &rdd) {
 NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPlanningRDD &rdd,
         const std::optional<Schema> &storage_schema) {
     rdd.validate();
-    auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+    auto layout=prepare_native_rdd_output_layout(rdd.self(),storage_schema);
     auto session=rdd.planning_services()->open_compile_session();
     require(bool(session),"native Coalesce compile session unavailable");
     auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
@@ -257,8 +257,8 @@ NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPla
     if (rdd.parent()->get_num_partitions()==0) {
         plan.root=compile_native_empty_output(rdd.region()->output(),binder->GenerateTableIndex());
     } else {
-        const auto input=native_rdd_output_layout(rdd.parent());
-        input->validate(*rdd.parent(),native_rdd_task_output_schema(*rdd.parent()));
+        const auto input=prepare_native_rdd_output_layout(rdd.parent());
+        input->validate_owner(*rdd.parent());
         NativeTaskSource source;source.port=1;source.identity="__native_coalesced_input";
         source.schema=input->storage_schema();
         plan.root=compile_native_boundary_input(connection,input->business_attributes(),source,*binder,
@@ -316,7 +316,7 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
         // keeps its genuine row-local pipeline and is consumed exactly once.
         plan.root=compile_native_task_region(connection,rdd.region(),grouped,options);
     }
-    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    auto layout=(prepare_native_rdd_output_layout(rdd.self(),storage_schema));
     const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);

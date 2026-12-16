@@ -237,7 +237,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         check(samplers == 1,"LocalKeys duplicated or omitted its sampler");
         const auto &keys_body = compiled.computation->region()->nodes.at(compiled.computation->region()->nodes.size()-1).fragment;
         check(keys_body.partitioning.scope == (mixed ? NativePartitionScope::PartialAggregate : NativePartitionScope::PartialGroups) && keys_body.output_lineage.empty() &&
-            keys_body.output_schema == native_rdd_task_output_schema(*local_keys),
+            keys_body.output_schema == prepare_native_rdd_output_schema(*local_keys),
             "sampled LocalKeys lost its complete local tuple or claimed a global dedup bucket");
         const auto wire = encode_native_task_fragment(compiled.computation->fragment());
         check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
@@ -296,7 +296,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
                 const auto actual = test::native_rdd::cast<a::HashAggregateExec>(final->region());
                 auto rebound = node(wrong,actual->native_support());
                 rejects([&] { test::native_rdd::make<NativeAggregatePhaseBinding>(metadata->connection(),rebound,final->parent(),
-                    native_rdd_task_output_schema(*final->parent())); },"DISTINCT Final input does not belong");
+                    prepare_native_rdd_output_layout(final->parent())); },"DISTINCT Final input does not belong");
             }
         }
         execution::seal_native_rdd_compute(local_keys); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
@@ -348,7 +348,7 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         const auto &pb=*partial->phase_binding(),&fb=*final->phase_binding();
         check(pb.states().size()==2 && fb.states().size()==2 && pb.states().at(0)->equals(*fb.states().at(0)) &&
             pb.buffer_output_ordinals()==fb.buffer_input_ordinals(),"state producer and consumer occurrence proofs differ");
-        const auto schema=native_rdd_task_output_schema(*partial);
+        const auto schema=prepare_native_rdd_output_schema(*partial);
         for(size_t i=0;i<pb.states().size();++i) {
             const auto slot=pb.buffer_output_ordinals().at(i);
             check(decode_duckdb_type(schema.at(slot).type).EqualsIncludingCollation(pb.states().at(i)->carrier_type()),
@@ -396,7 +396,7 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         }
         auto changed_input=final->parent()->region()->output();
         changed_input.at(0)=changed_input.at(0)->with_nullability(!changed_input.at(0)->nullable());
-        rejects([&]{fb.validate(*actual_physical,changed_input,native_rdd_task_output_schema(*shuffle));},"frozen actual request/input");
+        rejects([&]{fb.validate(*actual_physical,changed_input,prepare_native_rdd_output_schema(*shuffle));},"frozen actual request/input");
         bad=request(*partial_node);
         auto ordered=bind_native_first(metadata->connection(),scan->output().at(1),false);
         check(ordered->order_dependent() && native_source_combinable_aggregate(metadata->connection(), *ordered),
@@ -408,7 +408,7 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         // P/F-over-aggregate occurrence; an arbitrary computed node is not reusable.
         auto selected=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{partial->region()->children()[0],source,{}}}});
         check(bool(selected.computation),"actual immediate aggregate input cutoff was not compilable");
-        const auto source_output=native_rdd_task_output_schema(*source);
+        const auto source_output=prepare_native_rdd_output_schema(*source);
         NativeRDDRegionSelection computed_source{partial,{{partial->region()->children()[0],source,source_output,
             NativeRDDRegionInputRole::SourceComputationOutput}}};
         const auto computed=compile_native_rdd_region(computed_source);

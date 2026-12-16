@@ -657,7 +657,7 @@ void sample_source_domains(const Directory &directory) {
             consumer->bind_rdd_backend(backend);
             sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(consumer->execute());
             if (shape == 7) {
-                const auto layout = native_rdd_output_layout(sampled);
+                const auto layout = prepare_native_rdd_output_layout(sampled);
                 check(layout->business_attributes().empty() && layout->business_to_storage().empty() &&
                     layout->row_carrier_ordinal() == std::optional<uint32_t>(0) && layout->storage_schema().size() == 1,
                     "zero-column Sample exposed a business attribute or lost its private carrier");

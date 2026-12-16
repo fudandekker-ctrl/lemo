@@ -231,13 +231,13 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
                 candidate->phase_binding()->skip()==0 && candidate->get_num_partitions()==int32_t(source_parts),
                 "TopK candidate repeated offset or lost parent partitions");
             candidate->phase_binding()->validate(*selected,*candidate->parent());
-            const auto layout=native_rdd_output_layout(candidate);
+            const auto layout=prepare_native_rdd_output_layout(candidate);
             for(size_t i=0;i<layout->business_attributes().size();++i)
                 check(layout->business_attributes()[i]->fast_equals(*selected->child()->output()[i]),
                     "TopK Candidate changed actual child output occurrence");
             check(layout->business_attributes().size()==selected->child()->output().size() &&
                 layout->business_attributes()[0]->expr_id()==selected->child()->output()[0]->expr_id() &&
-                native_rdd_task_output_schema(*candidate)==shuffle->input_schema(),
+                prepare_native_rdd_output_schema(*candidate)==shuffle->input_schema(),
                 "TopK Candidate projected away its complete child payload/order keys");
             current=candidate->parent();
         }

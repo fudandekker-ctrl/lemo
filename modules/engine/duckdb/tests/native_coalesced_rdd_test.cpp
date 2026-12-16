@@ -192,7 +192,7 @@ void exercise(const TableDefinition &table) {
             NativeRDDRegionSelection selection;selection.root=actual;
             for(const auto &input:actual->task_inputs())selection.inputs.push_back({input.boundary,input.owner,{}});
             rejects([&]{compile_native_rdd_region(selection);},"actual grouped-source scope");
-            auto invalid=native_rdd_task_output_schema(*actual);invalid.at(0).type={TypeKind::Boolean};
+            auto invalid=prepare_native_rdd_output_schema(*actual);invalid.at(0).type={TypeKind::Boolean};
             rejects([&]{compile_native_coalesced_region(*actual,invalid);},"storage output type/nullability");
         }
         auto executed=test::native_rdd::make<e::CoalesceExec>(3,scan);executed->bind_rdd_backend(backend);

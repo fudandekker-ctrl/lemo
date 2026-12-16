@@ -1,4 +1,4 @@
-#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "native_rdd_graph_compiler.hpp"
@@ -28,7 +28,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             " session="+std::to_string(session.value)+" purpose="+std::to_string(int(purpose));
     },[&]() -> NativeRDDExecution {
     auto access = e::CurrentAccess::get();
-    NativeRDDLayoutReuseScope layout_reuse;
+    NativeRDDCompilationReuseScope compilation_reuse;
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
     require(bool(identity.plan) && bool(session), "native RDD EP requires its compilation identities");

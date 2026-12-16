@@ -1,4 +1,4 @@
-#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/catalyst/rules/rule_executor_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
@@ -928,7 +928,7 @@ public:
                 lowered.query.result_action_factory = adaptive ?
                     make_native_prepared_result_action(access,adaptive,services,this->session(),rdd->region(),lowered,request) :
                     make_native_result_action_factory(access,lowered,sql_rdd,this->session(),request);
-                const auto layout=native_rdd_output_layout(rdd);
+                const auto layout=prepare_native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
                 for(const auto &attribute:subquery->output())types.push_back(attribute->data_type());
                 std::get<8>(fields_.get<0>())=access.member(subquery);
@@ -966,8 +966,9 @@ public:
             }();
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
-            auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,native_rdd_task_output_schema(*parent));
-            const auto layout=native_rdd_output_layout(parent);std::vector<NativeTopNKey> keys;
+            const auto layout=prepare_native_rdd_output_layout(parent);
+            auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,layout);
+            std::vector<NativeTopNKey> keys;
             const auto orders=binding->orders();
             for(size_t i=0;i<orders.size();++i) {
                 const auto ordinal=binding->input_ordinals().at(i);
@@ -1594,7 +1595,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto state=access.borrow(construction);
                 auto rdd=[&] {
                     StartupTrace timing("master", "spark_read.to_rdd");
-                    NativeRDDLayoutReuseScope layout_reuse;
+                    NativeRDDCompilationReuseScope compilation_reuse;
                     if (const auto controller=state->controller()) {
                         auto active=state->session()->activate_query();
                         const auto candidate=controller->provisional_result_plan();

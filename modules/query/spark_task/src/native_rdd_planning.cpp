@@ -208,7 +208,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
     if (cartesian_map) {
         require(inputs.size() == 1 && inputs[0] && cartesian_map->parent() == inputs[0]->native_core() &&
             region->fast_equals(*inputs[0]->region()) && same_attributes(region->output(), inputs[0]->region()->output()) &&
-            cartesian_map->input_schema() == native_rdd_task_output_schema(*inputs[0]),
+            cartesian_map->input_schema() == prepare_native_rdd_output_schema(*inputs[0]),
             "Cartesian map facade changed its actual producer or complete output layout");
     }
     for (size_t i = 0; i < inputs.size(); ++i) {
@@ -514,7 +514,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
     require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");
-    if (sort) sort_binding->validate(*sort, parent->region()->output(), native_rdd_task_output_schema(*parent));
+    if (sort) sort_binding->validate(*sort, parent->region()->output(), prepare_native_rdd_output_schema(*parent));
     auto limit = access.cast<const execution::BaseLimitExec>(region);
     require(bool(limit) == bool(limit_binding), "native Limit RDD requires its actual immutable phase binding");
     if (limit) limit_binding->validate(*limit, *parent);
@@ -544,7 +544,7 @@ NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution
     const auto source_sort = access.cast<const execution::aggregate::SortAggregateExec>(node);
     require(source_hash || source_sort, "native aggregate RDD requires its actual same-query phase owner");
     const auto input = parent->region()->output();
-    const auto schema = native_rdd_task_output_schema(*parent);
+    const auto schema = prepare_native_rdd_output_schema(*parent);
     if (source_hash) binding->validate(*source_hash, input, schema);
     else binding->validate(*source_sort, input, schema);
     // The certificate owns the detached structural witness; execution gets a
@@ -840,7 +840,7 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
     auto exchange = access.cast<const execution::exchange::ShuffleExchangeExec>(region);
     require(exchange && region->children().size() == 1 && (range_binding || region->children()[0]->fast_equals(*parent->region())) &&
         same_attributes(region->output(), parent->region()->output()), "native Gather physical child differs");
-    (void)native_rdd_task_output_schema(*parent, core->input_schema());
+    (void)prepare_native_rdd_output_schema(*parent, core->input_schema());
     require(!(hash_binding && range_binding),"Shuffle cannot have both Hash and Range bindings");
     if(range_binding) {
         range_binding->validate();
@@ -877,7 +877,7 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
     auto stored_collect = access.member(collect);
     auto stored_topk = access.member(topk);
     auto stored_range = access.member(range);
-    auto schema = native_rdd_task_output_schema(*parent);
+    auto schema = prepare_native_rdd_output_schema(*parent);
     auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(parent->native_core(), std::move(dependency), services.get(), std::move(schema)));
     validate_shuffle(access, region, parent, hash, range, collect, topk, tail, core);
     return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range,stored_tail,{}}};
@@ -953,8 +953,8 @@ void qualify_coalesce_input(const e::CoalesceExec &node,const execution::Plannin
     for(size_t i=0;i<parts->size();++i)
         require(parts->at(i) && parts->at(i)->index()==int32_t(i),
             "native Coalesce requires actual contiguous parent partitions");
-    const auto layout=native_rdd_output_layout(parent);
-    layout->validate(*parent,native_rdd_task_output_schema(*parent));
+    const auto layout=prepare_native_rdd_output_layout(parent);
+    layout->validate_owner(*parent);
     require(same_attributes(layout->business_attributes(),node.output()),
         "native Coalesce requires its actual complete business output");
 }
@@ -976,8 +976,8 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
             same_attributes(node.children()[side]->output(),parent->region()->output()),
             "native Union parent differs from its actual physical child occurrence");
         const auto attributes=parent->region()->output();
-        const auto layout=native_rdd_output_layout(parent);
-        layout->validate(*parent,native_rdd_task_output_schema(*parent));
+        const auto layout=prepare_native_rdd_output_layout(parent);
+        layout->validate_owner(*parent);
         require(attributes.size()==output.size() && same_attributes(layout->business_attributes(),attributes),"native Union requires each actual complete business output");
         for(size_t i=0;i<output.size();++i) {
             require(attributes[i] && output[i] && attributes[i]->resolved() && output[i]->resolved() &&
@@ -1086,7 +1086,7 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
             if(sort) {
                 require(bool(narrow->sort_binding()),"broadcast Sort input lost its native binding");
                 narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),
-                    native_rdd_task_output_schema(*narrow->parent()));
+                    prepare_native_rdd_output_schema(*narrow->parent()));
             } else {
                 require(bool(narrow->limit_binding()),"broadcast Limit input lost its phase binding");
                 narrow->limit_binding()->validate(*limit,*narrow->parent());
@@ -1155,7 +1155,7 @@ NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(e
         NativePlanningServicesAttachment services) {
     require(node && stream && build && stream->services()==services.get() && build->services()==services.get() &&
         stream->context()==build->context() && declaration.parent()==build->native_core() &&
-        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast mixes query/build ownership or schema");
+        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast mixes query/build ownership or schema");
     qualify_broadcast_parent(stream);qualify_broadcast_parent(build,true);
     const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(node);
     const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(node);
@@ -1263,7 +1263,7 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build(),true);
     const auto core=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(native_core());
     require(core && core->stream()==stream()->native_core() && core->build().parent()==declaration().parent() &&
-        declaration().parent()==build()->native_core() && declaration().schema()==native_rdd_task_output_schema(*build()) &&
+        declaration().parent()==build()->native_core() && declaration().schema()==prepare_native_rdd_output_schema(*build()) &&
         stream()->context()==context() && build()->context()==context() && stream()->services()==services() && build()->services()==services(),
         "native broadcast declaration changed its actual query/build domain");
     const auto deps=dependencies();
@@ -1391,8 +1391,8 @@ std::vector<uint32_t> join_key_ordinals(NativeBatchPlanningRDD::Ptr input,const 
 }
 NativeHashShuffleBinding::Ptr join_input_hash(NativeBatchPlanningRDD::Ptr input,const e::SparkPlan::Expressions &keys) {
     auto access=e::CurrentAccess::get();
-    const auto attrs=input->region()->output();const auto layout=native_rdd_output_layout(input);
-    layout->validate(*input,native_rdd_task_output_schema(*input));
+    const auto attrs=input->region()->output();const auto layout=prepare_native_rdd_output_layout(input);
+    layout->validate_owner(*input);
     (void)join_key_ordinals(input,keys);
     std::function<e::PlanningBorrow<const c::HashPartitioning>(c::PartitioningPtr)> find;
     find=[&](c::PartitioningPtr value)->e::PlanningBorrow<const c::HashPartitioning> {
@@ -1624,7 +1624,7 @@ NativeCartesianMapPlanningRDD::GCArgs NativeCartesianMapPlanningRDD::prepare(exe
         Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency) {
     require(bool(parent), "Cartesian map requires its actual source computation");
     auto core = std::shared_ptr<NativeCartesianMapRDD>(new NativeCartesianMapRDD(parent->native_core(),
-        std::move(dependency), native_rdd_task_output_schema(*parent)));
+        std::move(dependency), prepare_native_rdd_output_schema(*parent)));
     return prepare_base(access, clone_native_region(parent->region()), {parent}, NativeRDDCoreAttachment(std::move(core)));
 }
 NativeBatchPlanningRDD::Ptr NativeCartesianMapPlanningRDD::parent() const { return actual_parent(*this); }

@@ -459,7 +459,7 @@ public:
         auto result = parent;
         std::optional<Schema> result_storage;
         if (parent->region()->output().empty()) {
-            const auto layout=native_rdd_output_layout(parent);
+            const auto layout=prepare_native_rdd_output_layout(parent);
             const auto schema=layout->storage_schema();
             require_prepared(layout->row_carrier_ordinal()==std::optional<uint32_t>(0) && schema.size()==1,
                 "prepared broadcast requires the original zero-column row carrier");
@@ -470,7 +470,7 @@ public:
             const auto project=c::NodeFactory<e::ProjectExec>::make(access,e::ProjectExec::NamedList{witness},parent->region());
             result=access.cast<const NativeBatchPlanningRDD>(backend()->project(project,parent));
             result_storage=schema;
-            require_prepared(result && native_rdd_task_output_schema(*result,result_storage)==schema,
+            require_prepared(result && prepare_native_rdd_output_schema(*result,result_storage)==schema,
                 "prepared broadcast changed the zero-column row carrier schema");
         }
         auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, result, *session()->sql_conf());

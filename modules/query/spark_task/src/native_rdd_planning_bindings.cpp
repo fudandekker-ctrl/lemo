@@ -1,4 +1,4 @@
-#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include <unordered_map>
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
@@ -169,8 +169,13 @@ bool NativeHashShuffleBinding::matches_key(size_t index, const c::AttributeRefer
 }
 
 NativeSortBinding::GCArgs NativeSortBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
-        e::PlanningBorrow<const e::SortExec> sort, Schema schema) {
+        e::PlanningBorrow<const e::SortExec> sort, NativeRDDOutputLayout::Ptr layout) {
+    require(bool(layout), "native Sort requires its prepared input layout");
+    layout->validate_owner(*layout->owner());
+    Schema schema = layout->storage_schema();
     auto input = sort->child()->output();
+    require(same_attributes(input, layout->business_attributes()),
+        "native Sort prepared layout differs from actual input attributes");
     auto original = sort->sort_order();
     auto orders = bind_sort_orders(connection, *sort);
     auto ordinals = sort_ordinals(*sort);
@@ -178,12 +183,15 @@ NativeSortBinding::GCArgs NativeSortBinding::prepare(e::PlanningOwnerAccess &acc
     auto stored_original = c::FieldCodec<c::SortOrder::Ordering>::store(access, original);
     auto stored_orders = c::FieldCodec<c::SortOrder::Ordering>::store(access, orders);
     return {{std::move(stored_input), c::qualify_native(std::move(schema)), std::move(stored_original),
-        std::move(stored_orders), std::move(ordinals), sort->global(), sort->test_spill_frequency()}};
+        std::move(stored_orders), std::move(ordinals), sort->global(), sort->test_spill_frequency(), access.member(layout)}};
 }
 NativeSortBinding::NativeSortBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
 e::SparkPlan::Attributes NativeSortBinding::input() const {
     auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<0>(fields_.get<0>()));
+}
+NativeRDDOutputLayout::Ptr NativeSortBinding::input_layout() const {
+    return e::CurrentAccess::get().local(std::get<7>(fields_.get<0>()));
 }
 c::SortOrder::Ordering NativeSortBinding::original_orders() const {
     auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
@@ -236,8 +244,8 @@ NativeRangeShuffleBinding::GCArgs NativeRangeShuffleBinding::prepare(e::Planning
         e::PlanningBorrow<const e::SortExec> sort, NativeBatchPlanningRDD::Ptr parent, NativeRangeShuffleFacts facts) {
     require_range_declaration(exchange,sort,parent,facts);
     auto session=parent->services()->open_compile_session();require(bool(session),"Range ordering compilation session unavailable");
-    const auto schema=native_rdd_task_output_schema(*parent);
-    auto binding=c::NodeFactory<NativeSortBinding>::make(access,session->connection(),sort,schema);
+    const auto layout=prepare_native_rdd_output_layout(parent);
+    auto binding=c::NodeFactory<NativeSortBinding>::make(access,session->connection(),sort,layout);
     for(const auto &ordinal:binding->input_ordinals())require(ordinal.has_value(),"Range sampling requires direct ordering slots");
     return {{access.member(exchange),access.member(sort),access.member(parent),access.member(binding),c::qualify_native(std::move(facts))}};
 }
@@ -249,7 +257,8 @@ NativeBatchPlanningRDD::Ptr NativeRangeShuffleBinding::parent() const {
 }
 std::vector<NativeTopNKey> NativeRangeShuffleBinding::keys() const {
     const auto binding=e::CurrentAccess::get().local(std::get<3>(fields_.get<0>()));
-    const auto orders=binding->orders();const auto layout=native_rdd_output_layout(parent());
+    const auto orders=binding->orders();const auto layout=binding->input_layout();
+    layout->validate_owner(*parent());
     std::vector<NativeTopNKey> result;
     for(size_t i=0;i<orders.size();++i) {
         const auto ordinal=binding->input_ordinals().at(i);
@@ -265,7 +274,7 @@ void NativeRangeShuffleBinding::validate() const {
     const auto sort=e::CurrentAccess::get().local(std::get<1>(fields_.get<0>()));
     require_range_declaration(actual(),sort,parent(),std::get<4>(fields_.get<0>()).get());
     e::CurrentAccess::get().local(std::get<3>(fields_.get<0>()))->validate(*sort,parent()->region()->output(),
-        native_rdd_task_output_schema(*parent()));
+        prepare_native_rdd_output_schema(*parent()));
     (void)keys();
 }
 
@@ -298,8 +307,10 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBor
     }
     return owner->region()->output();
 }
-NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
+NativeRDDOutputLayout::PreparedValues NativeRDDOutputLayout::prepare_values(
         e::PlanningBorrow<const NativeBatchPlanningRDD> owner, std::optional<Schema> storage) {
+    require(bool(owner), "native output preparation requires its actual RDD owner");
+    auto access = e::CurrentAccess::get();
     StartupTrace trace_timing("master", "native_region.layout_prepare");
     auto attributes = actual_attributes(owner);
     Schema schema; std::vector<uint32_t> mapping; std::optional<uint32_t> row_carrier;
@@ -350,9 +361,20 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
         for (uint32_t i = 0; i < attributes.size(); ++i) mapping.push_back(i);
     }
     validate_storage_schema(schema);
-    auto stored_attributes = c::FieldCodec<e::SparkPlan::Attributes>::store(access, attributes);
-    return {{access.member(owner), std::move(stored_attributes), c::qualify_native(std::move(schema)),
-        std::move(mapping), row_carrier}};
+    return {std::move(attributes), std::move(schema), std::move(mapping), row_carrier, !storage.has_value()};
+}
+NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> owner, std::optional<Schema> storage) {
+    auto values = prepare_values(owner, std::move(storage));
+    auto attributes = c::FieldCodec<e::SparkPlan::Attributes>::store(access, values.attributes);
+    return {{access.member(owner), std::move(attributes), c::qualify_native(std::move(values.schema)),
+        std::move(values.mapping), values.row_carrier, values.default_storage}};
+}
+Schema NativeRDDOutputLayout::prepare_storage_schema(e::PlanningBorrow<const NativeBatchPlanningRDD> owner,
+        const std::optional<Schema> &storage) {
+    auto values = prepare_values(owner, storage);
+    auto qualified = c::qualify_native(std::move(values.schema));
+    return qualified.get();
 }
 NativeRDDOutputLayout::NativeRDDOutputLayout(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
@@ -363,11 +385,15 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::business_attributes() const {
     auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<1>(fields_.get<0>()));
 }
 void NativeRDDOutputLayout::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeRDDOutputLayout::validate_owner(const NativeBatchPlanningRDD &actual_owner) const {
+    const auto local_owner = owner();
+    require(local_owner == actual_owner.self() && same_attributes(actual_attributes(local_owner), business_attributes()),
+        "native output layout differs from actual RDD owner/physical schema");
+}
 void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
     StartupTrace trace_timing("master", "native_region.layout_validate");
-    const auto local_owner = owner();
-    require(local_owner == actual_owner.self() && same_attributes(actual_attributes(local_owner), business_attributes()) &&
-        schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
+    validate_owner(actual_owner);
+    require(schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
 }
 void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual_owner, d::LogicalOperator &root,
         const NativeRowDomainBinding &proof) const {
@@ -385,7 +411,7 @@ void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual
         require(decode_duckdb_type(storage_schema()[i].type).EqualsIncludingCollation(native_boundary_storage_type(root.types[i])),
             "native output carrier type differs from sealed storage schema");
 }
-struct NativeRDDLayoutReuseScope::Impl {
+struct NativeRDDCompilationReuseScope::Impl {
     struct Input {
         execution::PlanningObjectIdentity boundary, owner;
         std::optional<Schema> schema;
@@ -401,15 +427,13 @@ struct NativeRDDLayoutReuseScope::Impl {
         execution::PlanningRoot<const NativeRDDOutputLayout> layout;
     };
     std::vector<Compilation> compilations;
-    struct Entry {
-        execution::PlanningObjectIdentity owner;
-        execution::PlanningRoot<const NativeRDDOutputLayout> layout;
-    };
-    std::unordered_multimap<size_t, Entry> layouts;
+
 };
-thread_local NativeRDDLayoutReuseScope *NativeRDDLayoutReuseScope::active_ = nullptr;
-bool NativeRDDLayoutReuseScope::find_compilation(const NativeRDDRegionSelection &selection,
+thread_local NativeRDDCompilationReuseScope *NativeRDDCompilationReuseScope::active_ = nullptr;
+bool NativeRDDCompilationReuseScope::find_compilation(const NativeRDDRegionSelection &selection,
         const Schema &schema, NativeRDDCompiledRegion &result) {
+    for (const auto &input : selection.inputs)
+        if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
     if (!active_) return false;
     auto access = e::CurrentAccess::get();
     for (const auto &entry : active_->impl_->compilations) {
@@ -429,7 +453,7 @@ bool NativeRDDLayoutReuseScope::find_compilation(const NativeRDDRegionSelection 
     }
     return false;
 }
-void NativeRDDLayoutReuseScope::publish_compilation(const NativeRDDRegionSelection &selection,
+void NativeRDDCompilationReuseScope::publish_compilation(const NativeRDDRegionSelection &selection,
         const Schema &schema, const NativeRDDCompiledRegion &result) {
     if (!active_ || !result.output_layout || active_->impl_->compilations.size() >= 512) return;
     auto access = e::CurrentAccess::get();
@@ -439,38 +463,35 @@ void NativeRDDLayoutReuseScope::publish_compilation(const NativeRDDRegionSelecti
     active_->impl_->compilations.push_back({access.identity_key(selection.root), schema, std::move(inputs),
         result.computation, result.source_port, result.ports, access.export_root(result.output_layout)});
 }
-NativeRDDLayoutReuseScope::NativeRDDLayoutReuseScope()
+NativeRDDCompilationReuseScope::NativeRDDCompilationReuseScope()
     : impl_(std::make_unique<Impl>()), previous_(active_) {
     (void)e::CurrentAccess::get().frame_stamp();
     active_ = this;
 }
-NativeRDDLayoutReuseScope::~NativeRDDLayoutReuseScope() {
+NativeRDDCompilationReuseScope::~NativeRDDCompilationReuseScope() {
     if (active_ != this) std::terminate();
     active_ = previous_;
 }
-NativeRDDLayoutReuseScope::Layout NativeRDDLayoutReuseScope::find(const Owner &owner) const {
-    if (!owner) return {};
-    auto access = e::CurrentAccess::get();
-    const auto entries = impl_->layouts.equal_range(access.identity_hash(owner));
-    for (auto it = entries.first; it != entries.second; ++it)
-        if (access.matches_identity(it->second.owner, owner)) return access.borrow(it->second.layout);
-    return {};
-}
-void NativeRDDLayoutReuseScope::publish(const Owner &owner, const Layout &layout) {
-    auto access = e::CurrentAccess::get();
-    impl_->layouts.emplace(access.identity_hash(owner),
-        Impl::Entry{access.identity_key(owner), access.export_root(layout)});
-}
-NativeRDDOutputLayout::Ptr native_rdd_output_layout(e::PlanningBorrow<const NativeBatchPlanningRDD> owner,
+NativeRDDOutputLayout::Ptr prepare_native_rdd_output_layout(e::PlanningBorrow<const NativeBatchPlanningRDD> owner,
         const std::optional<Schema> &schema) {
     StartupTrace trace_timing("master", "native_region.output_layout");
-    auto *scope = schema ? nullptr : NativeRDDLayoutReuseScope::active_;
-    if (scope) if (auto cached = scope->find(owner)) return cached;
     auto access = e::CurrentAccess::get();
-    auto layout = c::NodeFactory<NativeRDDOutputLayout>::make(access, owner, schema);
-    // Publish only after the ordinary complete constructor checks succeed.
-    // Explicit storage overrides never read or populate the default entry.
-    if (scope) scope->publish(owner, layout);
+    return c::NodeFactory<NativeRDDOutputLayout>::make(access, owner, schema);
+}
+
+Schema prepare_native_rdd_output_schema(const NativeBatchPlanningRDD &rdd,const std::optional<Schema> &storage_schema) {
+    return NativeRDDOutputLayout::prepare_storage_schema(rdd.self(),storage_schema);
+}
+
+NativeRDDOutputLayout::Ptr prepare_native_rdd_input_layout(const NativeRDDRegionInput &input) {
+    require(bool(input.owner), "native input layout requires its actual RDD owner");
+    if (!input.prepared_layout) return prepare_native_rdd_output_layout(input.owner, input.storage_schema);
+    const auto layout = input.prepared_layout;
+    if (input.storage_schema) layout->validate(*input.owner, *input.storage_schema);
+    else {
+        require(layout->is_default_storage(), "native default input cannot consume an undeclared storage override");
+        layout->validate_owner(*input.owner);
+    }
     return layout;
 }
 
@@ -531,7 +552,7 @@ NativeCollectLimitBinding::GCArgs NativeCollectLimitBinding::prepare(e::Planning
     if (node->limit() >= 0) require_native_metrics_full_input(node->child());
     auto actual = access.cast<const e::CollectLimitExec>(clone_native_region(node));
     const auto bounds = collect_bounds(*node, scope);
-    auto layout = native_rdd_output_layout(parent);
+    auto layout = prepare_native_rdd_output_layout(parent);
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, *parent);
     return {{access.member(actual), scope, bounds.count, bounds.skip, access.member(layout)}};
 }
@@ -555,7 +576,7 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
     require(node.fast_equals(*actual) && node.offset() >= 0 &&
         (node.limit() >= 0 || (node.limit() == -1 && node.offset() > 0)),
         "native Collect immutable phase or supported bounds differ");
-    layout->validate(parent, native_rdd_task_output_schema(parent));
+    layout->validate(parent, prepare_native_rdd_output_schema(parent));
     require(same_attributes(node.output(), parent.region()->output()), "native Collect phase actual input output differs");
     const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
     if (scope == NativeCollectLimitScope::Candidate) {
@@ -587,7 +608,7 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
     require_native_metrics_full_input(node->child());
     auto actual = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
     const auto bounds = take_ordered_bounds(*node, scope);
-    auto layout = native_rdd_output_layout(parent);
+    auto layout = prepare_native_rdd_output_layout(parent);
     auto orders = bind_take_ordered(connection, *node);
     auto ordinals = take_ordered_ordinals(*node);
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, orders, ordinals, *parent);
@@ -627,7 +648,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
     const auto bounds = take_ordered_bounds(node, scope);
     require(bounds.count == count && bounds.skip == skip && take_ordered_ordinals(node) == ordinals &&
         orders.size() == node.sort_order().size(), "native TakeOrdered phase bounds/order changed");
-    layout->validate(parent, native_rdd_task_output_schema(parent));
+    layout->validate(parent, prepare_native_rdd_output_schema(parent));
     require(same_attributes(layout->business_attributes(), node.child()->output()),
         "native TakeOrdered phase requires complete actual child output");
     const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
@@ -666,7 +687,7 @@ NativeLimitBinding::GCArgs NativeLimitBinding::prepare(e::PlanningOwnerAccess &a
     const auto scope = global ? NativeLimitScope::Global : NativeLimitScope::Local;
     const auto upper = node->limit(); const auto offset = global ? global->offset() : 0;
     const auto bounds = native_limit_bounds(*node);
-    auto layout = native_rdd_output_layout(parent);
+    auto layout = prepare_native_rdd_output_layout(parent);
     auto ordering = node->child()->output_ordering();
     validate_prepared(*node, actual, scope, upper, offset, bounds.count, bounds.skip, layout, ordering, *parent);
     auto stored_order = c::FieldCodec<c::SortOrder::Ordering>::store(access, ordering);
@@ -696,7 +717,7 @@ void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
         "native Limit differs from immutable actual phase");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(), parent.region()->output()) &&
         same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
-    layout->validate(parent, native_rdd_task_output_schema(parent));
+    layout->validate(parent, prepare_native_rdd_output_schema(parent));
     require(e::exchange::ValidateRequirements::validate_node(node), "native Limit has unmet physical requirements");
     if (local) require(scope == NativeLimitScope::Local && node.limit() >= 0, "native LocalLimit requires a nonnegative bound");
     else require(scope == NativeLimitScope::Global && parent.get_num_partitions() == 1 &&
@@ -736,7 +757,7 @@ e::PlanningBorrow<const NativeBatchPlanningRDD> ordering_only_input(
         require(source &&
             sorted->context()==source->context() && sorted->services()==source->services() &&
             same_attributes(sorted->region()->output(),source->region()->output()) &&
-            native_rdd_task_output_schema(*sorted)==native_rdd_task_output_schema(*source) &&
+            prepare_native_rdd_output_schema(*sorted)==prepare_native_rdd_output_schema(*source) &&
             *sorted->region()->output_partitioning()==*source->region()->output_partitioning(),
             "native aggregate requires exact ordering-only input wrappers");
         const auto dependencies=sorted->dependencies();
@@ -970,22 +991,24 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
-        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(clone_native_region(node)), false, parent, std::move(schema));
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
+    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(clone_native_region(node)), false, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node,
-        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(clone_native_region(node)), true, parent, std::move(schema));
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
+    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(clone_native_region(node)), true, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
         d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,
-        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
     auto input_ordering = actual->required_child_ordering().at(0);
     auto output_ordering = actual->output_ordering();
     auto request = aggregate_request(*actual);
     auto input = parent->region()->output();
-    auto input_layout = native_rdd_output_layout(parent, schema);
+    require(bool(input_layout), "native aggregate requires its prepared input layout");
+    input_layout->validate_owner(*parent);
+    Schema schema = input_layout->storage_schema();
     auto phase = c::AggregateMode::Partial;
     std::vector<uint32_t> groups, inputs, outputs;
     e::SparkPlan::Attributes function_input_buffers, producer_buffers;
@@ -1624,7 +1647,7 @@ NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
     if(sort) {
         require(sorted && sorted->sort_binding() && !sorted->limit_binding(),
             "native Window local Sort lost its actual native certificate");
-        sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),native_rdd_task_output_schema(*sorted->parent()));
+        sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),prepare_native_rdd_output_schema(*sorted->parent()));
     }
     const auto shuffle=sorted && sort?c::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):
         e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
@@ -1712,8 +1735,8 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
         parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
         "native Window differs from its actual complete parent domain");
-    const auto layout=native_rdd_output_layout(parent.self());
-    layout->validate(parent,native_rdd_task_output_schema(parent));
+    const auto layout=prepare_native_rdd_output_layout(parent.self());
+    layout->validate_owner(parent);
     for(size_t i=0;i<parent.partitions()->size();++i)
         require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
             "native Window parent has inconsistent actual partition indices");
@@ -1770,8 +1793,8 @@ NativeHashShuffleBinding::Ptr qualify_native_window_group_limit_input(
         node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
         parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
         "WindowGroupLimit Final requires its complete actual child and requirements");
-    const auto layout=native_rdd_output_layout(parent.self());
-    layout->validate(parent,native_rdd_task_output_schema(parent));
+    const auto layout=prepare_native_rdd_output_layout(parent.self());
+    layout->validate_owner(parent);
     for(size_t i=0;i<parent.partitions()->size();++i)
         require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
             "WindowGroupLimit Final has inconsistent actual partition indices");
@@ -1835,7 +1858,7 @@ bool NativeWindowBinding::global_ntile_order_matches(d::Connection &connection, 
 NativeWindowBinding::GCArgs NativeWindowBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::window::WindowExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
     auto actual = access.cast<const e::window::WindowExec>(clone_native_region(node));
-    auto layout = native_rdd_output_layout(parent);
+    auto layout = prepare_native_rdd_output_layout(parent);
     auto hash = window_parent_scope(*node, *parent);
     validate_prepared(*node, actual, layout, hash, *parent);
     revalidate_prepared(connection, *node, actual, layout, hash);
@@ -1869,7 +1892,7 @@ void NativeWindowBinding::validate_prepared(const e::window::WindowExec &node,
     require(actual && layout->owner() == parent.self() && node.fast_equals(*actual),
         "native Window immutable actual plan/parent differs");
     require(window_parent_scope(node, parent,hash) == hash, "native Window Hash binding differs from its actual immutable owner");
-    layout->validate(parent, native_rdd_task_output_schema(parent));
+    layout->validate(parent, prepare_native_rdd_output_schema(parent));
 }
 void NativeWindowBinding::revalidate(d::Connection &connection, const e::window::WindowExec &node) const {
     revalidate_prepared(connection, node, actual(), input_layout(), hash_binding());

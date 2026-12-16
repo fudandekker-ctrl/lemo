@@ -97,7 +97,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         require(!sort->sort_order().empty() && sort->test_spill_frequency()<=0,"native Sort requires ordering without Spark test-spill hooks");
         const auto parent=owner->parent();const auto certificate=owner->sort_binding();
         require(bool(certificate),"native Sort requires its actual native binding certificate");
-        certificate->validate(*sort,parent->region()->output(),native_rdd_task_output_schema(*parent));
+        certificate->validate(*sort,parent->region()->output(),prepare_native_rdd_output_schema(*parent));
         if(sort->global()) require(parent->get_num_partitions()>0 &&
             sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]),
             "native global Sort requires actual prepared OrderedDistribution");

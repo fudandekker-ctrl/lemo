@@ -143,14 +143,14 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
                 encoding.selection && encoding.selection->inputs.size()==1 &&
                 encoding.selection->inputs[0].owner==body->parent() && encoding.selection->inputs[0].storage_schema,
                 "Full BNLJ encoder lost its actual complete phase body");
-            compiled=compile_native_full_outer_stage_body(*body,*encoding.selection->inputs[0].storage_schema,encoding.schema);
+            compiled=compile_native_full_outer_stage_body(*body,encoding.selection->inputs[0],encoding.schema);
         } else if (e::CurrentAccess::get().cast<const e::SampleExec>(encoding.root->region())) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
             require(body && encoding.selection && encoding.selection->inputs.size() == 1 &&
                 encoding.selection->inputs[0].owner == body->parent() && encoding.selection->inputs[0].storage_schema &&
-                *encoding.selection->inputs[0].storage_schema == native_rdd_task_output_schema(*body->parent()),
+                *encoding.selection->inputs[0].storage_schema == prepare_native_rdd_output_schema(*body->parent()),
                 "Sample encoder lost its complete actual input layout");
-            compiled = compile_native_sample_body(*body, encoding.schema);
+            compiled = compile_native_sample_body(*body, encoding.selection->inputs[0], encoding.schema);
         } else if (encoding.expand != ExpandEncoding::None) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
             require(body && (is_merge_target_id_project(body->region()) ||
@@ -166,7 +166,7 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
                     encoding.selection->inputs[0].owner == body->parent() &&
                     encoding.selection->inputs[0].storage_schema,
                     "native Expand body lost its complete selected parent layout");
-                compiled = compile_native_expand_body(*body, *encoding.selection->inputs[0].storage_schema, encoding.schema);
+                compiled = compile_native_expand_body(*body, encoding.selection->inputs[0], encoding.schema);
             }
         } else if (encoding.ordered_body == OrderedBodyEncoding::JoinCore) {
             require(bool(encoding.selection), "Join core lost its selected inputs");
