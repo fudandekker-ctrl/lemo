@@ -434,6 +434,11 @@ void structural_contracts() {
     check(value(changed->children()[0]) == 9 && changed->children()[1] == original->children()[1], "untouched sibling sharing");
     const auto cloned = original->clone();
     check(cloned != original && cloned->fast_equals(*original) && cloned->hash_code() == original->hash_code(), "clone equality/hash");
+    check(original->with_new_children({number(1), pair(number(2), number(3), "Multiply")}) == original,
+        "equal replacement children must preserve parent identity");
+    auto changed_right = original->with_new_children({original->children()[0], pair(number(2), number(4), "Multiply")});
+    check(!original->fast_equals(*changed_right) && changed_right->children()[0] == original->children()[0] &&
+        value(changed_right->children()[1]->children()[1]) == 4, "late child mismatch must rebuild the parent");
     auto old_nodes = original->map([](const Ptr &node) { return node; });
     auto new_nodes = cloned->map([](const Ptr &node) { return node; });
     check(old_nodes.size()==5 && new_nodes.size()==old_nodes.size(),"deep clone must preserve the complete five-node traversal");
@@ -534,6 +539,11 @@ void metadata_and_pruning() {
     check(first_calls == 3 && calls == first_calls, "ineffective known rule was re-run");
     root->transform_down(pure); root->transform_down(pure);
     check(calls == first_calls + 6, "unknown rule must not be cached");
+    calls = 0;
+    check(root->transform_up_with_pruning(process, RuleId(1), pure) == root && calls == 3,
+        "postorder no-op must preserve identity");
+    root->transform_up_with_pruning(process, RuleId(1), pure);
+    check(calls == 3, "postorder known rule must be cached");
     calls = 0;
     root->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::JOIN); }, unknown_rule_id, pure);
     check(calls == 0, "pattern predicate did not prune whole subtree");

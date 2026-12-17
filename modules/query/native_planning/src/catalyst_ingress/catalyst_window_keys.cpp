@@ -29,6 +29,7 @@ void require(bool value, const char *message) {
 // retain it and its public identities while installing the same value slots.
 c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
     require(bool(plan), "native Window key preparation requires its actual bound LP");
+    if (!plan->tree_pattern_bits().contains_pattern(c::TreePattern::WINDOW)) return plan;
     auto access = c::CurrentAccess::get();
     return plan->transform_up([&](const LP &node) -> std::optional<LP> {
         auto working = node->transform_expressions_up([&](const Expr &expression) -> std::optional<Expr> {
@@ -168,6 +169,7 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
 // Keep that required lowering independent of the optional optimizer fold rule.
 c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &connection,const LP &plan) {
     require(bool(plan),"native Window frame preparation requires its actual bound LP");
+    if (!plan->tree_pattern_bits().contains_pattern(c::TreePattern::SPECIFIED_WINDOW_FRAME)) return plan;
     auto access=c::CurrentAccess::get();
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     std::map<const c::SpecifiedWindowFrame *,c::PlanningBorrow<const c::SpecifiedWindowFrame>> prepared;

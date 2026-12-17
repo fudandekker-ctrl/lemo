@@ -119,6 +119,9 @@ void generator_and_cleanup(Fixture &f) {
     check(g->child()->output_set()==c::AttributeSet(array)&&g->unrequired_child_index()==std::vector<int32_t>{0}&&g->required_child_output().empty(),"Generate recomputes unrequired indices after child pruning");
     auto keep_input=planning_cast<const c::Project>(rule->apply(project({array,generated[0]},generate)));auto keep=planning_cast<const c::Generate>(keep_input->child());check(keep->unrequired_child_index().empty()&&keep->required_child_output()==Attrs{array},"explicitly projected generator input remains required");
     auto lower=project({f.a},f.leaf);auto condition=c::Literal::true_literal();auto base=project({f.a},planning_node<c::Filter>(condition,lower));
+    check(rule->apply(lower) == lower, "projection without a filter keeps its identity");
+    const auto filter_only = planning_node<c::Filter>(condition, f.leaf);
+    check(rule->apply(filter_only) == filter_only, "filter without a projection keeps its identity");
     auto cleaned=planning_cast<const c::Project>(rule->apply(base));check(planning_cast<const c::Filter>(cleaned->child())->child()==f.leaf,"cleanup removes attribute-only Project beneath Filter");
     auto conflict=project({f.a},planning_node<c::Filter>(planning_node<c::Exists>(planning_node<c::LocalRelation>(Attrs{f.b})),lower));
     auto protected_plan=planning_cast<const c::Project>(rule->apply(conflict));check(dynamic_cast<const c::Project *>((&*planning_cast<const c::Filter>(protected_plan->child())->child())),"subquery output conflict protects inner projection");

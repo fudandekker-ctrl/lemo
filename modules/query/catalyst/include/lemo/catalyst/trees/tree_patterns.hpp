@@ -164,6 +164,9 @@ enum class TreePattern : size_t {
     UNRESOLVED_TVF_ALIASES,
     IN_SUBQUERY_EXEC,
     EXCHANGE,
+    // Local preparation rules. Keep the Spark pattern ordinals above unchanged.
+    SPECIFIED_WINDOW_FRAME,
+    ROUND_BASE,
     Count
 };
 class TreePatternBits {

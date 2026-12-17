@@ -11,7 +11,7 @@
 | `sql/catalyst/.../trees/TreeNode.scala`：TreeNode、TreeNodeTag、TreeNodeRef | [tree_node.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp) | 不可变普通 children；引用快速比较及结构相等；复制、深 clone、标签、Origin；前序/后序及 before/after 改写；返回原节点以保留共享；跨树族 innerChildren 只参与诊断遍历 |
 | 同文件：LeafLike / UnaryLike / BinaryLike / TernaryLike / QuaternaryLike | 同上，具名 shape 类 | 固定 arity、按序替换；结构相等的子节点保留原引用；复制保留其他构造参数 |
 | 同文件：multiTransformDown / MultiTransform | [lazy_sequence.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/lazy_sequence.hpp)、TreeNode 的 multi-transform 接口 | 未匹配和显式空候选不同；惰性、可重读候选；尾部优先笛卡尔积；每个尾候选重新调用头 provider，保留相关生成器语义；取 N 项不探测 N+1 |
-| `TreePatterns.scala` / `TreePatternBits.scala` | [tree_patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_patterns.hpp) | 固定版本 142 个 pattern；当前节点和普通后代合并 bitset；any/all/单个 predicate；表达式/QueryPlan 可覆盖合并逻辑 |
+| `TreePatterns.scala` / `TreePatternBits.scala` | [tree_patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_patterns.hpp) | 保留固定版本的 142 个 pattern 编号，末尾追加两个本地准备规则标记。当前节点与普通后代合并 bitset，表达式和 QueryPlan 可扩展合并逻辑 |
 | `sql/catalyst/.../rules/RuleIdCollection.scala` | [rule_id.hpp](../../modules/query/catalyst/include/lemo/catalyst/rules/rule_id.hpp)、[rule_id.cpp](../../modules/query/catalyst/src/rules/rule_id.cpp) | 固定 canonical 名称登记，134 个生产、20 个测试规则；Unknown=-1；范围小于 192；已知纯函数规则的 ineffective 缓存，未知规则不缓存；复制不携带旧缓存 |
 | `sql/api/.../trees/origin.scala`：Origin / CurrentOrigin | [origin.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/origin.hpp)、[origin.cpp](../../modules/query/catalyst/src/trees/origin.cpp) | 当前上下文线程隔离、嵌套及异常恢复；节点构造捕获 Origin；复制和规则在原 Origin 下执行；SQL 共享不可变文本，位置保留 UTF-16 code unit |
 | `sql/api/.../trees/QueryContexts.scala` 与 `common/utils/.../QueryContext.java`、`QueryContextType.java` | [query_context.hpp](../../modules/query/catalyst/include/lemo/catalyst/trees/query_context.hpp) | SQL / DataFrame 上下文接口；SQL 无效区间过滤、fragment、32 字符边缘截断及插入符摘要；不适用的访问器拒绝；外部错误上下文优先于栈帧 |
@@ -63,6 +63,8 @@ Origin 仍在原构造作用域捕获；clone、canonical、规则及 native par
 依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。本模块是永久规划树基础；早期小型 LP 原型已退役。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
 
 `has_own_pattern` 为 C++ 类型匹配提供只读的 intrinsic nodePatterns 检查，与递归 treePatternBits 分开。正式 Project 用它识别当前表达式作用域内的特殊表达式，防止把 PlanExpression 所持子查询的 aggregate/generator/window 分类混入外层；未增加另一份可变 kind 字段。该边界由 `catalyst_project` 的内外层计划反例验证。
+
+原生读取的三条准备规则在每次调用时检查当前计划的递归标记。窗口键使用 `WINDOW`，窗口边界使用 `SPECIFIED_WINDOW_FRAME`，Round 和 BRound 共用 `ROUND_BASE`。QueryPlan 合并表达式标记，PlanExpression 合并内部计划标记，因此只有整棵计划含子查询都没有目标时才跳过该次遍历。优化前后的窗口边界准备分别判断，改写产生的新节点按自身子树计算标记。
 
 <a id="lazy-try"></a>
 ## 物理执行前置：LazyTry

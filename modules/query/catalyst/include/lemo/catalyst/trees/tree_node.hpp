@@ -263,9 +263,13 @@ public:
     virtual PlanningChildrenView<const BaseType> children() const = 0;
     bool fast_equals(const BaseType &other) const {
         if (this == &other) return true;
-        if (typeid(*this) != typeid(other) || !same_parameters(other) || children().size() != other.children().size()) return false;
-        for (size_t index = 0; index < children().size(); ++index)
-            if (!children()[index]->fast_equals(*other.children()[index])) return false;
+        if (typeid(*this) != typeid(other) || !same_parameters(other)) return false;
+        const auto left = children();
+        const auto right = other.children();
+        const auto count = left.size();
+        if (count != right.size()) return false;
+        for (size_t index = 0; index < count; ++index)
+            if (!left[index]->fast_equals(*right[index])) return false;
         return true;
     }
     size_t hash_code() const final {
@@ -295,9 +299,10 @@ public:
     }
     Ptr with_new_children(Children replacement) const {
         validate_children(replacement);
-        if (children().size() != replacement.size()) throw std::invalid_argument("Incorrect number of children");
+        const auto original = children();
+        if (original.size() != replacement.size()) throw std::invalid_argument("Incorrect number of children");
         bool same = true;
-        for (size_t index = 0; index < children().size(); ++index) same &= children()[index]->fast_equals(*replacement[index]);
+        for (size_t index = 0; index < replacement.size(); ++index) same &= original[index]->fast_equals(*replacement[index]);
         if (same) return self();
         return copy_children_without_context(std::move(replacement));
     }
@@ -355,10 +360,16 @@ public:
     }
     virtual Ptr transform_down_with_pruning(const Condition &condition, RuleId id, const Rule &rule) const {
         if (!condition(tree_pattern_bits()) || is_rule_ineffective(id)) return self();
-        auto after = apply_rule(rule, self());
+        const auto current = self();
+        auto after = apply_rule(rule, current);
         if (fast_equals(*after)) {
             auto rewritten = map_children([&](const Ptr &child) { return child->transform_down_with_pruning(condition, id, rule); });
-            if (CurrentAccess::get().same_identity(rewritten, self())) mark_rule_as_ineffective(id);
+            if (id.known()) {
+                if (rewritten == current) mark_rule_as_ineffective(id);
+            } else {
+                // Even without a rule cache, validate the returned borrow in this frame.
+                require_node(rewritten);
+            }
             return rewritten;
         }
         after->copy_tags_from(*this);
@@ -367,20 +378,22 @@ public:
     virtual Ptr transform_up_with_pruning(const Condition &condition, RuleId id, const Rule &rule) const {
         if (!condition(tree_pattern_bits()) || is_rule_ineffective(id)) return self();
         auto after_children = map_children([&](const Ptr &child) { return child->transform_up_with_pruning(condition, id, rule); });
-        auto after = apply_rule(rule, fast_equals(*after_children) ? self() : after_children);
-        if (CurrentAccess::get().same_identity(after, self())) mark_rule_as_ineffective(id);
+        const auto current = self();
+        auto after = apply_rule(rule, fast_equals(*after_children) ? current : after_children);
+        if (after == current) mark_rule_as_ineffective(id);
         else after->copy_tags_from(*this);
         return after;
     }
     Ptr transform_up_with_before_and_after_rule_on_children(const std::function<bool(const Ptr &)> &condition, RuleId id,
             const std::function<std::optional<Ptr>(const Ptr &, const Ptr &)> &rule) const {
-        if (!condition(self()) || is_rule_ineffective(id)) return self();
+        const auto current = self();
+        if (!condition(current) || is_rule_ineffective(id)) return current;
         auto children_after = map_children([&](const Ptr &child) {
             return child->transform_up_with_before_and_after_rule_on_children(condition, id, rule);
         });
-        auto after = CurrentOrigin::with_origin(origin(), [&] { return rule(self(), children_after).value_or(children_after); });
+        auto after = CurrentOrigin::with_origin(origin(), [&] { return rule(current, children_after).value_or(children_after); });
         require_node(after);
-        if (CurrentAccess::get().same_identity(after, self())) mark_rule_as_ineffective(id);
+        if (after == current) mark_rule_as_ineffective(id);
         else after->copy_tags_from(*this);
         return after;
     }

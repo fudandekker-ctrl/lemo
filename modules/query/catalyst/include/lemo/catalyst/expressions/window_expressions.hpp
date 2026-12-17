@@ -169,6 +169,7 @@ public:
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { BinaryLike<WindowFrame>::Trace(v); fields_.Trace(v); }
     FrameType frame_type() const { return fields_.get<0>().get(); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::SPECIFIED_WINDOW_FRAME}; }
     Ptr lower() const { return left(); }
     Ptr upper() const { return right(); }
     Children value_boundary() const;

@@ -39,9 +39,13 @@ LogicalPlan::Ptr ColumnPruning::pruned_child(const Ptr &child, const AttributeSe
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attrs.begin(), attrs.end()), child, options); }();
 }
 std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) const {
-    const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    const auto *project = dynamic_cast<const Project *>(&*plan);
+    const auto child = project ? project->child() : Ptr{};
+    const auto *generate = dynamic_cast<const Generate *>(project ? &*child : &*plan);
+    std::optional<AttributeSet> projected;
     if (project) {
-        const auto &child = project->child(); const auto required = project->references();
+        projected.emplace(project->references());
+        const auto &required = *projected;
         if (const auto *lower = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (!lower->output_set().subset_of(required)) return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, selected(lower->project_list().to_vector(), required), lower->child(), lower->projection_options()); }()});
         }
@@ -69,26 +73,27 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
         if (!expand->child()->output_set().subset_of(expand->references())) return expand->with_new_children({pruned_child(expand->child(), expand->references())});
     if (const auto *merge = dynamic_cast<const MergeRows *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (!merge->child()->output_set().subset_of(merge->references())) return merge->with_new_children({pruned_child(merge->child(), merge->references())});
-    if (project) {
-        if (const auto *generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-            if (!(project->references() == generate->output_set())) {
-                const auto required = project->references().difference(generate->produced_attributes()).united(generate->generator()->references());
-                const auto child = pruned_child(generate->child(), required);
-                const auto unrequired = generate->generator()->references().difference(project->references());
-                const auto output = child->output(); std::vector<int32_t> indices;
-                for (size_t i = 0; i < output.size(); ++i) if (unrequired.contains(*output[i])) {
-                    if (i > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Generate child output exceeds source index domain");
-                    indices.push_back(static_cast<int32_t>(i));
-                }
-                return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, generate->generator(), std::move(indices), generate->outer(), generate->qualifier(), generate->generator_output(), child); }()});
-            }
+    if (project && generate && !(*projected == generate->output_set())) {
+        const auto generator_refs = generate->generator()->references();
+        const auto required = projected->difference(generate->produced_attributes()).united(generator_refs);
+        const auto pruned = pruned_child(generate->child(), required);
+        const auto unrequired = generator_refs.difference(*projected);
+        const auto output = pruned->output(); std::vector<int32_t> indices;
+        for (size_t i = 0; i < output.size(); ++i) if (unrequired.contains(*output[i])) {
+            if (i > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Generate child output exceeds source index domain");
+            indices.push_back(static_cast<int32_t>(i));
         }
+        return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, generate->generator(), std::move(indices), generate->outer(), generate->qualifier(), generate->generator_output(), pruned); }()});
     }
-    if (auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<GeneratorNestedColumnAliasing>::make(access, options_value()); }()->unapply(plan)) return result;
+    if (generate) {
+        auto access = CurrentAccess::get();
+        auto helper = NodeFactory<GeneratorNestedColumnAliasing>::make(access, options_value());
+        if (auto result = helper->unapply(plan)) return result;
+    }
     if (const auto *join = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (LeftExistence::unapply(join->join_type())) return join->with_new_children({join->left(), pruned_child(join->right(), join->references())});
     if (project) {
-        const auto &child = project->child(); const auto required = project->references();
+        const auto &required = *projected;
         if (dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Distinct *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
         if (const auto *u = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (!u->output_set().subset_of(required)) {
@@ -117,9 +122,16 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
         if (dynamic_cast<const LeafNode *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
         if (CurrentAccess::get().cast<const UpdateEventTimeWatermarkColumn>(child)) return plan;
     }
-    if (auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<NestedColumnAliasing>::make(access, options_value()); }()->unapply(plan)) return result;
-    if (project && !dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-        const auto &child = project->child(); const auto required = child->references().united(project->references());
+    if (project || dynamic_cast<const Aggregate *>(&*plan) || dynamic_cast<const Expand *>(&*plan)) {
+        const auto options = options_value();
+        if (options.nested_schema_pruning_enabled) {
+            auto access = CurrentAccess::get();
+            auto helper = NodeFactory<NestedColumnAliasing>::make(access, options);
+            if (auto result = helper->unapply(plan)) return result;
+        }
+    }
+    if (project && !dynamic_cast<const Project *>(&*child)) {
+        const auto required = child->references().united(*projected);
         if (!child->input_set().subset_of(required)) {
             auto access = CurrentAccess::get();
             if (const auto filter = access.cast<const Filter>(child)) {
@@ -159,6 +171,8 @@ LogicalPlan::Ptr ColumnPruning::remove_project_before_filter(const Ptr &plan) {
 LogicalPlan::Ptr ColumnPruning::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ColumnPruning plan");
     const auto rewritten = plan->transform_with_pruning([](const TreePatternBits &) { return true; }, rule_id(), [&](const Ptr &node) { return apply_locally(node); });
+    // Pruning can introduce Projects, so inspect the rewritten tree.
+    if (!rewritten->tree_pattern_bits().contains_all_patterns({TreePattern::PROJECT, TreePattern::FILTER})) return rewritten;
     return remove_project_before_filter(rewritten);
 }
 } // namespace lemo::catalyst

@@ -952,6 +952,7 @@ public:
     using Base=SupportQueryContextExpression<ImplicitCastInputTypesExpression<BinaryExpression>>;
     using Definition=execution::PlanningBorrow<const NativeRoundDefinition>;
     virtual RoundKind kind() const = 0;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::ROUND_BASE}; }
     bool ansi_enabled() const { return fields_.get<0>(); }
     Ptr child() const { return left(); }
     Ptr scale() const { return right(); }

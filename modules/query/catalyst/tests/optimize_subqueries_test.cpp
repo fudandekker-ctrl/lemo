@@ -20,6 +20,8 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -189,6 +191,37 @@ void invariants_and_failures() {
 TEST(CatalystOptimizeSubqueries, OrdinaryAndNested) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) { ordinary_and_nested(); });
+}
+
+TEST(CatalystOptimizeSubqueries, PreparationPatternsFollowNestedPlanReplacements) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        const auto a = attr();
+        const auto input = source(a);
+        const auto sub = make_node<ScalarSubquery>(input);
+        const auto outer = project_expr(make_node<ScalarSubquery>(project_expr(sub)));
+        const auto targets = {TreePattern::WINDOW, TreePattern::SPECIFIED_WINDOW_FRAME, TreePattern::ROUND_BASE};
+        EXPECT_FALSE(outer->tree_pattern_bits().contains_any_pattern(targets));
+
+        auto frame = make_node<SpecifiedWindowFrame>(RowFrame, make_node<UnboundedPreceding>(), make_node<CurrentRow>());
+        auto spec = make_node<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{}, frame);
+        auto alias = make_node<Alias>(make_node<WindowExpression>(a, spec), "win");
+        auto window = make_node<Window>(Window::WindowExpressions{alias}, Expression::Children{}, SortOrder::Ordering{}, input);
+        auto replacement = make_node<Project>(Project::ProjectList{a}, window);
+        auto rewritten = outer->transform_all_expressions_with_subqueries(
+            [&](const Expression::Ptr &expr) -> std::optional<Expression::Ptr> {
+                if (expr == sub) return sub->with_new_plan(replacement);
+                return {};
+            });
+        EXPECT_TRUE(rewritten->tree_pattern_bits().contains_all_patterns({TreePattern::WINDOW, TreePattern::SPECIFIED_WINDOW_FRAME}));
+        EXPECT_FALSE(outer->tree_pattern_bits().contains_any_pattern(targets));
+        EXPECT_FALSE(make_node<UnspecifiedFrame>()->tree_pattern_bits().contains_pattern(TreePattern::SPECIFIED_WINDOW_FRAME));
+
+        auto round = make_node<Round>(a);
+        auto nested = project_expr(make_node<ScalarSubquery>(project_expr(round)));
+        EXPECT_TRUE(nested->tree_pattern_bits().contains_pattern(TreePattern::ROUND_BASE));
+        EXPECT_TRUE(make_node<BRound>(a)->has_own_pattern(TreePattern::ROUND_BASE));
+    });
 }
 
 TEST(CatalystOptimizeSubqueries, DynamicPruningRetainsOptimizedBuild) {

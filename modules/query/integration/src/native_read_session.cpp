@@ -486,6 +486,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &plan) const override {
         if (!plan) throw std::invalid_argument("native Round scale preparation requires its bound LP");
+        if (!plan->tree_pattern_bits().contains_pattern(c::TreePattern::ROUND_BASE)) return plan;
         auto access = c::CurrentAccess::get();
         auto &connection = *fields_.get<0>().get().get();
         // Top-down expression traversal freezes an outer scale before visiting
