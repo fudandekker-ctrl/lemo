@@ -16,6 +16,14 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The graph is rejected when its native descriptors cannot certify a required
+// partition domain. Optional replanning may retain its already validated base;
+// this exception never makes the rejected candidate executable.
+class NativePartitionProofUnavailable : public std::invalid_argument {
+public:
+    using std::invalid_argument::invalid_argument;
+};
+
 enum class PartitionRule { DuckDBHash };
 
 struct ProducerPartition {
@@ -162,6 +170,10 @@ public:
     uint32_t validation_class() const { return computation_->validation_class(); }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return computation_->region(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
+        const std::filesystem::path &directory) const;
+    // Coordinator preparation only: input_ports still index PlanTask inputs.
+    // Fill inputs before validation, encoding or dispatch; this is not a complete TaskSpec.
+    TaskSpec bind_without_inputs(const PlanTask &task, const TaskIdentity &identity,
         const std::filesystem::path &directory) const;
 private:
     uint32_t stage_id_, native_variant_;

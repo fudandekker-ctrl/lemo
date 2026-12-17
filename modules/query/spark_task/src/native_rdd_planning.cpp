@@ -19,6 +19,7 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/spark_task/native_rdd_core.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -1317,6 +1318,12 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
         input=narrow->parent();
     }
     auto shuffle=access.cast<const NativeShuffledPlanningRDD>(input);
+    if (!shuffle && access.cast<const NativeBroadcastJoinPlanningRDD>(input))
+        // Spark may preserve/expand probe partitioning across a Broadcast Join.
+        // This native consumer has not qualified that computed cutoff. Reject
+        // the optional candidate; do not manufacture a Hash reader or weaken
+        // the same-query/output checks performed by qualify_join_inputs.
+        throw e::UnsupportedNativePreparation("native shuffled Join lacks a qualified computed Broadcast input");
     if (!shuffle)
         throw std::invalid_argument("native Join requires actual Hash Shuffle lineage, found " +
             input->region()->simple_string(12) + " with " + std::to_string(input->get_num_partitions()) + " partitions");

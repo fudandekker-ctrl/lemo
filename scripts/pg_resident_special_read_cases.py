@@ -1252,6 +1252,30 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         forced=explain_native(command+['--join-strategy','shuffle'])
         assert 'auto MapJoin build=' not in forced and 'native_fragment' in forced,forced
         assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
+        if case_id == 'money_left_input' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1':
+            from architecture_query_timing import measure
+            sources = {'items': typed, 'money': money}
+            if os.environ.get('LEMO_ARCHITECTURE_TIMING_DUCKDB') == '1':
+                import _duckdb
+                import hashlib
+                with duckdb.connect(config={'threads': 4, 'memory_limit': '512000000B'}) as reference:
+                    reference.execute('CREATE SCHEMA business')
+                    for name, path in sources.items():
+                        reference.execute('CREATE VIEW business.' + name + ' AS SELECT * FROM read_parquet(' + literal(path) + ')')
+                    metadata = {'version': duckdb.__version__, 'interface': 'Python execute + fetchall; persistent in-process connection',
+                                'module': _duckdb.__file__, 'module_sha256': hashlib.sha256(Path(_duckdb.__file__).read_bytes()).hexdigest(),
+                                'threads': reference.execute("SELECT current_setting('threads')").fetchone()[0],
+                                'memory_limit': reference.execute("SELECT current_setting('memory_limit')").fetchone()[0],
+                                'scope': 'Same immutable Parquet files through views; connection and view setup outside timing'}
+                    def reference_query(sql):
+                        return reference.execute(sql).fetchall()
+                    measure(query, root / 'architecture-timing.json', binary, sources,
+                            reference_query=reference_query, reference_metadata=metadata)
+                    plans = {case['name']: reference.execute('EXPLAIN ANALYZE ' + case['sql']).fetchall()
+                             for case in json.loads((root / 'architecture-timing.json').read_text())['cases']}
+                    (root / 'architecture-duckdb-plans.json').write_text(json.dumps(plans, indent=2) + '\n')
+            else:
+                measure(query, root / 'architecture-timing.json', binary, sources)
     if args.subcase in (None, 'variable_width_payload'):
         # Native selection uses fixed Parquet stored bytes even for variable-width payloads.
         missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'

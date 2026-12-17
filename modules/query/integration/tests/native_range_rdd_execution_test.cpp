@@ -588,6 +588,11 @@ public:
     ~PreparedJobs() override { if(!jobs_.empty()) jobs_.back()->finish_shared_execution(); }
     PreparedExchangeOutputs run_exchanges(CompiledQuery query,const std::vector<uint32_t> &targets) override {
         ++prefix_calls;
+        check(query.native_job && query.native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
+            query.native_job->preparation_stages == targets,
+            "prepared compiler must publish its exact bound Exchange action");
+        check(!query.adaptive && !query.result_action_factory && !query.native_job->make_result_observer,
+            "prepared compiler must not publish Result/AQE attachments");
         for(const auto &stage:query.stages)for(const auto &task:stage.tasks)
             for(const auto &read:task.input_ports)pair_reads+=read.kind==PartitionReadKind::PartitionPairs;
         for(const auto &stage:query.stages) if(std::find(targets.begin(),targets.end(),stage.id)!=targets.end())
@@ -622,10 +627,6 @@ public:
             check(!rows.empty() && std::all_of(rows.begin(),rows.end(),[](const auto &row){return row==std::vector<std::string>{"1"};}),
                 "stripped/replayed preparation description leaked internal aggregate state");
         }
-        auto native=std::make_shared<NativeJobCompilation>(*query.native_job);
-        native->action=NativeJobCompilation::Action::ExchangePreparation;
-        native->preparation_stages=targets;native->make_result_observer={};query.native_job=std::move(native);
-        query.adaptive.reset();query.result_action_factory.reset();
         auto &coordinator=create(true);
         const bool round_robin = std::any_of(query.stages.begin(), query.stages.end(), [&](const auto &stage) {
             return std::find(targets.begin(), targets.end(), stage.id) != targets.end() &&

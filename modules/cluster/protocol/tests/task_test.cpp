@@ -201,6 +201,24 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
         require(protobuf::to_wire(old).SerializeAsString() == protobuf::to_wire(snapshot).SerializeAsString(),
             "local snapshot differs from Remote codec snapshot");
         require(encode_remote_task(old) == encode_remote_task(snapshot), "snapshot canonical text changed");
+        const auto checked = CheckedRemoteTaskSnapshot::prepare(request);
+        const auto before = encode_remote_task(*checked.task());
+        for (uint32_t attempt : {0u, 9u, 10u, UINT32_MAX}) {
+            auto expected = snapshot;
+            expected.spec.identity.attempt_id = attempt;
+            expected.registration = "attempt-registration";
+            expected.log_context = {"attempt-context", 3, "master"};
+            auto candidate = checked.bind_attempt(attempt, expected.registration, expected.log_context);
+            require(candidate.task().spec.identity == expected.spec.identity,
+                "restricted Attempt binding changed logical Task identity");
+            const auto actual = std::move(candidate).finish();
+            require(encode_remote_task(*actual) == encode_remote_task(make_remote_task_snapshot(expected)) &&
+                actual->spec.computation_base == snapshot.spec.computation_base &&
+                actual->log_context.request_id == expected.log_context.request_id,
+                "checked Attempt differs from full canonical normalization");
+        }
+        require(encode_remote_task(*checked.task()) == before, "Attempt binding mutated its prepared source");
+        rejects([&] { (void)std::move(checked.bind_attempt(1, "invalid/registration", {})).finish(); });
         return snapshot;
     };
     const auto rejected = [](const RemoteTask &request) {
@@ -497,6 +515,22 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     auto invalid_binding = based.spec; invalid_binding.input_ports.front().inputs = {1};
     rejects([&] { base_validator.validate(invalid_binding); });
     base_validator.validate(request.spec);
+    // The Task payload limit includes the immutable base and the decimal
+    // Attempt identity. Growing 9 -> 10 must reject the same one-byte overflow.
+    {
+        auto near = based; near.spec.identity.attempt_id = 9; near.spec.output_directory = "/x";
+        constexpr size_t limit = 16 * 1024 * 1024;
+        const auto size = encode_task_spec(near.spec).size();
+        require(size < limit, "payload boundary fixture has no remaining budget");
+        near.spec.output_directory = "/" + std::string(limit - size + 1, 'x');
+        require(encode_task_spec(near.spec).size() == limit, "payload boundary fixture did not reach exact limit");
+        const auto checked = CheckedRemoteTaskSnapshot::prepare(near);
+        require(std::move(checked.bind_attempt(8, near.registration, {})).finish()->spec.identity.attempt_id == 8,
+            "same-width Attempt was rejected at the exact payload limit");
+        auto overflow = near; overflow.spec.identity.attempt_id = 10;
+        rejects([&] { (void)make_remote_task_snapshot(overflow); });
+        rejects([&] { (void)std::move(checked.bind_attempt(10, near.registration, {})).finish(); });
+    }
     auto first = equivalent(based), second = make_remote_task_snapshot(based);
     require(!first.spec.native_fragment && first.spec.computation_base == based.spec.computation_base &&
         second.spec.computation_base == first.spec.computation_base &&
@@ -808,6 +842,21 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_task_spec(make_task_spec_snapshot(spec)) == wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(spec))) == wire,
             "new computation capability lost metric metadata in Task codecs");
+        RemoteTask metric_task; metric_task.spec = spec; metric_task.files.resize(spec.inputs.size());
+        for (size_t i = 0; i < spec.inputs.size(); ++i)
+            if (!spec.inputs[i].empty && spec.inputs[i].uri.empty())
+                metric_task.files[i] = {{"localhost", 1234}, "metric-input-" + std::to_string(i), spec.inputs[i].bytes};
+        for (bool base : {false, true}) {
+            if (base) {
+                metric_task.spec.computation_base = make_task_computation_base(*metric_task.spec.native_fragment);
+                metric_task.spec.native_fragment.reset();
+            }
+            const auto checked = CheckedRemoteTaskSnapshot::prepare(metric_task);
+            auto expected = *checked.task(); expected.spec.identity.attempt_id = 10;
+            const auto actual = std::move(checked.bind_attempt(10, expected.registration, {})).finish();
+            require(encode_remote_task(*actual) == encode_remote_task(make_remote_task_snapshot(expected)),
+                "metrics fallback changed canonical Attempt binding");
+        }
         const auto raw_metrics = task_metrics_bindings(*spec.native_fragment);
         spec.computation_base = make_task_computation_base(*spec.native_fragment);spec.native_fragment.reset();
         require(required_task_protocol(spec) == lemo::current_task_protocol && encode_task_spec(spec) == wire,

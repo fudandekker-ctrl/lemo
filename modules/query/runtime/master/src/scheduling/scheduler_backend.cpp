@@ -126,6 +126,20 @@ SchedulerBackend::AsyncSubmitter NetworkSchedulerBackend::submission_until(size_
     };
 }
 
+SchedulerBackend::OwnedAsyncSubmitter NetworkSchedulerBackend::owned_submission_until(size_t index,std::chrono::steady_clock::time_point until) {
+    const bool metadata=broadcast_metadata_;const auto node=nodes_.at(index);const auto timeout=timeout_ms_;
+    const auto definitions=node.task_definition_protocol==1?task_definitions_:nullptr;
+    return [node,timeout,definitions,until,metadata](std::shared_ptr<const RemoteTask> task, auto acquire, auto completed) {
+        if (!task) throw std::invalid_argument("missing owned submission snapshot");
+        if (!node.registration.empty())
+            return NetworkClient(node.endpoint,timeout).submit_registered_async(node.incarnation,
+                node.registration,node.task_protocol,*task,std::move(acquire),std::move(completed),node.scan_preparation_protocol,
+                definitions,until,metadata && node.broadcast_metadata_protocol==1,node.remote_protocol,task);
+        return NetworkClient(node.endpoint,timeout).start_submit_async(node.incarnation,*task,
+            std::move(acquire),std::move(completed),true,task);
+    };
+}
+
 std::future<RemoteStatus> NetworkSchedulerBackend::status_async(size_t index, const TaskIdentity &identity,
     std::function<void()> completed) {
     const auto node = nodes_.at(index);

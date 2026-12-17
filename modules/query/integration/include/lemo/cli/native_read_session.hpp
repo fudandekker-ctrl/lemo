@@ -41,8 +41,9 @@ public:
     execution::QueryExecution::PhysicalRules adaptive_subquery_preparations(
         execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>) const override;
     Ptr cache_session_with_configs_off(const std::vector<std::string> &) const;
-    // Application opt-in authenticates the actual native Hash graph and Result
-    // consumer, without requiring a terminal grouped Final aggregate.
+    // Automatic admission authenticates the actual native Shuffle graph.
+    // Unsupported capabilities return false; invalid lowering identities throw.
+    bool supports_source_hash_result_action(const NativeRDDExecution &, execution::QueryExecution::Ptr) const;
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext,
         const NativeAdaptiveRevisionDriverDecorator & = {}) const;

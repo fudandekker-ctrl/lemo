@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from grpc_transport import channel
 from nightly_compare import compare, normalize
 from pyiceberg.table import StaticTable
+from metadata_scan_evidence import assert_hash_join_plan, assert_hash_join_routes
 from test_iceberg_partition_overwrite_hdfs import rpc
 
 
@@ -104,16 +105,16 @@ def trace_events(path, offset=0):
         return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
 
 
-def exercise_uuid_partition_hash_join(root, query):
+def exercise_uuid_partition_hash_join(root, query, endpoint):
     from metadata_partition_sql_cases import UUID_KEYS
 
     sql = 'SELECT a.part_key, b.part_key FROM dates.uuids a JOIN dates.uuids b ON a.part_key = b.part_key'
     expected = Counter({(key, key): 4 if index == 0 else 1
                         for index, key in enumerate(UUID_KEYS)})
-    return verify_partition_hash_join(root, query, sql, expected)
+    return verify_partition_hash_join(root, query, sql, expected, endpoint)
 
 
-def exercise_timestamptz_partition_hash_join(root, query, location):
+def exercise_timestamptz_partition_hash_join(root, query, location, endpoint):
     from metadata_partition_sql_cases import TIMESTAMPTZ_KEYS, exercise_day
 
     exercise_day(query, location)
@@ -130,10 +131,10 @@ def exercise_timestamptz_partition_hash_join(root, query, location):
     sql = ('SELECT a.part_key, b.part_key FROM dates.instants a JOIN dates.day_instants b '
            'ON a.part_key = b.part_key')
     instant = '1969-12-31 23:59:59.999999+00'
-    return verify_partition_hash_join(root, query, sql, Counter({(instant, instant): 4}))
+    return verify_partition_hash_join(root, query, sql, Counter({(instant, instant): 4}), endpoint)
 
 
-def verify_partition_hash_join(root, query, sql, expected):
+def verify_partition_hash_join(root, query, sql, expected, endpoint):
     coordinator, = root.glob('coordinator-*.log')
     coordinator_offset = coordinator.stat().st_size
     worker_offsets = {log: log.stat().st_size for log in root.glob('worker-*.log')}
@@ -147,7 +148,19 @@ def verify_partition_hash_join(root, query, sql, expected):
     blocks = [event for event in worker_events if event.get('event') == 'shuffle_block_link'
               and event['query_id'] == query_id and event['stage_id'] == join_stage]
     producers = {event['producer_stage'] for event in blocks}
-    assert len(producers) == 2 and all(event['bucket'] == event['task_id'] for event in blocks), blocks
+    from rpc_fixture import observe_queries
+    observation, = [value for value in observe_queries(endpoint).values()
+                    if f'query "{query_id}" ' in value.stage_statistics]
+    partition_rows = {}
+    for line in observation.stage_statistics.splitlines():
+        fields = line.split()
+        if line.startswith('stage '):
+            stage = int(fields[1])
+            partition_rows[stage] = {}
+        elif line.startswith('partition '):
+            partition_rows[stage][int(fields[1])] = int(fields[fields.index('rows') + 1])
+    consumers = assert_hash_join_routes(inputs, blocks, partition_rows=partition_rows)
+    assert 1 <= len(producers) <= 2, blocks
     for producer in producers:
         assert any(event.get('event') == 'shuffle_writer_timing' and event['buckets'] == 3
                    and event['hash_ns'] > 0 and f'-stage-{producer}-task-' in event['output_path']
@@ -155,7 +168,7 @@ def verify_partition_hash_join(root, query, sql, expected):
     completed = [event for event in trace_events(coordinator, coordinator_offset)
                  if event.get('event') == 'stage_state' and event.get('query_id') == query_id
                  and event['stage_id'] == join_stage and event['state'] == 'completed']
-    assert completed and completed[-1]['round_selected_tasks'] == 3, completed
+    assert completed and completed[-1]['round_selected_tasks'] == len(consumers), completed
     return {'rows': rows, 'inputs': inputs, 'blocks': blocks, 'join_stage': completed[-1]}
 
 
@@ -275,12 +288,7 @@ def exercise_partition_key_operations(root, query, location, client, case=None, 
             try:
                 plan = [line for line, in query('EXPLAIN ' + join)]
                 evidence[table]['join_plan'] = plan
-                hash_outputs = [line for line in plan if line.startswith('output_summary ')
-                                and ' layout 1 buckets 3 ' in line]
-                hash_inputs = [line for line in plan if line.startswith('input_summary ')
-                               and ' kind 2 exchange ' in line]
-                assert len(hash_outputs) == len(hash_inputs) == 2, (hash_outputs, hash_inputs)
-                evidence[table]['hash_exchanges'] = len(hash_outputs)
+                evidence[table]['hash_exchanges'] = assert_hash_join_plan(plan)
             except AssertionError as error:
                 failures.append((table, 'join_plan', str(error)))
         print(f'PARTITION KEY OPERATIONS {table}: ' + json.dumps({

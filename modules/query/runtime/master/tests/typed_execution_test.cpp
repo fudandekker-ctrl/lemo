@@ -1220,6 +1220,49 @@ int main() {
             const auto &stage=mapped.stages.front();const auto &task=stage.tasks.front();
             const auto bound=snapshot->task_base(stage.id,task.native_variant)->bind(task,{snapshot->query(),stage.id,task.id,0},"/mapped");
             require(bound.inputs.front().parquet_read_schema==ids && required_task_protocol(bound)==lemo::current_task_protocol,"plan binding dropped fixed field IDs");
+            // Dispatch preparation omits only inputs that the Coordinator will
+            // resolve. Compare the complete contract after supplying those slots.
+            for (const auto &planned_stage : mapped.stages) for (const auto &planned_task : planned_stage.tasks) {
+                const auto base = snapshot->task_base(planned_stage.id, planned_task.native_variant);
+                for (uint32_t attempt : {0u, 3u}) {
+                    const TaskIdentity identity{snapshot->query(), planned_stage.id, planned_task.id, attempt};
+                    const auto full = base->bind(planned_task, identity, "/mapped");
+                    auto pending = base->bind_without_inputs(planned_task, identity, "/mapped");
+                    require(pending.inputs.empty() && pending.computation_base == base->computation() &&
+                        pending.identity == identity && pending.output_directory == "/mapped",
+                        "dispatch preparation constructed inputs or changed its identity/base");
+                    if (!pending.input_ports.empty()) {
+                        bool rejected = false;
+                        try { validate_task_spec(pending); }
+                        catch (const std::exception &error) {
+                            rejected = std::string(error.what()).find("native input coverage/overlap") != std::string::npos;
+                        }
+                        require(rejected, "unresolved dispatch inputs passed complete Task validation");
+                    }
+                    pending.inputs = full.inputs;
+                    require(encode_task_spec(pending) == encode_task_spec(full),
+                        "dispatch preparation changed the remaining complete Task contract");
+                }
+            }
+            // A source range and a typed empty slot retain the original full
+            // binding behavior. They are not filled into the preparation shell.
+            for (bool empty : {false, true}) {
+                auto selected = task;
+                selected.inputs.front().empty = empty;
+                selected.inputs.front().uri = empty ? std::string{} : task.inputs.front().uri;
+                selected.inputs.front().range = empty ? std::optional<ParquetReadRange>{} :
+                    std::optional<ParquetReadRange>{ParquetReadRange{1, 3}};
+                const auto base = snapshot->task_base(stage.id, selected.native_variant);
+                const TaskIdentity identity{snapshot->query(), stage.id, selected.id, 1};
+                const auto full = base->bind(selected, identity, "/mapped");
+                const auto pending = base->bind_without_inputs(selected, identity, "/mapped");
+                require(pending.inputs.empty() && full.inputs.front().empty == empty &&
+                    full.inputs.front().uri == selected.inputs.front().uri &&
+                    full.inputs.front().range == selected.inputs.front().range &&
+                    full.inputs.front().parquet_read_schema == ids,
+                    "source range/empty/read Schema contract changed during binding");
+                validate_task_spec(full);
+            }
             if(task.inputs.size()>1) {auto bad=mapped;bad.stages.front().tasks.front().inputs.back().parquet_read_schema.clear();
                 bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"mixed input mapping accepted");}
         }

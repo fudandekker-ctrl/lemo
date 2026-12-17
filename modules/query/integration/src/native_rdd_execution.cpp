@@ -22,7 +22,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
         const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids,
-        RangeCompilationReuse *range_reuse, NativeRDDResultPurpose purpose) {
+        RangeCompilationReuse *range_reuse, NativeRDDResultPurpose purpose, bool result_metadata) {
     return lemo::diagnose_compilation("ep.lower",__FILE__,__LINE__,[&] {
         return "plan_id="+std::to_string(identity.plan.value)+" revision="+std::to_string(identity.revision)+
             " session="+std::to_string(session.value)+" purpose="+std::to_string(int(purpose));
@@ -62,7 +62,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     }
     auto inputs = [&] {
         StartupTrace timing("master", "spark_read.analyze_inputs");
-        return analyze_inputs(root,source_read_paths);
+        return analyze_inputs(root,source_read_paths,result_metadata);
     }();
     auto descriptions = [&] {
         StartupTrace timing("master", "spark_read.describe_computations");
@@ -86,7 +86,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             "cached RDD source supplied another generation owner");
     }
     auto execution = assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,
-        inputs,descriptions,stage_ids,range_reuse);
+        inputs,descriptions,stage_ids,range_reuse,result_metadata);
     if (scalar_hugeint) {
         const auto &query=execution.query;
         const auto result=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &stage) {

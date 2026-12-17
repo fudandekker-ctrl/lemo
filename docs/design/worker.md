@@ -126,7 +126,9 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 `worker_detail::ArtifactLifecycle`（`lemo_worker` 内部）拥有普通 Attempt 的发布元数据、元信息读者计数、暂存额度持有和删除重试状态。`AttemptArtifacts` 是随回执交接的共享句柄，字段由生命周期组件私有管理；TaskRuntime 只通过 request_cleanup 提出清理需求。沿用 TaskRuntime 的唯一 Attempt 身份账本，不另建任务身份或执行状态权威。
 
-元信息读取在 Worker 状态锁内取得不可复制的 MetadataRead，快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再唤醒原维护线程推进查询清理；读者退出回调不执行物理回收，异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
+元信息读取在 Worker 状态锁内取得不可复制的 MetadataRead；其 `manifest()` 只在该资格存活期间提供已发布 Manifest 的只读借用，未发布的资格拒绝此访问。发布入口拒绝覆盖已有 Manifest，也拒绝在存在读者时发布；清理仍等待读者排空。FetchTaskResult 与旧 OutputMetadata 直接使用该借用，不再复制一份中转 Manifest，返回消息仍独立拥有编码后的数据。取消、注册退役、完整 Manifest 一致性校验、文件/段校验及最终回执复核保持原边界。这项接线未编译、未运行测试或测量性能。
+
+快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再唤醒原维护线程推进查询清理；读者退出回调不执行物理回收，异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
 
 执行中的私有输入使用 InputCleanup 持有暂存租约；此路径沿原执行者独占约束在 Worker 状态锁外安装持有，守卫的位置仍晚于暂存预留、早于下载与原生读者。下载、计算及相关读者先退出，守卫再删除私有输入；删除失败记录原诊断并保留租约。执行退出由 TaskRuntime 请求后续清理，不能因执行槽已释放就提前归还磁盘额度。
 
@@ -537,11 +539,23 @@ master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation
 
 ### Task 私有执行准备复用
 
-Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复共用该描述；连接内绑定、共享 CTE 一次求值及错误语义不变，不复用跨连接的已绑定计划。普通 Shuffle 输入在同一 Task 内按 owner/key、字节数、fallback/key 与 SHA256 合并物理副本；逻辑输入、读取范围和重复行袋保留，别名使用独立路由与失败回调。重试不跨 Attempt 复用，取消及额度归还仍等待原预取/磁盘窗口排空。广播对象保持既有独立生命周期。
+Writer 的块 receipts 在执行完成后由 Worker 移动交给 `materialize_shuffle_outputs`。该函数按值消费 vector，沿原顺序核对 Manifest 布局、取消、receipt 完整性、摘要格式及对应关系、文件大小和区间覆盖，成功后直接返回同一份 vector 存储；不再为返回结果复制路径、摘要及块描述。普通左值调用仍复制并保留原值。失败释放已消费的 receipt 持有，Task 目录与未发布产物的清理仍由原调用方负责，不改变摘要生成、Manifest 落盘、表上传、artifact 发布或 Master 选中权威。
+
+对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `IndexShuffleBlockResolver.writeMetadataFileAndCommit/checkIndexAndDataFile` 及 `shuffle/sort/IndexShuffleBlockResolverSuite` 的重复提交、丢失文件和 checksum 元数据断言：保留输出元数据与数据文件的一致性核对、提交及清理边界。本项目仍强制完整 SHA256 receipts，不采用上游 checksum 的尽力而为语义。原 Shuffle 物化场景补充 vector 存储转移和取消后目录归属断言，缺失/损坏 receipt 拒绝与独立文件摘要核对保持。源码已修改，未编译、未运行本项目或上游测试；托管 buffer 的异常释放、真实发布及性能收益仍需运行验证。
+
+Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复共用该描述；连接内绑定、共享 CTE 一次求值及错误语义不变，不复用跨连接的已绑定计划。普通 Shuffle 输入在同一 Task 内按 owner/key、字节数、fallback/key 与 SHA256 合并物理副本；逻辑输入、读取范围和重复行袋保留，别名使用独立路由与失败回调。磁盘窗口的全局失败保留真正失败的输入索引；等待或读取其他逻辑输入时，不将该失败记到当前句柄。别名仅重映射自身物理输入的失败，最终通过原共享块路由交给 Master，避免撤销未失败的生产 Attempt。重试不跨 Attempt 复用，取消及额度归还仍等待原预取/磁盘窗口排空。广播对象保持既有独立生命周期。
 
 批次路由仅维护本批活跃桶的计数及稳定 selection，保持桶号顺序与桶内行序，Writer 仅访问活跃桶。依据固定 DuckDB v2.0.0 `PartitionedColumnData::BuildPartitionSel` 的活跃分区计数/selection 与 `partitioned_group_by.test`，保留 plain C++ 行号与既有 Parquet 批次机制；块持有参考 Spark v4.0.1 `ShuffleBlockFetcherIterator.releaseCurrentResultBuffer/cleanup` 及其 Suite 的关闭释放与失败断言，不迁移 Spark 记录解码或新增缓存权威。未运行上游测试，未据静态减少操作量断言吞吐收益。
 
 ### 多文件输入准备与元信息复用
+
+Worker 的执行闭包已经持有受检 `TaskComputationBase` 时，恢复执行树、安装 metrics 和 offset/rank 分区绑定统一读取该基底的 fragment，不再另外复制完整 fragment。没有计算基底的普通原始请求保留闭包拥有的 fragment 后备；Region 和 Range sample/map 沿原入口创建所需基底。该持有方式不复用连接内执行树或扫描状态，不改变 Task 连接、取消订阅、Writer、输出发布及清理边界，也不新增缓存。固定 DuckDB v2.0.0 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection` 独立 ClientContext、`MultiFileBindData::Copy` 及逐文件行号测试仍作为保留连接/扫描状态隔离的依据；本项只整理 Lemo 不可变定义的持有，不迁移原生资源机制。
+
+`worker_input_binding` 的真实 execute_task 多文件场景以 Immediate 原始 fragment 和 Buffered 受检计算基底分别覆盖 whole/ranged 输入，并保留完整重复/NULL/空文件行袋、字段 ID 映射、混合读取契约拒绝及清理后重试断言。它不构成 offset/rank/metrics 的新增专项运行证据。源码已修改，未编译、未运行本项目或上游测试；取消与异常退出、专项算子及性能收益仍需实际验证。
+
+Worker 的 `execute_task` 按端口组装一次 `TaskInputBinding`：首个输入确定读取 Schema，后续输入逐项核对一致性，不重复复制相同 Schema。私有 `execute_fragment` 按值接收并消费这组描述，将位置列表、行范围及读取 Schema 移入 `NativeFileInput`，再由执行闭包持有。转换仍逐 occurrence 保留输入顺序和重复性，并补充原有物理块身份、私有 catalog 和 scan-key 信息；StorageScanSession、运行时 Shuffle 输入、取消与清理继续由原 owner 管理，不把租约变成借用，也不增加缓存。Region 内局部端口重绑定与 DuckDB 扫描状态的独立副本保持原机制。
+
+本项对照固定 DuckDB v2.0.0 原始源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `MultiFileBindData::Copy`、`test/sql/multi_file/multi_file_file_row_number.test` 、`test/parquet/parquet_bound_schema_validation.test` 和 `test/sql/copy/parquet/writer/parquet_write_field_id.test`：只转移调用方自有元数据，保留原生绑定/扫描状态复制、逐文件范围及完整类型校验。`worker_input_binding` 原多文件场景补充真实 `execute_task` 的 Immediate 普通读取 / Buffered 显式字段 ID 读取交接、独立 SQL 行袋对照、混合读取契约拒绝及清理后重试断言。源码已修改，未编译、未运行本项目或上游测试；不宣称总体性能收益。
 
 Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
 

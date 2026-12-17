@@ -165,7 +165,7 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
     check(callbacks_.check_cancelled && callbacks_.submit_fenced && callbacks_.acquire_dispatch &&
-        callbacks_.prepare_task && callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
+        (callbacks_.prepare_task || callbacks_.prepare_snapshot) && callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
         "incomplete network scheduling callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 &&
         options_.max_consecutive_stage_attempts > 0 && options_.max_consecutive_stage_attempts <= uint32_t(INT32_MAX) &&
@@ -203,7 +203,7 @@ void TaskSchedulerQuery::rebind_job(NetworkSchedulingCallbacks callbacks) {
     check(!result_reads_ && !validation_busy_, "SQL Job boundary retains result work");
     check(!dag_access_, "SQL Job boundary retains DAG handoff");
     check(callbacks.check_cancelled && callbacks.submit_fenced && callbacks.acquire_dispatch &&
-        callbacks.prepare_task && callbacks.read_result && callbacks.confirm_result && callbacks.event,
+        (callbacks.prepare_task || callbacks.prepare_snapshot) && callbacks.read_result && callbacks.confirm_result && callbacks.event,
         "SQL Job has incomplete scheduling callbacks");
     std::shared_ptr<void> subscription;
     if(callbacks.subscribe_execution)subscription=callbacks.subscribe_execution([wake=wake_scheduler_,dag=dag_wake_]{wake();dag->notify();});
@@ -437,6 +437,14 @@ void TaskSchedulerQuery::clear_result_waiters(TaskSetManager &manager) {
     for (size_t i = 0; i < manager.tasks_.size(); ++i) {
         cancel_result_wait(manager, i, false);
         cancel_result_wait(manager, i, true);
+        auto &task = manager.tasks_[i];
+        if (task.metrics_retry_at) {
+            task.metrics_retry_at.reset();
+            if (task.wake_at) {
+                manager.deadlines_.erase({*task.wake_at, i});
+                task.wake_at.reset();
+            }
+        }
     }
 }
 void TaskSchedulerQuery::wake_result_waiters() {

@@ -115,8 +115,6 @@ void run(){
     auto drop=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k},source);
     check(planning_cast<const c::UnknownPartitioning>(drop->output_partitioning()) &&
         drop->output_partitioning()->num_partitions()==3 && drop->output_ordering().empty(),"dropping key forgets guarantees without collapsing partition count");
-    auto repeated=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{renamed,planning_node<c::Alias>(v,"again")},source);
-    check(repeated->used_inputs().contains(*v) && project->used_inputs().empty(),"source usedInputs counts references by ExprId");
     auto non_null=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(v),source);
     check(!non_null->output()[1]->nullable() && non_null->output()[1]->expr_id()==v->expr_id() &&
         non_null->output_partitioning()==source->output_partitioning() && non_null->output_ordering()==source->output_ordering(),

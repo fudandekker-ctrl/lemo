@@ -327,6 +327,22 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     result->validate_current_inputs(access);
     return result;
 }
+std::vector<NativeResultPlanBinding::ReadOccurrence> NativeSourceReplanCompilation::read_occurrences(
+        const NativeSourceReplanPrefix &prefix) const {
+    require(prefix.base()==base_,"source read occurrence remap uses another prefix");
+    auto occurrences = lowered_.result_plan.read_occurrences();
+    for (auto &occurrence : occurrences) {
+        auto inputs = std::make_shared<std::vector<NativeResultPlanBinding::ReadInput>>();
+        for (auto input : *occurrence.inputs) {
+            const auto stage = prefix.stage_ids().find(input.stage);
+            const auto exchange = prefix.exchange_ids().find(input.exchange);
+            if (stage==prefix.stage_ids().end() || exchange==prefix.exchange_ids().end()) continue;
+            input.stage=stage->second;input.exchange=exchange->second;inputs->push_back(input);
+        }
+        occurrence.inputs=std::move(inputs);
+    }
+    return occurrences;
+}
 const std::vector<NativeCompiledStage> &NativeSourceReplanCompilation::compiled_stages() const {
     return lowered_.query.native_job->stages;
 }

@@ -1101,9 +1101,15 @@ private:
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
     mutable cppgc::Member<const e::SparkPlan> fixed_sort_plan_;
 };
-template<class Action> decltype(auto) native_read_errors(Action &&action) {
+template<class Action> decltype(auto) native_read_errors(Action &&action, const PlanningCheck *cancelled = nullptr) {
     try { return std::forward<Action>(action)(); }
     catch (const Cancelled &) { throw; }
+    catch (const duckdb::InterruptException &) {
+        // A native checkpoint can throw after the connection getter returned.
+        // Only the original query check may classify it as query cancellation.
+        if (cancelled) (*cancelled)();
+        throw;
+    }
     catch (const ClusterQueryError &) { throw; }
     catch (const e::ScalarSubqueryTooManyRows &error) { throw ClusterQueryError(error.sql_state,error.what()); }
     catch (const c::AnalysisException &error) { throw ClusterQueryError(error.sql_state,error.what()); }
@@ -1119,13 +1125,34 @@ template<class Action> decltype(auto) native_read_errors(Action &&action) {
 util::CallSite capture_native_stack() {
 #if defined(__unix__) || defined(__APPLE__)
     void *frames[64];
-    const auto count = ::backtrace(frames, 64);
+    int count;
+    {
+        StartupTrace timing("master", "call_site.backtrace");
+        count = ::backtrace(frames, 64);
+    }
     if (count <= 0) throw std::runtime_error("native call-site stack capture failed");
+    StartupTrace timing("master", "call_site.symbolize_format");
+#if defined(__APPLE__)
+    // Apple Libc-1725.40.4 / 1103367a8dc1949a6f77e8f2d1ba16b24e803c7a,
+    // gen/backtrace.c and tests/backtrace.c: UUID + __TEXT-relative offset
+    // retains symbolication identity without per-frame symbol-table searches.
+    // Detailed query trace explicitly requests the original symbol text.
+    const bool detailed = lemo_query_trace_enabled();
+    image_offset images[64]{};
+    if (!detailed) ::backtrace_image_offsets(frames, images, count);
+#endif
     std::ostringstream stack;
     std::string first;
     for (int i = 1; i < count; ++i) {
         Dl_info info{};
         std::ostringstream frame;
+#if defined(__APPLE__)
+        if (!detailed && !::uuid_is_null(images[i].uuid)) {
+            uuid_string_t uuid;
+            ::uuid_unparse_lower(images[i].uuid, uuid);
+            frame << "image_uuid=" << uuid << " image_offset=0x" << std::hex << images[i].offset << ' ';
+        } else
+#endif
         if (::dladdr(frames[i], &info)) {
             if (info.dli_fname) frame << info.dli_fname << ' ';
             if (info.dli_sname) frame << info.dli_sname << ' ';
@@ -1265,7 +1292,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         if (table_write && query_conf->adaptive_execution_enabled())
             throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
         NativePlanningCancellationScope native_cancellation(check_cancelled);
-        const auto request = PlanningRequestContext::capture(context_, query_conf);
+        const auto request = [&] {
+            StartupTrace timing("master", "spark_read.request_capture");
+            return PlanningRequestContext::capture(context_, query_conf);
+        }();
         auto trace_parent = current_rpc_trace_parent();
         if (trace_parent.empty()) trace_parent = new_rpc_trace_parent();
         // Spark QueryExecution progresses independently across queries. cppgc
@@ -1273,10 +1303,14 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         // compilation boundary rather than serializing all application plans.
         // Declare the host before its roots: roots withdraw before the local
         // facade goes away. Escaping observers/futures retain the same Control.
-        const auto planning_heap = planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        const auto planning_heap = [&] {
+            StartupTrace timing("master", "spark_read.owner_setup");
+            return planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        }();
         NativeReadPlanningRoots query_roots;
         const auto &roots = planning_heap_ ? roots_ : query_roots;
         if (!planning_heap_) {
+            StartupTrace timing("master", "spark_read.roots_setup");
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 query_roots.catalog = access.export_root(make_bound_native_read_catalog(access));
                 query_roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
@@ -1320,7 +1354,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     std::move(configuration.fixed_partition_values));
                 const auto logical=build_catalyst_query(connection,planning_query,std::move(builder));
                 check_cancelled();
-                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
+                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,
+                    planning_services_.with_environment(*connection.get(),native_cancellation.cancellation()));
                 if (configuration.register_disk_cache && (!planning_heap_ || table_write || bypass_cache))
                     throw ClusterQueryError("0A000","disk cache registration requires a shared planning owner and a read");
                 if (!table_write && planning_heap_ && !configuration.session.cache_host)
@@ -1649,73 +1684,35 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);
                     native->source_plan_selected=true; result.query.native_job=std::move(native);
                 }
-                // The lowerer authenticates the actual grouped Final/requirements
-                // Hash reader and its complete read domain. Admit only that
-                // terminal domain here, before constructing any source controller.
-                const auto *policy=result.query.adaptive && result.query.adaptive->shuffle_read_policy ?
-                    &*result.query.adaptive->shuffle_read_policy : nullptr;
-                const bool single_hash=state->source_single_hash_aqe() && result.query.stages.size()==2 &&
-                    policy && policy->enabled && policy->coalesce && policy->groups.size()==1 &&
-                    policy->groups.count(result.query.result_stage)==1;
-                const auto preparations = state->session()->native_batch_preparation_options();
+                // Admission follows actual lowering-issued Shuffle cuts. Spark's
+                // rules decide compatible read groups and profitable replans;
+                // native compilation/installation still validates each candidate.
                 const auto sql_conf = state->session()->sql_conf();
-                const bool hash_result = sql_conf->adaptive_execution_enabled() &&
-                    result.query.stages.size() > 2 &&
-                    std::all_of(result.query.stages.begin(), result.query.stages.end(), [&](const auto &stage) {
-                        return !stage.table_output && (stage.id == result.query.result_stage ? stage.exchanges.empty() :
-                            stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash);
-                    });
-                const bool shared_hash = hash_result && preparations && preparations->exchange_reuse && [&] {
-                        std::map<uint32_t, std::set<std::pair<uint32_t, uint32_t>>> consumers;
-                        for (const auto &stage : result.query.stages)
-                            for (const auto &task : stage.tasks)
-                                for (const auto &port : task.input_ports)
-                                    if (port.kind == PartitionReadKind::Shuffle && port.exchange &&
-                                            consumers[port.exchange].insert({stage.id, port.port}).second &&
-                                            consumers[port.exchange].size() > 1) return true;
-                        return false;
-                    }();
-                const bool dual_hash_join = hash_result && state->source_single_hash_aqe() &&
-                    sql_conf->coalesce_shuffle_partitions_enabled() && result.query.stages.size() == 3 && [&] {
-                        const auto sql = access.cast<const e::SQLPlanningRDD>(rdd);
-                        auto input = sql ? access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd()) : nullptr;
-                        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
-                            if (!::lemo::is_native_projection(narrow->region()) &&
-                                    !access.cast<const e::FilterExec>(narrow->region())) return false;
-                            input = narrow->parent();
-                        }
-                        const auto join = access.cast<const NativeJoinPlanningRDD>(input);
-                        if (!join || !access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) ||
-                                join->computed_input(false) || join->computed_input(true)) return false;
-                        const auto left = join->left();
-                        const auto right = join->right();
-                        if (!left || !right || left == right || !left->hash_binding() || !right->hash_binding() ||
-                                left->get_num_partitions() <= 1 || left->get_num_partitions() != right->get_num_partitions())
-                            return false;
-                        const auto left_exchange = left->actual_exchange();
-                        const auto right_exchange = right->actual_exchange();
-                        return left_exchange && right_exchange && !left_exchange->advisory_partition_size() &&
-                            !right_exchange->advisory_partition_size() &&
-                            left_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
-                            right_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
-                            (!sql_conf->exchange_reuse_enabled() ||
-                                !left_exchange->canonicalized()->fast_equals(*right_exchange->canonicalized()));
-                    }();
-                if (hash_result && result.query.stages.size() == 3) capture_log([&] {
-                    LogRecord record("master", "native_read", "INFO", "source_dual_hash_join_aqe_admission");
-                    record.field("eligible", dual_hash_join).field("shared_hash", shared_hash)
-                        .field("coalesce_enabled", sql_conf->coalesce_shuffle_partitions_enabled())
-                        .field("root", rdd->region()->node_name());
-                    emit_log(std::clog, std::move(record));
-                });
+                // The fixed terminal plan has its own prepared RDD. QueryExecution
+                // still owns the original plan; probing its to_rdd() here would
+                // execute an unprepared Range Exchange that was already removed.
+                const bool source_hash = !table_write && !state->controller() && !state->fixed_sort_plan() &&
+                    sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe() &&
+                    state->session()->supports_source_hash_result_action(result,state->query());
                 if (!table_write) result.query.result_action_factory=state->controller() ?
                     make_native_prepared_result_action(access,state->controller(),state->prepared_services(),state->session(),rdd->region(),result,request) :
-                    state->source_coalesced_aqe() || shared_hash || dual_hash_join ?
+                    state->source_coalesced_aqe() || source_hash ?
                     state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
-                    single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
-                if (shared_hash) capture_log([&] {
-                    LogRecord record("master", "native_read", "INFO", "source_shared_hash_aqe_admitted");
+                if (source_hash) capture_log([&] {
+                    // Preserve the shared-graph observation without using it
+                    // as an admission condition.
+                    std::map<uint32_t,std::set<std::pair<uint32_t,uint32_t>>> readers;
+                    bool shared = false;
+                    for (const auto &stage : result.query.stages)
+                        for (const auto &task : stage.tasks)
+                            for (const auto &port : task.input_ports)
+                                if (port.kind == PartitionReadKind::Shuffle && port.exchange) {
+                                    readers[port.exchange].insert({stage.id,port.port});
+                                    shared |= readers[port.exchange].size() > 1;
+                                }
+                    LogRecord record("master", "native_read", "INFO",
+                        shared ? "source_shared_hash_aqe_admitted" : "source_hash_aqe_admitted");
                     record.field("query_execution_id", state->query()->id()).field("stages", result.query.stages.size());
                     emit_log(std::clog, std::move(record));
                 });
@@ -1738,8 +1735,6 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             restart_without_cache();
         }
         }
-    });
-
-
+    }, &check_cancelled);
 }
 } // namespace lemo

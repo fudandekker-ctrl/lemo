@@ -43,6 +43,7 @@
 #include "lemo/execution/remove_redundant_window_group_limits.hpp"
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/execution/adaptive/cost_evaluator.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -861,7 +862,12 @@ QueryExecution::PhysicalPtr QueryExecution::executed_plan(
         auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
             const auto profile = native_batch_profile();
             const auto options = profile->options();
-            if (options) return prepare_native_session_plan(session(),spark_plan()->clone(),*options,log_settings(),pruning_context);
+            if (options) {
+                auto prepared = prepare_native_session_plan(session(),spark_plan()->clone(),*options,log_settings(),pruning_context);
+                if (session()->sql_conf()->adaptive_execution_enabled())
+                    prepared = adaptive::AdaptiveSparkPlanExec::prepare_initial_physical_plan(session(),prepared);
+                return prepared;
+            }
             auto rules = preparations();
             auto candidate = spark_plan()->clone();
             return prepare_for_execution(rules, candidate, log_settings());

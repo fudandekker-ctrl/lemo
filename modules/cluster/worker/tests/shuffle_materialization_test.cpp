@@ -69,7 +69,9 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     const auto manifest=read_result_manifest(spec.output_directory/"manifest.txt");
     validate_result_layout(spec,manifest);const auto write_seconds=seconds(write_start);
     const auto publication_start=Clock::now();
-    const auto blocks=materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,written_blocks);
+    const auto *receipt_storage = written_blocks.data();
+    const auto blocks=materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,std::move(written_blocks));
+    require(blocks.data() == receipt_storage, "publication copied the consumed Writer receipt storage");
     // Publication requires complete Writer receipts in either storage mode.
     bool missing_receipts_rejected = false;
     try { (void)materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,{}); }
@@ -79,13 +81,13 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
         for(const auto &output:manifest.outputs)require(!fs::exists(output.path),"Consolidated wrote duplicate bucket files");
         const auto rejects_receipts=[&](std::vector<MaterializedShuffleBlock> invalid) {
             bool rejected=false;
-            try {(void)materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,invalid);}
+            try {(void)materialize_shuffle_outputs(spec,manifest,[] {},policy,written_hashes,std::move(invalid));}
             catch(const std::exception &) {rejected=true;}
             require(rejected,"invalid container receipt accepted");
         };
-        auto gap=written_blocks;gap.back().offset+=1;rejects_receipts(std::move(gap));
-        auto truncated=written_blocks;truncated.pop_back();rejects_receipts(std::move(truncated));
-        auto changed=written_blocks;changed.front().sha256=std::string(64,'0');rejects_receipts(std::move(changed));
+        auto gap=blocks;gap.back().offset+=1;rejects_receipts(std::move(gap));
+        auto truncated=blocks;truncated.pop_back();rejects_receipts(std::move(truncated));
+        auto changed=blocks;changed.front().sha256=std::string(64,'0');rejects_receipts(std::move(changed));
     }
     std::ostringstream identities; uint64_t bytes=0; std::set<fs::path> files;
     std::vector<std::string> hashes;
@@ -102,6 +104,13 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
         bytes+=block.bytes; files.insert(block.file);
     }
     const auto publication_seconds=seconds(publication_start);
+    // Cancellation must still reject before publication; consuming receipts
+    // does not authorize deleting the caller-owned Task directory.
+    bool cancelled = false;
+    try { (void)materialize_shuffle_outputs(spec,manifest,[] { throw Cancelled(); },policy,written_hashes,blocks); }
+    catch (const Cancelled &) { cancelled = true; }
+    require(cancelled && fs::exists(spec.output_directory / "manifest.txt"),
+        "cancelled receipt validation changed Task-directory ownership");
     require(files.size()==(policy==MaterializedShuffleMode::Direct ? buckets : 1),"incorrect physical file count");
     fs::create_directory(root/"download");
     ShuffleReadBudget reads(std::max<uint64_t>(bytes,1),1,1);

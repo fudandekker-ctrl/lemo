@@ -4,6 +4,7 @@
 #include "input_analysis.hpp"
 #include "computation_records.hpp"
 #include "../native_rdd_execution_internal.hpp"
+#include "../source_join_coalescing.hpp"
 #include "../range_compilation_reuse.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -155,7 +156,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         const std::shared_ptr<e::SQLExecutionRDD> &sql,
         p::PlanIdentity identity, p::SessionId session,
         execution::PlanningDispatcher &planning_owner, NativeJobCaptures *action_captures,
-        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions, NativeJobStageIds *stage_ids, RangeCompilationReuse *range_reuse) {
+        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions, NativeJobStageIds *stage_ids, RangeCompilationReuse *range_reuse,
+        bool result_metadata) {
     const auto &root = inputs.root;
     auto &read_policy = inputs.read_policy;
     const auto &requested_reads = inputs.requested_reads;
@@ -169,12 +171,13 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     auto &actual_shuffle_bindings = descriptions.actual_shuffle_bindings;
     p::ResultContract result;result.root=outputs.back().ref;
     const auto &result_layout=*outputs.back().layout;
-    require(!result_layout.business_attributes().empty() && !result_layout.row_carrier_ordinal(),
+    const auto result_attributes = result_layout.business_attributes();
+    require(!result_attributes.empty() && !result_layout.row_carrier_ordinal(),
         "native RDD EP does not publish a private row-domain carrier");
     for(size_t i=0;i<result_layout.business_to_storage().size();++i) {
         const auto slot=result_layout.business_to_storage()[i];
         result.columns.push_back(outputs.back().output.columns.at(slot));
-        result.columns.back().name=result_layout.business_attributes().at(i)->name();
+        result.columns.back().name=result_attributes.at(i)->name();
         result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
     }
     graph.result=result;
@@ -200,6 +203,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty();
     const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
+    std::optional<NativeRDDCompiledRegion> prepared_inputless;
+    bool ambiguous_inputless = false;
     auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
     StartupTrace timing("master", "spark_read.lower_regions");
     return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
@@ -207,6 +212,19 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             const auto found=encodings.find(selected.node.id);
             require(found!=encodings.end(),"native encoder received unknown selected computation");
             auto encoded=encode_selected_region(selected,found->second,identity,session,range_reuse);
+            const auto &encoding = found->second;
+            // Direct computation records identify the Result by its exact
+            // graph root; they do not set FragmentRequest::public_result.
+            if (selected.node.id == result.root.node && encoding.root == root && selected.inputs.empty() &&
+                (!encoding.selection || encoding.selection->inputs.empty()) &&
+                encoding.ordered_body == OrderedBodyEncoding::None && encoding.keyed == KeyedEncoding::None &&
+                encoding.expand == ExpandEncoding::None && !encoding.full_outer_stage && !selected.union_phase &&
+                encoding.kind != p::PhysicalNodeKind::GlobalRank &&
+                encoded.checked && encoded.ports.empty() && encoded.checked->fragment().sources.empty()) {
+                if (prepared_inputless || ambiguous_inputless) {
+                    prepared_inputless.reset(); ambiguous_inputless = true;
+                } else prepared_inputless = NativeRDDCompiledRegion{encoded.checked, 0, {}, encoding.layout};
+            }
             if (capture_ports) for (const auto &port : encoded.ports)
                 native_input_ports.emplace(std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
             return encoded;
@@ -220,7 +238,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     }
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
     c::PlanSchema public_schema; std::vector<c::ExprId> expr_ids;
-    for (const auto &attribute : root->region()->output()) {
+    if (result_metadata) for (const auto &attribute : root->region()->output()) {
         public_schema.fields.push_back({attribute->name(),attribute->data_type(),attribute->nullable(),attribute->metadata(),attribute->type_annotations()});
         expr_ids.push_back(attribute->expr_id());
     }
@@ -228,13 +246,27 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         auto analysis = analyze_physical_shuffle_reads(lowered.execution, stage);
         if (analysis.groups.size() != 1) continue;
         const auto &group = analysis.groups.front();
-        if (stage.id == lowered.execution.result_stage && group.inputs.size() == 2 &&
+        if (group.inputs.size() == 2 &&
                 group.tasks.size() > 1 && group.tasks.size() == stage.tasks.size()) {
             auto input = root;
             auto access = e::CurrentAccess::get();
-            while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
-                if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
-                input = narrow->parent();
+            const bool intermediate = stage.id != lowered.execution.result_stage;
+            if (intermediate) {
+                if (stage.table_output || !stage.native_variants.empty() || stage.exchanges.size() != 1 ||
+                        stage.exchanges.front().kind != ExchangeKind::Hash) continue;
+                const auto writer = actual_shuffle_bindings.find(stage.exchanges.front().id);
+                if (writer == actual_shuffle_bindings.end() || !writer->second.reader) continue;
+                input = writer->second.reader->parent();
+                const auto region = checked_stage_computation(stage,0)->region();
+                if (region ? !coalescible_join_region(*region) : !coalescible_join_fragment(*stage.native_fragment)) continue;
+            }
+            if (!coalescible_source_join(access,input->region(),intermediate)) continue;
+            for (;;) {
+                if (const auto aggregate = access.cast<const NativeAggregatePlanningRDD>(input)) input = aggregate->parent();
+                else if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+                    if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
+                    input = narrow->parent();
+                } else break;
             }
             const auto join = access.cast<const NativeJoinPlanningRDD>(input);
             if (join && access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) &&
@@ -250,7 +282,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
                                 binding->second.exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS;
                         });
                 };
-                if (left != right && matches(left) && matches(right)) {
+                if (matches(left) && matches(right)) {
                     // The source controller jointly authenticates both selected reads.
                     stage.shuffle_reads = std::move(analysis.groups);
                     read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);
@@ -285,7 +317,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         const auto region = checked_stage_computation(stage, 0)->region();
         if (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::PartialAggregate ||
                 scope == NativePartitionScope::HashAggregate || (region &&
-                    (coalescible_sort_final_region(*region) || coalescible_partial_region(*region)))) {
+                    (coalescible_sort_final_region(*region) || coalescible_partial_region(*region) ||
+                     coalescible_aggregate_region(*region)))) {
             stage.shuffle_reads = std::move(analysis.groups);
             read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);
         }
@@ -385,7 +418,9 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         require(owners==1,"native AQE actual Exchange has ambiguous EP ownership");
         observer_bindings.push_back(std::move(binding));
     }
-    auto partition_pruning = broadcast_partition_pruning(inputs, descriptions, computation_ids, native_input_ports, lowered);
+    std::vector<NativeBroadcastPartitionPruning> partition_pruning;
+    if (result_metadata)
+        partition_pruning = broadcast_partition_pruning(inputs, descriptions, computation_ids, native_input_ports, lowered);
     CompiledQuery query(std::move(lowered.execution));
     // Changed read-domain declarations invalidate the old stage fingerprint.
     // Reuse only matching immutable evidence; changed stages revalidate here.
@@ -394,8 +429,11 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         validate_plan_reusing(query,lowered.validation,query.validation,validation_reuse);
     });
     read_policy.definition=query.validation;
-    auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
-    adaptive->shuffle_read_policy=std::move(read_policy);
+    std::shared_ptr<AdaptivePhysicalPlan> adaptive;
+    if (result_metadata) {
+        adaptive=std::make_shared<AdaptivePhysicalPlan>();
+        adaptive->shuffle_read_policy=std::move(read_policy);
+    }
     std::vector<NativeResultPlanBinding::ShuffleBinding> source_bindings;
     // Source binding provenance is necessary even when optional coalescing is
     // disabled; it must not depend on the legacy decision policy's switch.
@@ -409,25 +447,32 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
                 b.producer_stage = producer.id; b.output_port = edge.port; ++owners;
             }
         require(owners == 1,"source Hash binding has ambiguous native ownership");
-        source_bindings.push_back({e::CurrentAccess::get().identity_key(b.reader),e::CurrentAccess::get().identity_key(b.exchange),
+        if (result_metadata) source_bindings.push_back({e::CurrentAccess::get().identity_key(b.reader),e::CurrentAccess::get().identity_key(b.exchange),
             b.shuffle_id,b.exchange_id,b.producer_stage,b.output_port,b.buckets});
     }
-    if(!observer_bindings.empty())adaptive->materialization_observer=
+    if(result_metadata && !observer_bindings.empty())adaptive->materialization_observer=
         build_observer(std::move(observer_bindings), planning_owner);
     lemo::diagnose_compilation("ep.shuffle.policy",__FILE__,__LINE__,[]{return "validate Shuffle read policy";},[&] {
-        validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
+        validate_adaptive_shuffle_read_policy(query,result_metadata ? *adaptive->shuffle_read_policy : read_policy);
     });
     query.adaptive=std::move(adaptive);
     // Preserve the existing rejection/compilation order before publishing any
     // native execution attachment; direct computation is sealed only on success.
     const auto sealed = [&] {
         StartupTrace timing("master", "spark_read.seal_direct_compute");
+        if (prepared_inputless) {
+            auto scope = sql->captured_execution_conf_scope();
+            root->seal_for_execution(&*prepared_inputless);
+            return sql;
+        }
         return e::export_execution_rdd(wrapped);
     }();
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
     query.native_job=lemo::diagnose_compilation("ep.job.capture",__FILE__,__LINE__,[]{return "bind native Job Shuffle producers";},[&] {
         return capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
     });
+    if (!result_metadata)
+        return {{std::move(query), std::move(result), c::PlanSchema{}, {}, {}}, {}};
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
     result_binding.shuffles_ = std::move(source_bindings);
     for (const auto &capture : job_broadcasts) {

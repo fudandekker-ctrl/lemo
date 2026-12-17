@@ -279,7 +279,17 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 ## resident 专项的夹具与公共检查
 
-Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 COUNT 与 BIGINT SUM/MIN/MAX 单独/混合聚合，覆盖全 NULL 分组、空输入及重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
+Spark source AQE 的正式 PG 聚焦入口使用 `--tests pg_resident_direct_join_aqe pg_resident_shared_aqe_rejection pg_resident_shared_branches_aqe_off pg_resident_shared_aqe_recovery`，分别核对双输入读取合并、共享图拒绝后继续、AQE 关闭与共享 Shuffle 丢失恢复。使用当前已注册入口，不将脚本内部保留的旧 case 名直接作为 runner 可选承诺。普通 PG 多层 Hash 聚合与 Join 后聚合使用 `--tests pg_resident_multi_hash_on pg_resident_multi_hash_off pg_resident_multi_hash_coalesce_off pg_resident_join_aggregate_on pg_resident_join_aggregate_off pg_resident_join_aggregate_coalesce_off`；双输入中间 Join 的两侧独立丢失/旧通知恢复用 `--tests pg_resident_join_aggregate_loss_first pg_resident_join_aggregate_loss_second`；各入口核对正常、NULL、空输入的完整结果和 live Portal 任务/安装观测。`native_aqe_source_drivers` 继续补充底层交接，不替代 PG E2E。适用边界与历史证据见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
+
+同一消费 Stage 中共享 Shuffle 的位置绑定与恢复使用 `--tests native_aqe_read_occurrences native_aqe_read_occurrences_loss native_aqe_read_occurrences_coalesce_off native_aqe_read_occurrences_missing_proof`。该 IT 固定两份完整读取区间，覆盖实际 Worker、开关、错误位置认证及共享文件丢失；默认规则行为仍由下方普通 PG 专项验收。
+普通按列 repartition 重复引用的初始身份交接使用 `--tests native_aqe_repartition_shared native_aqe_repartition_shared_loss native_aqe_repartition_shared_coalesce_off native_aqe_repartition_shared_reuse_off`，覆盖默认规则、真实共享块丢失及两个独立开关；机制和证据边界见 [AQE owner](../reference/spark-aqe.md)。
+初始准备与配置快照使用 `--tests native_aqe_initial_preparation_profile_off native_aqe_initial_preparation_conf_off native_aqe_initial_preparation_conf_on native_aqe_initial_preparation_extension native_aqe_initial_preparation_post_planner`。后两项保留实际共享图，检查准备扩展在 lowering 前执行及重复 source action 的身份稳定。
+
+
+
+跨 Inner SHJ 分支共享输入及默认规则的 PG 专项使用 `--tests pg_resident_cross_join_reuse_on pg_resident_cross_join_reuse_off pg_resident_cross_join_reuse_coalesce_off`。三项使用普通 master、双 Worker 和固定六桶数据，保留完整 DuckDB 结果袋、选中任务及 source revision 证据。 直接 UNION ALL、不含外层聚合的同机制专项为 `--tests pg_resident_cross_join_direct_reuse_on pg_resident_cross_join_direct_reuse_off pg_resident_cross_join_direct_coalesce_off`，同时核对多个 Result 读取组的实际缩减。
+
+同一 Join 复用输入的 PG 专项使用 `--tests pg_resident_join_aggregate_reuse_on pg_resident_join_aggregate_reuse_off pg_resident_join_aggregate_reuse_aqe_off pg_resident_join_aggregate_reuse_coalesce_off pg_resident_join_aggregate_reuse_terminal_on pg_resident_join_aggregate_reuse_loss_first`。普通场景沿正式 master；最后一项使用原 AQE 故障夹具，在两个端口共用块被删除后核对单 map 补算与旧通知围栏。
 
 `--tests pg_resident --case spark-ordered-region` 只运行一条 PG 自连接聚合，检查 Spark 执行计划中有序 Inner Join Region 的 Task86 能力和 DuckDB 完整行袋。
 

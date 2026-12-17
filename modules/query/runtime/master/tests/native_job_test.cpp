@@ -762,6 +762,12 @@ void partitioned_saved_plan_contract(bool counted, bool stored = false) {
             required_task_protocol(bound) == lemo::current_task_protocol &&
             !task_protocol_compatible(bound, lemo::current_task_protocol + 1),
         "saved plan lost the additional partition field before Task binding");
+    auto pending = restored->task_base(saved_stage.id, task.native_variant)->bind_without_inputs(
+        task, {"partition-plan", saved_stage.id, task.id, 0}, "/partition-plan");
+    check(pending.inputs.empty(), "table dispatch preparation constructed placeholder inputs");
+    pending.inputs = bound.inputs;
+    check(encode_task_spec(pending) == encode_task_spec(bound),
+        "table dispatch preparation changed its complete partition/write contract");
     const auto task_wire = encode_task_spec(bound);
     check(encode_task_spec(decode_task_spec(task_wire)) == task_wire,
         "multi-field saved plan changed during Task transport");

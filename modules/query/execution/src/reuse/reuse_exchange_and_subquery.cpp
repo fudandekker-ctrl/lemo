@@ -22,6 +22,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
@@ -127,6 +128,24 @@ SparkPlan::Ptr reuse_native_semi_join_shuffle(PlanningOwnerAccess &access, Spark
 }
 
 SparkPlan::Ptr reuse_native_join_shuffle(PlanningOwnerAccess &access, SparkPlan::Ptr node, JoinProducers &producers) {
+    if (const auto hash = access.cast<const joins::ShuffledHashJoinExec>(node)) {
+        if (hash->is_skew_join() || !access.cast<const c::Inner>(hash->join_type())) return {};
+        SparkPlan::Children children;
+        bool changed=false;
+        for (auto input : hash->children()) {
+            const auto occurrence=access.cast<const exchange::ShuffleExchangeExec>(input);
+            const auto logical=requirements_occurrence(access,occurrence);
+            if (!logical) { children.push_back(input); continue; }
+            const auto producer=producers.emplace(occurrence->canonicalized(),occurrence).first->second;
+            if (producer!=occurrence) {
+                if (const auto view=project_occurrence(access,producer,occurrence,logical)) {
+                    children.push_back(view);changed=true;continue;
+                }
+            }
+            children.push_back(input);
+        }
+        return changed ? hash->with_new_children(std::move(children)) : SparkPlan::Ptr{};
+    }
     const auto join = access.cast<const joins::SortMergeJoinExec>(node);
     if (!join || join->is_skew_join() || !access.cast<const c::Inner>(join->join_type())) return {};
     const auto left = access.cast<const SortExec>(join->left()), right = access.cast<const SortExec>(join->right());

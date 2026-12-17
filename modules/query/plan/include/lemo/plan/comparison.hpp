@@ -53,12 +53,15 @@ struct Comparison {
     static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {
         return same_native_task_fragment(a,b);
     }
-    static bool same(const PlanStage &a, const PlanStage &b) {
-        return a.id == b.id &&
-            sequence(a.tasks, b.tasks) &&
+    // Producer reuse ignores only the outer Stage ID, never upstream identities.
+    static bool same_stage_definition(const PlanStage &a, const PlanStage &b) {
+        return sequence(a.tasks, b.tasks) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
             a.shuffle_reads == b.shuffle_reads &&
             sequence(a.native_variants,b.native_variants) && optional(a.native_fragment,b.native_fragment);
+    }
+    static bool same(const PlanStage &a, const PlanStage &b) {
+        return a.id == b.id && same_stage_definition(a,b);
     }
     static bool same_header(const ExecutionPlan &a, const ExecutionPlan &b) {
         return a.partition_count == b.partition_count && a.partition_rule == b.partition_rule &&

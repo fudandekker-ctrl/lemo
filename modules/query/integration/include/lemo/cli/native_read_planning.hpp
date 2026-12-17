@@ -36,6 +36,9 @@ execution::PlanningBorrow<const catalyst::CatalogManager> make_bound_native_read
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(execution::PlanningOwnerAccess &);
 // Capture the actual invoking native stack. No SQL source location is claimed;
 // platforms without a native stack facility reject instead of returning a label.
+// macOS normally retains image UUID/__TEXT offset/address for offline diagnosis;
+// explicit query trace requests the original detailed symbol text. Other Unix
+// hosts, and frames without a platform image identity, retain the symbol fallback.
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture();
 // Application-owned environment, shared across requests. Each request and each
 // native compilation obtains a separate Connection from this exact runtime.
@@ -60,7 +63,8 @@ struct NativeReadPlanningConfiguration {
     // Explicit single/serial Hash source mode for this compilation. The default native Result action stays
     // unchanged; unsupported source shapes reject without native fallback.
     bool source_coalesced_aqe = false;
-    // Production admission for the existing single terminal Hash domain only.
+    // Production admission for lowering-authenticated Shuffle graphs.
+    // Spark rules select read groups; native candidate installation stays fenced.
     // Ineligible reads retain their ordinary Result action; explicit source
     // mode above continues to reject unsupported shapes.
     bool source_single_hash_aqe = false;

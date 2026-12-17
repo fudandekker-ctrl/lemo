@@ -115,12 +115,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
     };
     uint64_t task_count=0;
     ReadDomainBinder read_domains(descriptions, inputs, next_exchange);
-    const auto attach_exchange=[&](const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent) {
-        return read_domains.attach_exchange(shuffle,parent);
-    };
     const auto shuffle_read=[&](size_t region,uint32_t computation,pc::ComputationPartition &task,uint32_t port,
-            const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent,uint32_t bucket) {
-        read_domains.shuffle_read(region,computation,task,port,shuffle,parent,bucket);
+            const ShuffleReadBinding &binding,uint32_t bucket) {
+        read_domains.shuffle_read(region,computation,task,port,binding,bucket);
     };
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
         const auto &region=lineage[ordinal];
@@ -602,9 +599,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 {3,"__rank_dense",bigint,false},{4,"__rank_peer_end",bigint,false}});
             local_columns.insert(local_columns.end(),hidden.begin(),hidden.end());
             std::vector<pc::ComputationPartition> locals,counts,applies;
+            std::optional<ShuffleReadBinding> local_read;
+            if (bucket_count) local_read = read_domains.bind_shuffle_read(ntile_reader,region.parents[0]);
             for (uint32_t bucket=0;bucket<bucket_count;++bucket) {
                 auto part=partition(bucket);
-                shuffle_read(ordinal,next_computation,part,0,ntile_reader,region.parents[0],bucket);
+                shuffle_read(ordinal,next_computation,part,0,*local_read,bucket);
                 locals.push_back(std::move(part));
             }
             const auto local=phase(p::GlobalRankPhase::Local,{maps},std::move(local_columns),std::move(locals));
@@ -1062,24 +1061,26 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 certificate.validate(*certificate.actual(),*topk->parent());
                 const auto &input=description.inputs[0];
                 const auto &input_layout=*outputs.at(region.parents[0]).layout;
-                require(same_attributes(input_layout.business_attributes(),certificate.input_layout()->business_attributes()),
+                const auto attributes = input_layout.business_attributes();
+                require(same_attributes(attributes,certificate.input_layout()->business_attributes()),
                     "native TopK input differs from its actual phase layout");
                 p::TopNSpec spec;
                 spec.order.scope=topk_final?p::OrderScope::Global:p::OrderScope::PartitionLocal;
                 spec.slice.limit=certificate.count();spec.slice.offset=certificate.skip();
                 spec.slice.role=topk_final?p::SliceRole::GlobalFinal:p::SliceRole::LocalCandidate;
-                for(size_t i=0;i<certificate.orders().size();++i) {
-                    const auto order=certificate.orders()[i];
+                const auto orders = certificate.orders();
+                for(size_t i=0;i<orders.size();++i) {
+                    const auto order=orders[i];
                     const auto ordinal=input_layout.business_to_storage().at(certificate.input_ordinals()[i]);
                     const auto &column=input.columns.at(ordinal);
-                    const auto attribute=input_layout.business_attributes().at(certificate.input_ordinals()[i]);
+                    const auto attribute=attributes.at(certificate.input_ordinals()[i]);
                     const auto fact=order_columns.find(attribute->expr_id());
                     require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation(attribute->data_type()),
                         "native TopK lost its authenticated actual key facts");
                     spec.order.keys.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
-                if (certificate.orders().empty()) {
+                if (orders.empty()) {
                     // Empty Ordering has no key contract. Preserve the actual
                     // Candidate/Final slice; the native Final also evaluates
                     // the original projection once after selecting its rows.
@@ -1144,9 +1145,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 const auto &certificate=*owner->sort_binding();
                 certificate.validate(*sort,owner->parent()->region()->output(),outputs.at(region.parents[0]).schema);
-                for(size_t i=0;i<certificate.orders().size();++i) {
-                    const auto key=certificate.orders()[i];
-                    const auto ordinal=sort_key_ordinal(certificate,i,sort->child()->output());
+                const auto orders = certificate.orders();
+                const auto attributes = sort->child()->output();
+                for(size_t i=0;i<orders.size();++i) {
+                    const auto key=orders[i];
+                    const auto ordinal=sort_key_ordinal(certificate,orders,i,attributes);
                     const auto &input=description.inputs[0];
                     spec.keys.push_back({{input.producer,ordinal,input.columns.at(ordinal).value},
                         !key->direction().is_ascending(),key->null_ordering().is_nulls_first(),input.columns.at(ordinal).comparison});
@@ -1341,88 +1344,103 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 p::append_fixed_source_inputs(part.inputs,part.input_ports,domain,splits[i],source->input()->definition().parquet_read_schema,0);
                 part.output_ports={{0,OutputLayout::Single,1,0,0}};computation.partitions.push_back(std::move(part));
             }
-        } else for(uint32_t bucket=0;bucket<uint32_t(region.root->get_num_partitions());++bucket) {
-            pc::ComputationPartition part;part.id=bucket;part.partition_id=bucket;
-            if(cartesian_body) {
-                const uint32_t right_width=uint32_t(cartesian->input(1)->get_num_partitions());
-                for(uint32_t side=0;side<2;++side) {
-                    const auto maps=cartesian->input(side);
-                    auto &producer=graph.computations.at(outputs.at(region.parents.at(side)).computation);
-                    require(producer.partitions.size()==size_t(maps->get_num_partitions()) &&
-                        producer.request.output_schema==maps->typed_core()->input_schema(),
-                        "Cartesian map preparation changed its original partition domain/schema");
-                    uint32_t exchange;
-                    if(bucket==0) {
-                        require(producer.exchanges.empty(),"Cartesian map has conflicting output ownership");
-                        exchange=next_exchange++;
-                        producer.exchanges.emplace_back(exchange,0,ExchangeKind::Gather,1,0);
-                        for(auto &map:producer.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
-                        job_shuffles.push_back({{},exchange,false,false,maps->typed_core()});
-                    } else {
-                        require(producer.exchanges.size()==1 && producer.exchanges[0].kind==ExchangeKind::Gather,
-                            "Cartesian map lost its bucket-zero Shuffle declaration");
-                        exchange=producer.exchanges[0].id;
-                    }
-                    const uint32_t map=side?bucket%right_width:bucket/right_width;
-                    PlanInput input;input.producer=ProducerPartition{producer.id,producer.partitions.at(map).id,0,0};
-                    input.shuffle=SharedShuffleRead{map,map+1,1};part.inputs.push_back(std::move(input));
-                    part.input_ports.push_back({side,{side},PartitionReadKind::PartitionPairs,exchange});
-                }
-            } else if(broadcast_body) {
-                const auto roles=broadcast->sides();
-                const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
-                const auto &probe=graph.computations.at(outputs.at(region.parents[probe_port]).computation);
-                auto &build=graph.computations.at(outputs.at(region.parents[build_port]).computation);
-                require(probe.partitions.size()==size_t(broadcast->get_num_partitions()) && !build.partitions.empty(),
-                    "native broadcast changed its actual stream/build domain");
-                uint32_t exchange;
-                if(bucket==0 && build.exchanges.empty()) {
-                    exchange=next_exchange++;
-                    build.exchanges.emplace_back(exchange,0,ExchangeKind::Broadcast,1,0);
-                    for(auto &map:build.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
-                    job_broadcasts.push_back({broadcast->declaration().parent(),exchange});
+        } else {
+            // Bind each consumer port once; keep only indices across phase growth.
+            // Empty consumers retain the original no-binding behavior.
+            std::optional<ShuffleReadBinding> reads[2];
+            if (region.root->get_num_partitions() && !cartesian_body && !broadcast_body) {
+                if (join_body) {
+                    for (uint32_t side=0;side<2;++side) if (!join->computed_input(side!=0))
+                        reads[side]=read_domains.bind_shuffle_read(side?join->right():join->left(),region.parents[side]);
                 } else {
-                    if(bucket==0) {
-                        const auto numbered=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(
-                            lineage.at(region.parents[build_port]).root->region());
-                        const auto view=broadcast->region()->children()[build_port];
-                        const auto stage=e::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(view);
-                        require((numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild) ||
-                            (stage && stage->is_materialized()),
-                            "shared broadcast declaration requires its materialized Stage or Full BNLJ producer");
-                    }
-                    require(build.exchanges.size()==1 && build.exchanges[0].kind==ExchangeKind::Broadcast,
-                        "native broadcast build lost its declared Exchange");
-                    exchange=build.exchanges[0].id;
+                    const auto reader=candidate_reader?candidate_reader:window_reader?window_reader:
+                        direct_final_aggregate?aggregate_shuffle:topk_shuffle?topk_shuffle:shuffle;
+                    if (reader) reads[0]=read_domains.bind_shuffle_read(reader,region.parents[0]);
                 }
-                PlanInput stream;stream.producer=ProducerPartition{probe.id,probe.partitions.at(bucket).id,0,0};
-                part.inputs.push_back(std::move(stream));
-                PlanInput complete;complete.producer=ProducerPartition{build.id,build.partitions.front().id,0,0};
-                complete.shuffle=SharedShuffleRead{0,uint32_t(build.partitions.size()),1};part.inputs.push_back(std::move(complete));
-                part.input_ports={{probe_port,{0},PartitionReadKind::Narrow,0},{build_port,{1},PartitionReadKind::Broadcast,exchange}};
-            } else if(join_body) {
-                for(uint32_t side=0;side<2;++side) {
-                    if(join->computed_input(side!=0)) {
-                        const auto &parent=graph.computations.at(outputs.at(region.parents[side]).computation);
-                        require(parent.partitions.size()==size_t(join->get_num_partitions()),
-                            "native Join computed parent changed its actual partition domain");
-                        PlanInput input;input.producer=ProducerPartition{parent.id,parent.partitions.at(bucket).id,0,0};
-                        const auto index=uint32_t(part.inputs.size());part.inputs.push_back(std::move(input));
-                        part.input_ports.push_back({side,{index},PartitionReadKind::Narrow,0});
-                    } else shuffle_read(ordinal,computation.id,part,side,side?join->right():join->left(),region.parents[side],bucket);
-                }
-            } else if(candidate_reader) shuffle_read(ordinal,computation.id,part,0,candidate_reader,region.parents[0],bucket);
-            else if(window_reader) shuffle_read(ordinal,computation.id,part,0,window_reader,region.parents[0],bucket);
-            else if(direct_final_aggregate) shuffle_read(ordinal,computation.id,part,0,aggregate_shuffle,region.parents[0],bucket);
-            else if(topk_shuffle) shuffle_read(ordinal,computation.id,part,0,topk_shuffle,region.parents[0],bucket);
-            else if(shuffle) shuffle_read(ordinal,computation.id,part,0,shuffle,region.parents[0],bucket);
-            else {
-                const auto &parent=graph.computations.at(outputs.at(region.parents[0]).computation);
-                require(parent.partitions.size()==size_t(region.root->get_num_partitions()),"native local consumer changed partition domain");
-                PlanInput input;input.producer=ProducerPartition{parent.id,bucket,0,0};part.inputs.push_back(std::move(input));
-                part.input_ports={{0,{0},PartitionReadKind::Narrow,0}};
             }
-            part.output_ports={{0,OutputLayout::Single,1,0,0}};computation.partitions.push_back(std::move(part));
+            for(uint32_t bucket=0;bucket<uint32_t(region.root->get_num_partitions());++bucket) {
+                pc::ComputationPartition part;part.id=bucket;part.partition_id=bucket;
+                if(cartesian_body) {
+                    const uint32_t right_width=uint32_t(cartesian->input(1)->get_num_partitions());
+                    for(uint32_t side=0;side<2;++side) {
+                        const auto maps=cartesian->input(side);
+                        auto &producer=graph.computations.at(outputs.at(region.parents.at(side)).computation);
+                        require(producer.partitions.size()==size_t(maps->get_num_partitions()) &&
+                            producer.request.output_schema==maps->typed_core()->input_schema(),
+                            "Cartesian map preparation changed its original partition domain/schema");
+                        uint32_t exchange;
+                        if(bucket==0) {
+                            require(producer.exchanges.empty(),"Cartesian map has conflicting output ownership");
+                            exchange=next_exchange++;
+                            producer.exchanges.emplace_back(exchange,0,ExchangeKind::Gather,1,0);
+                            for(auto &map:producer.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
+                            job_shuffles.push_back({{},exchange,false,false,maps->typed_core()});
+                        } else {
+                            require(producer.exchanges.size()==1 && producer.exchanges[0].kind==ExchangeKind::Gather,
+                                "Cartesian map lost its bucket-zero Shuffle declaration");
+                            exchange=producer.exchanges[0].id;
+                        }
+                        const uint32_t map=side?bucket%right_width:bucket/right_width;
+                        PlanInput input;input.producer=ProducerPartition{producer.id,producer.partitions.at(map).id,0,0};
+                        input.shuffle=SharedShuffleRead{map,map+1,1};part.inputs.push_back(std::move(input));
+                        part.input_ports.push_back({side,{side},PartitionReadKind::PartitionPairs,exchange});
+                    }
+                } else if(broadcast_body) {
+                    const auto roles=broadcast->sides();
+                    const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
+                    const auto &probe=graph.computations.at(outputs.at(region.parents[probe_port]).computation);
+                    auto &build=graph.computations.at(outputs.at(region.parents[build_port]).computation);
+                    require(probe.partitions.size()==size_t(broadcast->get_num_partitions()) && !build.partitions.empty(),
+                        "native broadcast changed its actual stream/build domain");
+                    uint32_t exchange;
+                    if(bucket==0 && build.exchanges.empty()) {
+                        exchange=next_exchange++;
+                        build.exchanges.emplace_back(exchange,0,ExchangeKind::Broadcast,1,0);
+                        for(auto &map:build.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
+                        job_broadcasts.push_back({broadcast->declaration().parent(),exchange});
+                    } else {
+                        if(bucket==0) {
+                            const auto numbered=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(
+                                lineage.at(region.parents[build_port]).root->region());
+                            const auto view=broadcast->region()->children()[build_port];
+                            const auto stage=e::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(view);
+                            require((numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild) ||
+                                (stage && stage->is_materialized()),
+                                "shared broadcast declaration requires its materialized Stage or Full BNLJ producer");
+                        }
+                        require(build.exchanges.size()==1 && build.exchanges[0].kind==ExchangeKind::Broadcast,
+                            "native broadcast build lost its declared Exchange");
+                        exchange=build.exchanges[0].id;
+                    }
+                    PlanInput stream;stream.producer=ProducerPartition{probe.id,probe.partitions.at(bucket).id,0,0};
+                    part.inputs.push_back(std::move(stream));
+                    PlanInput complete;complete.producer=ProducerPartition{build.id,build.partitions.front().id,0,0};
+                    complete.shuffle=SharedShuffleRead{0,uint32_t(build.partitions.size()),1};part.inputs.push_back(std::move(complete));
+                    part.input_ports={{probe_port,{0},PartitionReadKind::Narrow,0},{build_port,{1},PartitionReadKind::Broadcast,exchange}};
+                } else if(join_body) {
+                    for(uint32_t side=0;side<2;++side) {
+                        if(join->computed_input(side!=0)) {
+                            const auto &parent=graph.computations.at(outputs.at(region.parents[side]).computation);
+                            require(parent.partitions.size()==size_t(join->get_num_partitions()),
+                                "native Join computed parent changed its actual partition domain");
+                            PlanInput input;input.producer=ProducerPartition{parent.id,parent.partitions.at(bucket).id,0,0};
+                            const auto index=uint32_t(part.inputs.size());part.inputs.push_back(std::move(input));
+                            part.input_ports.push_back({side,{index},PartitionReadKind::Narrow,0});
+                        } else shuffle_read(ordinal,computation.id,part,side,*reads[side],bucket);
+                    }
+                } else if(candidate_reader) shuffle_read(ordinal,computation.id,part,0,*reads[0],bucket);
+                else if(window_reader) shuffle_read(ordinal,computation.id,part,0,*reads[0],bucket);
+                else if(direct_final_aggregate) shuffle_read(ordinal,computation.id,part,0,*reads[0],bucket);
+                else if(topk_shuffle) shuffle_read(ordinal,computation.id,part,0,*reads[0],bucket);
+                else if(shuffle) shuffle_read(ordinal,computation.id,part,0,*reads[0],bucket);
+                else {
+                    const auto &parent=graph.computations.at(outputs.at(region.parents[0]).computation);
+                    require(parent.partitions.size()==size_t(region.root->get_num_partitions()),"native local consumer changed partition domain");
+                    PlanInput input;input.producer=ProducerPartition{parent.id,bucket,0,0};part.inputs.push_back(std::move(input));
+                    part.input_ports={{0,{0},PartitionReadKind::Narrow,0}};
+                }
+                part.output_ports={{0,OutputLayout::Single,1,0,0}};computation.partitions.push_back(std::move(part));
+            }
         }
         require(computation.partitions.size()==size_t(region.root->get_num_partitions()),"native computation changed its real RDD partition domain");
         task_count+=computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native RDD task-domain capacity");
@@ -1498,6 +1516,20 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         if(keyed_readers.count((region.root ? &*region.root : nullptr))) {
             require(shuffle && region.root==shuffle,"keyed reader lineage lost its actual Hash Shuffle root");
             selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
+        }
+        if (!selection && (keyed_sort_inputs.count(&*region.root) || keyed_finals.count(&*region.root) ||
+                keyed_outputs.count(&*region.root))) {
+            const auto actual = region.root->task_inputs();
+            require(actual.size() == region.parents.size(), "keyed region changed its actual parent cutoffs");
+            selection = NativeRDDRegionSelection{region.root, {}};
+            for (size_t i = 0; i < actual.size(); ++i) {
+                const auto &producer = outputs.at(region.parents[i]);
+                // The Task cutoff can be a read facade over the graph's writer.
+                // Its layout must belong to that actual RDD, never the writer.
+                const auto input_layout=prepare_native_rdd_output_layout(actual[i].owner,producer.schema);
+                selection->inputs.push_back({actual[i].boundary, actual[i].owner, producer.schema,
+                    NativeRDDRegionInputRole::Boundary, input_layout});
+            }
         }
         if (selection) {
             for (auto &input : selection->inputs) {

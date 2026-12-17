@@ -792,7 +792,9 @@ void copyable_frame_protocol() {
     foreign.invoke([&](PlanningOwnerAccess &access) { foreign_member = access.member(access.borrow(foreign_root)); });
     auto dispatcher = host.dispatcher();
     std::unique_ptr<PlanningBorrow<Node>> escaped;
+    std::unique_ptr<PlanningOwnerAccess> escaped_access;
     host.invoke([&](PlanningOwnerAccess &access) {
+        check(!access.local(cppgc::Member<Node>{}), "empty Member is valid only in its live owner frame");
         auto first = access.borrow(root);
         auto copy = first;
         auto moved = std::move(copy);
@@ -826,12 +828,16 @@ void copyable_frame_protocol() {
             try { auto invalid = first; } catch (const std::logic_error &) { ++rejected; }
             try { auto invalid = std::move(first); } catch (const std::logic_error &) { ++rejected; }
             try { (void)first->value(); } catch (const std::logic_error &) { ++rejected; }
+            try { (void)access.local(cppgc::Member<Node>{}); } catch (const std::logic_error &) { ++rejected; }
         });
         outsider.join();
-        check(rejected == 3 && first->value() == 81, "off-owner copy/move/deref reject before touching the object");
+        check(rejected == 4 && first->value() == 81, "off-owner copy/move/deref and empty Member access reject");
+        escaped_access.reset(new PlanningOwnerAccess(CurrentAccess::get()));
         escaped = std::make_unique<PlanningBorrow<Node>>(first);
         root.reset();
     });
+    rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
+    escaped_access.reset();
     dispatcher = {};
     host.collect();
     check(facts->destroyed == 1, "frame exit releases pins even while escaped copies exist");

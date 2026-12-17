@@ -290,10 +290,16 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [provenance_test](../../modules/query/rdd/tests/provenance_test.cpp)使用源Suite:41–52的同值相等和三层祖先顺序oracle，补充字段差异、原父引用/结构相等、显式空文本/非数值ID、None/Some(null)、RDDInfo同对象交接及四线程共2000次ID分配。CallSite key/empty直接依据源定义。ID环绕是实现算术核查，未执行跨2^31次分配；没有运行JVM suite。
 
+### 原生调用栈的记录与展示
+
+生产 provider `native_read_stack_call_site_capture()` 在原调用线程采集真实栈地址，随后继续通过原 `CallSite` 文本、查询快照、属性作用域和 Stage/RDD 元数据交接，不增加缓存、线程或 wire 字段。macOS 正常查询使用系统 `backtrace_image_offsets` 批量记录每帧 Mach-O UUID、相对 `__TEXT` 的偏移及原始地址；短式为首个调用帧，长式保留原顺序的所有调用帧。UUID 用于匹配保留的二进制/dSYM，偏移避免仅有绝对地址时的 ASLR 歧义；源制品未保留时不能保证恢复函数名。开启现有 query trace 时仍生成原详细符号文本，未识别 UUID 的帧回退原 `dladdr` 路径。其他 Unix 平台保留原行为，不据 macOS 测量宣称收益。
+
+平台依据为 Apple Libc-1725.40.4 / `1103367a8dc1949a6f77e8f2d1ba16b24e803c7a` 的 `gen/backtrace.c:237–247` 与 `tests/backtrace.c:123–153`：系统批量返回 UUID 与 image offset；测试从实际模块头和基址独立核对身份/偏移。另核读固定 DuckDB 2.0.0 的 `StackTrace::GetStacktracePointers/ResolveStacktraceSymbols`、`Exception::ToJSON`、`ErrorData::ConstructFinalMessage/FinalizeError`，借鉴采集与展示分离，不引入 DuckDB 错误类型到 RDD 值合同，也不照搬其仅部分错误采栈的策略。Spark 固定版本的显式覆盖（含空文本）、缺字段时一次惰性采集和调用线程快照语义保持不变。正常事件的文本表示在 macOS 改为上述可定位记录，不再承诺每帧立即有函数名；它不影响查询规划、SQL 结果、来源覆盖或异常恢复。
+
 ### 尚未接入的主干和非阻塞细节
 
 - **JSON与withScope：** to_json/from_json/to_string目前明确拒绝，未安装Jackson对应的控制元数据映射，不引入引擎或临时JSON模型。withScope两重载尚未移植；归RDD来源模块。完成条件为源Suite:54–135的JSON顺序/祖先round-trip和嵌套属性行为，并补ignoreParent、body异常恢复及畸形旧scope的边界。源在try之前解析旧scope，noOverride按“存在”判断（包括空文本/false），finally恢复原始scope和noOverride字符串；allowNesting=true不清父noOverride。不能以typed scope构造证明这些入口已支持。
-- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；下节 NativeSparkContext 已提供 typed 属性继承与快照交接；生产 request thread 尚未接入，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
+- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；下节 NativeSparkContext 已提供 typed 属性继承与快照交接；生产原生读取 request 的来源采集与属性快照交接见[原生调用栈的记录与展示](#原生调用栈的记录与展示)；其他调用入口须分别核实，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
 - **fromRdd工厂：** [实际工厂已接入](#rdd-info-factory)，不再是统一拒绝入口；仍按所需来源、JSON/配置及类名角色的真实能力逐项拒绝。真实Stage/StageInfo工厂与退出依赖归[运行scheduler owner](spark-scheduler.md#native-scheduler-host)。
 - **展示细节：** JSON展示、JVM诊断/自动方法名、源class简单名formatter等按上述所属模块补齐；尚未支持的路径不得以typeid原字符串、空快照或假成功替代。先闭合真实创建元数据前置，再随Stage同批实现fromStage，不把补齐所有展示重载作为下一模块前提。
 
@@ -331,7 +337,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [SparkEnv.get/set](../../modules/query/rdd/src/spark_env.cpp)以atomic shared_ptr保留源进程级volatile强引用语义；替换/清空只解除该slot的持有，调用者取得原对象后继续保活。工厂读取该当前slot，而不是rdd.context.env，也不在RDD创建时缓存配置bool；没有环境时按源使用短式。有环境时必须由实际环境提供`event_log_callsite_long_form`配置角色（源key为`spark.eventLog.longForm.enabled`、默认false），缺配置绑定明确拒绝，不能用缺能力环境冒充配置false。仅移植此slot和配置接缝，不表示完整SparkEnv/应用生命周期或默认provider已迁入。
 
-**当前支持与待办：** 已安装显式来源/属性宿主、scope缺失且所需类名/配置角色可用的RDD可以形成真实RDDInfo。现有native类名反射未绑定时，缺显式名称的RDD明确拒绝；源码JVM getSimpleName/去美元符号不改用C++ mangled typeid。scope JSON/withScope、真实生产线程继承/来源采集与展示formatter继续归[创建来源待办](#rdd-provenance)；StageInfo.fromStage仍待真实Stage同批闭合。没有全局环境是合法源分支，与有环境但缺配置角色不同。
+**当前支持与待办：** 已安装显式来源/属性宿主、scope缺失且所需类名/配置角色可用的RDD可以形成真实RDDInfo。现有native类名反射未绑定时，缺显式名称的RDD明确拒绝；源码JVM getSimpleName/去美元符号不改用C++ mangled typeid。scope JSON/withScope及未覆盖入口的属性继承/来源展示继续归[创建来源待办](#rdd-provenance)，生产原生读取的已接边界见[原生调用栈的记录与展示](#原生调用栈的记录与展示)；StageInfo.fromStage仍待真实Stage同批闭合。没有全局环境是合法源分支，与有环境但缺配置角色不同。
 
 [info_factory_test](../../modules/query/rdd/tests/info_factory_test.cpp)验证全字段、重复父ID、构造来源不随context改变、当前环境长短式切换（context.env故意不可用）、显式空名绕过formatter、持久化level与旧快照分离、缓存观察初始零、全局slot强持有/释放、配置早于分区访问且保留原错误、分区错误传播、存在空scope的构造拒绝以及缺来源拒绝。测试只读元数据，不计算数据。受构造入口影响的RDD/Partitioner/Shuffle/Exchange/原生Shuffle交接夹具改为[显式来源context](../../modules/query/rdd/tests/context_fixture.hpp)，不代表生产ThreadLocal provider或自动继承实现；数据输入、预期结果和故障强度未变。
 
@@ -536,9 +542,35 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。本批五项通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
+### RDD 编译会话的取消与释放
+
+查询构造连接与后续 RDD 编译连接独立。`NativeReadPlanningApplication` 将本次 `NativePlanningCancellationScope` 的弱取消句柄与冻结绑定环境一起交给 `BoundPlanningServices`；服务不持有请求检查闭包，也不取得关闭查询的职责。没有查询取消句柄的独立服务继续支持原有调用。
+
+每个 `BoundCompileSession` 在环境安装前登记本连接的中断订阅，在创建前、安装前后及连接访问入口检查取消。订阅由会话持有，正常退出、安装失败或异常展开都先撤销并排空回调，再销毁底层会话/连接；Runtime 的持有覆盖连接生命周期。回调只调用该连接的 DuckDB `Interrupt`，不进入规划 owner、不关闭连接。仅提供同步检查闭包而没有可订阅 token 时，保留入口检查，不宣称可异步中断。
+
+查询编译出口收到 DuckDB 中断异常时重新执行原查询取消检查：已取消则传播 `Cancelled`，未取消则保留原生异常，不把任意编译错误改写为取消。查询编译作用域退出后弱句柄失效，不保活请求、不把旧查询的迟到取消传给随后 AQE 会话。编译产物、布局及递归 owner 的保活仍由原 Member/Root、原生值和租约负责，不能以取消代替这些释放责任；Task/Worker 取消与恢复不由本接口接管。
+
+固定依据为 DuckDB 2.0.0 归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `Connection::Interrupt/~Connection`、`ClientContext::Interrupt/InterruptCheck/Destroy` 和 `test/api/test_api.cpp` 的运行中中断及连接/数据库退出用例。保留逐连接中断与原生资源析构机制；弱作用域句柄及会话订阅是 Lemo 查询生命周期适配，不新增取消权威。已有 `native_rdd_layout_reuse` UT 注册入口补充取消拒绝、原生检查点、独立会话隔离、异常退出撤销、请求释放和迟到取消用例源码；`native_read_planning` 的独立查询 owner 场景在真实编译配置回调抛出中断，区分原查询已取消与未取消的异常交接。该场景验证出口分类，不替代真实 RDD 编译期间中断的整合运行。本增量未编译或运行，取消延迟、CPU/内存收益及完整 AQE/Worker 交接仍未验证。
+
+### 固定源编译交接的断言范围
+
+`native_rdd_execution` 的 `actual_ep` 夹具使用现有 Session/真实 RDD backend、生产 `with_environment` 包装及编译服务计数，覆盖 Scan、Project、Filter 及 Project/Filter 链各自的默认/不同显式输出布局。默认契约预期 EP 与封存共一次编译；不同显式布局预期两次独立编译，重复 export 不新增编译。冻结包装仅供规划，夹具不据此声明包装提供 TaskServices 或直接执行 core；结果仍由原 Worker EP 路径独立验收。
+
+编译阶段检查无 executor、租约、URI 定位和重复 split；逐个核对固定分区的原始 slice/来源 occurrence 与 EP 输入、直接输入描述中的 URI/range/端口。实际编译产物另在新词法作用域核对精确命中，改变输入角色或独立存储声明必须未命中；未命中不代表该改写后的 selection 是可执行域。NULL/重复文件出现次数和完整 Worker 行袋以固定输入生成规则独立核对。既有非冻结 provider 与不同布局用例保留，不放宽生产复用准入。
+
+本项仅增加测试夹具可选装配和断言源码，生产复用机制未修改；未编译、未运行，不表示真实命中率、租约退出或总体性能已经验证。
+
+### 无外部输入的编译产物交接
+
+EP 编码成功后，仅对实际结果 root、无 selected 输入/端口/来源、无内部 phase/marker/keyed 角色的唯一完整区域，在同次 owner frame 内保留已认证编译产物。EP 和 Shuffle 读取策略校验成功后，原 GraphCompiler 经封存端私有入口交接；不在 RDD 上登记候选、不新增缓存或 Task 协议，也不跳过原封存。
+
+封存仅在 OneRow 支持链、空结果支持链及实际 LocalTable/Range 叶子的既有无源域内考虑候选，重验 owner 和默认存储契约。合法显式布局与默认契约不同时仍独立编译。端口/来源、原生 Region recipe、分区数和来源类型证明仍经原胶囊准备及 core 单次发布；异常、取消及重入状态沿原处理。其他域、切分区域、歧义候选及未取得候选的路径继续原编译/export，不提前发布半成品。
+
+依据固定 DuckDB 2.0.0 的 LogicalOperator::ResolveOperatorTypes、PhysicalPlanGenerator::ResolveAndPlan：保留实际原生类型/列绑定验证，只交接已有不可变且认证的 Task computation，不复用 Connection/Binder。此为 Lemo 两条执行合同间的适配，不是上游缓存迁移。既有 native_rdd_execution 的 actual_ep 场景新增无源默认/显式布局、编译次数、重复 export、编译阶段无 executor/lease、直接 compute 不再编译及双路径完整结果断言源码。本增量未编译、未运行；失败注入、其它叶子组合、实际回收与性能收益仍无本轮运行证据。
+
 ### 输出布局的显式准备与编译复用
 
-职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
+职责与有效期以[编译布局合同](../design/planning/compilation.md#输出布局的准备持有与证明)为准。`prepare_native_rdd_output_layout` 显式准备默认或指定存储布局，每次调用都返回独立准备结果；`prepare_native_rdd_output_schema` 是独立值准备入口，与对象准备共用相同资格和取值规则，但不构造受管 layout；它不是字段 getter。 公共结果列及 TopK/Sort 键装配在一次有效 owner frame 内取得所需属性/排序 Borrow 向量并局部复用，避免循环中重复构造整组向量；不跨回调或 frame 保存，也不改变身份、槽位、类型、NULL 性与排序校验。此局部读取整理尚未编译或运行，未证明总体性能收益。已有布局的消费者直接读取其 schema、映射和行载体，不从 schema 再反向构造布局。
 
 Aggregate/Sort binding 接收已准备布局并保留可追踪引用。region 输入可携带生产者已准备布局，仍保留独立存储声明；`prepare_native_rdd_input_layout` 核对真实 owner、当前属性和声明，缺少现成布局时明确准备。编码器的预期布局与编译器对真实原生输出的证明仍各负其责；零列、显式 override、TopK/Shuffle 阶段资格和跨连接重验沿原边界保留。
 

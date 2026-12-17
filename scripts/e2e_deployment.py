@@ -113,7 +113,7 @@ def test_common_control_supervisor(e2e_command):
         'metadata': {'metadata_listen_endpoint': catalog, 'metadata_state_directory': str(root / 'metastore')},
         'master': {'master_listen_endpoint': '127.0.0.1:0', 'master_advertise_host': '127.0.0.1',
                    'master_state_directory': str(root / 'master'), 'master_frontend_roles': ['fixture'],
-                   'master_metadata_endpoint': catalog, 
+                   'master_metadata_endpoint': catalog,
                    'master_managed_namespaces': {'business': 'local.default'}}}
     for role, value in settings.items():
         (instance / 'conf' / (role + '.conf')).write_text(json.dumps(value))

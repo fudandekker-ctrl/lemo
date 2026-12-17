@@ -11,6 +11,7 @@ class DuckDBExecutor;
 class SparkContext;
 class TaskContext;
 class NativePlanningRuntime;
+class NativePlanningCancellation;
 class NativeSparkContext;
 // A real compilation connection with an exclusively owned session/catalog
 // scope. Services must supply the query's actual binding environment.
@@ -64,6 +65,7 @@ public:
         std::shared_ptr<NativePlanningRuntime>, std::shared_ptr<NativeSparkContext>);
     // Query-owned view: every later compile/AQE session adopts this environment.
     NativePlanningServicesAttachment with_environment(duckdb::Connection &) const;
+    NativePlanningServicesAttachment with_environment(duckdb::Connection &, NativePlanningCancellation) const;
     template<class Concrete>
     static NativePlanningServicesAttachment from(
             catalyst::QualifiedNative<std::shared_ptr<Concrete>> services) {

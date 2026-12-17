@@ -193,6 +193,64 @@ TEST_F(ResultLifecycle, ArtifactMetadataReaderPinsDeletionUntilRelease) {
     EXPECT_FALSE(record); }
     EXPECT_FALSE(fs::exists(root / "tasks" / "attempt"));
 }
+TEST_F(ResultLifecycle, MetadataReadBorrowsStablePublishedManifestUntilRelease) {
+    using lemo::worker_detail::ArtifactLifecycle;
+    unsigned released = 0;
+    ArtifactLifecycle artifacts(root / "tasks", state, transport,
+        [](const auto &, const auto &, const auto &, const auto &) {},
+        [&](const auto &, auto &lock) { EXPECT_TRUE(lock.owns_lock()); ++released; });
+    auto record = std::make_shared<lemo::worker_detail::AttemptArtifacts>();
+    const auto context = std::make_shared<const lemo::LogContext>();
+    const auto publish = [&] {
+        artifacts.publish_locked("attempt", record, {}, manifest,
+            {{source, 0, 3, false, digest.sha256}}, context);
+    };
+    std::unique_ptr<ArtifactLifecycle::MetadataRead> reader;
+    {
+        std::lock_guard<std::mutex> lock(state);
+        reader = artifacts.read_metadata_locked(record, "query");
+        EXPECT_THROW(publish(), std::runtime_error);
+        EXPECT_EQ(transport.publications, 0u);
+    }
+    EXPECT_THROW(reader->manifest(), std::runtime_error);
+    reader.reset();
+    const lemo::ResultManifest *published = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(state);
+        publish();
+        published = &*record->result_locked();
+        reader = artifacts.read_metadata_locked(record, "query");
+        EXPECT_THROW(publish(), std::runtime_error);
+        EXPECT_EQ(transport.publications, 1u);
+    }
+    EXPECT_EQ(&reader->manifest(), published);
+    EXPECT_EQ(reader->manifest().identity, manifest.identity);
+    EXPECT_EQ(reader->manifest().outputs[0].path.string(), "/objects/attempt-port-0-part-0");
+    EXPECT_EQ(artifacts.output_hashes(*reader, reader->manifest(), [] {}),
+        std::vector<std::string>{digest.sha256});
+    {
+        std::unique_lock<std::mutex> lock(state);
+        lemo::worker_detail::CleanupClaim claim(lock, cleanup);
+        EXPECT_FALSE(artifacts.remove_locked("attempt", record, true, claim, {}));
+    }
+    EXPECT_EQ(&reader->manifest(), published);
+    // Exception unwind must release the same reader outside Worker locking.
+    try {
+        auto unwinding = std::move(reader);
+        throw lemo::Cancelled();
+    } catch (const lemo::Cancelled &) {}
+    EXPECT_EQ(released, 2u);
+    {
+        std::unique_lock<std::mutex> lock(state);
+        EXPECT_FALSE(record->has_readers_locked());
+        EXPECT_THROW(publish(), std::runtime_error);
+        EXPECT_EQ(transport.publications, 1u);
+        lemo::worker_detail::CleanupClaim claim(lock, cleanup);
+        EXPECT_TRUE(artifacts.revoke_locked("attempt"));
+        EXPECT_TRUE(artifacts.remove_locked("attempt", record, true, claim, {}));
+        EXPECT_FALSE(record);
+    }
+}
 TEST_F(ResultLifecycle, ArtifactPublicationFailureDoesNotInstallManifestOrCachePin) {
     using lemo::worker_detail::ArtifactLifecycle;
     ArtifactLifecycle artifacts(root / "tasks", state, transport, [](const auto &, const auto &, const auto &, const auto &) {}, [](const auto &, auto &) {});

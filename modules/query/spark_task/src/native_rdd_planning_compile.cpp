@@ -480,7 +480,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             require(actual!=allowed.end(),"native aggregate has no actual RDD owner");
             const auto owner=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
             require(owner && owner->phase_binding(),"native aggregate has no frozen phase binding");
-            owner->phase_binding()->revalidate(connection,*aggregate,owner->parent()->region()->output(),prepare_native_rdd_output_schema(*owner->parent()));
+            // Hash qualification is authenticated once, at native region construction.
         }
         if(const auto aggregate=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
@@ -611,6 +611,18 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             owner->phase_binding()->revalidate(connection, *sort, owner->parent()->region()->output(), schema);
         }
         return NativeAggregateDistinctInput::PreparedByPlanner;
+    };
+    options.qualify_hash_aggregate = [&](d::Connection &target, const e::aggregate::HashAggregateExec &node) {
+        require(&target == &connection, "native aggregate qualification changed compile connection");
+        const auto actual = std::find_if(allowed.begin(), allowed.end(), [&](const auto &entry) {
+            return entry.boundary && &*entry.boundary == &node;
+        });
+        require(actual != allowed.end(), "native aggregate has no actual RDD owner");
+        const auto owner = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
+        require(owner && owner->phase_binding(), "native aggregate has no frozen phase binding");
+        owner->phase_binding()->revalidate(target, node, owner->parent()->region()->output(),
+            prepare_native_rdd_output_schema(*owner->parent()));
+        return node.native_support();
     };
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
     if (separate_join_sort) {

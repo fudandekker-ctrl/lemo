@@ -21,6 +21,7 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/plan/comparison.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -55,6 +56,13 @@
 #include <chrono>
 #include "../../../../tests/native_query_fixture.hpp"
 #include <iostream>
+#include <sstream>
+#include "lemo/common/query_trace.h"
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/loader.h>
+#include <uuid/uuid.h>
+#endif
 namespace {
 using namespace lemo;
 namespace c = catalyst;
@@ -174,6 +182,34 @@ void sql_job_stage_identity_contract() {
     auto changed=producer;changed.exchanges[0].buckets=3;
     check(ids.producer({7},changed)!=original,"changed partition layout needs another Stage identity");
     check(ids.producer({},producer)!=ids.producer({},producer),"independent Result actions never share task identities");
+    auto another_id=producer;another_id.id=99;
+    check(ids.producer({7},another_id)==original,"outer Stage ID is not producer definition");
+    check(!plan_comparison_detail::Comparison::same(producer,another_id),
+        "full Stage comparison must retain the outer identity");
+    PlanStage detailed=producer;
+    detailed.tasks.emplace_back();
+    detailed.tasks.front().inputs.emplace_back();
+    detailed.tasks.front().inputs.front().producer=ProducerPartition{31,0,0,0};
+    // Comparison-only values; these bytes are not submitted as executable fragments.
+    detailed.native_fragment=NativeTaskFragment{};
+    detailed.native_fragment->payload="identity-contract-primary";
+    detailed.native_variants.push_back(*detailed.native_fragment);
+    detailed.shuffle_reads.emplace_back();
+    const auto definition=ids.producer({7},detailed);
+    const auto retained=detailed;
+    const auto distinct=[&](const PlanStage &different) {
+        check(ids.producer({7},different)!=definition,"changed producer contract must not reuse selected outputs");
+        check(ids.producer({7},retained)==definition,"earlier producer version remains independently owned");
+    };
+    detailed.native_fragment->payload+="-changed";distinct(detailed);
+    detailed=retained;detailed.native_variants.front().payload+="-changed";distinct(detailed);
+    detailed=retained;detailed.tasks.front().inputs.front().producer->stage_id=32;distinct(detailed);
+    detailed=retained;detailed.tasks.front().native_variant=1;distinct(detailed);
+    detailed=retained;detailed.tasks.front().partition_id=2;distinct(detailed);
+    detailed=retained;detailed.tasks.front().inputs.front().producer->port=1;distinct(detailed);
+    detailed=retained;detailed.shuffle_reads.front().revision=1;distinct(detailed);
+    check(ids.producer({},retained,{41})!=ids.producer({},retained,{42}),
+        "Broadcast producer identity must remain distinct");
     check(ids.exchange(7)==producer.exchanges[0].id && ids.exchange(8)!=ids.exchange(7),
         "Exchange routing follows actual source Shuffle identity");
 }
@@ -222,6 +258,20 @@ void independent_query_planning_owners() {
         configured=true;return configuration(access);
     },CancellationContext{}.with(early.token()));});
     check(!configured,"pre-cancelled native compilation entered configuration/binding");
+    CancellationSource interrupted;
+    rejects<Cancelled>([&] {
+        compile([&](e::PlanningOwnerAccess &) -> NativeReadPlanningConfiguration {
+            interrupted.cancel();
+            throw duckdb::InterruptException();
+        }, CancellationContext{}.with(interrupted.token()));
+    });
+    rejects<duckdb::InterruptException>([&] {
+        compile([](e::PlanningOwnerAccess &) -> NativeReadPlanningConfiguration {
+            throw duckdb::InterruptException();
+        }, [] {});
+    });
+    check(!util::ThreadContext::is_bound(),
+        "native interruption preserves cancellation/error identity and restores the owner scope");
     std::optional<NativeReadCompilationResult> retained{compile(configuration, [] {})};
     check(bool(retained->query.result_action_factory), "default query retains its actual Result factory");
 
@@ -1950,7 +2000,8 @@ void contracts() {
         caller_ready[ordinal].set_value();
         start_callers.wait();
         auto compile_request = [&](const NativeQuery &input, bool inject_failure, bool missing_source = false) {
-            int observed_checks = 0;
+            int observed_checks = 0, observed_request_checks = 0, observed_execution_checks = 0;
+            sql::internal::SQLConf::Ptr execution_conf;
             PlanningCheck observe = [&] {
                 if (std::this_thread::get_id() == caller_thread) return;
                 ++observed_checks;
@@ -1962,9 +2013,18 @@ void contracts() {
                     if (!observed_owner) observed_owner = std::this_thread::get_id();
                     check(*observed_owner == std::this_thread::get_id(), "explicit same-Host callers retain their supplied owner");
                 }
-                check(sql::internal::SQLConf::get() == request_conf &&
-                    sql::internal::SQLConf::get()->optimizer_max_iterations() == 100 + ordinal,
-                    "actual application retains each request SQLConf identity and values");
+                const auto active_conf = sql::internal::SQLConf::get();
+                check(active_conf->get_all_confs() == request_conf->get_all_confs() &&
+                    active_conf->optimizer_max_iterations() == 100 + ordinal,
+                    "owner and execution snapshot retain every request SQLConf value");
+                if (active_conf == request_conf) ++observed_request_checks;
+                else {
+                    // EP lowering activates the actual SQLExecutionRDD's captured
+                    // executor conf, a distinct object with the same frozen values.
+                    if (!execution_conf) execution_conf = active_conf;
+                    check(active_conf == execution_conf, "one SQLExecutionRDD retains its exact executor snapshot");
+                    ++observed_execution_checks;
+                }
                 check(request_marker.value() == 50 + ordinal && context->get_local_property("request-label") == label,
                     "actual application does not mix concurrent caller dynamic variables or properties");
                 check(context->get_call_site() == util::CallSite{label, label + " stack"},
@@ -1972,14 +2032,17 @@ void contracts() {
                 context->set_local_property("owner-only", label);
                 if (inject_failure) throw ClusterQueryError("42501", "request callback denied");
             };
-            auto planned = application.compile(input, missing_source ? TableCatalog{} : TableCatalog{{"orders", fixed}}, request_conf, [](e::PlanningOwnerAccess &access) {
+            auto planned = application.compile(input, missing_source ? TableCatalog{} : TableCatalog{{"orders", fixed}}, request_conf, [&](e::PlanningOwnerAccess &access) {
+                    check(sql::internal::SQLConf::get() == request_conf,
+                        "application configuration uses the exact captured request SQLConf");
                     return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
                         [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
                             return p::fixed_source_domain_partitions(domain);
                         })}; },
                 identity(), session_identity(), observe, input.native_blocks[0].output_schema);
-            check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5,
-                "concurrent real application compilation returns fully validated native artifact");
+            check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5 &&
+                observed_request_checks > 0 && observed_execution_checks > 0,
+                "real compilation observes both request identity and captured RDD configuration");
         };
         auto check_caller_restored = [&] {
             check(util::ThreadContext::is_bound() && request_marker.value() == 50 + ordinal &&
@@ -2116,6 +2179,56 @@ void contracts() {
     check(split_count() == before && !util::ThreadContext::is_bound(), "cancellation identity survives without planning or scope leaks");
 
 }
+void native_call_site_metadata() {
+#if defined(__APPLE__)
+    struct RestoreTrace {
+        int previous = lemo_query_trace_exchange(0);
+        ~RestoreTrace() { lemo_query_trace_exchange(previous); }
+    } restore;
+    const auto site = native_read_stack_call_site_capture()();
+    std::istringstream lines(site.long_form);
+    std::string line;
+    unsigned checked = 0;
+    while (std::getline(lines, line)) {
+        if (line.find("image_uuid=") != 0) continue; // Unmapped frames retain the original fallback.
+        std::istringstream frame(line);
+        std::string uuid_text, offset_text, pc_text;
+        frame >> uuid_text >> offset_text >> pc_text;
+        const auto pc = std::stoull(pc_text, nullptr, 16);
+        const auto offset = std::stoull(offset_text.substr(std::string("image_offset=").size()), nullptr, 16);
+        Dl_info info{};
+        check(::dladdr(reinterpret_cast<void *>(pc), &info) && info.dli_fbase,
+            "captured frame belongs to an actual loaded image");
+        check(pc - reinterpret_cast<uintptr_t>(info.dli_fbase) == offset,
+            "compact offset retains the actual caller address independently of ASLR");
+        const auto *header = static_cast<const mach_header_64 *>(info.dli_fbase);
+        check(header->magic == MH_MAGIC_64, "test host has a native 64-bit image");
+        const auto *command = reinterpret_cast<const load_command *>(header + 1);
+        bool found = false;
+        for (uint32_t i = 0; i < header->ncmds; ++i) {
+            if (command->cmd == LC_UUID) {
+                const auto *identity = reinterpret_cast<const uuid_command *>(command);
+                uuid_string_t expected;
+                ::uuid_unparse_lower(identity->uuid, expected);
+                check(uuid_text == std::string("image_uuid=") + expected,
+                    "compact identity matches the actual Mach-O UUID");
+                found = true;
+                break;
+            }
+            command = reinterpret_cast<const load_command *>(reinterpret_cast<const char *>(command) + command->cmdsize);
+        }
+        check(found, "captured image contains its durable UUID identity");
+        ++checked;
+    }
+    check(checked > 0 && site.short_form == site.long_form.substr(0, site.long_form.find('\n')),
+        "compact short form retains the first actual caller frame");
+    lemo_query_trace_exchange(1);
+    const auto detailed = native_read_stack_call_site_capture()();
+    check(!detailed.short_form.empty() && !detailed.long_form.empty() &&
+        detailed.long_form.find("image_uuid=") == std::string::npos,
+        "explicit trace retains the original detailed native provenance");
+#endif
+}
 } // namespace
 int main(int argc,char **argv) {
     try {
@@ -2135,6 +2248,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");
+        native_call_site_metadata();
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
         sql_job_stage_identity_contract();

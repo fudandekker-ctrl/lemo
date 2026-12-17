@@ -15,6 +15,7 @@ struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
 class NativeJobStageIds;
+class NativeResultStageExecution;
 class PlanningRequestContext;
 namespace native_rdd_execution_detail { class RangeCompilationReuse; }
 class NativeShuffledPlanningRDD;
@@ -30,8 +31,18 @@ public:
         std::optional<uint32_t> read_group;
         uint32_t computation = 0, computation_port = 0;
     };
+    struct ReadOccurrence {
+        NativeRDDPath path;
+        execution::PlanningObjectIdentity occurrence;
+        std::shared_ptr<const std::vector<ReadInput>> inputs;
+    };
     NativeResultPlanBinding() = default;
+    const std::vector<ReadOccurrence> &read_occurrences() const { return reads_; }
+    const std::shared_ptr<const ExecutionPlanValidation> &validation() const { return validation_; }
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
+    bool matches_plan(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const ExecutionPlan &) const;
+    NativeShuffleQueryStageBinding source_shuffle_plan(execution::PlanningOwnerAccess &,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const ExecutionPlan &) const;
     NativeShuffleQueryStageBinding source_shuffle(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const CompiledQuery &) const;
     struct BroadcastCut {
@@ -41,11 +52,6 @@ public:
     const std::vector<ReadInput> &source_read(execution::PlanningOwnerAccess &, const NativeRDDPath &,
         execution::PlanningRDD::Ptr occurrence, const CompiledQuery &) const;
 private:
-    struct ReadBinding {
-        NativeRDDPath path;
-        execution::PlanningObjectIdentity occurrence;
-        std::shared_ptr<const std::vector<ReadInput>> inputs;
-    };
     struct ShuffleBinding {
         execution::PlanningObjectIdentity reader, exchange;
         int32_t shuffle;
@@ -57,8 +63,9 @@ private:
         BroadcastCut cut;
     };
     std::vector<BroadcastBinding> broadcasts_;
-    std::vector<ReadBinding> reads_;
+    std::vector<ReadOccurrence> reads_;
     friend struct NativeRDDGraphCompiler;
+    friend class NativeResultStageExecution;
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)
         : plan_(std::move(plan)), validation_(std::move(validation)) {}
     execution::PlanningObjectIdentity plan_;
@@ -87,4 +94,10 @@ NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike>,
     execution::PlanningRDD::Ptr, const std::vector<int32_t> &, const sql::internal::SQLConf &,
     physical::PlanIdentity, physical::SessionId, NativeJobStageIds *stage_ids = nullptr);
+// Compile the checked producer graph without Result-only bindings/observers.
+// The preparation host binds its actual writer and target before publication.
+CompiledQuery lower_native_exchange_preparation(execution::PlanningRDD::Ptr,
+    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &,
+    execution::PlanningDispatcher, NativeJobStageIds *,
+    native_rdd_execution_detail::RangeCompilationReuse *, NativeRDDResultPurpose = NativeRDDResultPurpose::Public);
 } // namespace lemo

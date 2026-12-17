@@ -481,6 +481,18 @@ TEST_F(SchedulerAdmissionContracts, JobRebindingRequiresDetachedScopeAndPreserve
     EXPECT_EQ(backend->starts, 2u); // Same backend is initialized once per Job.
 }
 
+TEST_F(SchedulerAdmissionContracts, CheckedPreparationCanRebindOnlyAfterJobDrain) {
+    auto typed = callbacks(); typed.prepare_task = {};
+    typed.prepare_snapshot = [](RemoteTask task) { return CheckedRemoteTaskSnapshot::prepare(std::move(task)); };
+    query->initialize();
+    EXPECT_THROW(query->rebind_job(typed), std::runtime_error);
+    query->detach(); handoff.reset();
+    EXPECT_NO_THROW(query->rebind_job(typed));
+    handoff = std::make_unique<TaskSchedulerQuery::DagAccess>(query->access_dag());
+    EXPECT_NO_THROW(query->initialize());
+    EXPECT_EQ(backend->starts, 2u);
+}
+
 TEST(TaskSetAdmissionContracts, EmptyAndPendingSetsExposeOnlySelectedResults) {
     TaskSetManager empty({3, 1}, {});
     EXPECT_TRUE(empty.finished()); EXPECT_FALSE(empty.in_flight()); EXPECT_TRUE(empty.results().empty());

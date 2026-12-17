@@ -1,3 +1,5 @@
+#include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <array>
 #include <chrono>
@@ -59,6 +61,8 @@
 #include "lemo/table/parquet.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/query/native_job.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <duckdb/main/config.hpp>
 #include <algorithm>
@@ -279,7 +283,7 @@ class Session final : public e::QueryExecutionSession {
         typename c::FieldCodec<NativeFixedSplitProvider>::Stored, c::QualifiedNative<NativePlanningConnection>>;
     using GCArgs = Stored;
     static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root,
-            std::optional<int32_t> leaf_parallelism = {}, std::shared_ptr<d::DuckDB> database = {}) {
+            std::optional<int32_t> leaf_parallelism = {}, std::shared_ptr<d::DuckDB> database = {}, bool fixed_environment = false) {
         if (!database) database = fixture_planning_database();
         auto connection = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(*database));
         auto conf = c::NativeSQLConfLease::create(); configure_exclusions(conf.get());
@@ -287,7 +291,11 @@ class Session final : public e::QueryExecutionSession {
         auto catalog = make<MetadataCatalog>();
         auto manager = make<c::CatalogManager>(make<Plugin>(), catalog);
         auto services = Services::create(root, std::move(database));
-        auto backend = make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        // Production query-bound wrapper; compile-only tests do not require
+        // this wrapper to expose the underlying task execution provider.
+        auto attachment = NativePlanningServicesAttachment::from(c::qualify_native(services));
+        if (fixed_environment) attachment = attachment.with_environment(*connection.get());
+        auto backend = make<NativeSparkPlanRDDBackend>(std::move(attachment));
         NativeReadSessionOptions options; options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
         options.planner.leaf_node_default_parallelism = leaf_parallelism;
         auto actual = NativeReadSession::create(access, connection, manager, make<Hints>(), conf,
@@ -1263,6 +1271,8 @@ void expand_composition(const Directory &directory) {
 }
 void metrics_completion(const Directory &directory) {
     std::optional<NativeRDDExecution> compiled;
+    std::optional<CompiledQuery> variant_plan;
+    NativeJobCompilation::MetricsPreparation captured_metrics;
     e::AggregatingAccumulator::NativePtr original;
     Directory input_directory;
     const auto fixed = files(input_directory);
@@ -1283,10 +1293,29 @@ void metrics_completion(const Directory &directory) {
         check(bool(physical), "logical CollectMetrics did not reach its actual physical node");
         original = physical->accumulator();
         compiled = lower_native_rdd_execution(wrapper, {p::PlanId(188), 0}, p::SessionId(189));
+        // Only the variant contains metrics; both saved bases deliberately
+        // describe the metric-free version. A stale hint must not hide the
+        // variant's authentic original accumulator during Job capture.
+        auto variant_query = compiled->query;
+        for (auto &stage : variant_query.stages) {
+            const auto measured = stage.native_fragment.value();
+            stage.native_fragment = strip_task_metrics(measured);
+            stage.native_variants = {measured};
+            const auto empty = make_task_computation_base(*stage.native_fragment);
+            stage.checked_computations = {empty, empty};
+            for (auto &task : stage.tasks) task.native_variant = 1;
+        }
+        PlanValidationReuse reuse;
+        validate_plan_reusing(variant_query, compiled->query.validation, variant_query.validation, reuse);
+        const auto recaptured = capture_native_job_compilation(wrapper->sql_core(), variant_query, {}, {});
+        captured_metrics = recaptured->make_metrics_completion();
+        variant_query.native_job = recaptured;
+        variant_query.adaptive.reset(); // This case exercises the fixed variant, without an AQE policy.
+        variant_plan = std::move(variant_query);
     });
     host.collect(); host.close();
     const auto &stage = compiled->query.stages.front();
-    e::MetricsCompletion gate({original});
+    check(bool(captured_metrics), "variant capture retained its original metric completion adapter");
     for (const auto &task : stage.tasks) {
         auto spec = plan_task_spec(compiled->query, stage, task, {"metrics-local", stage.id, task.id, 0},
             directory.path / "metrics-local" / std::to_string(task.id));
@@ -1303,12 +1332,12 @@ void metrics_completion(const Directory &directory) {
         const auto wire = protobuf::from_wire(protobuf::to_wire(result));
         check(!result.metrics.empty() && legacy.metrics.size() == result.metrics.size() && wire.metrics.size() == result.metrics.size(),
             "result transport lost metric states");
-        check(gate.prepare(spec, result, true)(), "metric completion did not commit");
+        check(captured_metrics(spec, result, true)(), "metric completion did not commit");
         const auto before = original->value()->GetValue(0, 0).ToString();
-        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+        check(captured_metrics(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
             "duplicate result receipt appended metrics");
         ++spec.identity.attempt_id; result.identity = spec.identity;
-        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+        check(captured_metrics(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
             "ResultTask recomputation appended an already finished output");
         auto bad = result; bad.metrics[0].definition = std::string(64, 'f');
         rejects([&] { validate_result_layout(spec, bad); }, "unknown or duplicate");
@@ -1333,8 +1362,16 @@ void metrics_completion(const Directory &directory) {
         original->value()->GetValue(0, 0).GetValue<int64_t>() == 2 * n, "map recomputation or duplicate delivery changed source count policy");
     original->reset();
     WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", directory.path / "metrics-worker"); worker.start();
+    {
+        auto missing = *variant_plan;
+        auto native = std::make_shared<NativeJobCompilation>(*missing.native_job);
+        native->make_metrics_completion = {};
+        missing.native_job = std::move(native);
+        test::RegisteredCoordinator rejected(directory.path / "metrics-missing-adapter", {worker.endpoint()});
+        rejects([&] { rejected.execute(missing); }, "completion adapter");
+    }
     test::RegisteredCoordinator coordinator(directory.path / "metrics-network", {worker.endpoint()});
-    const auto path = coordinator.execute(compiled->query);
+    const auto path = coordinator.execute(*variant_plan);
     DuckDBExecutor reader((directory.path / "metrics-reader").string());
     check(reader.query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")").rows == 6,
         "metrics changed remote business row count");
@@ -1590,6 +1627,125 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         auto thread_context=util::ThreadContext::bind_root();
         test::initialize_planner_conf();
 
+    for (int shape = 0; shape < 4; ++shape) for (const bool custom_storage : {false, true}) {
+        const auto name = "fixed-handoff-" + std::to_string(shape) + (custom_storage ? "-custom" : "-default");
+        auto fixed_session = make<Session>(directory.path/name, std::optional<int32_t>{},
+            std::shared_ptr<d::DuckDB>{}, true);
+        auto active = fixed_session->activate_query();
+        auto base_query = make<e::QueryExecution>(fixed_session, source_only(fixed_session, fixed));
+        auto base_wrapper = cast<e::SQLPlanningRDD>(base_query->to_rdd());
+        auto source = cast<NativeDataSourcePlanningRDD>(base_wrapper->sql_rdd());
+        check(bool(source), "fixed handoff requires its actual Scan RDD");
+        e::PlanningRDD::Ptr view = source;
+        const auto attributes = source->region()->output();
+        if (shape == 2 || shape == 3) {
+            view = fixed_session->native_backend()->filter(
+                make<e::FilterExec>(make<c::IsNotNull>(attributes[0]), source->region()), source);
+        }
+        if (shape == 1 || shape == 3) {
+            e::ProjectExec::NamedList projection;
+            for (const auto &attribute : view->region()->output()) projection.push_back(make<c::Alias>(attribute, "duplicate"));
+            view = fixed_session->native_backend()->project(make<e::ProjectExec>(projection, view->region()), view);
+        }
+        auto root = cast<NativeBatchPlanningRDD>(view);
+        auto wrapper = make<e::SQLPlanningRDD>(view, *fixed_session->conf());
+        check(has_native_fixed_binding_environment(*root->services()), "fixed handoff did not install frozen production services");
+        auto storage = prepare_native_rdd_output_schema(*root);
+        if (custom_storage) storage[0].name = "explicit_fixed_output";
+        check(fixed_session->trace()->compilations == 0, "fixed planning compiled before EP lowering");
+        auto lowered = lower_native_rdd_execution(wrapper, {p::PlanId(200 + uint32_t(shape)*2 + custom_storage),0},
+            p::SessionId(210 + uint32_t(shape)*2 + custom_storage), storage);
+        const auto count = custom_storage ? 2 : 1;
+        check(fixed_session->trace()->compilations == count && fixed_session->splits()->value == 1 &&
+            fixed_session->trace()->executors == 0 && fixed_session->trace()->leases == 0 &&
+            fixed_session->trace()->resolutions == 0,
+            "fixed EP/sealing lost exact reuse or performed execution, location resolution or another split");
+        check(e::export_execution_rdd(wrapper) == wrapper->sql_core() && fixed_session->trace()->compilations == count,
+            "fixed repeat export recompiled or replaced its actual core");
+        const auto partitions = source->source_partitions();
+        const auto &tasks = lowered.query.stages.front().tasks;
+        check(lowered.query.stages.size() == 1 && tasks.size() == partitions.size(), "fixed handoff changed its source domain");
+        for (size_t i = 0; i < partitions.size(); ++i) {
+            const auto part = partitions[i];
+            const auto located = native_fixed_uri_input(*part, 1).resolve_locations([](const std::string &uri) { return uri; });
+            const auto &slices = part->partition().slices;
+            check(tasks[i].inputs.size() == slices.size() && located.locations.size() == slices.size() &&
+                located.ranges.size() == slices.size() && located.port == 1, "fixed handoff changed URI/range multiplicity or port");
+            for (size_t j = 0; j < slices.size(); ++j) {
+                const auto &original = part->input()->ranges().at(slices[j].range);
+                const auto uri = p::fixed_source_uri(original.location);
+                const auto rows = slices[j].rows ? slices[j].rows : original.rows;
+                const auto expected_range = rows ? std::optional<ParquetReadRange>(ParquetReadRange{rows->begin, rows->end}) : std::nullopt;
+                check(!tasks[i].inputs[j].producer && tasks[i].inputs[j].uri == uri && tasks[i].inputs[j].range == expected_range &&
+                    located.locations[j] == uri && located.ranges[j] == expected_range,
+                    "fixed handoff changed an exact selected URI/range occurrence");
+            }
+        }
+        {
+            NativeRDDCompilationReuseScope scope;
+            const auto compiled = compile_native_rdd_region(*root);
+            NativeRDDRegionSelection selection{root,{}};
+            for (const auto &input : root->task_inputs()) selection.inputs.push_back({input.boundary,input.owner});
+            check(selection.inputs.size() == 1, "fixed reuse fixture lost its single actual source cutoff");
+            NativeRDDCompiledRegion found;
+            check(compiled.source_port == 1 && NativeRDDCompilationReuseScope::find_compilation(selection, compiled.output_layout->storage_schema(), found) &&
+                found.computation == compiled.computation, "actual fixed source compilation did not publish its exact reusable artifact");
+            auto changed = selection; changed.inputs[0].role = NativeRDDRegionInputRole::SourceComputationOutput;
+            check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
+                "fixed reuse accepted another input role");
+            changed = selection; changed.inputs[0].storage_schema = prepare_native_rdd_output_schema(*source);
+            check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
+                "fixed reuse ignored an independent storage declaration");
+        }
+        Rows expected;
+        for (unsigned file : {0U,1U,0U}) for (unsigned i = 0; i < 5000; ++i) {
+            if ((shape == 2 || shape == 3) && i % 17 == 0) continue;
+            expected.push_back((i % 17 ? std::to_string(i + file*5000) : "NULL") + "|" +
+                (i % 3 ? std::to_string(i*10) : "NULL"));
+        }
+        std::sort(expected.begin(), expected.end());
+        checks.push_back({std::move(lowered),directory.path/name,std::move(expected),0,
+            "fixed Scan/Project/Filter handoff changed NULLs, duplicates or selected source coverage"});
+    }
+    for (const bool custom_storage : {false, true}) {
+        const auto name = custom_storage ? "inputless-custom" : "inputless-default";
+        // Direct execution and Task replay both publish real output artifacts.
+        // Keep their attempt directories independent.
+        auto leaf_session = make<Session>(directory.path/(std::string(name)+"-direct"));
+        auto logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value(int64_t(17))), "answer")}, make<c::OneRowRelation>());
+        auto leaf_query = make<e::QueryExecution>(leaf_session, logical);
+        auto leaf_wrapper = cast<e::SQLPlanningRDD>(leaf_query->to_rdd());
+        auto leaf = cast<NativeBatchPlanningRDD>(leaf_wrapper->sql_rdd());
+        auto storage = prepare_native_rdd_output_schema(*leaf);
+        if (custom_storage) storage[0].name = "explicit_direct_boundary";
+        check(leaf_session->trace()->compilations == 0, "inputless planning compiled before lowering");
+        auto lowered = lower_native_rdd_execution(leaf_wrapper, {p::PlanId(custom_storage ? 190 : 188),0},
+            p::SessionId(custom_storage ? 191 : 189), storage);
+        const auto expected_compilations = custom_storage ? 2 : 1;
+        check(leaf_session->trace()->compilations == expected_compilations &&
+            leaf_session->trace()->executors == 0 && leaf_session->trace()->leases == 0,
+            ("inputless handoff recompiled an equivalent contract or reused an explicit storage override: custom_storage=" +
+             std::to_string(custom_storage) + " compilations=" + std::to_string(leaf_session->trace()->compilations.load()) +
+             " expected=" + std::to_string(expected_compilations)).c_str());
+        check(e::export_execution_rdd(leaf_wrapper) == leaf_wrapper->sql_core() &&
+            leaf_session->trace()->compilations == expected_compilations,
+            "inputless handoff did not publish the original sealed core");
+        auto task = std::make_shared<Context>(0, leaf->get_num_partitions());
+        Rows direct_rows;
+        try {
+            auto core = leaf->native_core();
+            direct_rows = drain(core->compute(*core->partitions()->at(0), *task));
+            task->mark_task_completed();
+        } catch (...) {
+            try { task->mark_task_completed(); } catch (...) {}
+            throw;
+        }
+        check(direct_rows == Rows{"17"} && leaf_session->trace()->compilations == expected_compilations,
+            "inputless sealed capsule changed its result or compiled during direct compute");
+        checks.push_back({std::move(lowered),directory.path/name,Rows{"17"},0,
+            "inputless handoff changed its native result"});
+    }
     auto session=make<Session>(directory.path/"services");session->conf()->set_conf_string("spark.sql.optimizer.maxIterations","101");
     session->set_source_split(NativeFixedSplitProvider::make(access,std::tuple<>{},
         [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){

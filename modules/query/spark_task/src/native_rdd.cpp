@@ -634,6 +634,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::Plan
     require_non_expand_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Window backend requires its actual same-query child RDD");
+    node = actual_input_regions(node, {parent});
     NativeWindowBinding::validate_source(*node, *parent);
     auto session = services()->open_compile_session(); require(bool(session), "native Window metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeWindowBinding>::make(access, session->connection(), node, parent);

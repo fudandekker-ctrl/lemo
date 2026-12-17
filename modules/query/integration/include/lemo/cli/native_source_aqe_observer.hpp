@@ -65,10 +65,12 @@ public:
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     // Consume an installed intermediate revision before creating its source cell.
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-        std::shared_ptr<const ExecutionPlanSnapshot> proposed, execution::SparkPlan::Ptr exchange) const;
-    // A shared upstream keeps one installed intermediate read contract.
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, execution::SparkPlan::Ptr exchange,
+        const std::map<std::vector<uint32_t>,std::vector<uint32_t>> &read_groups = {}) const;
+    // Installed read contracts belong to their consuming Stage.
     bool has_admitted_intermediate_input(uint32_t exchange_id) const;
-    bool admits_intermediate_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const;
+    bool admits_intermediate_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>,
+        std::optional<uint32_t> consumer = {}) const;
     // Installed intervals or an already constructed conservative source domain
     // must survive recovery without reopening optional admission.
     bool has_admitted_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;

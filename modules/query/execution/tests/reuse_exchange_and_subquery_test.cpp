@@ -4,6 +4,10 @@
 #include <limits>
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
@@ -792,6 +796,21 @@ void wrapper_lifecycle_and_leaf_boundary() {
     fails_with([&] { other->execute(); }, "subquery execute marker");
     check(failure->prepares() == 1 && failure->executes() == 1, "failure remains visible and cached across wrappers");
 }
+struct NativeHashReuseFixture {
+    c::AttributePtr left = make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    c::AttributePtr right = left->new_instance()->to_attribute();
+    e::PlanningBorrow<const x::ShuffleExchangeExec> producer = exchange(left);
+    e::PlanningBorrow<const x::ShuffleExchangeExec> occurrence = exchange(right);
+    static e::PlanningBorrow<const x::ShuffleExchangeExec> exchange(c::AttributePtr attribute, int buckets=3) {
+        auto input = make<Plan>("native-input",Children{},Expressions{},Attributes{attribute});
+        input->set_logical_link(make<c::LocalRelation>(Attributes{attribute}));
+        return make<x::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{attribute},buckets),input);
+    }
+    e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> join(c::JoinType::Ptr type, bool skew=false) const {
+        return make<e::joins::ShuffledHashJoinExec>(Expressions{left},Expressions{right},type,c::BuildRight,
+            std::nullopt,producer,occurrence,skew);
+    }
+};
 } // namespace
 
 TEST(SparkReuseExchangeAndSubquery, OrdinarySubqueryRejectsBoundedActions) {
@@ -894,4 +913,97 @@ TEST(SparkReuseExchangeAndSubquery, InSubqueryStateLifetime) {
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
+}
+
+TEST(SparkReuseExchangeAndSubquery, NativeHashJoinRetainsBothOccurrencesAndOneProducer) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        NativeHashReuseFixture fixture;
+        auto original = fixture.join(make<c::Inner>());
+        auto rule = make<Rule>(true,false,true);
+        auto joined = cast<e::joins::ShuffledHashJoinExec>(rule->apply(original));
+        auto view = cast<e::ProjectExec>(joined->right());
+        ASSERT_TRUE(view);
+        EXPECT_EQ(joined->left(),fixture.producer);
+        EXPECT_EQ(view->child(),fixture.producer);
+        EXPECT_TRUE(joined->output()[1]->fast_equals(*fixture.right));
+        EXPECT_NE(joined->output()[0]->expr_id(),joined->output()[1]->expr_id());
+        EXPECT_TRUE(joined->right_keys()[0]->fast_equals(*fixture.right));
+        EXPECT_EQ(rule->apply(joined),joined);
+    });
+}
+TEST(SparkReuseExchangeAndSubquery, NativeHashJoinKeepsDisabledSkewOuterAndDifferentLayouts) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        NativeHashReuseFixture fixture;
+        auto original = fixture.join(make<c::Inner>());
+        EXPECT_EQ(make<Rule>(false,false,true)->apply(original),original);
+        auto rule = make<Rule>(true,false,true);
+        auto skew = fixture.join(make<c::Inner>(),true);
+        EXPECT_EQ(rule->apply(skew),skew);
+        auto outer = fixture.join(make<c::LeftOuter>());
+        EXPECT_EQ(rule->apply(outer),outer);
+        fixture.occurrence = fixture.exchange(fixture.right,5);
+        auto different = fixture.join(make<c::Inner>());
+        EXPECT_EQ(rule->apply(different),different);
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, NativeHashJoinsShareOnlyEquivalentInputsAcrossBranches) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        NativeHashReuseFixture first, second;
+        auto distinct_input=make<Plan>("other-fixed-input",Children{},Expressions{},Attributes{second.right});
+        distinct_input->set_logical_link(make<c::LocalRelation>(Attributes{second.right}));
+        second.occurrence=make<x::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{second.right},3),distinct_input);
+        auto root=make<Plan>("branches",Children{first.join(make<c::Inner>()),second.join(make<c::Inner>())});
+        EXPECT_EQ(make<Rule>(false,false,true)->apply(root),root);
+        auto rule=make<Rule>(true,false,true);
+        auto result=rule->apply(root);
+        auto left=cast<e::joins::ShuffledHashJoinExec>(result->children()[0]);
+        auto right=cast<e::joins::ShuffledHashJoinExec>(result->children()[1]);
+        auto occurrence=cast<e::ProjectExec>(right->left());
+        ASSERT_TRUE(occurrence);
+        EXPECT_EQ(occurrence->child(),left->left());
+        EXPECT_EQ(right->right(),second.occurrence);
+        EXPECT_TRUE(occurrence->output()[0]->fast_equals(*second.left));
+        EXPECT_TRUE(right->left_keys()[0]->fast_equals(*second.left));
+        EXPECT_EQ(rule->apply(result),result);
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, NativeRepartitionIdentityViewSurvivesAqePreparation) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        auto attribute=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
+        auto logical=make<c::RepartitionByExpression>(Expressions{attribute},
+            make<c::LocalRelation>(Attributes{attribute}),std::optional<int32_t>{});
+        auto producer=NativeHashReuseFixture::exchange(attribute);
+        auto occurrence=NativeHashReuseFixture::exchange(attribute);
+        producer->set_logical_link(logical);occurrence->set_logical_link(logical);
+        auto root=make<Plan>("branches",Children{producer,occurrence},Expressions{},Attributes{attribute});
+        auto rule=make<Rule>(true,false,true);
+        auto reused=make<e::RemoveRedundantProjects>()->apply(rule->apply(root));
+        // Spark reuse retains one producer. With identical output and logical
+        // source, native execution needs no attribute-remapping Project.
+        EXPECT_EQ(reused->children()[0],producer);
+        EXPECT_EQ(reused->children()[1],producer);
+        auto outer=make<x::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{attribute},3),reused);
+        EXPECT_EQ(make<e::RemoveRedundantProjects>()->apply(outer),outer);
+        EXPECT_EQ(make<Rule>(false,false,true)->apply(root),root);
+        // A different logical source still owns its explicit view even
+        // when the output attributes happen to compare equal.
+        occurrence->set_logical_link(make<c::RepartitionByExpression>(Expressions{attribute},
+            make<c::LocalRelation>(Attributes{attribute}),std::optional<int32_t>{5}));
+        auto distinct=make<e::RemoveRedundantProjects>()->apply(rule->apply(root));
+        auto view=cast<e::ProjectExec>(distinct->children()[1]);
+        ASSERT_TRUE(view);EXPECT_EQ(view->child(),producer);
+        auto renamed=attribute->new_instance()->to_attribute();
+        auto remapped=NativeHashReuseFixture::exchange(renamed);remapped->set_logical_link(logical);
+        auto renamed_root=make<Plan>("branches",Children{producer,remapped});
+        auto renamed_result=make<e::RemoveRedundantProjects>()->apply(rule->apply(renamed_root));
+        auto renamed_view=cast<e::ProjectExec>(renamed_result->children()[1]);
+        ASSERT_TRUE(renamed_view);EXPECT_EQ(renamed_view->child(),producer);
+        EXPECT_TRUE(renamed_view->output()[0]->fast_equals(*renamed));
+    });
 }

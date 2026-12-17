@@ -384,10 +384,13 @@ Schema stage_output_schema(const PlanStage &stage, uint32_t port) {
 }
 
 namespace {
-TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
+TaskSpec task_binding_header(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.output_directory = directory;
     spec.output_ports = task.output_ports;
     for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
+    return spec;
+}
+void bind_task_inputs(TaskSpec &spec, const PlanTask &task, const std::filesystem::path &directory) {
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
@@ -395,6 +398,10 @@ TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const 
         spec.inputs.back().range = input.range;
         spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
     }
+}
+TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
+    auto spec = task_binding_header(task, identity, directory);
+    bind_task_inputs(spec, task, directory);
     return spec;
 }
 }
@@ -424,8 +431,14 @@ StageTaskBase::StageTaskBase(const PlanStage &stage, uint32_t native_variant)
     computation_ = checked_stage_computation(stage,native_variant);
 }
 TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) const {
+    auto spec = bind_without_inputs(task, identity, directory);
+    bind_task_inputs(spec, task, directory);
+    return spec;
+}
+TaskSpec StageTaskBase::bind_without_inputs(const PlanTask &task, const TaskIdentity &identity,
+    const std::filesystem::path &directory) const {
     require(task.native_variant == native_variant_ && identity.stage_id == stage_id_, "Task differs from Stage base");
-    auto spec = task_binding(task, identity, directory);
+    auto spec = task_binding_header(task, identity, directory);
     spec.computation_base = computation_;
     if(computation_->fragment().collection_partitions)spec.collection_partition=task.partition_id;
     if(computation_->fragment().range_input)spec.range_partition=task.partition_id;
@@ -1337,6 +1350,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         }), "Union local requires independent source reads");
                     continue;
                 }
+                // A row-local Partial only produces states. It does not require
+                // its grouping keys to be co-located; the Final consumer proves
+                // that requirement independently. Keyed partial Join programs
+                // still pass through the Hash lineage checks below.
+                if (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty()) continue;
                 const auto aggregate_format=plan_native_fragment(stage,task).format_version;
                 if(aggregate_format==54 || aggregate_format==56 || aggregate_format==62) {
                     // Partial states retain only authentic grouping lineage;
@@ -1348,7 +1366,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(!grouping.empty(),"aggregate output lacks Hash grouping lineage");
                     std::optional<NativeLayout> retained;
                     for(const auto &group:grouping) {
+                        group_proof_failure.clear();
                         const auto actual=native_group_layout(task,group.first,group.second,0);
+                        if (!actual && !group_proof_failure.empty())
+                            throw NativePartitionProofUnavailable("typed execution plan: aggregate output lacks complete Hash grouping proof (" +
+                                group_proof_failure + ")");
                         require(actual && preserves_bucket(task,*actual) && (!retained || *retained==*actual),
                             "aggregate output changed its actual co-located Hash domain");
                         retained=actual;
@@ -1391,8 +1413,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
                         group_proof_failure.clear();
                         const auto actual=native_group_layout(task,key.port,expected,0);
-                        if(!actual && contract.scope==NativePartitionScope::HashWindow && !group_proof_failure.empty())
-                            throw std::invalid_argument("typed execution plan: Hash Window has no complete co-located grouping/bucket proof (" +
+                        if(!actual && !group_proof_failure.empty())
+                            throw NativePartitionProofUnavailable(std::string("typed execution plan: ") +
+                                (contract.scope==NativePartitionScope::HashWindow?"Hash Window":"Hash Aggregate") +
+                                " has no complete co-located grouping/bucket proof (" +
                                 group_proof_failure + ")");
                         require(actual && (preserves_bucket(task,*actual) ||
                             (contract.scope==NativePartitionScope::HashAggregate &&

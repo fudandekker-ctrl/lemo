@@ -1322,13 +1322,13 @@ def main():
             query('CREATE SCHEMA dates')
             exercise_time_uuid_smallint(query, location, client)
             query('SET lemo.query_partitions=3')
-            evidence = exercise_uuid_partition_hash_join(root, query)
+            evidence = exercise_uuid_partition_hash_join(root, query, master_ep)
             (root / 'uuid-partition-hash-join.json').write_text(json.dumps(evidence, indent=2) + '\n')
             return
         if timestamptz_hash_join_only:
             from metadata_master_scan_cases import exercise_timestamptz_partition_hash_join
             query('CREATE SCHEMA dates')
-            evidence = exercise_timestamptz_partition_hash_join(root, query, location)
+            evidence = exercise_timestamptz_partition_hash_join(root, query, location, master_ep)
             (root / 'timestamptz-partition-hash-join.json').write_text(json.dumps(evidence, indent=2) + '\n')
             return
         if partition_key_operations:

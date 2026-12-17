@@ -89,6 +89,7 @@ public:
     void close_stage_reuse_selection() const;
     void bind_replan_candidate(execution::SparkPlan::Ptr plan) const { bind_reoptimized_plan(plan); }
     void install_broadcast_bindings(const NativeSourceReplanPrefix &, const ExecutionPlanSnapshot &initial) const;
+    execution::SparkPlan::Ptr with_installed_broadcast_child(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>, execution::SparkPlan::Ptr) const;
     std::optional<uint32_t> broadcast_output_port(uint32_t stage) const;
     void complete_broadcast(uint32_t stage,const std::string &query,const std::string &digest,
         uint64_t generation,std::vector<uint32_t> tasks,uint64_t bytes,uint64_t rows) const;
@@ -123,6 +124,7 @@ protected:
     bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;
     PhysicalRules query_stage_preparation_rules() const override;
+    bool initial_input_is_lowered() const override { return bool(registry()); }
     void validate_reoptimized_plan(execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr exchange_with_child(execution::PlanningBorrow<const execution::exchange::Exchange>, execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;
@@ -140,12 +142,13 @@ private:
     struct BroadcastBinding {
         cppgc::Member<const execution::exchange::BroadcastExchangeLike> exchange;
         cppgc::Member<const execution::adaptive::MaterializationOutcome> outcome;
-        cppgc::Member<const execution::adaptive::StageMaterializationSubmission> submission;
+        std::vector<cppgc::Member<const execution::adaptive::StageMaterializationSubmission>> submissions;
         execution::adaptive::NativeBroadcastRuntime runtime;
         execution::NativeBroadcastPayload payload;
         uint32_t producer,port,cut;
         std::vector<uint32_t> tasks;
         std::string query,digest;
+        std::vector<cppgc::Member<const execution::exchange::BroadcastExchangeLike>> views;
     };
     mutable std::vector<BroadcastBinding> broadcast_bindings_;
     mutable bool result_admission_enabled_ = false, shuffle_admission_enabled_ = false;
@@ -179,6 +182,11 @@ private:
 // Root before leaving this owner frame and supplies the external action driver.
 NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
     execution::PlanningOwnerAccess &, const NativeRDDExecution &, execution::SparkPlan::Ptr,
+    execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
+    const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr, execution::PlanningRDD::Ptr source = {});
+// Consume the existing immutable execution snapshot with its lowering-issued lineage.
+NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
+    execution::PlanningOwnerAccess &, const NativeResultPlanBinding &, execution::SparkPlan::Ptr,
     execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
     const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr, execution::PlanningRDD::Ptr source = {});
 } // namespace lemo

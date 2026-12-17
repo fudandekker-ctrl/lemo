@@ -3,36 +3,48 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb.hpp>
 
 namespace lemo {
 namespace {
 class BoundCompileSession final : public NativeRDDCompileSession {
 public:
-    BoundCompileSession(std::unique_ptr<NativeRDDCompileSession> session, const std::string &environment)
-        : session_(std::move(session)) {
+    BoundCompileSession(std::unique_ptr<NativeRDDCompileSession> session, const std::string &environment,
+            NativePlanningCancellation cancellation)
+        : session_(std::move(session)), cancellation_(std::move(cancellation)) {
         if (!session_) throw std::invalid_argument("missing native compile session");
+        cancellation_.check();
+        subscription_ = cancellation_.subscribe(session_->connection());
         adopt_native_binding_environment(session_->connection(), environment);
+        cancellation_.check();
     }
     duckdb::Connection &connection() override {
+        cancellation_.check();
         (void)capture_native_binding_environment(session_->connection());
         return session_->connection();
     }
 private:
     const std::unique_ptr<NativeRDDCompileSession> session_;
+    const NativePlanningCancellation cancellation_;
+    // Withdraw/drain the callback before destroying the underlying session.
+    std::shared_ptr<void> subscription_;
 };
 class BoundPlanningServices final : public NativeRDDPlanningServices {
 public:
-    BoundPlanningServices(std::shared_ptr<const NativeRDDPlanningServices> services, std::string environment)
-        : services_(std::move(services)), environment_(std::move(environment)) {}
+    BoundPlanningServices(std::shared_ptr<const NativeRDDPlanningServices> services, std::string environment,
+            NativePlanningCancellation cancellation)
+        : services_(std::move(services)), environment_(std::move(environment)), cancellation_(std::move(cancellation)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return services_->spark_context(); }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         StartupTrace timing("master", "native_region.open_session");
-        return std::make_unique<BoundCompileSession>(services_->open_compile_session(), environment_);
+        cancellation_.check();
+        return std::make_unique<BoundCompileSession>(services_->open_compile_session(), environment_, cancellation_);
     }
 private:
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
     const std::string environment_;
+    const NativePlanningCancellation cancellation_;
 };
 class RuntimeCompileSession final : public NativeRDDCompileSession {
 public:
@@ -65,8 +77,14 @@ bool has_native_fixed_binding_environment(const NativeRDDPlanningServices &servi
 }
 
 NativePlanningServicesAttachment NativePlanningServicesAttachment::with_environment(duckdb::Connection &connection) const {
+    return with_environment(connection, {});
+}
+NativePlanningServicesAttachment NativePlanningServicesAttachment::with_environment(duckdb::Connection &connection,
+        NativePlanningCancellation cancellation) const {
     if (!services_) throw std::invalid_argument("missing native planning services");
-    auto services = std::make_shared<BoundPlanningServices>(services_, capture_native_binding_environment(connection));
+    cancellation.check();
+    auto services = std::make_shared<BoundPlanningServices>(services_, capture_native_binding_environment(connection),
+        std::move(cancellation));
     return NativePlanningServicesAttachment(std::move(services), context_);
 }
 

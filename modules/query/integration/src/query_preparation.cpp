@@ -146,7 +146,10 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
          const std::vector<std::string> &rewrite_files, bool master_scan,
          lemo::PlanningJobExecutor *jobs, bool table_write, const std::vector<std::string> &import_files, bool preserve_import_file) {
 
-                const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
+                const auto scope = [&] {
+                    lemo::StartupTrace timing("master", "query.read_scope_create");
+                    return read_manager ? read_manager->create() : std::shared_ptr<lemo::MetadataReadScope>{};
+                }();
                 try {
                 PartitionFileSelectors selectors;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
@@ -192,9 +195,12 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
                     if (!table_write && (delete_equality || !rewrite_files.empty()))
                         throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
-                    auto preparation = lemo::prepare_native_read_query(
-                        plan, partitions, native_options, !table_write && source_aqe_enabled,
-                        !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
+                    auto preparation = [&] {
+                        lemo::StartupTrace timing("master", "query.prepare_native_read");
+                        return lemo::prepare_native_read_query(
+                            plan, partitions, native_options, !table_write && source_aqe_enabled,
+                            !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
+                    }();
                     auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
                         [&](const std::string &name) {
                             const auto dynamic = managed_target(name);

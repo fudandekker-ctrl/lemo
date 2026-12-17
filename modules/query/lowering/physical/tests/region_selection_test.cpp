@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "../src/physical_compilation.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 
 namespace {
 namespace p = lemo::physical;
@@ -44,6 +45,83 @@ pc::ExecutionRegionProofs proofs(const pc::PhysicalComputationPlan &graph) {
 void split_consumer(pc::PhysicalComputationPlan &graph) {
     auto second=graph.computations[1].partitions.front(); second.id=42;
     graph.computations[1].partitions.push_back(std::move(second));
+}
+
+lemo::NativeTaskRegion aggregate_read_region() {
+    using namespace lemo;
+    NativeTaskRegion region;
+    const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    for (uint32_t i=0;i<4;++i) {
+        NativeExecutionRegionNode node;
+        node.identity=i+1;
+        node.fragment.format_version=(i==0 || i==3)?3:2;
+        node.fragment.sources={{1,"input",schema}};
+        node.fragment.output_schema=schema;
+        node.fragment.partitioning.scope=(i==0 || i==3)?NativePartitionScope::PartialAggregate:NativePartitionScope::RowLocal;
+        node.inputs={{1,i,i?0u:1u,{},{}}};
+        region.nodes.push_back(std::move(node));
+    }
+    region.outputs={{0,4}};
+    return region;
+}
+TEST(PhysicalCore, AggregateCoalesceLayoutAcceptsLinearAggregatePipelines) {
+    // Metadata layout evidence only: physical phases and complete selected
+    // inputs must still be authenticated by the source controller.
+    EXPECT_TRUE(lemo::coalescible_aggregate_region(aggregate_read_region()));
+}
+TEST(PhysicalCore, AggregateCoalesceLayoutRejectsSharedOrForeignInputDomains) {
+    auto region=aggregate_read_region();
+    region.nodes[1].shared=true;
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+    region=aggregate_read_region();region.nodes[2].inputs[0].external=2;
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+    region=aggregate_read_region();region.nodes[2].inputs[0].nodes={1,2};
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+    region=aggregate_read_region();region.outputs.push_back({1,1});
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+}
+TEST(PhysicalCore, AggregateCoalesceLayoutRejectsGlobalAndOrderedComputations) {
+    auto region=aggregate_read_region();
+    region.nodes.back().fragment.partitioning.scope=lemo::NativePartitionScope::Single;
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+    region=aggregate_read_region();region.nodes[1].fragment.format_version=66;
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+    region=aggregate_read_region();region.nodes.back().computation_identity=9;
+    EXPECT_FALSE(lemo::coalescible_aggregate_region(region));
+}
+
+lemo::NativeTaskRegion join_read_region() {
+    using namespace lemo;
+    auto region=aggregate_read_region();
+    auto &join=region.nodes.front();
+    join.fragment.format_version=2;
+    join.fragment.partitioning.scope=NativePartitionScope::HashJoin;
+    join.fragment.sources.push_back({2,"right",join.fragment.sources.front().schema});
+    join.inputs={{1,0,1,{},{}},{2,0,2,{},{}}};
+    return region;
+}
+TEST(PhysicalCore, JoinCoalesceLayoutAcceptsAlignedInputsAndLocalPartialContinuation) {
+    const auto region=join_read_region();
+    EXPECT_TRUE(lemo::coalescible_join_region(region));
+    EXPECT_TRUE(lemo::coalescible_join_fragment(region.nodes.front().fragment));
+}
+TEST(PhysicalCore, JoinCoalesceLayoutRejectsSharedAliasedAndForeignInputDomains) {
+    auto region=join_read_region();region.nodes[0].shared=true;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[0].inputs[1].external=1;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[2].inputs[0].external=3;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.outputs.push_back({1,1});
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+}
+TEST(PhysicalCore, JoinCoalesceLayoutRejectsGlobalOrderedAndAdditionalJoins) {
+    auto region=join_read_region();region.nodes.back().fragment.partitioning.scope=lemo::NativePartitionScope::Single;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes[1].fragment.format_version=66;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
+    region=join_read_region();region.nodes.back().fragment.partitioning.scope=lemo::NativePartitionScope::HashJoin;
+    EXPECT_FALSE(lemo::coalescible_join_region(region));
 }
 
 TEST(PhysicalCore, RegionSelectionRequiresOneFinalTaskForEveryProducerOccurrence) {

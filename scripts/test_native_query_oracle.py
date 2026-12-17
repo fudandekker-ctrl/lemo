@@ -5,6 +5,74 @@ import unittest
 import shlex
 
 from pg_native_query_checks import assert_native_numeric_bag, make_checks
+from metadata_scan_evidence import assert_hash_join_plan, assert_hash_join_routes
+
+
+class MetadataHashJoinEvidenceTests(unittest.TestCase):
+    def plan(self, shared):
+        lines = ['stage 0 native_fragment', 'exchange 1 output_port 0 kind 0 buckets 3 keys 1']
+        if not shared:
+            lines += ['stage 1 native_fragment', 'exchange 2 output_port 0 kind 0 buckets 3 keys 1']
+        lines += ['stage 2 native_fragment',
+                  'input_summary port 1 kind 2 exchange 1 producer_stage_id 0 output_port 0',
+                  f'input_summary port 2 kind 2 exchange {1 if shared else 2} producer_stage_id {0 if shared else 1} output_port 0']
+        return lines
+
+    def test_hash_plan_authenticates_both_shared_and_independent_producers(self):
+        for shared in (False, True):
+            plan = self.plan(shared)
+            self.assertEqual(assert_hash_join_plan(plan), 1 if shared else 2)
+            for old, new in [('port 2 kind', 'port 1 kind'), ('buckets 3', 'buckets 2'),
+                             ('producer_stage_id 0', 'producer_stage_id 9')]:
+                with self.subTest(shared=shared, mutation=old), self.assertRaises(AssertionError):
+                    assert_hash_join_plan([line.replace(old, new) for line in plan])
+            with self.assertRaises(AssertionError):
+                assert_hash_join_plan(plan[:-1])
+
+    def routes(self, mapping, shared):
+        inputs, blocks = [], []
+        for port in (1, 2):
+            producer = 0 if shared else port
+            for bucket, task in enumerate(mapping):
+                path = f'{producer}/{bucket}'
+                inputs.append(dict(task_id=task, input_path=path, input_port=port))
+                blocks.append(dict(task_id=task, input_path=path, producer_stage=producer, bucket=bucket))
+        return inputs, blocks
+
+    def test_hash_routes_keep_complete_aligned_bucket_ownership_after_coalescing(self):
+        for mapping in ([0, 1, 2], [0, 0, 0], [0, 1, 1]):
+            for shared in (False, True):
+                inputs, blocks = self.routes(mapping, shared)
+                self.assertEqual(assert_hash_join_routes(inputs, blocks), set(mapping))
+
+    def test_hash_routes_reject_omissions_and_cross_port_misalignment(self):
+        inputs, blocks = self.routes([0, 1, 2], False)
+        with self.assertRaises(AssertionError):
+            assert_hash_join_routes(inputs, blocks[:-1])
+        wrong = [dict(event) for event in blocks]
+        wrong[-1]['bucket'] = 0
+        with self.assertRaises(AssertionError):
+            assert_hash_join_routes(inputs, wrong)
+        with self.assertRaises(AssertionError):
+            assert_hash_join_routes(inputs + [dict(task_id=9, input_path='2/0', input_port=2)],
+                                    blocks + [dict(task_id=9, input_path='2/0', producer_stage=2, bucket=0)])
+
+    def test_hash_routes_require_selected_zero_row_evidence_for_unread_buckets(self):
+        inputs, blocks = self.routes([0, 0, 0], True)
+        inputs = [event for event in inputs if event['input_path'] != '0/1']
+        blocks = [event for event in blocks if event['bucket'] != 1]
+        self.assertEqual(assert_hash_join_routes(inputs, blocks, partition_rows={0: {0: 2, 1: 0, 2: 3}}), {0})
+        with self.assertRaises(AssertionError):
+            assert_hash_join_routes(inputs, blocks, partition_rows={0: {0: 2, 1: 1, 2: 3}})
+        with self.assertRaises(AssertionError):
+            assert_hash_join_routes(inputs, blocks, partition_rows={0: {0: 2, 2: 3}})
+
+    def test_hash_routes_align_common_buckets_with_asymmetric_empty_inputs(self):
+        inputs, blocks = self.routes([0, 1, 2], False)
+        inputs = [event for event in inputs if event['input_path'] not in ('1/0', '2/2')]
+        blocks = [event for event in blocks if event['input_path'] not in ('1/0', '2/2')]
+        self.assertEqual(assert_hash_join_routes(inputs, blocks,
+            partition_rows={1: {0: 0, 1: 2, 2: 3}, 2: {0: 4, 1: 2, 2: 0}}), {0, 1, 2})
 
 
 class NativeNumericOracleTests(unittest.TestCase):
