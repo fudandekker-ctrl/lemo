@@ -270,10 +270,12 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             promote_hdfs_result(*result.hdfs_candidate);result.publishing=false;return key;
         }
         if(block.buffer || block.segmented) {
-            worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
-            require(bool(cleanup),"result publication cleanup busy; retry");
+            // The unique publishing entry owns this private file. Its source
+            // pin and publishing flag fence retirement while copying, so
+            // unrelated result cleanup must not serialize these writes.
             linked=true; // Own a partially written file on every failure path.
-            cleanup.run([&] {
+            lock.unlock();
+            try {
                 std::ifstream input(source,std::ios::binary);
                 std::ofstream output(path,std::ios::binary|std::ios::trunc);
                 require((block.buffer || bool(input)) && bool(output),"cannot extract retained result segment");
@@ -291,8 +293,9 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
                 };
                 if(block.segments)visit_file_segments(*block.segments,0,block.bytes,copy);
                 else copy(block.offset,block.bytes,0);
-                output.close();require(bool(output),"cannot close retained segment");return true;
-            });
+                output.close();require(bool(output),"cannot close retained segment");
+            } catch (...) { lock.lock();throw; }
+            lock.lock();
             require(!retained_results_.at(key).retiring && source_pin->valid_locked(),"result retired during publication");
         } else {fs::create_hard_link(source,path);linked=true;}
         if(storage_.location) {

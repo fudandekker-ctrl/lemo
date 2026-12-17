@@ -49,11 +49,15 @@ protected:
     const lemo::FileFingerprint digest{3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
     unsigned acquisitions = 0, pins = 0, opened = 0, closed = 0;
     bool valid = true;
+    std::function<void()> source_check;
     struct Source : lemo::worker_detail::ResultSource {
         ResultLifecycle &owner;
         explicit Source(ResultLifecycle &v) : owner(v) { ++owner.pins; }
         ~Source() override { --owner.pins; }
-        void check_cancelled() const override { if (!owner.valid) throw lemo::Cancelled(); }
+        void check_cancelled() const override {
+            if (owner.source_check) owner.source_check();
+            if (!owner.valid) throw lemo::Cancelled();
+        }
         bool valid_locked() const override { return owner.valid; }
     };
     auto factory() {
@@ -82,6 +86,69 @@ protected:
     std::string hold() { return store->hold(manifest, 0, digest.sha256, 60000, factory()); }
     void TearDown() override { store.reset(); if (!HasFailure()) fs::remove_all(root); }
 };
+TEST_F(ResultLifecycle, SegmentedPublicationDoesNotRequireUnrelatedCleanupClaim) {
+    auto acquire = factory();
+    auto segmented = [&](const lemo::ResultManifest &value, uint32_t output) {
+        auto pin = acquire(value, output);
+        pin->block.segmented = true;
+        return pin;
+    };
+    std::string key;
+    {
+        std::unique_lock<std::mutex> unrelated(cleanup);
+        EXPECT_NO_THROW(key = store->hold(manifest, 0, digest.sha256, 60000, segmented));
+    }
+    ASSERT_FALSE(key.empty());
+    EXPECT_EQ(lemo::fingerprint_local_file(root / "results" / (key + ".parquet")).sha256, digest.sha256);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+TEST_F(ResultLifecycle, SegmentedPublicationFailureReclaimsPrivateFileAndCanRetry) {
+    auto acquire = factory();
+    auto segmented = [&](const lemo::ResultManifest &value, uint32_t output) {
+        auto pin = acquire(value, output);
+        pin->block.segmented = true;
+        return pin;
+    };
+    transport.fail_publish = true;
+    EXPECT_THROW(store->hold(manifest, 0, digest.sha256, 60000, segmented), lemo::NetworkError);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    transport.fail_publish = false;
+    const auto key = store->hold(manifest, 0, digest.sha256, 60000, segmented);
+    EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+TEST_F(ResultLifecycle, ReleaseDuringSegmentCopyFencesPublicationAndReclaimsFile) {
+    auto acquire = factory();
+    auto segmented = [&](const lemo::ResultManifest &value, uint32_t output) {
+        auto pin = acquire(value, output);
+        pin->block.segmented = true;
+        return pin;
+    };
+    bool released = false;
+    source_check = [&] {
+        if (released || fs::is_empty(root / "results")) return;
+        released = true;
+        EXPECT_FALSE(store->release_query("query"));
+        EXPECT_EQ(pins, 1u);
+        EXPECT_FALSE(fs::is_empty(root / "results"));
+    };
+    try {
+        (void)store->hold(manifest, 0, digest.sha256, 60000, segmented);
+        FAIL() << "retiring result must not publish";
+    } catch (const std::runtime_error &error) {
+        EXPECT_EQ(std::string(error.what()), "network protocol: result retired during publication");
+    }
+    EXPECT_TRUE(released);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_EQ(transport.publications, 0u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    source_check = {};
+    const auto key = store->hold(manifest, 0, digest.sha256, 60000, segmented);
+    EXPECT_TRUE(store->release(key));
+}
 TEST_F(ResultLifecycle, DigestFailureReleasesPinWithoutPublication) {
     EXPECT_THROW(store->hold(manifest, 0, std::string(64, '0'), 60000, factory()), lemo::NetworkError);
     EXPECT_EQ(pins, 0u);

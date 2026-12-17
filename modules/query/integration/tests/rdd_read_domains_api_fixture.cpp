@@ -11,6 +11,6 @@ static_assert(!Complete<lemo::native_rdd_execution_detail::InputAnalysis>::value
     !Complete<lemo::native_rdd_execution_detail::ColumnFacts>::value,
     "read-domain operations borrow private records through forward declarations");
 int main() {
-    auto volatile entry = &lemo::native_rdd_execution_detail::ReadDomainBinder::attach_exchange;
+    auto volatile entry = &lemo::native_rdd_execution_detail::ReadDomainBinder::bind_shuffle_read;
     return entry ? 0 : 1;
 }

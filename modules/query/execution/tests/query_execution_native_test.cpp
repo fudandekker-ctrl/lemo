@@ -271,9 +271,13 @@ void actual_query(const Directory &directory,const TableDefinition &fixed) {
     auto prepared=query->executed_plan();
     check(query->analyzed()->analyzed() && !prepared->exists([](const e::SparkPlan::Ptr &node){return bool(e::CurrentAccess::get().cast<const e::PlanLater>(node));}) &&
         session->splits()->value==0, "planning must resolve the plan without selecting input splits");
-    if (session->conf_calls != 1 || session->option_calls != 1 || session->backend_calls != 1)
-        throw std::runtime_error("unexpected planning provider calls: conf=" + std::to_string(session->conf_calls) +
-            ", options=" + std::to_string(session->option_calls) + ", backend=" + std::to_string(session->backend_calls));
+    // AQE initial preparation reads Session policy independently of the
+    // query-owned backend profile. Freeze the post-preparation counts and
+    // verify to_rdd does not re-read that profile after provider drift.
+    const auto prepared_conf_calls = session->conf_calls;
+    const auto prepared_option_calls = session->option_calls;
+    check(prepared_conf_calls > 0 && prepared_option_calls > 0 && session->backend_calls == 1,
+        "planning must capture its policy and exactly one query-owned backend");
     session->set_adaptive_execution(true);session->clear_backend(); // provider drift must not change this query
     const auto phase_count=tracker->phases().size();
     auto planning_rdd = query->to_rdd();
@@ -284,7 +288,7 @@ void actual_query(const Directory &directory,const TableDefinition &fixed) {
     const auto sql_view=test::native_query::cast<e::SQLPlanningRDD>(planning_rdd);
     const auto narrow=test::native_query::cast<NativeNarrowPlanningRDD>(sql_view->sql_rdd());
     check(wrapper && narrow && narrow->typed_core()==wrapper->sql_rdd && narrow->source_rdd()->get_num_partitions()==3 && session->splits()->value==1 &&
-        session->conf_calls==2 && session->option_calls==1 && session->backend_calls==1 && events->analyses==1 && events->ready==1 &&
+        session->conf_calls==prepared_conf_calls+1 && session->option_calls==prepared_option_calls && session->backend_calls==1 && events->analyses==1 && events->ready==1 &&
         session->active==0 && tracker->phases().size()==phase_count && query->to_rdd()==planning_rdd,
         "native to_rdd lost original wrapper/lineage, active scope, phase count or frozen same-query backend");
     const auto parts=wrapper->partitions();Rows rows;
@@ -328,15 +332,18 @@ void cartesian_query(const Directory &directory,const TableDefinition &fixed) {
 void failure_boundaries(const Directory &directory,const TableDefinition &fixed) {
     auto missing=make<Session>(directory.path/"missing");missing->clear_backend();
     auto query = make<e::QueryExecution>(missing,missing->read(fixed));
+    query->executed_plan();
+    const auto missing_prepared_conf_calls = missing->conf_calls;
     const auto one=failure([&]{query->to_rdd();}),two=failure([&]{query->to_rdd();});
-    check(one==two && missing->backend_calls==1 && missing->conf_calls==1 && missing->splits()->value==0 && missing->active==0,
+    check(one==two && missing->backend_calls==1 && missing->conf_calls==missing_prepared_conf_calls && missing->splits()->value==0 && missing->active==0,
         "missing native backend failure did not precede parent/execution SQLConf or retain LazyTry identity");
     rejects([&]{query->to_rdd();},"native RDD backend unavailable");
     auto inactive=make<Session>(directory.path/"inactive");
     auto inactive_query = make<e::QueryExecution>(inactive,inactive->read(fixed));inactive_query->executed_plan();
+    const auto inactive_prepared_conf_calls = inactive->conf_calls;
     inactive->reject_activation=true;
     const auto scope_error=failure([&]{inactive_query->to_rdd();});
-    check(failure([&]{inactive_query->to_rdd();})==scope_error && inactive->conf_calls==1 && inactive->splits()->value==0,
+    check(failure([&]{inactive_query->to_rdd();})==scope_error && inactive->conf_calls==inactive_prepared_conf_calls && inactive->splits()->value==0,
         "native execution construction did not retain its failed active-scope LazyTry boundary");
     rejects([&]{inactive_query->to_rdd();},"actual query Session activation unavailable");
     auto bad_conf=make<Session>(directory.path/"conf");

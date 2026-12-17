@@ -116,9 +116,9 @@ PublishedShuffleSnapshot published_shuffle(Borrow<e::adaptive::ShuffleQueryStage
     return {stage->outcome(), stage->map_stats()};
 }
 
-template<class F> void rejects(F action) {
+template<class F> void rejects(F action, int line = __builtin_LINE()) {
     try { action(); } catch (const std::exception &) { return; }
-    throw std::runtime_error("expected invalid native AQE boundary to reject");
+    throw std::runtime_error("expected invalid native AQE boundary to reject at line " + std::to_string(line));
 }
 struct Directory {
     fs::path path; bool success=false; bool owned=true; bool prepared_sources=false;
@@ -1690,7 +1690,10 @@ void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRD
                     auto shared=program;shared.nodes[0].shared=true;
                     check(!coalescible_sort_final_region(shared),"shared evaluation cannot acquire Sort Final coalescing");
                     auto undeclared=proposal->decision.snapshot->plan();
-                    for(auto &stage:undeclared.stages)if(stage.id==consumer)stage.shuffle_reads.clear();
+                    for(auto &stage:undeclared.stages)if(stage.id==consumer) {
+                        check(!stage.shuffle_reads.empty(),"Sort Final must declare its candidate read groups");
+                        ++stage.shuffle_reads.front().boundaries.back();
+                    }
                     rejects([&] { (void)make_plan_snapshot(undeclared,definition->query(),proposal->base); });
                 }
                 final->native_variants.push_back(*final->native_fragment);
@@ -3076,10 +3079,10 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     " results=" + std::to_string(facts->results) + " closed=" + std::to_string(facts->closed) +
                     " error=" + std::to_string(bool(facts->error)) + " final=" + std::to_string(facts->final));
             if(coalesce_intermediate) {
-                // The two independent DAG branches each install their own
-                // mapper read layout before the common Join, including when
-                // a later read exhausts recovery or is cancelled.
-                const size_t middle_versions=hash_dag?2U:before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U);
+                // Each independent branch and the common two-input Join
+                // install their read domain before submission. The terminal
+                // Result adds one installation only after that frontier.
+                const size_t middle_versions=hash_dag?3U:before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U);
                 check(facts->installations.size()==middle_versions+(before_result?0U:1U),
                     "recovery failure must preserve independently installed source versions without another Result submission");
                 for(size_t i=1;i<facts->installations.size();++i)
