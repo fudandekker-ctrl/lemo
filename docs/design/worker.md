@@ -279,7 +279,9 @@ Worker 的 `TaskReplayProof` 是原 canonical 文本的私有分段表示，不�
 上游为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskDescription.encode/decode`：直接写入已有任务载荷，decode用ByteBuffer.slice保留子缓冲；已读TaskDescriptionSuite的全字段/载荷往返与超长属性值反例。另核对Executor.launchTask、取消/执行退出及ExecutorSuite的KILLED和numRunningTasks退出断言。另核对同提交DAGScheduler.submitMissingTasks的一次taskBinary序列化及ResultTask.runTask的逐Task恢复。采用公共载荷一次编码复用和独立执行寿命；上游所核对入口不提供本项目长期精确canonical回执，因此lemo保留原比较、注册与显式Query清理合同，不复制JVM缓冲或改变生产职责。未执行上游测试，未测量端到端性能收益。
 
 <a id="admission-computation-reuse"></a>
-Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical与原编码器字节等价，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+`SubmitDefinitionTask` 解码计算定义时，协议适配检查字段和大小，`make_task_computation_base` 校验指标定义与计算内容，并按顺序保留 Region 和 Range 的受检子节点。Region 仍校验完整图关系。Range Sample 和 Map 用子节点的规范编码重建外层并精确比对，任何失败都不能发布定义。普通 Task 解码仍独立校验原始 fragment。
+
+Worker 为普通请求建立不可变 `TaskComputationBase`，替换原 `native_fragment` 值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical与原编码器字节等价，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
 
 普通 Broadcast 元信息使用同一私有不可变缓存算法，值为受检原生描述与精确protobuf比较字节；命中后直接完成原生绑定；完整Task校验和动态canonical编码保留，公共对象正文按上文弱派生memo复用。缓存借用不扩展到Attempt生命周期。独立额度：`LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 

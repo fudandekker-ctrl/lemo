@@ -390,7 +390,7 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool ch
     }
     return out;
 }
-NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
+NativeTaskFragment native_fields_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
     if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>native_fragment_payload_limit(value.format_version()) || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && (value.range().keys_size()>10000 || value.range().output_keys_size()>10000)))throw std::invalid_argument("native value budget exceeded");
     NativeTaskFragment out;
@@ -429,7 +429,7 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
         for (const auto &type : item.key_types()) offset.key_types.push_back(type);
         out.offset = std::move(offset);
     }
-    validate_native_task_fragment(out);return out;
+    return out;
 }
 }
 wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation, const SharedBroadcastDescription *shared = nullptr) {
@@ -478,7 +478,10 @@ TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const 
     if(base) {
         if(value.has_native_fragment())throw std::invalid_argument("ambiguous definition binding");
         decoded.computation_base=std::move(base);
-    } else if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
+    } else if (value.has_native_fragment()) {
+        decoded.native_fragment = native_fields_from_wire(value.native_fragment());
+        validate_native_task_fragment(*decoded.native_fragment);
+    }
     validate_task_spec(decoded);
     return decoded;
 }
@@ -489,7 +492,8 @@ std::string definition_id(const wire::NativeTaskFragment &value) {
 }
 wire::NativeTaskFragment definition_to_wire(const TaskComputationBase &value) {return native_to_wire(value.fragment(),true);}
 std::shared_ptr<const TaskComputationBase> definition_from_wire(const wire::NativeTaskFragment &value) {
-    return make_task_computation_base(native_from_wire(value));
+    // The checked builder validates every field and owns the decoded children.
+    return make_task_computation_base(native_fields_from_wire(value));
 }
 wire::OutputFile to_wire(const OutputFile &value) {
     wire::OutputFile result;

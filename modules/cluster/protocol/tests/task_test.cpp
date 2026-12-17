@@ -2080,6 +2080,87 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     auto explicit_graph=graph;
     explicit_graph.outputs={{0,static_cast<uint32_t>(graph.nodes.size())}};
     const auto explicit_region=make_native_region_base(explicit_graph,{})->fragment();
+    {
+        const auto with_metrics = add_transport_metrics(explicit_region);
+        auto wire = protobuf::definition_to_wire(*make_task_computation_base(with_metrics));
+        require(protobuf::definition_from_wire(wire)->metrics() == task_metrics_bindings(with_metrics),
+            "checked Region lost its metric definition");
+        wire.mutable_metrics(0)->mutable_definition()->set_identity("invalid");
+        rejects([&] { (void)protobuf::definition_from_wire(wire); });
+    }
+    // A checked Range definition must retain the exact verified Region and its
+    // ordered children, including embedded NULs in binary partition bounds.
+    {
+        NativeRangeSampleSpec sample;
+        sample.sample_size = 3;
+        sample.keys = {{0, true, false}};
+        NativeRangeMapSpec map;
+        map.buckets = 2;
+        map.keys = sample.keys;
+        map.bounds = {std::string("a\0b", 3)};
+        for (bool route : {false, true}) {
+            const auto outer = route ? make_native_range_map(explicit_region, map, true) :
+                make_native_range_sample(explicit_region, sample, true);
+            auto wire = protobuf::definition_to_wire(*make_task_computation_base(outer));
+            const auto checked = protobuf::definition_from_wire(wire);
+            require(checked->encoded_fragment() == encode_native_task_fragment(outer) &&
+                checked->validation_class() == native_task_validation_class(outer) &&
+                checked->children().size() == 1, "Range definition changed canonical bytes or child count");
+            const auto &child = *checked->children().front();
+            require(child.region() && child.children().size() == 2 &&
+                child.encoded_fragment() == encode_native_task_fragment(explicit_region) &&
+                same_native_task_fragment(child.children()[0]->fragment(), seed) &&
+                same_native_task_fragment(child.children()[1]->fragment(), identity),
+                "Range definition lost ordered Region children");
+            require(route ? (checked->range_map() && checked->range_map()->bounds == map.bounds) :
+                (checked->range_sample() && checked->range_sample()->sample_size == 3), "Range recipe drift");
+            auto bad = wire;
+            bad.set_engine_version("foreign");
+            rejects([&] { (void)protobuf::definition_from_wire(bad); });
+            bad = wire;
+            bad.add_metrics()->set_accumulator(1);
+            rejects([&] { (void)protobuf::definition_from_wire(bad); });
+            bad = wire;
+            bad.set_payload(wire.payload() + " trailing");
+            rejects([&] { (void)protobuf::definition_from_wire(bad); });
+            // Whitespace is accepted by the child parser, but changing it must
+            // invalidate the enclosing canonical Range definition.
+            auto noncanonical = outer;
+            const auto pos = noncanonical.payload.find("native_fragment 26 ");
+            require(pos != std::string::npos, "missing embedded Region");
+            noncanonical.payload.insert(pos + std::string("native_fragment").size(), " ");
+            const auto parsed = route ? decode_native_range_map(noncanonical).input :
+                decode_native_range_sample(noncanonical).input;
+            require(same_native_task_fragment(parsed, explicit_region), "whitespace changed child semantics");
+            bad.set_payload(noncanonical.payload);
+            rejects([&] { (void)protobuf::definition_from_wire(bad); });
+        }
+    }
+    // Exercise the aggregate marker budget across nodes, not just per fragment.
+    {
+        auto marked = explicit_graph;
+        const auto marker = add_transport_metrics(seed).metrics.front();
+        for (uint32_t i = 0; i < 64; ++i) {
+            auto item = marker;
+            item.binding.accumulator = 64 - i;
+            item.path = {i % 32};
+            marked.nodes[i / 32].fragment.metrics.push_back(std::move(item));
+        }
+        const auto region = make_native_region_base(marked, {});
+        NativeRangeSampleSpec sample;
+        sample.sample_size = 3;
+        sample.keys = {{0, false, false}};
+        const auto outer = make_native_range_sample(region->fragment(), sample, true);
+        auto wire = protobuf::definition_to_wire(*make_task_computation_base(outer));
+        const auto restored = protobuf::definition_from_wire(wire);
+        require(restored->metrics().size() == 64 && restored->metrics() == task_metrics_bindings(outer),
+            "Range child metrics changed order");
+        wire = protobuf::definition_to_wire(*region);
+        auto extra = protobuf::definition_to_wire(*make_task_computation_base(add_transport_metrics(seed)));
+        *wire.add_metrics() = extra.metrics(0);
+        wire.mutable_metrics(0)->set_accumulator(65);
+        rejects([&] { (void)protobuf::definition_from_wire(wire); });
+    }
     const auto rejects_version = [&](auto action) {
         bool rejected=false;
         try {action();} catch(const std::exception &error) {
