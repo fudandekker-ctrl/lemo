@@ -18,6 +18,7 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include <algorithm>
@@ -69,12 +70,14 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
         if (!visited.insert(&*tree).second) continue;
         // The relation displays the cache builder's separately owned plan.
         if (access.cast<const columnar::InMemoryRelation>(tree)) continue;
-        // AQE reads obtain their RDD from the authenticated Stage runtime,
-        // not this operator backend. They may already have executed while
-        // native candidate preparation was collecting the selected read.
-        // Their actual child plans still participate in binding below.
-        if (const auto node = access.cast<const SparkPlan>(tree);
+        // Issued Shuffle Stages retain their original runtime/read source;
+        // their historical plan is outside the newly bound suffix.
+        if (const auto stage=access.cast<const adaptive::ShuffleQueryStageExec>(tree);
+                stage && stage->read_source()) continue;
+        // AQE reads use that runtime, while their visible child is still visited.
+        if (const auto node=access.cast<const SparkPlan>(tree);
                 node && !access.cast<const adaptive::AQEShuffleReadExec>(node)) nodes.push_back(&*node);
+
         for (const auto &child : tree->inner_children()) pending.push_back(child);
         for (const auto &child : tree->display_children()) pending.push_back(child);
     }

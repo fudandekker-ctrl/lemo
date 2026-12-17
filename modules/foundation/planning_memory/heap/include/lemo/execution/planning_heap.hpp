@@ -383,8 +383,11 @@ private:
         return object;
     }
     template<class T> PlanningBorrow<T> local_object(T *object) {
-        heap_detail::check_frame(frame_);
-        if (!object) return {};
+        if (!object) {
+            heap_detail::check_frame(frame_);
+            return {};
+        }
+        // pin_view validates the live frame before inspecting or pinning the candidate.
         return PlanningBorrow<T>(heap_detail::pin_view(frame_, object, canonical_matcher<T>()), object);
     }
     template<class T> PlanningRoot<T> root_object(T *object) {

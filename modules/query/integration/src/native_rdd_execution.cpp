@@ -62,7 +62,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     }
     auto inputs = [&] {
         StartupTrace timing("master", "spark_read.analyze_inputs");
-        return analyze_inputs(root,source_read_paths);
+        return analyze_inputs(root,source_read_paths,result_metadata);
     }();
     auto descriptions = [&] {
         StartupTrace timing("master", "spark_read.describe_computations");

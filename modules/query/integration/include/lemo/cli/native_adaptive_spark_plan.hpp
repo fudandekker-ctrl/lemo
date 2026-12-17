@@ -124,6 +124,7 @@ protected:
     bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;
     PhysicalRules query_stage_preparation_rules() const override;
+    bool initial_input_is_lowered() const override { return bool(registry()); }
     void validate_reoptimized_plan(execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr exchange_with_child(execution::PlanningBorrow<const execution::exchange::Exchange>, execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;

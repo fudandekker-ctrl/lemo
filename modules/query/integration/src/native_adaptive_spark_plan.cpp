@@ -79,7 +79,7 @@ bool owns_broadcast(e::PlanningOwnerAccess &access, const Binding &binding,
 e::SparkPlan::Ptr installed_broadcast_input_view(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &original,
         const e::SparkPlan::Ptr &proposed,
         const std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const a::BroadcastQueryStageExec>)> &installed_broadcast,
-        const std::function<bool(e::PlanningBorrow<const a::ShuffleQueryStageExec>)> &installed_shuffle) {
+        const std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const a::ShuffleQueryStageExec>)> &installed_shuffle) {
     if (original == proposed) return proposed;
     const auto expected=original->output(),actual=proposed->output();
     if (expected.size()!=actual.size() || !std::equal(expected.begin(),expected.end(),actual.begin(),
@@ -87,7 +87,7 @@ e::SparkPlan::Ptr installed_broadcast_input_view(e::PlanningOwnerAccess &access,
     if (const auto stage=access.cast<const a::BroadcastQueryStageExec>(proposed))
         return installed_broadcast(original,stage) ? proposed : e::SparkPlan::Ptr{};
     if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(proposed))
-        return stage->shuffle()==original && installed_shuffle(stage) ? proposed : e::SparkPlan::Ptr{};
+        return installed_shuffle(original,stage) ? proposed : e::SparkPlan::Ptr{};
     if (const auto read = access.cast<const a::AQEShuffleReadExec>(proposed)) {
         // This installed writer has not admitted a new Task domain. Keep its
         // original read while preserving newly created Stage publications.
@@ -507,9 +507,13 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
                     access.local(binding.outcome)==stage->outcome() && binding.runtime.get()==stage->runtime();
             });
         };
-        const auto known_shuffle = [&](e::PlanningBorrow<const a::ShuffleQueryStageExec> stage) {
-            (void)registry()->replan_input(stage,context());
-            return true;
+        const auto known_shuffle = [&](e::SparkPlan::Ptr original,e::PlanningBorrow<const a::ShuffleQueryStageExec> stage) {
+            const auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(original);
+            if (!exchange) return false;
+            const auto expected=registry()->binding_for(exchange);
+            const auto actual=registry()->replan_input(stage,context());
+            return expected.exchange_id==actual.exchange_id && expected.producer_stage==actual.producer_stage &&
+                expected.output_port==actual.output_port && expected.shuffle_id==actual.shuffle_id;
         };
         const auto input=installed ? installed_broadcast_input_view(access,plan->child(),child,known_broadcast,known_shuffle) : e::SparkPlan::Ptr{};
         if (input) {

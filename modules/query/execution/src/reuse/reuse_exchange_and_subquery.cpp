@@ -130,16 +130,21 @@ SparkPlan::Ptr reuse_native_semi_join_shuffle(PlanningOwnerAccess &access, Spark
 SparkPlan::Ptr reuse_native_join_shuffle(PlanningOwnerAccess &access, SparkPlan::Ptr node, JoinProducers &producers) {
     if (const auto hash = access.cast<const joins::ShuffledHashJoinExec>(node)) {
         if (hash->is_skew_join() || !access.cast<const c::Inner>(hash->join_type())) return {};
-        const auto producer = access.cast<const exchange::ShuffleExchangeExec>(hash->left());
-        const auto occurrence = access.cast<const exchange::ShuffleExchangeExec>(hash->right());
-        const auto left_logical = requirements_occurrence(access, producer);
-        const auto right_logical = requirements_occurrence(access, occurrence);
-        if (!left_logical || !right_logical || left_logical == right_logical ||
-                !producer->canonicalized()->fast_equals(*occurrence->canonicalized())) return {};
-        // Reuse only this Join's two input occurrences. Each keeps its own
-        // attributes and port; one actual Shuffle still owns materialization.
-        const auto projected = project_occurrence(access, producer, occurrence, right_logical);
-        return projected ? hash->with_new_children({producer, projected}) : SparkPlan::Ptr{};
+        SparkPlan::Children children;
+        bool changed=false;
+        for (auto input : hash->children()) {
+            const auto occurrence=access.cast<const exchange::ShuffleExchangeExec>(input);
+            const auto logical=requirements_occurrence(access,occurrence);
+            if (!logical) { children.push_back(input); continue; }
+            const auto producer=producers.emplace(occurrence->canonicalized(),occurrence).first->second;
+            if (producer!=occurrence) {
+                if (const auto view=project_occurrence(access,producer,occurrence,logical)) {
+                    children.push_back(view);changed=true;continue;
+                }
+            }
+            children.push_back(input);
+        }
+        return changed ? hash->with_new_children(std::move(children)) : SparkPlan::Ptr{};
     }
     const auto join = access.cast<const joins::SortMergeJoinExec>(node);
     if (!join || join->is_skew_join() || !access.cast<const c::Inner>(join->join_type())) return {};

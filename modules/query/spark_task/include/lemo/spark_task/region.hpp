@@ -16,6 +16,10 @@ struct NativeTaskInputBinding {
 };
 struct NativeTaskRegionOptions {
     NativeTaskIndexAllocator allocate_index;
+    // The owning RDD may authenticate its frozen binding in this exact connection.
+    // The returned support is still compared with the physical node below.
+    std::function<execution::aggregate::HashAggregateSupport(duckdb::Connection &,
+        const execution::aggregate::HashAggregateExec &)> qualify_hash_aggregate;
     duckdb::Binder *binder = nullptr; // Borrowed only for native mandatory subquery lowering.
     std::function<NativeAggregateDistinctInput(const execution::SparkPlan &)> distinct_inputs;
 };
