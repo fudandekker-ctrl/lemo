@@ -62,6 +62,10 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 `rpc_span` 和 `rpc_task_link` 复用现有有界异步运行日志出口。常驻服务在运行日志中输出事件，选定 SQL trace 的 runner 按[专项约定](runner.md#选定-sql-的-rpc-trace-诊断)另行采集并生成报告。队列拒收/写入失败通过既有 logging status 计数观察；强杀或日志丢失可能使 trace 不完整。日志接入方按 ID 关联；不承诺自动全局汇总或跨主机时钟同步。持续时间由各进程单调时钟测量，不能跨主机时间戳相减推导精确网络耗时。
 
+开启查询 trace 时，Master 用 `read_acquisition_shadow` 记录成功返回的表身份、元数据位置和 Schema 的 SHA-256 摘要、revision、snapshot ID、schema ID、请求核对结果及读取模式。用 `scope_id` 关联持久绑定后的 `read_scope_bound`，按同一请求与实际执行 ID 比较各准备 Job 和主读取。核对绑定数量和请求匹配后，版本一致也只代表候选。缺少绑定、取消、分域回退或不同保护要求不能推断为可共享。事件不参与事务及恢复决策。
+
+元数据服务对观察请求和开始读事务记录 `metadata_lock_timing`，其 `trace_parent` 标识对应的 SERVER span。目录锁和表锁的 `*_wait_ns` 从尝试获取至成功或异常退出，含取消检查和竞争时的限时等待。`*_retries` 计立即获取失败后进入限时等待的次数，锁释放时可提前唤醒，不能用次数乘以 10 ms 推算耗时。`*_acquired` 标记是否获取，`table_requested` 区分未尝试表锁。获取时间在服务端 RPC 内，不含持锁后的业务处理，不能与 RPC 总时长相加。
+
 实现对照固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `support/interceptor.h`、`support/client_interceptor.h`、`support/server_interceptor.h`、`src/cpp/client/client_interceptor.cc`、`support/sync_stream.h`、`examples/cpp/interceptors/server.cc` 及客户端 interceptor end-to-end 测试；采用 metadata/状态生命周期观察及原请求继续执行，未采用缓存/hijack。OpenTelemetry C++ v1.23.0 的 [gRPC 客户端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/client.cc)和[服务端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/server.cc)用于核对 CLIENT/SERVER、父子上下文和 metadata 传递。保留 C++17 和现有日志设施，不引入 OpenTelemetry SDK、Collector、采样系统或内部阶段埋点；未运行上游回归。
 
 ### 规划与 AQE 决策

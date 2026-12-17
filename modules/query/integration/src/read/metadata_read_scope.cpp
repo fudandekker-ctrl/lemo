@@ -3,6 +3,8 @@
 #include "lemo/query/query_result.hpp"
 #include "lemo/cluster/resources.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include <condition_variable>
@@ -98,17 +100,40 @@ public:
                          std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
                          const CancellationContext &cancelled) override {
         cancelled();
-        std::string id,endpoint;
+        std::string id,endpoint,scope_id;
         {std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1,"read scope already closing");
+            if (lemo_query_trace_enabled()) capture_log([&] { scope_id = state.id; });
             auto next=state;id="read-"+state.id+"-"+std::to_string(next.reads.size());
             require(!expected_id.empty(),"read requires fixed table identity");
             next.reads.push_back({table,id,revision,expected_id});save(std::move(next));endpoint=state.endpoint;}
-        return MetadataClient(Endpoint::parse(endpoint)).begin_read_transaction(table,id,revision,expected_id,
-                                                                                 equality,snapshot_only,cancelled);
+        auto read = MetadataClient(Endpoint::parse(endpoint)).begin_read_transaction(
+            table, id, revision, expected_id, equality, snapshot_only, cancelled);
+        // Observe the returned version, not just the requested revision. A later bind
+        // supplies the actual execution identity, which need not exist at acquisition.
+        log_planning_decision("metadata_read", "read_acquisition_shadow", [&](LogRecord &record) {
+            std::ostringstream identity, schema;
+            metadata_table(identity, table);
+            identity << std::quoted(read.table_id);
+            metadata_schema(schema, read.schema);
+            if (!read.storage_schema.empty()) metadata_schema(schema, read.storage_schema);
+            const bool matched = read.transaction_id == id && read.table_id == expected_id &&
+                read.table.catalog == table.catalog && read.table.ns == table.ns && read.table.name == table.name &&
+                (!revision || read.revision == revision);
+            record.field("scope_id", scope_id).field("table_sha256", fingerprint_bytes(identity.str()).sha256)
+                .field("metadata_sha256", fingerprint_bytes(read.metadata).sha256)
+                .field("revision", uint64_t(read.revision)).field("snapshot_id", uint64_t(read.snapshot))
+                .field("schema_id", uint64_t(read.schema_id)).field("schema_sha256", fingerprint_bytes(schema.str()).sha256)
+                .field("request_matched", uint64_t(matched)).field("snapshot_only", uint64_t(snapshot_only))
+                .field("has_predicate", uint64_t(equality.has_value()));
+        });
+        return read;
     }
     void bind(const std::string &query) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.query.empty() || state.query==query,"read scope rebound");
         auto next=state;next.query=query;save(std::move(next));
+        log_planning_decision("metadata_read", "read_scope_bound", [&](LogRecord &record) {
+            record.field("scope_id", state.id).field("query_id", query).field("read_count", uint64_t(state.reads.size()));
+        });
     }
     void before_dispatch(const SchedulingWorker &worker) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && !state.query.empty() && !worker.incarnation.empty(),"read dispatch after scope closing");

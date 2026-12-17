@@ -1,8 +1,42 @@
 #include "service_algorithms.hpp"
+#include "lemo/common/rpc_trace.hpp"
 namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 using namespace service_algorithms;
+namespace {
+// Emit after the locks have been released, including on a cancelled wait.
+struct MetadataLockTrace {
+    using Clock = std::chrono::steady_clock;
+    struct Wait {
+        uint64_t elapsed_ns = 0;
+        uint64_t retries = 0;
+        bool acquired = false;
+    };
+    bool enabled;
+    Wait catalog, table;
+    bool waiting_for_table = false;
+    Clock::time_point started;
+    void end_wait(Wait &wait, bool acquired) noexcept {
+        wait.elapsed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
+        wait.acquired = acquired;
+    }
+    ~MetadataLockTrace() noexcept {
+        if (!enabled) return;
+        if (!catalog.acquired) end_wait(catalog, false);
+        else if (waiting_for_table && !table.acquired) end_wait(table, false);
+        capture_log([&] {
+            LogRecord record("metadata", "iceberg", "DEBUG", "metadata_lock_timing");
+            record.field("trace_parent", current_rpc_trace_parent())
+                .field("catalog_wait_ns", catalog.elapsed_ns).field("catalog_retries", catalog.retries)
+                .field("catalog_acquired", uint64_t(catalog.acquired))
+                .field("table_requested", uint64_t(waiting_for_table)).field("table_wait_ns", table.elapsed_ns)
+                .field("table_retries", table.retries).field("table_acquired", uint64_t(table.acquired));
+            emit_log(std::cout, std::move(record));
+        });
+    }
+};
+} // namespace
 struct Service::Impl : wire::Metadata::CallbackService {
     NetworkServer *rpc_server=nullptr;
     using Command = service_algorithms::Command;
@@ -22,10 +56,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
     int lock = -1;
     // The directory registry is stable while a table request uses its names.
     // Only catalog/namespace mutations require exclusive access.
-    std::shared_mutex catalog_changes;
+    std::shared_timed_mutex catalog_changes;
     std::mutex table_locks_mutex;
     using TableKey = std::tuple<std::string, std::string, std::string>;
-    std::map<TableKey, std::weak_ptr<std::shared_mutex>> table_locks;
+    std::map<TableKey, std::weak_ptr<std::shared_timed_mutex>> table_locks;
 
     using DescriptionKey = std::tuple<std::string, std::string, std::string>;
     std::mutex description_mutex;
@@ -56,13 +90,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
             std::get<1>(found->first) == table_id;
     }
 
-    std::shared_ptr<std::shared_mutex> table_lock(const MetadataTable &table) {
+    std::shared_ptr<std::shared_timed_mutex> table_lock(const MetadataTable &table) {
         std::lock_guard guard(table_locks_mutex);
         std::erase_if(table_locks, [](const auto &entry) { return entry.second.expired(); });
         auto &entry = table_locks[{table.catalog, table.ns, table.name}];
         auto lock = entry.lock();
         if (!lock) {
-            lock = std::make_shared<std::shared_mutex>();
+            lock = std::make_shared<std::shared_timed_mutex>();
             entry = lock;
         }
         return lock;
@@ -812,22 +846,35 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // the outcome, just as writes and read finalization retain theirs.
         const bool cancellable_lock_wait = observing || verb=="begin-read";
         const auto check = [&] { if (cancellable_lock_wait && cancelled) cancelled(); };
-        const auto acquire = [&](auto &lock) {
-            if (!cancellable_lock_wait || !cancelled) { lock.lock(); return; }
-            check();
-            while (!lock.try_lock()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                check();
+        MetadataLockTrace trace{};
+        trace.enabled = cancellable_lock_wait && lemo_query_trace_enabled();
+        const auto acquire = [&](auto &lock, MetadataLockTrace::Wait &wait) {
+            if (trace.enabled) {
+                trace.waiting_for_table = &wait == &trace.table;
+                trace.started = MetadataLockTrace::Clock::now();
             }
-            check();
+            if (!cancellable_lock_wait || !cancelled) {
+                lock.lock();
+            } else {
+                check();
+                // Unlock can wake a waiter immediately. The interval only bounds
+                // the wait between cancellation checks under sustained contention.
+                while (!lock.try_lock()) {
+                    ++wait.retries;
+                    if (lock.try_lock_for(std::chrono::milliseconds(10))) break;
+                    check();
+                }
+            }
+            if (trace.enabled) trace.end_wait(wait, true);
+            if (cancellable_lock_wait && cancelled) check();
         };
         const bool table_operation = reading || writing || verb=="create" || describing;
-        std::unique_lock<std::shared_mutex> catalog_write(catalog_changes, std::defer_lock);
-        std::shared_lock<std::shared_mutex> catalog_read(catalog_changes, std::defer_lock);
+        std::unique_lock<std::shared_timed_mutex> catalog_write(catalog_changes, std::defer_lock);
+        std::shared_lock<std::shared_timed_mutex> catalog_read(catalog_changes, std::defer_lock);
         if (verb=="manage" || verb=="catalog-attach" || verb=="catalog-detach")
             catalog_write.lock();
         else
-            acquire(catalog_read);
+            acquire(catalog_read, trace.catalog);
         const auto &target=writing ? call.write.table : call.table;
         if (describing) {
             table_identifier(target);
@@ -835,15 +882,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         const bool internal_description = describing && !router->external(target.catalog);
         auto table_mutex = table_operation ? table_lock(target) : nullptr;
-        std::shared_lock<std::shared_mutex> table_read;
-        std::unique_lock<std::shared_mutex> table_write;
+        std::shared_lock<std::shared_timed_mutex> table_read;
+        std::unique_lock<std::shared_timed_mutex> table_write;
         if (table_mutex) {
             if (internal_description && manager->get(target.catalog).managed) {
                 table_read = std::shared_lock(*table_mutex, std::defer_lock);
-                acquire(table_read);
+                acquire(table_read, trace.table);
             } else {
                 table_write = std::unique_lock(*table_mutex, std::defer_lock);
-                acquire(table_write);
+                acquire(table_write, trace.table);
             }
         }
         check();
@@ -1956,8 +2003,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (router->external(t.catalog) || !manager->get(t.catalog).managed)
             throw MetadataError(MetadataErrorCode::Unsupported, "rewrite operation requires a managed internal table");
         auto mutex = table_lock(t);
-        std::unique_lock<std::shared_mutex> write_lock(*mutex,std::defer_lock);
-        std::shared_lock<std::shared_mutex> read_lock(*mutex,std::defer_lock);
+        std::unique_lock<std::shared_timed_mutex> write_lock(*mutex,std::defer_lock);
+        std::shared_lock<std::shared_timed_mutex> read_lock(*mutex,std::defer_lock);
         if (resume) write_lock.lock();
         else read_lock.lock();
         auto s = store(t);

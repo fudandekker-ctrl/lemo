@@ -150,6 +150,7 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
     std::vector<std::future<grpc::Status>> observations;
     std::vector<std::future<bool>> peers;
+    std::future<MetadataTableInfo> pending_read;
     armed = true;
     auto publisher = std::async(std::launch::async,[&] {return client.add_nullable_column(add);});
     // Declared after futures so failure always unblocks them before destruction.
@@ -162,6 +163,8 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     check(entered.get_future().wait_for(2s)==std::future_status::ready,"publisher did not hold table lock");
     for (int kind=0; kind<7; ++kind) {
         auto context = std::make_shared<grpc::ClientContext>();
+        // Exercise traced cancellation and deadline expiry while the writer owns the table lock.
+        if (kind >= 5) context->AddMetadata("traceparent", "00-11111111111111111111111111111111-2222222222222222-01");
         context->set_deadline(std::chrono::system_clock::now() + ((kind==4 || kind==6) ? 2s : 10s));
         observations.push_back(std::async(std::launch::async,[&,context,kind] {
             wire::MetadataTable table=protobuf::to_wire(blocked);
@@ -202,7 +205,19 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
               "cancelled lock waiter retained control thread");
         check(!publication_released,"peer progress depended on releasing the table writer");
     }
+    // A surviving observer must remain blocked across multiple cancellation
+    // checks, then see the published schema without a new request.
+    pending_read = std::async(std::launch::async, [&] {
+        return MetadataClient(server.endpoint()).describe_table(blocked);
+    });
+    const auto until = std::chrono::steady_clock::now() + 1s;
+    while (server.connection_stats().active != 2 && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(1ms);
+    check(server.connection_stats().active == 2 && pending_read.wait_for(50ms) == std::future_status::timeout,
+        "description bypassed the active table writer");
     release.release(); publisher.get();
+    check(pending_read.wait_for(2s) == std::future_status::ready && pending_read.get().schema.size() == 2,
+        "waiting description failed to observe the published schema");
     check(client.describe_table(blocked).schema.size()==2,"cancelled lock waiter disturbed publication");
     check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"cancelled lock waiter created a durable pin");
     // A rejected admission has not created a durable pin. Same-identity
