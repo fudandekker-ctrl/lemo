@@ -1,5 +1,7 @@
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/query/query_result.hpp"
+#include "lemo/query/native_job.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/cluster/resources.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include <transport.grpc.pb.h>
@@ -326,6 +328,53 @@ void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
         peer.calls["first"] == 2 && !peer.duplicate && !peer.conflict,
         "acquisition recovery changed its identity or desired outcome");
 }
+void shared_preparation(const fs::path &root, bool reset) {
+    struct Runner final : PlanningJobExecutor {
+        bool invalidate = false;
+        std::shared_ptr<ExecutionLifecycle> attachment;
+        DeliveredQueryResult run_job(CompiledQuery job) override {
+            attachment = job.lifecycle;
+            attachment->bind("domain");
+            attachment->execution_started();
+            attachment->finish(true);
+            if (invalidate) throw CachePartitionUnavailable(1, 0);
+            return {};
+        }
+    } runner;
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    auto owner = manager.create();
+    for (const auto &entry : job_versions())
+        owner->acquire(entry.table, entry.snapshot.catalog_revision, entry.snapshot.table_id);
+    MetadataReadPlanningJobs jobs(runner, &manager, job_versions(), {}, owner);
+    auto native = [] {
+        auto job = preparation_job();
+        job.native_job = std::make_shared<NativeJobCompilation>();
+        return job;
+    };
+    jobs.run_job(native());
+    bool refused = false;
+    try { runner.attachment->bind("unrelated"); } catch (const std::runtime_error &) { refused = true; }
+    check(refused, "borrower crossed domains");
+    runner.invalidate = reset;
+    try { jobs.run_job(native()); check(!reset, "missing cache failure"); }
+    catch (const CachePartitionUnavailable &) { check(reset, "unexpected cache failure"); }
+    check(peer.begins["first"] == 1 && peer.begins["second"] == 1, "duplicated preparation holds");
+    if (reset) runner.attachment->local_drained();
+    auto result = jobs.bind_final_read(native());
+    check((result.lifecycle == owner) != reset, "final read domain mismatch");
+    result.lifecycle->bind(reset ? "replacement" : "domain");
+    result.lifecycle->execution_started();
+    result.lifecycle->finish(false);
+    result.lifecycle->local_drained();
+    if (!reset) runner.attachment->local_drained();
+    eventually([&] { return manager.query_drained("domain") && manager.query_drained("replacement"); },
+        "shared read failed to drain");
+    manager.stop();
+    check(peer.states.size() == (reset ? 4 : 2), "unexpected read identity count");
+    for (const auto &entry : peer.states) check(entry.second == "aborted", "Job committed parent read");
+}
 void preparation_normal_routes(const fs::path &root) {
     Peer peer;
     MetadataReadManager manager(peer.endpoint, root);
@@ -354,6 +403,8 @@ int main() {
     try {
         preparation_cancelled_before_entry(root / "pre-cancel");
         preparation_acquisition_cancel_and_recovery(root / "acquire-cancel");
+        shared_preparation(root / "shared", false);
+        shared_preparation(root / "reset", true);
         preparation_normal_routes(root / "normal");
         isolation_and_proofs(root / "isolation");
         bounded_shutdown_and_recovery(root / "commit", true);

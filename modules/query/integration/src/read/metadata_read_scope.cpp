@@ -1,6 +1,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/query/query_result.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/cluster/resources.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/fingerprint.hpp"
@@ -82,10 +83,38 @@ ReadState decode(const std::string &bytes) {
     in>>std::ws;require(in.eof(),"trailing read scope journal data");return s;
 }
 void deferred(const std::exception &e) noexcept {capture_log([&] {log_stderr("master","metadata_read","WARN","read_scope_pending",e.what());});}
+bool same_version(const SourceSnapshot &a, const SourceSnapshot &b) {
+    return a.table_id == b.table_id && a.catalog_revision == b.catalog_revision &&
+        a.metadata_uri == b.metadata_uri && a.snapshot_id == b.snapshot_id;
+}
+
+// The SQL domain reports local drain after all shared Jobs detach. Each
+// preparation guard finishes its own action, never the parent transaction.
+class PreparationRead final : public ExecutionLifecycle {
+    std::shared_ptr<MetadataReadScope> owner_;
+public:
+    explicit PreparationRead(std::shared_ptr<MetadataReadScope> owner) : owner_(std::move(owner)) {}
+    void bind(const std::string &query) override { owner_->bind(query); }
+    void before_dispatch(const SchedulingWorker &worker) override { owner_->before_dispatch(worker); }
+    void execution_started() override { owner_->execution_started(); }
+    void local_drained() noexcept override { owner_->local_drained(); }
+    void finish(bool) noexcept override {}
+};
 class Scope final : public MetadataReadScope, public std::enable_shared_from_this<Scope> {
 public:
     std::mutex mutex;
     ReadState state;
+    // Recovery only closes reads and never lends them to a new execution.
+    std::vector<MetadataReadJobVersion> acquired;
+    bool covers(const MetadataReadJobVersion &version) {
+        std::lock_guard<std::mutex> guard(mutex);
+        return requested_end < 0 && state.desired < 0 &&
+            std::any_of(acquired.begin(), acquired.end(), [&](const auto &entry) {
+                return entry.table.catalog == version.table.catalog && entry.table.ns == version.table.ns &&
+                    entry.table.name == version.table.name && same_version(entry.snapshot, version.snapshot) &&
+                    entry.schema == version.schema;
+            });
+    }
     fs::path path;
     std::set<std::string> watching;
     bool done=false;
@@ -108,6 +137,9 @@ public:
             next.reads.push_back({table,id,revision,expected_id});save(std::move(next));endpoint=state.endpoint;}
         auto read = MetadataClient(Endpoint::parse(endpoint)).begin_read_transaction(
             table, id, revision, expected_id, equality, snapshot_only, cancelled);
+        const bool matched = read.transaction_id == id && read.table_id == expected_id &&
+            read.table.catalog == table.catalog && read.table.ns == table.ns && read.table.name == table.name &&
+            (!revision || read.revision == revision);
         // Observe the returned version, not just the requested revision. A later bind
         // supplies the actual execution identity, which need not exist at acquisition.
         log_planning_decision("metadata_read", "read_acquisition_shadow", [&](LogRecord &record) {
@@ -116,9 +148,6 @@ public:
             identity << std::quoted(read.table_id);
             metadata_schema(schema, read.schema);
             if (!read.storage_schema.empty()) metadata_schema(schema, read.storage_schema);
-            const bool matched = read.transaction_id == id && read.table_id == expected_id &&
-                read.table.catalog == table.catalog && read.table.ns == table.ns && read.table.name == table.name &&
-                (!revision || read.revision == revision);
             record.field("scope_id", scope_id).field("table_sha256", fingerprint_bytes(identity.str()).sha256)
                 .field("metadata_sha256", fingerprint_bytes(read.metadata).sha256)
                 .field("revision", uint64_t(read.revision)).field("snapshot_id", uint64_t(read.snapshot))
@@ -126,28 +155,39 @@ public:
                 .field("request_matched", uint64_t(matched)).field("snapshot_only", uint64_t(snapshot_only))
                 .field("has_predicate", uint64_t(equality.has_value()));
         });
+        require(matched, "metadata read differs from requested identity/version");
+        if (!equality) {
+            std::lock_guard<std::mutex> guard(mutex);
+            acquired.push_back({table, {read.table_id, read.revision, read.metadata, read.snapshot}, read.schema});
+        }
         return read;
     }
     void bind(const std::string &query) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.query.empty() || state.query==query,"read scope rebound");
+        require(!query.empty() && requested_end < 0 && state.desired < 0, "invalid read scope binding");
+        if (state.query == query) return;
         auto next=state;next.query=query;save(std::move(next));
         log_planning_decision("metadata_read", "read_scope_bound", [&](LogRecord &record) {
             record.field("scope_id", state.id).field("query_id", query).field("read_count", uint64_t(state.reads.size()));
         });
     }
     void before_dispatch(const SchedulingWorker &worker) override {
-        std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && !state.query.empty() && !worker.incarnation.empty(),"read dispatch after scope closing");
+        std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && requested_end < 0 && !state.query.empty() && !worker.incarnation.empty(),"read dispatch after scope closing");
         if(state.reads.empty())return;
         const auto key=worker_key(worker);if(state.workers.count(key))return;
         auto next=state;next.workers.emplace(key,Participant{worker,false});save(std::move(next));
     }
     void execution_started() override {
-        std::lock_guard<std::mutex> guard(mutex);auto next=state;require(next.desired==-1,"read execution already closing");
+        std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && requested_end < 0,"read execution already closing");
+        local_exit_seen = false;
+        if (!state.local_drained) return;
+        auto next=state;
         next.local_drained=false;save(std::move(next));
     }
     void local_drained() noexcept override {
         try {
             std::lock_guard<std::mutex> guard(mutex);local_exit_seen=true;
+            if (state.local_drained) return;
             auto next=state;next.local_drained=true;save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
     }
@@ -290,44 +330,80 @@ bool MetadataReadManager::query_drained(const std::string &query) const {
 }
 void MetadataReadManager::stop() {impl_->stop();}
 MetadataReadPlanningJobs::MetadataReadPlanningJobs(PlanningJobExecutor &jobs,MetadataReadManager *manager,
-        std::vector<MetadataReadJobVersion> versions, PlanningCheck check_cancelled)
-    : jobs_(jobs),manager_(manager),versions_(std::move(versions)),check_cancelled_(std::move(check_cancelled)) {}
+        std::vector<MetadataReadJobVersion> versions, PlanningCheck check_cancelled,
+        std::shared_ptr<MetadataReadScope> owner)
+    : owner_(std::move(owner)), jobs_(jobs),manager_(manager),versions_(std::move(versions)),check_cancelled_(std::move(check_cancelled)) {}
+namespace {
+template <typename Submit>
+auto submit_preparation(CompiledQuery job, bool borrowed, bool &retired, Submit submit) {
+    const auto scope = job.lifecycle;
+    try {
+        return submit(std::move(job));
+    } catch (const CachePartitionUnavailable &) {
+        // QueryService resets its native domain even if a cache fill failed.
+        if (borrowed) retired = true;
+        if (scope) scope->finish(false);
+        throw;
+    } catch (...) {
+        if (scope) scope->finish(false);
+        throw;
+    }
+}
+}
 DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
-    auto prepared = bind_fixed_read(std::move(job));
-    const auto scope = prepared.lifecycle;
-    try { return jobs_.run_job(std::move(prepared)); }
-    catch (...) { if (scope) scope->finish(false); throw; }
+    auto prepared = prepare(std::move(job), true);
+    return submit_preparation(std::move(prepared), borrowed_, retired_,
+        [&](CompiledQuery &&value) { return jobs_.run_job(std::move(value)); });
 }
 PreparedExchangeOutputs MetadataReadPlanningJobs::run_exchanges(CompiledQuery job, const std::vector<uint32_t> &targets) {
-    auto prepared = bind_fixed_read(std::move(job));
-    const auto scope = prepared.lifecycle;
-    try { return jobs_.run_exchanges(std::move(prepared), targets); }
-    catch (...) { if (scope) scope->finish(false); throw; }
+    auto prepared = prepare(std::move(job), true);
+    return submit_preparation(std::move(prepared), borrowed_, retired_,
+        [&](CompiledQuery &&value) { return jobs_.run_exchanges(std::move(value), targets); });
 }
 bool MetadataReadPlanningJobs::run_cache_fill(CompiledQuery job, DiskCacheGeneration &cache) {
-    auto prepared = bind_fixed_read(std::move(job));
-    const auto scope = prepared.lifecycle;
-    try { return jobs_.run_cache_fill(std::move(prepared), cache); }
-    catch (...) { if (scope) scope->finish(false); throw; }
+    return submit_preparation(bind_fixed_read(std::move(job)), borrowed_, retired_,
+        [&](CompiledQuery &&value) { return jobs_.run_cache_fill(std::move(value), cache); });
+}
+CompiledQuery MetadataReadPlanningJobs::bind_final_read(CompiledQuery job) {
+    if (borrowed_ && (retired_ || !job.native_job)) {
+        // QueryService discarded the old domain. Acquire replacement holds
+        // before retiring it, keeping old Worker proofs on the original ID.
+        auto replacement = bind_fixed_read(std::move(job));
+        owner_->finish(false);
+        return replacement;
+    }
+    job.lifecycle = owner_;
+    return job;
 }
 CompiledQuery MetadataReadPlanningJobs::bind_fixed_read(CompiledQuery job) {
+    return prepare(std::move(job), false);
+}
+CompiledQuery MetadataReadPlanningJobs::prepare(CompiledQuery job, bool allow_share) {
     check_cancelled_();
     require(!job.lifecycle,"preparation Job already owns a read lifecycle");
     if(!manager_ || job.snapshots.empty())return job;
-    const auto same=[](const SourceSnapshot &a,const SourceSnapshot &b) {
-        return a.table_id==b.table_id && a.catalog_revision==b.catalog_revision &&
-            a.metadata_uri==b.metadata_uri && a.snapshot_id==b.snapshot_id;
-    };
     // Resolve only against the caller's already fixed source bindings. A name
     // lookup/latest read here could switch versions between sampling and map.
     std::vector<const MetadataReadJobVersion *> selected;
     for(const auto &snapshot:job.snapshots) {
         check_cancelled_();
-        const auto found=std::find_if(versions_.begin(),versions_.end(),[&](const auto &value){return same(value.snapshot,snapshot);});
+        const auto found=std::find_if(versions_.begin(),versions_.end(),[&](const auto &value){return same_version(value.snapshot,snapshot);});
         require(found!=versions_.end() && snapshot.catalog_revision>0,"preparation Job has an unbound source version");
         selected.push_back(&*found);
     }
     check_cancelled_();
+    if (allow_share && !retired_ && job.native_job && !job.cache_preparation && owner_) {
+        auto *owner = dynamic_cast<Scope *>(owner_.get());
+        if (owner && std::all_of(selected.begin(), selected.end(), [&](auto version) {
+                check_cancelled_();
+                return owner->covers(*version);
+            })) {
+            job.lifecycle = std::make_shared<PreparationRead>(owner_);
+            borrowed_ = true;
+            check_cancelled_();
+            return job;
+        }
+    }
     auto scope=manager_->create();
     try {
         for(const auto *version:selected) {
@@ -335,7 +411,7 @@ CompiledQuery MetadataReadPlanningJobs::bind_fixed_read(CompiledQuery job) {
             const auto &fixed=version->snapshot;
             const auto read=scope->acquire(version->table,fixed.catalog_revision,fixed.table_id,{},true,check_cancelled_);
             check_cancelled_();
-            require(same(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema==version->schema,
+            require(same_version(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema==version->schema,
                 "preparation read differs from the already fixed version/schema");
         }
         check_cancelled_();
@@ -346,7 +422,8 @@ CompiledQuery MetadataReadPlanningJobs::bind_fixed_read(CompiledQuery job) {
 
 std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
     PlanningJobExecutor *jobs, MetadataReadManager *manager, const TableCatalog &fixed,
-    const std::function<MetadataTable(const std::string &)> &resolve_table, const PlanningCheck &check_cancelled) {
+    const std::function<MetadataTable(const std::string &)> &resolve_table, const PlanningCheck &check_cancelled,
+    std::shared_ptr<MetadataReadScope> owner) {
     check_cancelled();
     if (!jobs) return std::nullopt;
     std::vector<MetadataReadJobVersion> versions;
@@ -358,7 +435,7 @@ std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
         }
     }
     check_cancelled();
-    return std::optional<MetadataReadPlanningJobs>(std::in_place, *jobs, manager, std::move(versions),check_cancelled);
+    return std::optional<MetadataReadPlanningJobs>(std::in_place, *jobs, manager, std::move(versions),check_cancelled,std::move(owner));
 }
 
 }

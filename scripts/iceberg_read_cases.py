@@ -301,12 +301,24 @@ def check_basic_read_case(case, *, query, failed, location, first, faults):
         raise ValueError(f'Unknown basic Iceberg read case: {case}')
 
 
+RANGE_READ_SQL = ('SELECT a.user_id FROM business.orders a JOIN business.orders b '
+                  'ON a.user_id=b.user_id ORDER BY a.user_id')
+
+
+def range_read_rows(expected):
+    counts = Counter()
+    for (key, _), count in expected.items():
+        if key is not None:
+            counts[key] += count
+    return [[str(key)] for key in sorted(counts) for _ in range(counts[key] ** 2)]
+
+
 def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected, master_log=None, workers=()):
     """Original terminal read failure assertions; unknown cleanup retires the host."""
     import sqlite3
     if case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
         # Request a distributed full sort without the TopN shortcut. Require
-        # an actual preparation event as well as independent TM acquisitions;
+        # an actual preparation event as well as one shared TM acquisition;
         # sorted rows alone cannot establish the preparation path.
         reads_drained()
         def transactions():
@@ -336,7 +348,7 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
         before_jobs = preparation_ids()
         before = transactions()
         previous_partitions = int(query('SHOW lemo.query_partitions')[0][0])
-        sql = 'SELECT user_id FROM business.orders ORDER BY user_id NULLS FIRST'
+        sql = RANGE_READ_SQL
         cancelled = case == 'read_range_preparation_cancel'
         mismatched = case == 'read_range_version_mismatch'
         stopped = []
@@ -344,7 +356,6 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
         try:
             query('SET lemo.query_partitions=3')
             if mismatched:
-                faults['range_exact_acquisitions'] = set()
                 faults['range_read_version_mismatch'] = True
             if case == 'read_range_end_response_loss':
                 faults['drop_read_end'] = True
@@ -370,7 +381,7 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
                         time.sleep(.02)
                     acquired_inflight = {identity: value for identity, value in transactions().items()
                                          if identity not in before}
-                    assert sum(value[0] == 'active' for value in acquired_inflight.values()) >= 2, acquired_inflight
+                    assert len(acquired_inflight) == 1 and next(iter(acquired_inflight.values()))[0] == 'active', acquired_inflight
                     client.cancel()
                     deadline = time.monotonic() + 10
                     while not (event_ids('query_cancel_requested') & (preparation_ids() - before_jobs)):
@@ -378,7 +389,7 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
                         time.sleep(.02)
                     held_after_cancel = {identity: value for identity, value in transactions().items()
                                          if identity not in before}
-                    assert sum(value[0] == 'active' for value in held_after_cancel.values()) >= 2, (
+                    assert held_after_cancel == acquired_inflight, (
                         'cancellation released a read before the stopped Worker confirmed exit', held_after_cancel)
                 finally:
                     for worker in stopped:
@@ -390,13 +401,12 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
             elif mismatched:
                 rows, errors, _, _ = client.query(sql)
                 assert not rows and errors and not faults['range_read_version_mismatch'], (rows, errors)
-                assert errors[0]['C'] == 'XX000' and 'preparation read differs' in errors[0]['M'], errors
+                assert errors[0]['C'] == 'XX000' and 'metadata read differs' in errors[0]['M'], errors
                 assert not preparation_ids() - before_jobs, 'mismatched preparation dispatched a Job'
             else:
                 rows = query(sql)
         finally:
             faults.pop('range_read_version_mismatch', None)
-            faults.pop('range_exact_acquisitions', None)
             if query_pending:
                 # A timeout before ReadyForQuery retires this session. Never
                 # issue a SET on a connection that still owns an active query.
@@ -404,20 +414,18 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
                     client.cancel()
                 except Exception:
                     pass
-                client.socket.close()
+                # The fixture owns closing the failed connection.
             else:
                 query(f'SET lemo.query_partitions={previous_partitions}')
-        keys = [key for (key, _), count in expected.items() for _ in range(count)]
-        keys.sort(key=lambda key: (key is not None, key if key is not None else 0))
         if not cancelled and not mismatched:
-            assert rows == [[None if key is None else str(key)] for key in keys], rows
+            assert rows == range_read_rows(expected), rows
         reads_drained()
         deadline = time.monotonic() + 10
         while not mismatched and not preparation_ids() - before_jobs:
             assert time.monotonic() < deadline, 'ordered read did not execute a real preparation Job'
             time.sleep(.02)
         acquired = {identity: value for identity, value in transactions().items() if identity not in before}
-        assert len(acquired) >= 2, ('Range preparation and main read need independent acquisitions', acquired)
+        assert len(acquired) == 1, ('expected one shared Range read', acquired)
         if cancelled or mismatched:
             assert any(value[0] == 'aborted' for value in acquired.values()), acquired
             assert query('SELECT 1') == [['1']], 'cancelled session was not reusable'
@@ -425,8 +433,16 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
             assert all(value[0] == 'committed' for value in acquired.values()), acquired
         if case == 'read_range_end_response_loss':
             assert not faults['drop_read_end'], 'read end response loss was not reached'
-        assert len({value[1:] for value in acquired.values()}) == 1, (
-            'preparation and main read must consume the same fixed table and metadata', acquired)
+        if cancelled:
+            assert acquired.keys() == acquired_inflight.keys(), acquired
+            # PG may cancel before a terminal release is accepted. Keep the
+            # original consumer lease and observe the same execution retire.
+            cancelled_ids = event_ids('query_cancel_requested') & (preparation_ids() - before_jobs)
+            assert len(cancelled_ids) == 1, cancelled_ids
+            deadline = time.monotonic() + 40
+            while not cancelled_ids <= event_ids('query_released'):
+                assert time.monotonic() < deadline, ('cancelled query retained', cancelled_ids)
+                time.sleep(.1)
     elif case == 'read_execution_abort':
         reads_drained()
         with sqlite3.connect(store / 'catalog.db') as db:

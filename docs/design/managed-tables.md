@@ -95,6 +95,10 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 后台隔离参考固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskResultGetter](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 及 [TaskResultGetterSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala) 的远端结果丢失与重试断言：耗时远端操作交给固定后台执行资源，状态权威仍留在原所有者。这里只采用隔离原则，两个执行线程、作用域轮转和持久读取收尾是 Lemo 适配，不移植 Spark 的结果队列或 Task 重算。停止等待使用固定 gRPC 1.76.0 `ClientContext::TryCancel` 的线程安全、尽力取消合同，并核对同版本 `client_callback_end2end_test.cc` 的取消及完成状态竞争；不把取消当作事务终态。上游测试未执行。
 
+只读 SQL 的原生准备 Job 可借用主读取作用域。入口逐项核对已成功获取且无行谓词的表名、表身份、revision、metadata URI、snapshot ID 和 Schema。执行绑定须为同一 query ID，重复绑定不重写日志。每个 Job 仍须在派发前登记 Worker。准备 Job 结束不决定事务终态，执行域关闭后才报告本地退出。主查询成功或失败决定收尾意图。写入、缓存填充及无法证明覆盖的准备读取沿用独立固定版本获取。
+
+缓存分区不可用导致执行域重建时，已借出的作用域停止接受新 Job。后续准备独立获取，最终查询先取得替代保护，再取消旧域持有。旧域的远端退出证据只适用于旧身份。可借用版本仅在进程内保留，恢复只按原日志收尾。持有者统一回收参考 PostgreSQL 17.4 的 `snapmgr.c` 注册、注销和资源回收路径及 `portals.sql` 回滚场景。Lemo 使用已有 SQL 执行域和持久参与者证明。
+
 <a id="preparation-read-cancellation"></a>
 准备 Job 的 `MetadataReadPlanningJobs` 显式持有父 `PlanningCheck`：绑定版本、进入 Job、逐表获取固定版本、获取返回后及提交执行前均检查取消；同一上下文传给 `MetadataReadScope::acquire` 和 `BeginReadTransaction`，在途取消沿现有 gRPC 订阅停止客户端等待。无受管来源或无 snapshot 的保守路径同样检查取消，再委派原执行器。取消不证明远端未获取：既有持久身份先于 RPC 写入，失败沿原 `finish(false)` 与 `CancelReadAcquisition` 围栏收敛，收尾未知继续保留日志并按原身份恢复，不以取消事件清空读取保护。底层持久文件 I/O 的不可中断限制保留。
 
@@ -103,11 +107,11 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 `metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，另核对准备读取的正常/旁路委派、接纳前取消、在途获取取消后不申请下一表/不提交 Job、获取已执行但回复未知的持久身份恢复；并覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
 
 <a id="metadata-read-close-integration-validation"></a>
-**读取收尾及准备获取取消的组合验证**：`query_preparation` 核对真实 `FixedQuerySources` 的取消先于授权、回调复制隔离和 `ScopedQueryCompiler` 保留来源异常；`native_range_read_lifecycle` 复用 `native_range_rdd_execution` 的夹具，核对准备 Job 独立获取固定版本、远端退出确认前保留读取持有、取消后的原意图收尾及版本不匹配时拒绝派发，完整 `native_range_rdd_execution` 另含本机 Worker 执行场景；`plan_service` 通过真实 QueryService 和元信息 RPC peer 核对读取获取的正常回复、显式取消、停服、回复未知日志及按原身份重启恢复。准备入口显式包含所检查的 Generator/Sample 完整定义，避免依赖其它头文件偶然传入声明。
+**读取收尾及准备获取取消的组合验证**：`query_preparation` 核对真实 `FixedQuerySources` 的取消先于授权、回调复制隔离和 `ScopedQueryCompiler` 保留来源异常；`native_range_read_lifecycle` 复用 `native_range_rdd_execution` 的夹具，核对无父作用域时准备 Job 独立获取固定版本、远端退出确认前保留读取持有、取消后的原意图收尾及版本不匹配时拒绝派发，完整 `native_range_rdd_execution` 另含本机 Worker 执行场景；`plan_service` 通过真实 QueryService 和元信息 RPC peer 核对读取获取的正常回复、显式取消、停服、回复未知日志及按原身份重启恢复。准备入口显式包含所检查的 Generator/Sample 完整定义，避免依赖其它头文件偶然传入声明。
 
-上述场景分别跨越准备、读取管理器与服务边界；Range 的读取持有场景采用受控 `PlanningJobExecutor`，QueryService 的读取获取场景采用受控编译回调，元信息 peer 也不是真实 TM。它们不能证明同一 SQL 经生产 `ScopedQueryCompiler`、真实 Range 准备 Job、QueryService 和真实 metadata 服务的完整组合已验收。`native_range_rdd_execution` 当前被 [Range RDD owner](../reference/rdd-core.md#native-range-rdd) 记录的规划运行失败阻断，尚未到达上述读取持有断言，恢复入口后仍需补验。**剩余组合证据缺口（L2，待专项处理）**：主 owner 为本节，接收人待分配；下一步需贯通上述生产组合，核对取消、固定版本、退出确认及恢复交接，不以各入口分别通过替代端到端验收。重新进入 L1 的条件是具备该组合场景及正式入口。
+`metadata_read_scope` 另用受控执行器核对两表多 Job 同域借用、拒绝跨域绑定、主查询取消及缓存失效后独立获取。
 
-`pg_hdfs_iceberg_real` 新增具名 `read_range_preparation_holds`：沿真实 PG、QueryService、编译器、Worker 及 metadata 服务以三分区请求执行无 LIMIT 的全局排序，比较独立预期的完整有序结果，并要求实际 `planning_job_started` 事件及至少两个新读取身份；TM 中这些身份须固定同一表/metadata，正常结束后均为 committed，读取日志及活跃持有排空。该断言不以排序结果或获取次数单独证明准备 Job 已执行；事件本身为通用准备事件，尚无 Range 类型的独立事件身份核验。**仅接入源码，按用户要求未编译、未运行**；仍未关闭生产组合验收，新增源码场景 `read_range_preparation_cancel` 在真实准备事件与活跃持有后取消，并恢复 Worker、核对 aborted 终态和会话可复用；`read_range_end_response_loss` 丢失实际收尾回复后核对原身份终态；`read_range_version_mismatch` 在 metadata 代理篡改独立精确版本获取回复，要求拒绝及释放；`read_range_close_journal_restart` 沿原持久收尾夹具执行排序、重启并保留原终态意图。均未编译、未运行；后者仍模拟关闭确认尚未落盘，不是任意指令级崩溃覆盖。实际 Range 路径、未确认退出期间持有及无错误派发的组合证据仍待核实。
+`pg_iceberg` 和 `pg_hdfs_iceberg_real` 的 `read_range_preparation_holds` 要求三分区自连接的全局排序结果、实际准备事件及单一已提交读取身份。`read_range_preparation_cancel` 核对 Worker 停止期间取消仍保留原身份，恢复后退出并取消读取。`read_range_end_response_loss` 丢失收尾回复，`read_range_version_mismatch` 篡改首次回复的固定表身份并核对派发前拒绝，`read_range_close_journal_restart` 模拟关闭确认未落盘后重启。通用准备事件不单独证明 Job 类型。本地和真实 HDFS 的执行证据分开记录。
 
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 

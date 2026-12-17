@@ -208,7 +208,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             require(dynamic || named != catalog_tables.end(),
                                 "fixed read has no registered metadata table binding");
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
-                        },check_cancelled);
+                        },check_cancelled, table_write ? nullptr : scope);
                     const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
                     std::optional<TableCatalog> fallback_sources;
                     if (!table_write && spark_read_application->has_shared_planning_owner())
@@ -242,9 +242,11 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             });
                     }
                     bind_broadcast_partition_pruning(lowered, selectors, dynamic_pruning);
+                    if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(lowered.query));
                     return std::move(lowered.query);
                 }();
-                compiled.lifecycle=scope;return compiled;
+                if (!compiled.lifecycle) compiled.lifecycle = scope;
+                return compiled;
                 } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
         }) {}
 

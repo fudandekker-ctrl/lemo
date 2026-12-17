@@ -993,17 +993,12 @@ def main():
                 action = faults['ddl_after']; faults['ddl_after'] = None; action()
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL response lost after metadata publication')
             if (request.service == 'Metadata' and request.method == 'BeginReadTransaction'
-                    and request.message.snapshot_only and request.message.table.name == 'orders'
+                    and request.message.table.name == 'orders'
                     and faults.get('range_read_version_mismatch')):
-                seen = faults.setdefault('range_exact_acquisitions', set())
-                seen.add(request.message.transaction_id)
-                # Main execution fixes its input first (latest or exact). The
-                # independent preparation then requests that exact revision.
-                if len(seen) >= 2 and request.message.revision > 0:
-                    faults['range_read_version_mismatch'] = False
-                    reply.revision += 1
-                # Corrupt only the reply to an exact-version acquisition. The
-                # real TM has already persisted the original identity for cleanup.
+                # The first acquisition can request latest. Corrupt the fixed
+                # table identity while preserving the real TM cleanup identity.
+                faults['range_read_version_mismatch'] = False
+                reply.table_id += '-wrong-version'
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and faults['drop_read_begin']:
                 faults['drop_read_begin'] = False
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read acquisition response')
@@ -3311,10 +3306,8 @@ def main():
             faults['block_read_end'] = True
             if read_write_case == 'read_range_close_journal_restart':
                 query('SET lemo.query_partitions=3')
-                keys = [key for (key, _), count in expected.items() for _ in range(count)]
-                keys.sort(key=lambda key: (key is not None, key if key is not None else 0))
-                assert query('SELECT user_id FROM business.orders ORDER BY user_id NULLS FIRST') == [
-                    [None if key is None else str(key)] for key in keys]
+                from iceberg_read_cases import RANGE_READ_SQL, range_read_rows
+                assert query(RANGE_READ_SQL) == range_read_rows(expected)
             else:
                 assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
             deadline = time.monotonic() + 10
@@ -3324,10 +3317,10 @@ def main():
             pending_reads = list((root / 'master/metadata-reads').glob('*.read'))
             assert pending_reads, 'unknown read end lost recovery journal'
             if read_write_case == 'read_range_close_journal_restart':
-                assert len(pending_reads) >= 2, 'main and preparation scopes must survive unknown cleanup'
+                assert len(pending_reads) == 1, 'shared scope must survive unknown cleanup'
                 with sqlite3.connect(store / 'catalog.db') as db:
                     active = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='active'").fetchone()[0]
-                assert active >= 2, 'unknown cleanup released the main or preparation read before recovery'
+                assert active == 1, 'shared read must remain active before recovery'
             master.terminate()
             master.wait(timeout=10)
             # Model a crash just before persisting a Worker-close acknowledgement.

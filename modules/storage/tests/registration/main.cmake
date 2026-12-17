@@ -185,6 +185,7 @@ macro(lemo_register_storage_tests_part_087)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --real-hdfs --sql-ddl-only --webhdfs-read)
     set_tests_properties(pg_hdfs_iceberg_sql_ddl_partition_recovery_real PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_iceberg --cases
+      read_range_preparation_holds read_range_end_response_loss read_range_preparation_cancel read_range_version_mismatch read_range_close_journal_restart
       insert_explain_admission initial_append_and_snapshot out_of_range_pruning matching_key_read
       prepared_filtered_append prepared_empty_append publication_receipt_replay begin_write_interruption
       seal_write_interruption commit_write_interruption historical_snapshot_after_self_append read_write_transaction_rejection
