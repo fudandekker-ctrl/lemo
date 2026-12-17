@@ -36,6 +36,8 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 开启 trace 后，Master 的 `query_execution.analysis`、`query_execution.optimizer` 和 `query_execution.physical_plan` 分别记录按依赖顺序读取惰性计划的区间，含缓存命中。`query_execution.optimize` 包含分析和优化，`query_execution.prepare` 记录随后读取准备计划的区间。Worker 的 `native_region.restore` 包含逐节点的 `native_region.connection`，`native_plan.submit` 只覆盖 DuckDB Submit 调用，后续 Fetch 仍可能执行计算。嵌套区间不可相加，多任务累计时间不代表关键路径。macOS 详细 trace 会额外解析调用栈符号，延迟基线使用关闭 trace 的独立样本。
 
+排序 Join 的 Range 采样可按同一请求的 trace ID 核对。`spark_read.range_partitioning` 从构造 RangePartitioner 到生成分区边界，含采样 Job 和可能的重采样。`spark_read.range_sample_read` 从 Job 返回并检查交付物后开始，到该次本地读取器释放为止。其中 `preparation_reader.acquire` 覆盖[借用实例](../reference/rdd-core.md#preparation-job-artifact-lifetime)，未命中才嵌套 `preparation_reader.database`（实例构造）。`preparation_reader.connect`、`preparation_reader.parquet_query`、`preparation_reader.close` 分别测连接创建、同步 Parquet 查询和关闭连接、撤销授权及归池检查。未归池实例在成员析构时销毁，该销毁只计入外层回读。`spark_read.range_sample_consume` 覆盖类型核对、Fetch 和样本收集。配置、路径授权、查询结果对象析构及计时记录等开销未单列。子查询也使用同一读取器，统计 Range 时只取回读区间内的事件。
+
 ## HDFS SELECT 结果写出对比
 
 显式入口与配置见[runner](runner.md#hdfs-select-结果写出性能对比)。同一 Release 制品只切换本地封存后 WebHDFS 上传与原生 HDFS 直写，两套计算实例使用相同数据、SQL、资源和读取后端；一次只运行一条查询。记录 Shuffle 输出内存配置，不能把禁用内存存储的磁盘路径结果外推为所有默认配置收益。热缓存预热和交替顺序固定，不清共享缓存；单机 NN/DN、同一数据盘及复制数1的观察不外推物理多机。

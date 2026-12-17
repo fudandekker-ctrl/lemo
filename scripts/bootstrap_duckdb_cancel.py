@@ -44,7 +44,8 @@ BASE_PATCHES = {
                '0025-stable-list-set-operations.patch',
                '0026-map-key-policy-and-construction.patch',
                '0027-exact-parquet-numeric-types.patch',
-               '0028-multiple-exact-partition-statistics.patch'),
+               '0028-multiple-exact-partition-statistics.patch',
+               '0029-revoke-allowed-path.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 

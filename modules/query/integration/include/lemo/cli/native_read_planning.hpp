@@ -27,6 +27,7 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 namespace lemo {
+namespace native_preparation_detail { class ResultReaderPool; }
 class NativeRDDPlanningServices;
 struct NativePlanningOptions;
 // Real host adapters for the bounded native entry, not test providers. Catalog
@@ -99,6 +100,7 @@ private:
     const std::shared_ptr<NativeSparkContext> context_;
     const NativePlanningServicesAttachment planning_services_;
     NativeReadPlanningRoots roots_;
+    const std::shared_ptr<native_preparation_detail::ResultReaderPool> reader_pool_;
 };
 struct NativeReadQueryPreparation {
     std::shared_ptr<sql::internal::SQLConf> conf;
