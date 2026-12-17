@@ -174,3 +174,5 @@ Stage/Exchange摘要优先；随后展示Task样例，全局最多16个、每Sta
 
 
 Plan24 在表输出中保存 `count_matched_rows`。终端计算多出一列 BOOLEAN，Worker 去掉该列后写出目标 Schema，并在关闭回执记录实际命中行数。普通计划继续用既有格式。
+
+带显式表存储 Schema 的保存计划使用版本32，在头部 `features` 行保存 cache、partition spec、multi-field spec 的存在位，并在 TableOutput 的逻辑 Schema 后保存 `table_storage_schema`。其余字段仍复用对应现有合同；非法的 multi-field/non-partition 标志组合拒绝。旧版本不能解释新载荷，需配套制品重新编译；既有不带该字段的计划保留原版本和解析行为。该描述仅用于固定表版本的实际物理类型，不改变查询输出逻辑 Schema、Stage 图或选中 Attempt 权威。

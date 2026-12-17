@@ -5202,7 +5202,7 @@ int main(int argc,char **argv) {
         if (argc == 2 && std::string(argv[1]) == "--shared-source-cases") {
             run_shared_source_cases(); return 0;
         }
-        if (argc == 6) {
+        if (argc == 4) {
             const std::string mode = argv[1];
             if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
                     mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
@@ -5220,7 +5220,7 @@ int main(int argc,char **argv) {
                     mode == "--pg-shared-graph-result-read-loss" ? lemo::test::PgAqeScenario::ResultReadLoss :
                     mode == "--pg-shared-graph-sibling-order" ? lemo::test::PgAqeScenario::SiblingOrder :
                     lemo::test::PgAqeScenario::DirectJoin;
-                lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]}, scenario);
+                lemo::test::run_pg_aqe_recovery_master(argv[2], lemo::Endpoint::parse(argv[3]), scenario);
                 return 0;
             }
         }

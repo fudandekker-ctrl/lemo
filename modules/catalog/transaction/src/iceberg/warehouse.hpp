@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/storage/hdfs_native_backend.hpp"
+#include "lemo/storage/s3_write.hpp"
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -17,7 +18,8 @@ public:
     Warehouse(const std::filesystem::path &service_root, bool existing_catalog);
     std::shared_ptr<Warehouse> independent_reader(bool maintenance_cache = false) const;
     const std::string &location() const { return location_; }
-    bool remote() const { return bool(hdfs_) || bool(native_hdfs_); }
+    bool remote() const { return s3_ || bool(hdfs_) || bool(native_hdfs_); }
+    bool hdfs() const {return bool(hdfs_) || bool(native_hdfs_);}
     void check(const std::string &) const;
     bool exists(const std::string &) const;
     std::filesystem::path stage(const std::string &) const;
@@ -31,9 +33,10 @@ public:
     void publish(const std::string &, const std::filesystem::path &) const;
     void publish_bytes(const std::string &, std::string_view bytes) const;
     void remove(const std::string &) const;
+    void remove_verified(const std::string &, const FileFingerprint &) const;
     std::string gc_namespace() const;
     void require_gc_namespace(std::string_view identity) const;
-    void remove_committed_inode(const std::string &uri, std::string_view identity) const;
+    void remove_committed_identity(const std::string &uri, std::string_view identity) const;
     void cleanup_lease_probe() const;
     bool remove_closed_upload_inode(const std::string &uri, const std::string &inode);
 private:
@@ -47,6 +50,7 @@ private:
     std::map<std::string, std::pair<uint64_t, std::chrono::steady_clock::time_point>> lease_waiters_;
     uint64_t lease_ticket_ = 0;
     bool hdfs_closed(const std::string &uri) const;
+    bool s3_ = false;
     std::string location_;
     std::string cache_directory_ = "warehouse-cache";
     std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();

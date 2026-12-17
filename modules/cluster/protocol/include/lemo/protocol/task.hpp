@@ -13,7 +13,7 @@
 namespace lemo {
 
 // Task envelope schema generation; independent of computation kind and options.
-inline constexpr uint32_t current_task_protocol = 1;
+inline constexpr uint32_t current_task_protocol = 3;
 
 struct TaskIdentity {
     std::string query_id;
@@ -103,6 +103,8 @@ struct TableOutput {
     std::string upload_registry;
     bool count_matched_rows = false;
     std::optional<IcebergWritePartitionSpec> partition_spec;
+    Schema storage_schema = {}; // Explicit versioned table storage adaptation.
+    bool preserve_input_file = false;
 
     uint32_t partition_source() const {
         return partition_spec ? partition_spec->source_id : identity_partition_source;

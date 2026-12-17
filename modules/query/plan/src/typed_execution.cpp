@@ -542,6 +542,8 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
                 (!stage.table_output || (stage.table_output->port==previous->original.table_output->port &&
                     stage.table_output->schema==previous->original.table_output->schema &&
+                    stage.table_output->storage_schema==previous->original.table_output->storage_schema &&
+                    stage.table_output->preserve_input_file==previous->original.table_output->preserve_input_file &&
                     stage.table_output->destination==previous->original.table_output->destination &&
                     stage.table_output->identity_partition_source==previous->original.table_output->identity_partition_source &&
                     stage.table_output->partition_spec==previous->original.table_output->partition_spec &&

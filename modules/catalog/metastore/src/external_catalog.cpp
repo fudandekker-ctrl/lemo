@@ -1,3 +1,4 @@
+#include "lemo/catalog/managed_types.hpp"
 #include "external_catalog.hpp"
 #include "iceberg/provider.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
@@ -274,6 +275,8 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
         auto md=take(iceberg::TableMetadataUtil::Read(*io,location.string()));
         info.metadata=location.string();info.revision=version;info.schema_id=md->current_schema_id;
         info.snapshot=md->current_snapshot_id>0?md->current_snapshot_id:0;info.schema=iceberg_public_schema(*take(md->Schema()));
+        const auto storage_schema=iceberg_public_schema(*take(md->Schema()),false);
+        if (storage_schema!=managed_storage_schema(info.schema)) info.storage_schema=storage_schema;
         result.source_identity=md->table_uuid;result.definition_version=location.string();
         result.layout.default_spec_id=md->default_spec_id;
         for (const auto &spec:md->partition_specs) {

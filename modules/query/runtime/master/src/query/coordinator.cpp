@@ -854,6 +854,8 @@ struct NetworkCoordinator::Impl {
                                 bool(revised->table_output)==bool(previous->table_output) &&
                                 (!revised->table_output || (revised->table_output->port==previous->table_output->port &&
                                     revised->table_output->schema==previous->table_output->schema &&
+                                    revised->table_output->storage_schema==previous->table_output->storage_schema &&
+                                    revised->table_output->preserve_input_file==previous->table_output->preserve_input_file &&
                                     revised->table_output->destination==previous->table_output->destination &&
                                     revised->table_output->identity_partition_source==previous->table_output->identity_partition_source &&
                                     revised->table_output->partition_spec==previous->table_output->partition_spec &&

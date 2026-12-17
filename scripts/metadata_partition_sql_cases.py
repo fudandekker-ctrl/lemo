@@ -358,18 +358,20 @@ def exercise_time_uuid_smallint(query, location, client):
     query('ALTER TABLE dates.scalars ADD COLUMN optional_clock TIME')
     query('ALTER TABLE dates.scalars ADD COLUMN optional_uuid UUID')
     assert query('SELECT small_value,optional_clock,optional_uuid FROM dates.scalars') == [[None, None, None]]
-    for table, statement in [
-        ('times', "INSERT INTO dates.times SELECT TIME '24:00:00', user_id FROM business.input WHERE user_id = 1"),
-        ('scalars', f"INSERT INTO dates.scalars SELECT TIME '24:00:00', "
-                    f"'{second}'::uuid, 1, NULL::integer, NULL::time, NULL::uuid "
-                    "FROM business.input WHERE user_id = 1"),
-    ]:
-        before = location(table, 'dates')
-        _, errors, _, _ = client.query(statement)
-        assert errors and 'Iceberg TIME' in errors[0]['M'], (statement, errors)
-        assert location(table, 'dates') == before, 'invalid TIME changed the Iceberg table head'
+    # Standard Iceberg TIME partition sources retain their narrower domain.
+    before = location('times', 'dates')
+    statement = "INSERT INTO dates.times SELECT TIME '24:00:00', user_id FROM business.input WHERE user_id = 1"
+    _, errors, _, _ = client.query(statement)
+    assert errors and 'Iceberg TIME' in errors[0]['M'], (statement, errors)
+    assert location('times', 'dates') == before, 'invalid partition TIME changed the table head'
     assert query('SELECT count(*) FROM dates.times') == [['5']]
-    assert query('SELECT count(*) FROM dates.scalars') == [['1']]
+    # The approved ordinary logical TIME domain includes 24:00 (DuckDB
+    # time_beyond_day.test). Its original and newly added columns use long storage.
+    query(f"INSERT INTO dates.scalars SELECT TIME '24:00:00', '{second}'::uuid, 1, "
+          "NULL::integer, TIME '24:00:00', NULL::uuid FROM business.input WHERE user_id = 1")
+    assert query('SELECT clock,optional_clock FROM dates.scalars ORDER BY value') == [
+        ['24:00:00', '24:00:00'], ['12:34:56.000001', None]]
+    assert query('SELECT count(*) FROM dates.scalars') == [['2']]
 
 
 def exercise(binary, endpoint, store, root, fixture, run, query, client, new_client,

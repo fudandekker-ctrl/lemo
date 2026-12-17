@@ -90,6 +90,7 @@ def digest(path):
 def site_config(path=None):
     site = read(path or os.environ.get('LEMO_NIGHTLY_SITE', DEFAULT_SITE))
     site.setdefault('downloads_dir', site['remote_parent'] + '/lemo-downloads')
+    site['ports'].setdefault('metadata', 31693)
     for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
@@ -697,7 +698,7 @@ class Deployment:
         if transfer['bundle']:
             self.docker('exec','-w','/work/source',build,'sh','-c',
                         'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
-        command=['python3','scripts/prepare_dev.py',
+        command=['python3','scripts/prepare_dev.py','--with-metadata',
                  '--downloads-dir','/downloads',
                  '--pg-source-archive','/pg-source.tar.bz2', *shared['arguments'],
                  '--dependency-reuse', config.get('dependency_reuse', 'auto'),
@@ -732,7 +733,7 @@ class Deployment:
             self.compiler_cache_version = self.docker('exec', build, 'ccache', '--version').strip()
             self.docker('exec', build, 'python3', '-c',
                         'from pathlib import Path; Path("/work/ccache-stats.log").touch(exist_ok=False)')
-        if environment.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND') == 'native':
+        if environment.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND') == 'native' or self.site.get('hdfs_dataset') or source.get('prefix','').startswith('hdfs://'):
             command += ['--with-hdfs-writer']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
@@ -761,7 +762,7 @@ class Deployment:
         package_source_script = inspect.getsource(complete_package_source) + chr(10) + 'complete_package_source(*__import__("sys").argv[1:])' + chr(10)
         self.docker('exec', build, 'python3', '-c', package_source_script, '/build-cache', '/package', timeout=300)
         self.docker('exec','-w','/work/source',build,'python3','modules/application/deployment/deploy_cluster.py','pack','--source','/work/source',
-                    '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz','--without-metadata',timeout=1800)
+                    '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz',timeout=1800)
         self.docker('exec',build,'tar','-xzf','/work/release.tar.gz','-C','/work/release',timeout=300)
         self.docker('exec',build,'chmod','-R','a+rX','/work/release')
         self.remote.run(['chmod','777',base,base+'/results',base+'/results/telemetry',base+'/logs',base+'/worker'])
@@ -790,19 +791,20 @@ class Deployment:
                    '--task-execution-timeout-ms': 300000, '--task-admission-timeout-ms': 300000}
         if runtime_filter is not None:
             options['--query-optimizer-rule'] = 'runtime-filter=' + runtime_filter
+        catalog = f'{host}:{site["ports"]["metadata"]}'
         tables = read(self.directory/'run.json')['manifest']['tables']
-        shared_tables = {}
+        if source and site.get('extensions'):
+            options['--master-extension-directory'] = '/extensions'
+        metadata_env = {key:value for key,value in native_env.items() if key.startswith(('LEMO_STORAGE_HDFS_','LEMO_STORAGE_S3_'))}
         if source:
-            options['--master-object-table'] = [f'{table["name"]}={source["prefix"]}{file["file"]}'
-                                         for table in tables for file in table['files']]
-            if site.get('extensions'):
-                options['--master-extension-directory'] = '/extensions'
-        else:
-            shared_tables = {table['name']: ['/work/dataset/' + file['file'] for file in table['files']]
-                             for table in tables}
+            metadata_env['LEMO_METADATA_WAREHOUSE_URI'] = (urlsplit(source['prefix']).scheme+'://' + urlsplit(source['prefix']).netloc +
+                '/lemo/nightly/' + self.run_id + '/warehouse')
         master_config = dict(master_listen_endpoint=master, master_advertise_host=host, master_state_directory='/work/results/master',
-                             master_frontend_roles=['bench'], master_metadata_endpoint=None, master_shared_tables=shared_tables,
+                             master_frontend_roles=['bench'], master_metadata_endpoint=catalog,
+                             master_managed_namespaces={'business':'local.nightly'},
                              options=options, environment=native_env)
+        metadata_config = dict(metadata_listen_endpoint=catalog,metadata_state_directory='/work/results/metastore',
+                               environment=metadata_env)
         instances = [('control', 'master', master_config, resources['control_cpus'],
                       resources['control_memory'], mounts)]
         for index in range(len(resources['worker_cpus'])):
@@ -827,8 +829,12 @@ class Deployment:
             self.remote.run(['chmod', '755', remote])
             self.remote.upload(local, remote + '/conf/' + local.name)
             self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
+        local = self.directory / 'instances/control/conf/metadata.conf'
+        write(local,metadata_config)
+        self.remote.upload(local,self.base+'/instances/control/conf/metadata.conf')
+        self.remote.run(['chmod','644',self.base+'/instances/control/conf/metadata.conf'])
         return [self.launch(name, site['images']['lemo'],
-                            ['python3', '/work/release/modules/application/runtime/start_role.py', role,
+                            ['python3', '/work/release/modules/application/runtime/start_role.py', 'common' if role=='master' else role,
                              '--instance-dir', '/work/instances/' + name],
                             cpus, memory, role_mounts, container_env, 1001)
                 for name, role, _, cpus, memory, role_mounts in instances]
@@ -847,7 +853,7 @@ class Deployment:
             prefix = source['prefix']
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
-            allowed={'LEMO_STORAGE_S3_ENDPOINT','LEMO_STORAGE_S3_URL_STYLE','LEMO_STORAGE_S3_SSL_ENABLED','AWS_REGION','LEMO_STORAGE_HDFS_WEB_ENDPOINT','LEMO_STORAGE_HDFS_AUTHORITY','LEMO_STORAGE_HDFS_USER',
+            allowed={'LEMO_STORAGE_S3_ENDPOINT','LEMO_STORAGE_S3_URL_STYLE','LEMO_STORAGE_S3_SSL_ENABLED','LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED','AWS_REGION','LEMO_STORAGE_HDFS_WEB_ENDPOINT','LEMO_STORAGE_HDFS_AUTHORITY','LEMO_STORAGE_HDFS_USER',
                      'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_MODE','LEMO_STORAGE_RESULT_ROOT_URI'}
             validate_environment(source.get('environment', {}))
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
@@ -869,6 +875,11 @@ class Deployment:
         validate_environment(env)
         workload=self.start_compute(config,mounts,env,source)
         control=workload[0]
+        run=read(self.directory/'run.json')
+        run.update(metadata_endpoint=f'{s["host"]}:{s["ports"]["metadata"]}',
+                   import_prefix=source['prefix'] if source else '/work/dataset/')
+        write(self.directory/'run.json',run)
+        self.remote.upload(self.directory/'run.json',b+'/run.json')
         # The client waits for two registered idle Workers before signalling ready.
         self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
                                  for arg in ('-e',f'{key}={value}')],control,

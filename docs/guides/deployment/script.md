@@ -11,7 +11,8 @@
 - 节点需要 Python 3.9+、Docker，以及预先安装的运行镜像。镜像提供 Python、`ldd`、glibc 和配置的非 root 用户；镜像使用本机 `sha256:...` ID 固定。不会拉取镜像或修改宿主机包。
 - 控制节点默认一起启动 Web 控制台。该节点的镜像还须预装控制台使用的 Python `grpcio` 和 `protobuf`（仓库测试使用 1.76.0 和 6.33.0）；`runtime` 在目标镜像中验证模块与包中的生成代码能一起加载。
 - 镜像必须与 Linux 制品架构和运行库兼容。PG 安装、模块、lemo、非 glibc 动态库均进入版本包，包括 `libpq`、DuckDB 及其传递依赖。目标镜像中的加载检查负责发现 glibc/加载器不兼容；不承诺任意 Linux 发行版通用。
-- 普通 Parquet 来源使用 `--master-shared-table`，每个配置节点都须已有相同绝对路径和 SHA-256 的文件。数据只读挂载。表名限定为小写普通标识符。
+- 默认使用 common：metastore 与 Master 独立进程，Master 只持有 `managed_namespaces` 的目录定位。新集群可以没有业务表；建表与写入走标准内表入口，不把数据文件注册给 Master。
+- 多节点须配置已有的共享 HDFS 仓库。`storage_environment` 在 metastore、Master 和 Worker 中保持一致；模板显式选择 WebHDFS，也可按[HDFS 指南](../storage/hdfs.md)配置已编译的原生后端。单节点可省略该项并使用服务自身目录；多节点不把控制节点的本机目录当作共享存储。
 
 配置模板：[cluster.json](../../../examples/deployment/cluster.json)。复制到自己的操作目录，替换示例 IP、镜像 ID、CPU、UID、端口和目录。模板全零镜像 ID 仅是占位；不对应真实镜像。`uid` 在镜像中必须解析为 `pg_user`。每套部署使用新的 `name` 和独立的 `root`，不要填写已有测试的名称或目录。
 
@@ -32,7 +33,8 @@
 | 进程身份 | `uid`、`pg_user` | UID 必须在目标镜像中对应这个 PG 用户，不能使用 root |
 | Worker 资源 | `nodes[].cpus`、`threads`、`slots`、`memory_bytes`、`container_memory_bytes` | CPU 是目标主机编号；内存均以字节填写，容器上限大于引擎预算 |
 | 控制节点资源 | `control_cpus`、`control_memory_bytes` | 按本次主机资源填写；CPU 绑定不代表独占 |
-| 已有数据 | `tables` 中的 `path`、`sha256` | 每个文件的绝对路径和完整 SHA256；三机必须一致，数据不进入版本包 |
+| 目录定位 | `managed_namespaces` | PG schema → Catalog.namespace；PG schema 及 Catalog/namespace 使用小写普通标识符，不重复映射同一 namespace |
+| 共享仓库 | `storage_environment` | 配置 HDFS 仓库 URI、authority、用户及对应读取端点；仅接受现有元信息仓库和 HDFS 存储设置，不在这里填写凭据 |
 | 构建位置与固定安装 | `--source`、`--build`、`--pg-deps`、`--duckdb-root` | 在本次 Linux 构建环境中指定；只读复用合格安装，不指向其他活动 checkout 的构建目录 |
 | 制品位置 | `pack --output`、部署时 `--bundle` | 保留本次版本包及打印的 SHA256；输出使用新文件名 |
 
@@ -50,17 +52,15 @@ python3 modules/application/deployment/deploy_cluster.py plan --config /ops/my-c
 
 每次实际部署后，在该环境自己的操作记录中保留：使用的配置副本、源码提交、版本包 SHA256、镜像 ID、部署时间以及预检/验收结果。尚未执行的步骤标为待执行，不能把模板或本地检查结果当作真实部署成功记录。记录中不包含密码或私钥。
 
-`tables` 例如：
+部署描述采用 `version: 2`，目录定位例如：
 
 ```json
 {
-  "orders": [
-    {"path": "/data/tpcds/orders.parquet", "sha256": "替换为文件完整的64位SHA256"}
-  ]
+  "managed_namespaces": {"business": "local.default"}
 }
 ```
 
-master 当前要求至少一个注册来源，配置中的 `tables` 不能为空。模板的数据路径和全零 SHA256 也必须替换为真实文件信息。配置数据会成为部署所有权标记；更改配置后应使用新的部署名称和目录。
+旧版 `tables` 文件清单不再接受。已有数据须先经 metastore 的标准内表初始化或来源接入登记，再由部署的 `bind` 阶段发现并绑定；部署器不隐式复制文件或猜测 Schema。`bind` 通过标准元信息入口补齐缺失 namespace（保留已有属性），创建映射的 PG schema，并从 metastore 列表生成现有表的本地绑定。配置成为部署所有权标记；迁移时使用新的部署名称和目录，不覆盖已有运行状态。
 
 ## 操作顺序
 
@@ -96,13 +96,13 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 
 | 步骤 | 实际行为 |
 |---|---|
-| preflight | 核对镜像存在、目录归属、端口可绑定、全体输入文件 SHA256；不准备安装、不启动服务 |
+| preflight | 核对镜像存在、目录归属、端口可绑定；不准备安装、不启动服务 |
 | stage | 新建独立部署目录和所有权标记；按包 SHA256 存入 `releases/`。传输、解包清单与逐文件摘要都核对；同一包已完整存在则复用，不重复传输 |
-| runtime | 在每个目标镜像中短暂运行只读、无网络的检查容器；以实际运行 UID 核对用户、输入可读性及 Parquet 文件头、架构、动态库及 PG 安装重定位。所有节点检查成功后，`deploy` 才开始启动 |
+| runtime | 在每个目标镜像中短暂运行只读、无网络的检查容器；以实际运行 UID 核对用户、架构、动态库及 PG 安装重定位。所有节点检查成功后，`deploy` 才开始启动 |
 | initialize | 写入角色配置，为 PG 创建数据目录及两份原生配置文件。已有状态目录时拒绝覆盖 |
 | start | 从实例目录启动控制台和元信息服务，目录 RPC 就绪后启动 Master、PG 和 Worker。使用当前实例文件及已经初始化的 PG 目录 |
-| bind | 初始化 PG 的 lemo SQL 对象，通过 Unix socket 绑定配置的 Foreign Table |
-| verify | 检查已配置的元信息目录 RPC、全部 Worker 的注册状态及 PG 本地连接；启用 TCP 监听时也通过 TCP 检查连接。若配置了绑定表，另执行一条 `LIMIT 1` 分布式查询 |
+| bind | 初始化 PG 的 lemo SQL 对象，通过标准元信息入口补齐缺失 namespace，再通过 Unix socket 创建映射 schema，发现并绑定 metastore 中已有的表 |
+| verify | 检查已配置的元信息目录 RPC、全部 Worker 的注册状态及 PG 本地连接；启用 TCP 监听时也通过 TCP 检查连接。另通过 Spark SQL 入口执行无预置表的 `SELECT count(*) FROM range(3)`，要求返回 3 |
 | status | 查询该部署拥有的容器状态；核对所有权标签与版本挂载 |
 
 ### 实例配置与启动入口
@@ -130,7 +130,7 @@ python3 modules/application/deployment/deploy_cluster.py status \
 
 新部署的 PG 默认监听 `control:pg_port`，允许同子网客户端直接通过 TCP 和 SCRAM 密码认证连接。跨子网来源可用 `pg_client_networks` 明确配置。PG 同时保留 Unix socket 和 peer 认证，供控制台和本地绑定操作使用。初始化密码在所属 state 目录随机生成，脚本不输出密码。控制容器的非 root 用户必须与 PG 用户同名。已有部署可继续用 `verify` 检查原有监听方式。
 
-控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务；`tables` 配置的 Parquet 绑定仍属于 PG 外部表。部署阶段和失败节点记录在 `state/console-deployment.json`。
+控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务，PG 本地绑定由 metastore 的表描述生成。部署阶段和失败节点记录在 `state/console-deployment.json`。
 
 ## 重复运行、更新与失败
 

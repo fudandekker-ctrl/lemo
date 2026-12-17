@@ -34,7 +34,7 @@
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
-旧 Catalog 适配通过 `lemo master` 的 `--master-legacy-catalog-endpoint HOST:PORT --master-catalog-table orders=TABLE --master-extension-directory DIR` 配置，可与 `--master-shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
+旧 Catalog 适配通过 `lemo master` 的 `--master-legacy-catalog-endpoint HOST:PORT --master-catalog-table orders=TABLE --master-extension-directory DIR` 配置，按 Catalog 表身份定位，同名映射拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
 
 ## Iceberg 选择与边界
 
@@ -111,11 +111,9 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 ## 显式共享本地文件
 
-`lemo master HOST:PORT ROOT --master-shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。
+直接文件注册入口已删除，旧参数明确拒绝。本地业务表也经 metastore 创建和[标准导入](../guides/tables/internal.md#批量-parquet-初始化)，表 Schema、身份及快照不在 Master 另存一份。Worker 直接读取受管固定文件；本地 warehouse 要求所有候选节点能访问同一规范路径，缺失或读取失败不跳过、不从 Master 下载。原始文件只作为导入作业的输入；普通 Writer 生成表拥有的新文件，布局保真模式的限制见同一 owner。
 
-master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信息键转换为精确 `file:///absolute/path` 输入；Worker 直接读取本机路径，不从 master 下载。保留重复文件的袋重数、原行组范围和任务恢复身份。该输入沿现有 URI Task/Remote 编码，无版本变更；仅接受无 host、百分号转义、query 或 glob 的绝对路径。Worker 缺失文件或读取失败明确失败，不跳过文件、不回退到另一份来源；清理只移除任务输出，不删除共享源。既有不可变来源约定适用，当前没有新增逐任务 SHA 校验或运行时副本注册权威。
-
-普通 `--table`、Coordinator 输入 depot 和源文件 RPC 缓存已删除；旧执行计划的 `file` 来源和 Remote 的 `source` 分类明确拒绝，不能回退到 master 下载。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。
+旧 Coordinator 输入 depot 和源文件 RPC 缓存不恢复。低层固定文件读取及页脚采集仍供导入、格式适配与隔离测试使用，不构成另一套目录。历史共享本地实验见[原 Q2 记录](../work-items/q2-shared-local-source-20261028.md)，不能作为已退役参数的操作指南。
 
 来源执行边界核对固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [FileScanRDD.compute/readCurrentFile](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala) 与 [FileBasedDataSourceSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/FileBasedDataSourceSuite.scala) 的 ignoreMissingFiles 开关/文件删除场景。采用执行节点按固定文件描述打开存储、默认缺失失败及任务结束关闭读者的职责；lemo 使用固定 DuckDB Reader 和现有取消路径，不引入 Hadoop/JVM，不开放跳过缺失文件，也不迁移 Spark locality 调度。
 
@@ -146,17 +144,14 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 ## 精确远端 Parquet 文件注册
 
-常驻 master 支持逐文件重复 `--master-object-table orders=s3://bucket/path/part.parquet`，或 `--master-object-table orders=hdfs://warehouse/path/part.parquet`。同一表须使用同一存储协议；不能与同名共享本地文件或 Catalog 注册混用。这里只注册不可变的精确文件列表，不做目录列举、glob、分区列推断或外部 Catalog 挂接。
+HDFS/S3 精确原始文件通过标准文件导入作业初始化 metastore 内表；不提供 Master 表注册、目录 glob 或外部来源自动所有权转移。一次作业不混合 scheme，调用方保持导入期间源文件不可变；原输入没有因此获得事务快照。表成功提交后读取其拥有的文件和原生快照。
 
-启动时通过对应 FileIO 检查每个不同文件的 Schema、行数、文件大小和有限行组元信息；结构不一致、对象缺失和非法 URI 明确失败，不跳过文件。重复 URI 保留输入 occurrence，元信息只检查一次。文件列表及元信息在该 master 实例内固定，更新需要重新部署注册；外部覆盖/删除仍可能导致查询失败，普通文件列表不提供事务快照或内容版本锁定。
-
-计划保存原始逻辑 URI，Worker 直接从存储读取。S3 使用固定 httpfs，HDFS 仅包含 HDFS 输入的扫描通过原生文件系统会话读取，默认后端为 libhdfspp。master 和 Worker 各自配置实际使用的存储后端，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。远端入口通过同一个 FileIO 元数据会话采集与本地相同的有预算列级页脚事实；不把读位置写入计划，也不以此宣称两种存储的计划或性能必然相同。
-
+计划保存规范逻辑 URI，Worker 直接读存储。S3 使用固定 httpfs；HDFS 使用已配置的文件系统会话。各角色配置实际使用的存储后端，资格及限制见 [S3](../guides/storage/s3.md)、[HDFS](../guides/storage/hdfs.md#libhdfspp-默认读取后端)及[内表 warehouse](../guides/tables/internal.md)。不把临时读位置写成另一份元信息权威。
 
 <a id="remote-parquet-column-statistics"></a>
 ## 远端 Parquet 列统计
 
-远端精确文件注册在已有 Schema、行数/字节和 row-group 读取后，复用 `modules/storage/formats/src/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
+格式层固定远端文件页脚采集器在已有 Schema、行数/字节和 row-group 读取后，复用 `modules/storage/formats/src/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
 
 列块预算为每来源默认 10000，`discover_object_parquet_table` 的 `max_entries` 可取 `0..10000`，零跳过列统计，仍取得既有基础元数据与 row group。每个唯一文件只采集一次、只扣一次预算；重复 occurrence 的行数、字节和 NULL 数按袋累加，不能累加 NDV。全部 occurrence 指向同一不可变文件时保留该文件的 NDV 证据。预算耗尽、不完整或非法统计不把部分范围作为完整来源事实；缺统计、不支持类型及无限 DATE 等继续保持未知，不能伪造零值。
 

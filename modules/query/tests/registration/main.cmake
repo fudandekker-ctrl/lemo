@@ -1128,7 +1128,7 @@ macro(lemo_register_query_tests_part_017)
   add_executable(native_aqe_rdd_execution_test modules/query/integration/tests/native_aqe_rdd_execution_test.cpp
     modules/query/integration/tests/pg_aqe_recovery_master.cpp
     modules/query/integration/tests/native_job_running_cancel_fragment.cpp)
-  target_link_libraries(native_aqe_rdd_execution_test PRIVATE lemo_task_wire lemo_native_source_aqe_observer lemo_native_aqe_task_plan)
+  target_link_libraries(native_aqe_rdd_execution_test PRIVATE lemo_task_wire lemo_native_source_aqe_observer lemo_native_aqe_task_plan lemo_query_preparation lemo_query_read_adapter)
   target_link_libraries(native_aqe_rdd_execution_test PRIVATE lemo_native_result_stage lemo_aqe_controller_context lemo_native_result_action lemo_spark_read_application lemo_aqe_shuffle_read lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_worker lemo_master lemo_test_expression_builders lemo_scheduler_core lemo_query_compilation lemo_native_rdd_lowering lemo_native_aqe_observer lemo_native_adaptive_plan lemo_native_aqe_replanning lemo_native_adaptive_result)
   add_test(NAME native_aqe_rdd_execution COMMAND lemo_it_scenario_test native_aqe_rdd_execution -1 -- $<TARGET_FILE:native_aqe_rdd_execution_test>)
   lemo_label_googletest(native_aqe_rdd_execution)
@@ -2213,7 +2213,7 @@ macro(lemo_register_query_tests_part_086)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(aggregate_contract_fixture modules/query/plan/tests/aggregate_contract_fixture.cpp)
-  target_link_libraries(aggregate_contract_fixture PRIVATE lemo_table lemo_query_plan lemo_metadata_model)
+  target_link_libraries(aggregate_contract_fixture PRIVATE lemo_cluster_client lemo_query_plan)
   set(LEMO_METADATA_BINARY "${CMAKE_SOURCE_DIR}/.deps/metadata-build/lemo-metadata" CACHE FILEPATH "Isolated C++23 metadata service")
 endmacro()
 

@@ -15,11 +15,12 @@ import grpc
 from grpc_transport import channel, call as typed_call, _messages
 from rpc_fixture import convert,values,query_id,bind_query,label_text
 
-if len(sys.argv) != 4:
-    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity> <fixture>')
+if len(sys.argv) != 5:
+    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity> <fixture> <metadata-binary>')
 binary = Path(sys.argv[1]).resolve()
 mode = sys.argv[2]
 case_fixture = Path(sys.argv[3]).resolve()
+metadata_binary=Path(sys.argv[4]).resolve()
 if mode not in ('scheduler', 'cli', 'identity'):
     raise ValueError(f'Unknown cluster service fixture: {mode}')
 root = Path(tempfile.mkdtemp(prefix=f'cluster-service-{mode}-', dir=Path(__file__).resolve().parents[1]/'runs'))
@@ -339,6 +340,29 @@ def orders_files(db):
     return a, b
 
 
+def seed_sources(sources):
+    """Initialize before starting the read-only subject (including no-Worker gates)."""
+    from managed_table_fixture import initialize_parquet_table,parquet_columns
+    warehouse=root/'metastore';warehouse.mkdir()
+    _,catalog,_=start([metadata_binary,'127.0.0.1:0',warehouse],root/'metadata','metadata')
+    aliases=[item for name in sources for item in
+             ('--master-internal-table',name+'=local.fixture.'+name.replace('.','_'))]
+    _,master,_=start([binary,'master','127.0.0.1:0',root/'seed-master',
+        '--master-metadata-endpoint',catalog,'--master-frontend-role','fixture',*aliases],root/'seed-master','coordinator')
+    seed_master=children[-1]
+    seed_worker,_,_=worker(master,'seed-worker')
+    wait(lambda: any(member['state']=='alive' for member in members(master)))
+    result=subprocess.run([str(binary),'metadata-namespace',catalog,'create','local','fixture','fixture-namespace'],
+        capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,(result.stdout,result.stderr)
+    for name,files in sources.items():
+        initialize_parquet_table(binary,catalog,master,'fixture',name,'local.fixture.'+name.replace('.','_'),
+            'seed-'+name,files,parquet_columns(files[0]),root,partitions=len(files))
+    for process in (seed_worker,seed_master):
+        stop(process);children.remove(process)
+    return ['--master-metadata-endpoint',catalog,*aliases]
+
+
 def verify_cli():
     plan_fixture = case_fixture
     db = duckdb.connect()
@@ -357,12 +381,10 @@ def verify_cli():
     db.execute("INSERT INTO report_lookup VALUES (1, 100), (1, 101), (3, 300), (9, 900), (NULL, 999)")
     lookup = root/'report-lookup.parquet'
     db.execute(f"COPY report_lookup TO '{lookup}' (FORMAT PARQUET)")
+    source_options=seed_sources({'orders':[a,b],'public.orders':[a],
+        'report_orders':[report_a,report_b],'report_lookup':[lookup]})
     coor,address,_=start([binary,'master','127.0.0.1:0',root/'pg','--master-frontend-role','fixture',
-                          '--master-shared-table',f'orders={a}','--master-shared-table',f'orders={b}',
-                          '--master-shared-table',f'public.orders={a}',
-                          '--master-shared-table',f'report_orders={report_a}',
-                          '--master-shared-table',f'report_orders={report_b}',
-                          '--master-shared-table',f'report_lookup={lookup}'],root/'pg','coordinator')
+                         *source_options],root/'pg','coordinator')
     spark_settings = dict(os.environ, LEMO_SPARK_SQL_MASTER=address,
                           LEMO_SPARK_SQL_ROLE='fixture',
                           LEMO_SPARK_SQL_READ_SOURCES='orders\npublic.orders\nreport_orders\nreport_lookup')
@@ -570,7 +592,7 @@ def verify_cli():
              "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2",
              "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
     source=root/'service-source.bound'
-    subprocess.run([str(plan_fixture),'source',str(a),str(source)],check=True)
+    subprocess.run([str(plan_fixture),'source',address,str(source)],check=True)
     # Binding metadata stays readable even though it is not an executable query.
     m=_messages()
     with channel(address) as live:
@@ -659,16 +681,17 @@ def verify_master_identity():
         a, b = orders_files(db)
     source = root/'service-source.bound'
     plan = root/'service-group.bound'
-    subprocess.run([str(plan_fixture), 'source', str(a), str(source)], check=True)
-    subprocess.run([str(plan_fixture), 'service-group', str(source), str(plan), '--native'], check=True)
     workspace = root/'identity-master'
     arguments = [binary, 'master', '127.0.0.1:0', workspace, '--master-frontend-role', 'fixture',
-                 '--master-shared-table', f'orders={a}', '--master-shared-table', f'orders={b}']
+                 *seed_sources({'orders':[a,b]})]
     sessions = []
     executed = []
     requests = []
     for boot in (1, 2):
         coor, address, _ = start(arguments, root/f'identity-boot-{boot}', 'coordinator')
+        if boot==1:
+            subprocess.run([str(plan_fixture),'source',address,str(source)],check=True)
+            subprocess.run([str(plan_fixture),'service-group',str(source),str(plan),'--native'],check=True)
         first, _, _ = worker(address, f'identity-{boot}-w1')
         second, _, _ = worker(address, f'identity-{boot}-w2')
         wait(lambda: len([member for member in members(address) if member['state'] == 'alive']) == 2)

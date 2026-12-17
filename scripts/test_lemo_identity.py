@@ -134,7 +134,7 @@ class Identity(unittest.TestCase):
         self.assertEqual((root/'modules/foundation/common/include/lemo/common/parameter_names.h').read_text(), header())
 
     def test_environment_configuration_and_conflict(self):
-        arguments = ('master', '127.0.0.1:0', 'unused', '--master-shared-table', 't=unused')
+        arguments = ('master', '127.0.0.1:0', 'unused', '--master-metadata-endpoint','127.0.0.1:1','--master-internal-table', 't=local.default.t')
         result = self.run_cli(*arguments, settings={'LEMO_STORAGE_RESULT_MODE': 'invalid'})
         self.assertEqual(result.returncode, 1)
         self.assertIn('STORAGE_RESULT_MODE', result.stderr)

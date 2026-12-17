@@ -5,6 +5,8 @@
 #include "lemo/common/detail/sha256.hpp"
 #include <curl/curl.h>
 #include <array>
+#include <charconv>
+#include <optional>
 #include <cctype>
 #include <algorithm>
 #include <cstdio>
@@ -143,7 +145,8 @@ size_t compare(char *data, size_t size, size_t count, void *opaque) {
     return length;
 }
 struct ObjectHeaders {
-    std::string etag, publication_token;
+    std::string etag, publication_token, content_range;
+    std::optional<uint64_t> content_length;
     bool versioned = false;
     bool object_response = false;
     size_t bytes = 0;
@@ -156,7 +159,8 @@ size_t object_header(char *data, size_t size, size_t count, void *opaque) {
     try {
         std::string line(data, length);
         if (line.rfind("HTTP/", 0) == 0) {
-            headers.etag.clear(); headers.publication_token.clear(); headers.versioned = false;
+            headers.etag.clear(); headers.publication_token.clear(); headers.content_range.clear();
+            headers.content_length.reset(); headers.versioned = false;
             const auto space = line.find(' ');
             headers.object_response = space != std::string::npos && line.substr(space + 1, 3) == "200";
         }
@@ -165,6 +169,23 @@ size_t object_header(char *data, size_t size, size_t count, void *opaque) {
             auto name = line.substr(0, colon);
             for (auto &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (name == "x-amz-version-id") headers.versioned = true;
+            if (name == "content-range" || name == "content-length") {
+                const auto first = line.find_first_not_of(" \t", colon + 1);
+                const auto last = line.find_last_not_of(" \t\r\n");
+                if (first == std::string::npos || last < first) return 0;
+                const auto value = line.substr(first, last - first + 1);
+                if (name == "content-range") {
+                    if (!headers.content_range.empty()) return 0;
+                    headers.content_range = value;
+                } else {
+                    if (headers.content_length) return 0;
+                    uint64_t length = 0;
+                    const auto parsed = std::from_chars(value.data(),value.data()+value.size(),length);
+                    if (parsed.ec != std::errc{} || parsed.ptr != value.data()+value.size()) return 0;
+                    headers.content_length = length;
+                }
+            }
+
             if (name == "x-amz-meta-lemo-publication") {
                 if (!headers.publication_token.empty()) return 0;
                 const auto first = line.find_first_not_of(" \t", colon + 1);
@@ -213,6 +234,61 @@ void unchanged(const std::filesystem::path &path, const FileFingerprint &before)
     const auto after = fingerprint_local_file(path);
     require(after.bytes == before.bytes && after.sha256 == before.sha256, "source changed during request");
 }
+}
+S3ObjectIdentity inspect_s3_object(const std::string &uri) {
+    Request request; request.configure(uri);
+    ObjectHeaders headers;
+    request.option(CURLOPT_NOBODY,1L);
+    request.option(CURLOPT_HEADERFUNCTION,object_header);
+    request.option(CURLOPT_HEADERDATA,&headers);
+    const auto [code,status]=request.perform();
+    require(code==CURLE_OK,"warehouse HEAD transport failed");
+    require(!headers.versioned,"versioned S3 warehouse unsupported");
+    if(status==404)throw S3ObjectNotFound("S3 warehouse object not found");
+    require(status==200 && headers.content_length.has_value(),"warehouse HEAD failed or length missing");
+    require(headers.etag.size()>=3 && headers.etag.size()<=1024 &&
+        headers.etag.front()=='"' && headers.etag.back()=='"',"missing/invalid warehouse ETag");
+    for(size_t i=1;i+1<headers.etag.size();++i) {
+        const auto c=static_cast<unsigned char>(headers.etag[i]);
+        require(c>=0x21 && c<=0x7e && c!='"' && c!='\\',"invalid warehouse ETag");
+    }
+    return {*headers.content_length,headers.etag};
+}
+std::string read_s3_object_range(const std::string &uri,const S3ObjectIdentity &identity,
+    uint64_t offset,uint64_t length) {
+    require(length>0 && length<=8*1024*1024 && offset<=identity.bytes &&
+        length<=identity.bytes-offset,"invalid S3 warehouse range");
+    Request request;request.configure(uri);
+    request.header("If-Match: "+identity.etag);
+    request.header("Range: bytes="+std::to_string(offset)+"-"+std::to_string(offset+length-1));
+    ObjectHeaders headers;
+    struct Read {std::string bytes;uint64_t limit;};
+    Read output{{},length};output.bytes.reserve(length);
+    request.option(CURLOPT_HEADERFUNCTION,object_header);request.option(CURLOPT_HEADERDATA,&headers);
+    request.option(CURLOPT_WRITEFUNCTION,+[](char *data,size_t size,size_t count,void *opaque)->size_t {
+        auto &output=*static_cast<Read *>(opaque);
+        if(count && size>SIZE_MAX/count)return 0;
+        const auto bytes=size*count;
+        if(bytes>output.limit-output.bytes.size())return 0;
+        try {output.bytes.append(data,bytes);}catch (...) {return 0;}
+        return bytes;
+    });
+    request.option(CURLOPT_WRITEDATA,&output);
+    const auto [code,status]=request.perform();
+    require(code==CURLE_OK && status==206 && !headers.versioned && headers.etag==identity.etag &&
+        output.bytes.size()==length && headers.content_range=="bytes "+std::to_string(offset)+"-"+
+        std::to_string(offset+length-1)+"/"+std::to_string(identity.bytes),
+        "S3 warehouse range changed or incomplete");
+    return output.bytes;
+}
+S3Removal remove_s3_object_identity(const std::string &uri,const S3ObjectIdentity &identity) {
+    require_conditional_delete();
+    try {
+        const auto current=inspect_s3_object(uri);
+        require(current.bytes==identity.bytes && current.etag==identity.etag,"S3 warehouse identity changed before deletion");
+    } catch(const S3ObjectNotFound &) {return S3Removal::AlreadyAbsent;}
+    ObjectHeaders headers;headers.etag=identity.etag;
+    return delete_verified_object(uri,headers);
 }
 S3FileReceipt publish_s3_file(const std::filesystem::path &source, const std::string &uri,
     const std::atomic<bool> *stop, const std::string &publication_token, bool *dispatched) {

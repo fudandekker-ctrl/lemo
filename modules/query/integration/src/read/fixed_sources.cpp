@@ -1,3 +1,4 @@
+#include "lemo/catalog/managed_types.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/fixed_sources.hpp"
@@ -509,7 +510,8 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                 io=std::make_unique<HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
                 auto *session = static_cast<HdfsFileIO *>(io.get());
                 io_cancel = check_cancelled.subscribe([session] { session->request_stop(); });
-            } else io=std::make_unique<LocalFileIO>();
+            } else if(read.metadata.rfind("s3://",0)==0)io=std::make_unique<S3FileIO>();
+            else io=std::make_unique<LocalFileIO>();
             try {
                 auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors),check_cancelled);
                 if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
@@ -531,6 +533,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                 }
                 auto result=std::move(scan.table);
                 result.snapshot=fixed;
+                if (!read.storage_schema.empty()) result.parquet_read_schema=read.storage_schema;
                 return result;
             } catch (const IcebergManifestScanLimit &limit) {
                 // Replay the original transaction. A new acquisition
@@ -547,9 +550,9 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                 read = std::move(fallback);
             }
         }
-        TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.schema;result.empty_source=read.files.empty();
+        TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.storage_schema.empty()?managed_storage_schema(read.schema):read.storage_schema;result.empty_source=read.files.empty();
         for(const auto &file:read.files) {
-            if (file.rfind("hdfs://",0)==0) result.object_uris.push_back(file);
+            if (file.rfind("hdfs://",0)==0 || file.rfind("s3://",0)==0) result.object_uris.push_back(file);
             else result.files.emplace_back(file);
         }
         result.snapshot=fixed;return result;

@@ -329,6 +329,9 @@ void inventory_capabilities(const fs::path &root) {
         rejects([&] { registry.register_worker(worker.worker_id,incarnation,server.endpoint()); });
     };
     reply = baseline;
+    reply.set_task_protocol(2);
+    reject_registration(reply);
+    reply = baseline;
     reply.set_task_protocol(4);
     reject_registration(reply);
     reply = baseline;

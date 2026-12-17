@@ -55,6 +55,73 @@ class DeploymentContracts(unittest.TestCase):
     def config(self):
         return deploy.load_config(ROOT / 'examples/deployment/cluster.json')
 
+    def test_default_master_consumes_only_metastore_namespace_locations(self):
+        config = self.config()
+        settings = deploy.role_configuration(config, config['nodes'][0], 'master', 'metadata:19092')
+        args, _ = launch_spec('master', settings, Path('/release'))
+        self.assertNotIn('master_shared_tables',settings)
+        self.assertEqual(settings['master_managed_namespaces'], {'business': 'local.default'})
+        self.assertIn('business=local.default', args)
+        self.assertIn('metadata:19092', args)
+        self.assertNotIn('--master-shared-table', args)
+        for role in ('master', 'worker', 'metadata'):
+            role_settings = deploy.role_configuration(config, config['nodes'][0], role, 'metadata:19092')
+            _, env = launch_spec(role, role_settings, Path('/release'))
+            for key, value in config['storage_environment'].items():
+                self.assertEqual(env[key], value)
+        settings['master_metadata_endpoint'] = None
+        with self.assertRaisesRegex(ValueError, 'metastore endpoint'):
+            launch_spec('master', settings, Path('/release'))
+
+    def test_bind_discovers_existing_tables_from_metastore_and_quotes_names(self):
+        config = self.config()
+        config['catalog_endpoint'] = 'metadata:19092'
+        config['console_port'] = None
+        table = "odd'table"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); config['root'] = tmp
+            (root / 'deployment.json').write_text(json.dumps(config))
+            release = root / 'releases/fixture'; release.mkdir(parents=True)
+            (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
+            def sql(_, query):
+                if query.startswith('SELECT to_regclass('): return 'f'
+                if query.startswith('SELECT pg_catalog.lemo_source_ddl('): return 'BOUND TABLE DDL'
+                return ''
+            def describe(argv):
+                if 'metadata-namespace' in argv:
+                    return '"local" "default" 0'
+                return ' '.join(map(json.dumps, ('local', 'default', table)))
+            with patch.object(deploy, 'owned_container'), patch.object(deploy, 'command'), \
+                 patch.object(deploy, 'output', side_effect=describe) as metadata, \
+                 patch.object(deploy, 'pg_sql', side_effect=sql) as queries:
+                deploy.node_action(config, config['nodes'][0], 'bind', 'fixture')
+            self.assertIn('metadata-tables', metadata.call_args.args[0])
+            self.assertEqual(metadata.call_args.args[0][-3:], ['metadata:19092', 'local', 'default'])
+            calls = [call.args[1] for call in queries.call_args_list]
+            self.assertIn("SELECT to_regclass('\"business\".\"odd''table\"') IS NOT NULL", calls)
+            self.assertIn("SELECT pg_catalog.lemo_source_ddl('business','odd''table','managed:business:odd''table')", calls)
+            self.assertEqual(calls[-1], 'BOUND TABLE DDL')
+
+    def test_namespace_initialization_preserves_existing_properties_and_retries_operation_identity(self):
+        config = self.config()
+        calls = []
+        def create(*args):
+            calls.append(args)
+            return ''
+        deploy.initialize_namespaces(config, 'metadata:1', create)
+        first_operation = calls[-1][-1]
+        self.assertEqual(calls[-1][2:5], ('create', 'local', 'default'))
+        calls.clear()
+        deploy.initialize_namespaces(config, 'metadata:1', create)
+        self.assertEqual(calls[-1][-1], first_operation)
+        calls.clear()
+        def existing(*args):
+            calls.append(args)
+            return '"local" "default" 1 "owner" "kept"'
+        deploy.initialize_namespaces(config, 'metadata:1', existing)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][2], 'list')
+
     def test_invalid_target_and_data_paths_rejected_before_ssh(self):
         base = self.config()
         for mutate in (lambda c: c.update(root='/'),
@@ -226,7 +293,8 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(args_b[-2:], ['--worker-heartbeat-interval-ms', '5000'])
         self.assertEqual(env_a['LEMO_WORKER_SLOTS'], '8')
         self.assertEqual(env_b, {'LEMO_WORKER_SLOTS': '4', 'LEMO_WORKER_ENGINE_THREADS': '6',
-                                 'LEMO_WORKER_ENGINE_MEMORY_BYTES': str(4 * 1024**3)})
+                                 'LEMO_WORKER_ENGINE_MEMORY_BYTES': str(4 * 1024**3),
+                                 **config['storage_environment']})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             launch_spec('worker', {**worker_b, 'options': {'--worker-advertise-host': 'other'}})
 
@@ -243,7 +311,10 @@ class DeploymentContracts(unittest.TestCase):
                  patch.object(start_role.os, 'execve') as execve:
                 start_role.main()
             self.assertEqual(Path.cwd(), cwd)
-            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()), start_role.normalize_fields('worker', settings))
+            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()),
+                             {key: value for key, value in settings.items() if key in start_role.ROLE_FIELDS['worker']})
+            for key, value in config['storage_environment'].items():
+                self.assertEqual(execve.call_args.args[2][key], value)
             _, argv, environment = execve.call_args.args
             self.assertEqual(argv[1], 'worker')
             self.assertEqual(environment['LEMO_WORKER_SLOTS'], str(settings['worker_slots']))
@@ -310,6 +381,7 @@ class DeploymentContracts(unittest.TestCase):
 
     def test_verify_listens_on_control_address_and_checks_tcp_path(self):
         config = self.config()
+        config['catalog_endpoint'] = '192.0.2.20:19092'
         config['nodes'] = config['nodes'][:1]
         config['console_port'] = None
         with tempfile.TemporaryDirectory() as tmp:
@@ -319,24 +391,28 @@ class DeploymentContracts(unittest.TestCase):
             release = root / 'releases/fixture'
             release.mkdir(parents=True)
             (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
-            def output(argv):
+            def output(argv, **kwargs):
+                if 'metadata-catalog' in argv:
+                    return 'local internal'
                 if 'cluster-members' in argv:
                     return 'LEMO_MEMBERS 1 1\na b c addr alive 2 2 1024 0 0'
                 return {'SHOW listen_addresses': config['control'], 'SELECT 1': '1',
-                        "SELECT to_regclass('business.orders') IS NOT NULL": 't'}.get(argv[-1], '')
+                        'SELECT count(*) FROM range(3)': '3'}.get(argv[-1], '')
             with patch.object(deploy, 'owned_container'), patch.object(deploy, 'command') as commands, \
                  patch.object(deploy, 'output', side_effect=output) as queries:
                 deploy.node_action(config, config['nodes'][0], 'verify', 'fixture')
             commands.assert_not_called()
             self.assertFalse(any('CREATE' in call.args[0][-1] for call in queries.call_args_list))
             tcp = [call.args[0] for call in queries.call_args_list if config['control'] in call.args[0]]
-            self.assertEqual([argv[-1] for argv in tcp], ['SELECT 1', 'SELECT * FROM business."orders" LIMIT 1'])
+            self.assertEqual([argv[-1] for argv in tcp], ['SELECT 1'])
             self.assertTrue(all('python3' in argv for argv in tcp))
+            distributed = next(call.args[0] for call in queries.call_args_list if 'spark-sql' in call.args[0])
+            self.assertIn('LEMO_SPARK_SQL_MASTER=192.0.2.10:33190', distributed)
+            self.assertIn('LEMO_SPARK_SQL_ROLE=bench', distributed)
 
     def test_missing_libpq_fails_target_runtime_check(self):
         config = self.config()
         config['catalog_endpoint'] = '192.0.2.20:19092'
-        config['tables'] = {}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); config['root'] = tmp
             (root / 'deployment.json').write_text(json.dumps(config))
@@ -411,7 +487,11 @@ class DeploymentContracts(unittest.TestCase):
             {'name': 'Uppercase'}, {'root': '/srv'}, {'pg_user': 'bad user'}, {'uid': 0},
             {'master_port': 0}, {'master_port': 65536}, {'console_port': baseline['pg_port']},
             {'control': 'not-a-node'}, {'control_cpus': '-unsafe'}, {'control_memory_bytes': 0},
-            {'tables': {}}, {'pg_client_networks': ['host.example']}, {'catalog_endpoint': 'metadata:0'}]
+            {'tables': {}}, {'managed_namespaces': {}}, {'managed_namespaces': {'business': 'bad'}},
+            {'managed_namespaces': {'business': 'local.default', 'peer': 'local.default'}},
+            {'storage_environment': {}}, {'storage_environment': {'LEMO_METADATA_WAREHOUSE_URI': '/local'}},
+            {'storage_environment': {'LEMO_HDFS_READ_BACKEND': 'webhdfs'}},
+            {'version': 1}, {'pg_client_networks': ['host.example']}, {'catalog_endpoint': 'metadata:0'}]
         with tempfile.TemporaryDirectory() as directory, patch.object(deploy, 'command') as command, patch.object(deploy, 'output') as output:
             path = Path(directory) / 'config.json'
             path.write_text(json.dumps(baseline))

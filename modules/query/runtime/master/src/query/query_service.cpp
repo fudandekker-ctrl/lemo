@@ -61,6 +61,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::optional<StatementPlan::DeleteEquality> cow_delete;
         bool cow_update=false;
         std::vector<std::string> rewrite_files;
+        std::vector<std::string> import_files;
+        bool preserve_import_file=false;
         std::optional<int64_t> rewrite_partition;
         std::optional<NativeQuery> overwrite_scope;
         std::vector<std::string> names;
@@ -138,6 +140,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::optional<StatementPlan::DeleteEquality> cow_delete;
         bool cow_update=false, maintenance=false;
         std::vector<std::string> rewrite_files;
+        std::vector<std::string> import_files;
+        bool preserve_import_file=false;
         std::optional<int64_t> rewrite_partition;
         std::optional<NativeQuery> overwrite_scope;
         std::optional<lemo::WriteResult> write_result;
@@ -831,7 +835,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
                 // Preserve owned-value validation and size limits without retaining replay payloads.
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
-                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition,call.overwrite_scope});}
+                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition,call.overwrite_scope,call.import_files,call.preserve_import_file});}
                 else (void)encode_native_query(*plan);
             }
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
@@ -843,6 +847,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->overwrite_partitions=call.overwrite_partitions;q->cow_delete=call.cow_delete;q->cow_update=call.cow_update;q->rewrite_files=call.rewrite_files;
             q->rewrite_partition=call.rewrite_partition;
             q->overwrite_scope=call.overwrite_scope;
+            q->import_files=call.import_files;
+            q->preserve_import_file=call.preserve_import_file;
             q->maintenance=call.maintenance;
             q->principal=std::move(principal);q->operation=call.operation;q->pg_receipt=call.pg_receipt;
             renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
@@ -1106,9 +1112,17 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             require((request->submission_version()==1 && request->overwrite_partitions().empty()) ||
                     (request->submission_version()==2 && !request->overwrite_partitions().empty()) ||
-                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7 || request->submission_version()==8,
+                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7 || request->submission_version()==8 || request->submission_version()==9 || request->submission_version()==10,
                     "unsupported write submission version");
             Request call;
+            const bool importing = request->submission_version() == 9 || request->submission_version() == 10;
+            require((request->submission_version()==10)==request->preserve_import_file(),"invalid preserved import envelope");
+            call.preserve_import_file=request->preserve_import_file();
+            require(!importing || (wire_text::valid_key(request->operation_id()) &&
+                request->operation_id().size() <= 80), "invalid import operation identity");
+            require(importing == !request->import_files().empty() && request->import_files_size() <= 10000,
+                "invalid import envelope");
+            call.import_files.assign(request->import_files().begin(), request->import_files().end());
             const bool typed_overwrite = request->submission_version() == 8;
             require(typed_overwrite == request->has_overwrite_scope(), "invalid typed overwrite envelope");
             if (typed_overwrite) {
@@ -1822,7 +1836,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             } preparation_jobs(*this, q, check_cancelled);
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope,q->import_files,q->preserve_import_file},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
                 if (writing) return CompiledQuery(std::move(writing->plan));
                 if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
                 return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);

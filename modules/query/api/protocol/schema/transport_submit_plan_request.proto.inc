@@ -1,5 +1,5 @@
 message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; uint32 submission_version = 6; }
-message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; repeated sint64 overwrite_partitions = 8; MetadataIntegerEquality cow_delete = 9; bool pg_receipt = 10; repeated string rewrite_files = 11; optional sint64 rewrite_partition = 12; NativeQuery overwrite_scope = 13; }
+message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; repeated sint64 overwrite_partitions = 8; MetadataIntegerEquality cow_delete = 9; bool pg_receipt = 10; repeated string rewrite_files = 11; optional sint64 rewrite_partition = 12; NativeQuery overwrite_scope = 13; repeated string import_files = 14; bool preserve_import_file = 15; }
 message QuerySubmission { string query_id = 1; }
 message QueryId { string request_id = 1; }
 message WaitQueryRequest { string request_id = 1; uint32 wait_ms = 2; }

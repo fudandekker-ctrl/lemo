@@ -116,9 +116,10 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
         const bool internal_insert = (validation_class == 86 || validation_class == ordered_inner_join_lineage_validation_class) &&
             spec.table_output && spec.table_output->destination.empty() && spec.table_output->upload_registry.empty() &&
             !spec.table_output->partition_source() && !spec.table_output->count_matched_rows;
-        require((!spec.table_output || internal_insert) && std::all_of(spec.inputs.begin(),spec.inputs.end(),
-            [](const auto &input) { return input.parquet_read_schema.empty(); }),
-            "ordered Join/Expand does not support table or mapped-read wrappers");
+        // File mappings are consumed by the ordinary native scan before the
+        // Join/Expand pipeline. Output qualifications remain independent.
+        require(!spec.table_output || internal_insert,
+            "ordered Join/Expand does not support this table output");
     }
     if (validation_class == 83)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
@@ -1534,6 +1535,8 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         const auto &table = *spec.table_output;
         out << "table_port " << table.port << '\n';
         schema(out, "table_schema", table.schema);
+        schema(out, "table_storage_schema", table.storage_schema);
+        out << "preserve_input_file " << table.preserve_input_file << '\n';
         out << "table_destination " << std::quoted(table.destination) << '\n';
         out << "partition_source " << table.identity_partition_source << '\n';
         out << "upload_registry " << std::quoted(table.upload_registry) << '\n';
@@ -1608,6 +1611,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         TableOutput table;
         field(in, "table_port"); table.port = number(in, UINT32_MAX);
         table.schema = schema(in, "table_schema");
+        table.storage_schema = schema(in, "table_storage_schema", true);
+        field(in,"preserve_input_file");table.preserve_input_file=number(in,1);
         field(in, "table_destination"); table.destination = quoted(in);
         field(in, "partition_source"); table.identity_partition_source = number(in, UINT32_MAX);
         field(in, "upload_registry"); table.upload_registry = quoted(in);

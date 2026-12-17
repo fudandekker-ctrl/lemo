@@ -6,6 +6,8 @@
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
 #include <algorithm>
+#include <charconv>
+#include "lemo/storage/uri.hpp"
 #include <cerrno>
 #include <csignal>
 #include <spawn.h>
@@ -58,6 +60,10 @@ Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) 
             hadoop_conf_ = env("HADOOP_CONF_DIR");
             native_hdfs_ = native_hdfs_backend(rpc_endpoint_, authority_, user_, HdfsNativeScope::Warehouse);
         }
+    } else if(location_.starts_with("s3://")) {
+        validate_s3_uri(location_);
+        require(location_.back()!='/',"warehouse URI must not end in slash");
+        s3_=true;
     } else {
         require(location_ == root_.string(), "local warehouse must equal service root");
     }
@@ -65,11 +71,11 @@ Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) 
 }
 std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache) const {
     auto result=std::shared_ptr<Warehouse>(new Warehouse);
-    result->root_=root_;result->location_=location_;
+    result->root_=root_;result->location_=location_;result->s3_=s3_;
     result->gc_namespace_mutex_=gc_namespace_mutex_;
     result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
     if(!maintenance_cache)result->cache_locks_=cache_locks_;
-    if (maintenance_cache && remote()) {
+    if (maintenance_cache && remote() && !s3_) {
         result->lease_client_ = env("LEMO_METADATA_HDFS_LEASE_CLIENT_PATH");
         if (!result->lease_client_.empty()) {
             result->lease_rpc_ = env("LEMO_STORAGE_HDFS_RPC_ENDPOINT");
@@ -98,8 +104,8 @@ void Warehouse::require_gc_namespace(std::string_view token) const {
 std::string Warehouse::gc_namespace() const {
     require(remote(), "GC namespace identity requires HDFS");
     std::lock_guard lock(*gc_namespace_mutex_);
-    const auto record = root_ / "hdfs-gc-namespace";
-    const auto pending = root_ / "hdfs-gc-namespace.pending";
+    const auto record = root_ / (s3_ ? "s3-gc-namespace" : "hdfs-gc-namespace");
+    const auto pending = root_ / (s3_ ? "s3-gc-namespace.pending" : "hdfs-gc-namespace.pending");
     if (fs::exists(record)) {
         const auto token = durable_metadata::read(record);
         require_gc_namespace(token);
@@ -114,7 +120,7 @@ std::string Warehouse::gc_namespace() const {
     auto token = durable_metadata::read(pending);
     require(namespace_token(token), "invalid pending HDFS GC namespace identity");
     const auto marker = location_ + "/.lemo-gc-namespace-" + token;
-    const auto source = root_ / "hdfs-gc-namespace.payload";
+    const auto source = root_ / (s3_ ? "s3-gc-namespace.payload" : "hdfs-gc-namespace.payload");
     if (!exists(marker)) {
         // A prior interrupted bootstrap can leave this private staging file.
         fs::remove(source);
@@ -129,7 +135,8 @@ std::string Warehouse::gc_namespace() const {
 }
 void Warehouse::check(const std::string &uri) const {
     if (remote()) {
-        validate_hdfs_uri(uri);
+        if(s3_)validate_s3_uri(uri);
+        else validate_hdfs_uri(uri);
         require(uri.rfind(location_ + "/", 0) == 0, "object outside managed HDFS warehouse");
     } else {
         const fs::path p(uri);
@@ -140,6 +147,10 @@ void Warehouse::check(const std::string &uri) const {
 }
 std::pair<uint64_t, std::string> Warehouse::status(const std::string &uri) const {
     check(uri);
+    if(s3_) {
+        const auto info=inspect_s3_object(uri);
+        return {info.bytes,info.etag};
+    }
     std::string json;
     try {
         if (native_hdfs_) {
@@ -174,7 +185,7 @@ std::pair<uint64_t, std::string> Warehouse::status(const std::string &uri) const
 bool Warehouse::exists(const std::string &uri) const {
     check(uri);
     if (!remote()) return fs::exists(uri);
-    try { (void)status(uri); return true; } catch (const HdfsObjectNotFound &) { return false; }
+    try { (void)status(uri); return true; } catch (const HdfsObjectNotFound &) { return false; } catch(const S3ObjectNotFound &) {return false;}
 }
 fs::path Warehouse::stage(const std::string &uri) const {
     check(uri);
@@ -190,10 +201,11 @@ WarehouseIdentity Warehouse::inspect(const std::string &uri) const {
 }
 bool Warehouse::closed(const std::string &uri) const {
     check(uri);
+    if(s3_) {(void)inspect_s3_object(uri);return true;}
     return hdfs_closed(uri);
 }
 bool Warehouse::hdfs_closed(const std::string &uri) const {
-    require(remote(),"close status requires HDFS");
+    require(hdfs(),"close status requires HDFS");
     if (native_hdfs_) return native_hdfs_->closed(uri);
     google::protobuf::Struct response;
     require(google::protobuf::util::JsonStringToMessage(hdfs_->located_blocks_json(uri),&response).ok(),
@@ -210,6 +222,7 @@ uint64_t Warehouse::size(const std::string &uri) const {check(uri);return remote
 std::string Warehouse::range(const std::string &uri,uint64_t offset,uint64_t length) const {
     check(uri);
     require(remote(), "range requires remote warehouse");
+    if(s3_)return read_s3_object_range(uri,inspect_s3_object(uri),offset,length);
     if (hdfs_) return hdfs_->read_range(uri, offset, length);
     require(length > 0 && length <= 8 * 1024 * 1024, "invalid HDFS read range");
     std::string data(length, '\0');
@@ -271,6 +284,7 @@ fs::path Warehouse::read(const std::string &uri, uint64_t limit) const {
 void Warehouse::publish(const std::string &uri, const fs::path &source) const {
     check(uri);
     if (!remote()) { publish_local_file(source, uri); return; }
+    if(s3_) {(void)publish_s3_file(source,uri);return;}
     // Match HadoopOutputFile: exclusive CREATE + successful stream close is the
     // storage completion boundary. WebHDFS returns 201 only after out.close().
     // Exclusive CREATE remains authoritative even when a client probes first.
@@ -341,7 +355,7 @@ int Warehouse::run_lease_client(std::vector<std::string> args) const {
     }
 }
 void Warehouse::cleanup_lease_probe() const {
-    if (!remote()) return;
+    if (!remote() || s3_) return;
     const auto probe_record = root_ / "hdfs-lease-probe";
     if (fs::exists(probe_record)) {
         const auto previous = durable_metadata::read(probe_record);
@@ -397,7 +411,7 @@ void Warehouse::recover_upload_lease(const std::string &alias) {
 }
 bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::string &inode) {
     check(uri);
-    require(remote() && !inode.empty() && inode.find_first_not_of("0123456789")==std::string::npos,
+    require(hdfs() && !inode.empty() && inode.find_first_not_of("0123456789")==std::string::npos,
             "invalid HDFS upload inode");
     const auto alias=inode_alias(uri,inode);
     try {
@@ -424,12 +438,21 @@ bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::st
     remove_remote(alias);
     return true;
 }
-void Warehouse::remove_committed_inode(const std::string &uri, std::string_view binding) const {
+void Warehouse::remove_committed_identity(const std::string &uri, std::string_view binding) const {
     check(uri);
     const auto delimiter = binding.find('/');
     require(delimiter != binding.npos, "invalid committed HDFS binding");
     require_gc_namespace(binding.substr(0, delimiter));
     const auto expected = binding.substr(delimiter + 1);
+    if(s3_) {
+        const auto separator=expected.find(':');
+        require(separator!=expected.npos,"invalid committed S3 identity");
+        uint64_t bytes=0;
+        const auto parsed=std::from_chars(expected.data(),expected.data()+separator,bytes);
+        require(parsed.ec==std::errc{} && parsed.ptr==expected.data()+separator,"invalid committed S3 length");
+        (void)remove_s3_object_identity(uri,{bytes,std::string(expected.substr(separator+1))});
+        return;
+    }
     const auto inode_delimiter = expected.rfind(':');
     require(inode_delimiter != expected.npos, "missing committed HDFS inode");
     const auto alias = inode_alias(uri, expected.substr(inode_delimiter + 1));
@@ -462,8 +485,19 @@ void Warehouse::remove_remote(const std::string &uri) const {
     if (native_hdfs_) native_hdfs_->remove(uri);
     else hdfs_->delete_result(uri);
 }
+void Warehouse::remove_verified(const std::string &uri,const FileFingerprint &expected) const {
+    check(uri);
+    if(!s3_) {remove(uri);return;}
+    S3ObjectIdentity before;
+    try {before=inspect_s3_object(uri);}catch(const S3ObjectNotFound &) {return;}
+    require(before.bytes==expected.bytes,"S3 reclamation size changed");
+    const auto actual=fingerprint(uri,expected.bytes);
+    require(actual.bytes==expected.bytes && actual.sha256==expected.sha256,"S3 reclamation content changed");
+    (void)remove_s3_object_identity(uri,before);
+}
 void Warehouse::remove(const std::string &uri) const {
     check(uri);
+    require(!s3_,"S3 removal requires a fenced fingerprint or committed identity");
     if (remote()) remove_remote(uri);
     else { require(fs::remove(uri), "local removal failed"); durable_metadata::sync_directory(fs::path(uri).parent_path()); }
 }

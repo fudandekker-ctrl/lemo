@@ -1,12 +1,14 @@
 # Q2 共享本地源读取与复测
 
+本文保留当时实验和输入组织的历史证据；直接向 Master 注册文件的入口现已移除，不作为当前操作指南。现行初始化与部署见[元信息设计](../design/metadata.md#部署模式与同一实现)和[内表标准导入](../guides/tables/internal.md#批量-parquet-初始化)。
+
 范围：修正三机本地副本比较的数据访问入口，只复测 TPC-DS SF10 Parquet Q2；不修改关系优化器、调度状态权威或恢复选择机制。基线 main `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9` 加本项工作区改动，未提交或推送。旧报告保留，不能作为双方同路径直接读取的公平比较。
 
 ## 来源与采用
 
 实际检查 Spark v3.5.2 的 [FileScanRDD.scala](https://github.com/apache/spark/blob/v3.5.2/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala)：`PartitionedFile` 固定文件/range，`compute` 内 `readCurrentFile` 在执行节点调用 reader；默认缺失文件报错，完成/取消沿任务退出关闭 iterator。检查 [FileSourceStrategySuite.scala](https://github.com/apache/spark/blob/v3.5.2/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala) 的完整文件/多文件打包/大文件分片断言。未运行上游测试；未检查 Hadoop LocalFileSystem 内部实现或全部故障重试测试。
 
-沿用“固定文件和范围进入任务、执行节点打开文件”的机制。lemo 保留 DuckDB 范围执行、现有 Stage/Attempt 重试及恢复；不引入 Hadoop/JVM reader。该历史制品的 `--shared-table`（现行规范名 `--master-shared-table`）声明所有候选 Worker 均有不可变副本，复用现有 URI wire 编码，不增加副本权威；普通 `--table` 与 master 输入分发现已退役，当前统一来源合同见[扫描规划](../reference/scan-planning.md)。部署时摘要校验与只读挂载；不声称运行时发现或逐任务摘要校验。
+沿用“固定文件和范围进入任务、执行节点打开文件”的机制。lemo 保留 DuckDB 范围执行、现有 Stage/Attempt 重试及恢复；不引入 Hadoop/JVM reader。该历史制品的 `--shared-table`（后曾规范化为 `--master-shared-table`，两者均已退役）声明所有候选 Worker 均有不可变副本，复用现有 URI wire 编码，不增加副本权威；普通 `--table` 与 master 输入分发现已退役，当前统一来源合同见[扫描规划](../reference/scan-planning.md)。部署时摘要校验与只读挂载；不声称运行时发现或逐任务摘要校验。
 
 ## 验证选择
 

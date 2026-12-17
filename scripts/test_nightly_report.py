@@ -570,8 +570,9 @@ class NightlyReport(unittest.TestCase):
                 deployment = object.__new__(Deployment)
                 deployment.directory = Path(temp)
                 deployment.base = '/remote/run'
+                deployment.run_id = 'fixture-run'
                 deployment.site = {
-                    'host': '192.0.2.10', 'ports': {'master': 33190, 'worker0': 33191, 'worker1': 33192},
+                    'host': '192.0.2.10', 'ports': {'master': 33190, 'worker0': 33191, 'worker1': 33192, 'metadata':33193},
                     'images': {'lemo': 'compute'},
                     'resources': {'control_cpus': '0', 'control_memory': '2g', 'worker_cpus': ['1', '2'],
                                   'worker_memory': '4g', 'slots': 3, 'threads': 5, 'worker_execution_bytes': 123456789},
@@ -592,15 +593,15 @@ class NightlyReport(unittest.TestCase):
                 env = {'HOME': '/home/bench', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000'}
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
-                self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 3 + ['launch'] * 3)
+                self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 4 + ['launch'] * 3)
 
-                for index, (upload, launch) in enumerate(zip(deployment.remote.upload.call_args_list,
+                for index, (upload, launch) in enumerate(zip(deployment.remote.upload.call_args_list[:3],
                                                              deployment.launch.call_args_list)):
                     local, remote = upload.args
                     name, image, command, cpus, memory, role_mounts, runtime_env, uid = launch.args
                     role = 'master' if index == 0 else 'worker'
                     self.assertEqual(remote, f'/remote/run/instances/{name}/conf/{role}.conf')
-                    self.assertEqual(command, ['python3', '/work/release/modules/application/runtime/start_role.py', role,
+                    self.assertEqual(command, ['python3', '/work/release/modules/application/runtime/start_role.py', 'common' if role=='master' else role,
                                                '--instance-dir', f'/work/instances/{name}'])
                     self.assertEqual((image, cpus, memory, runtime_env, uid),
                                      ('compute', str(index), '2g' if not index else '4g', {'HOME': '/home/bench'}, 1001))
@@ -622,15 +623,22 @@ class NightlyReport(unittest.TestCase):
                         self.assertEqual(args[args.index(option('--aqe'))+1], 'off' if has_extensions else 'on')
                         self.assertEqual(args[args.index(option('--task-timeout-ms'))+1], '300000')
                         self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], '300000')
-                        prefix = object_source['prefix'] if object_source else '/work/dataset/'
-                        table_option = option('--object-table' if object_source else '--shared-table')
-                        self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == table_option],
-                                         [f'orders={prefix}orders/a.parquet', f'orders={prefix}orders/b.parquet'])
+                        self.assertEqual(args[args.index('--master-metadata-endpoint')+1],'192.0.2.10:33193')
+                        self.assertEqual(args[args.index('--master-managed-namespace')+1],'business=local.nightly')
+                        self.assertNotIn('--master-shared-table',args)
+                        self.assertNotIn('--master-object-table',args)
                         if has_extensions:
                             self.assertIn('runtime-filter=on', args)
                             self.assertEqual(args[args.index(option('--extensions'))+1], '/extensions')
                         else:
                             self.assertNotIn(option('--extensions'), args)
+
+                metadata=json.loads(deployment.remote.upload.call_args_list[-1].args[0].read_text())
+                _,metadata_env=launch_spec('metadata',metadata,Path('/work/release'))
+                self.assertEqual(metadata['metadata_listen_endpoint'],'192.0.2.10:33193')
+                if object_source:
+                    self.assertEqual(metadata_env['LEMO_METADATA_WAREHOUSE_URI'],
+                        'hdfs://fixture/lemo/nightly/fixture-run/warehouse')
 
     def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
         from unittest.mock import Mock
@@ -654,15 +662,18 @@ class NightlyReport(unittest.TestCase):
         remote.run.assert_called_once()
 
     def test_nightly_pg_client_keeps_its_process_environment(self):
-        from unittest.mock import Mock
+        from unittest.mock import Mock, patch
         from nightly_remote import Deployment
         deployment = object.__new__(Deployment)
-        deployment.site = {'resources': {}, 'dataset': '/data'}
+        deployment.site = {'resources': {}, 'dataset': '/data','host':'host','ports':{'metadata':33193}}
+        deployment.directory=Path('/local/run')
+        deployment.remote=Mock()
         deployment.base = '/remote/run'
         deployment.start_compute = Mock(return_value=['control', 'worker0', 'worker1'])
         deployment.docker = Mock()
         deployment.wait = Mock(side_effect=RuntimeError('stop at PG readiness'))
-        with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
+        with patch('nightly_remote.read',return_value={}), patch('nightly_remote.write'), \
+             self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
             deployment.install({'mode': 'lemo-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
             'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',

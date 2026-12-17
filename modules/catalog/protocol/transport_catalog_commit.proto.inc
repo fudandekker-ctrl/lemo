@@ -73,6 +73,7 @@ message MetadataTableInfo {
   int64 snapshot = 8;
   int32 schema_id = 9;
   repeated ColumnField schema = 10;
+  repeated ColumnField storage_schema = 11;
 }
 message MetadataPartitionField {
   int32 source_id = 1;
@@ -113,6 +114,7 @@ message MetadataRead {
   optional uint64 deleted_rows = 10;
   // Present only when BeginReadTransaction granted a snapshot-only read.
   string pinned_iceberg_uuid = 11;
+  repeated ColumnField storage_schema = 12;
 }
 message MetadataFile {
   string query = 1;

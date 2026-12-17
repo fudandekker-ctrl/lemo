@@ -34,7 +34,7 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     for(const auto &input:request.spec.inputs)add(128+input.path.native().size()+input.uri.size());
     for(const auto &port:request.spec.input_ports)add(64+port.inputs.size()*16);
     for(const auto &port:request.spec.output_ports)add(128+port.key_fields.size()*16);
-    if(request.spec.table_output){schema(request.spec.table_output->schema);add(request.spec.table_output->destination.size());}
+    if(request.spec.table_output){schema(request.spec.table_output->schema);schema(request.spec.table_output->storage_schema);add(request.spec.table_output->destination.size());}
     if(request.spec.computation_base)add(request.spec.computation_base->encoded_fragment().size());
     else if(const auto *fragment=task_native_fragment(request.spec)) {
         add(fragment->payload.size()*2);schema(fragment->output_schema);

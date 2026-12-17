@@ -50,6 +50,8 @@ message TableOutput {
   string upload_registry = 5;
   bool count_matched_rows = 6;
   IcebergWritePartitionSpec partition_spec = 7;
+  repeated ColumnField storage_schema = 8;
+  bool preserve_input_file = 9;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;

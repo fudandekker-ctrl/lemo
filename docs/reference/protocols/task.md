@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../modules/cluster/protocol/src/task.cpp)。
 
-Task 文本使用统一的 `LEMO_TASK 1` 外壳；计算形态和附加合同使用结构化字段。配套节点要求相同格式代际，详见[统一 Task 外壳](#统一-task-外壳)。
+Task 文本使用统一的 `LEMO_TASK 3` 外壳；计算形态和附加合同使用结构化字段。配套节点要求相同格式代际，详见[统一 Task 外壳](#统一-task-外壳)。
 
 RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
@@ -78,7 +78,7 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 
 ### 统一 Task 外壳
 
-Task 使用一份结构化任务描述。`current_task_protocol=1` 仅表示外壳的解析代际，不随 Join、聚合、Range、结果端口、指标或表分区组合递增。Worker 注册、查询资格检查、同步及注册异步提交均要求与当前代际精确相等；0、其他代际和未知能力均不接纳。当前部署使用配套制品，不提供混合版本执行或保存 Task 的历史转换器。
+Task 使用一份结构化任务描述。`current_task_protocol=3` 仅表示外壳的解析代际，不随 Join、聚合、Range、结果端口、指标或表分区组合递增。Worker 注册、查询资格检查、同步及注册异步提交均要求与当前代际精确相等；0、其他代际和未知能力均不接纳。当前部署使用配套制品，不提供混合版本执行或保存 Task 的历史转换器。受管 S3 目标扩展了合法绑定域，旧2代 Worker 会拒绝此任务，因此统一改为3代，在注册及派发资格阶段拒绝旧2代，不增加 S3 专属协议族。
 
 计算由 `NativeTaskFragment` 的形态标签、原生载荷、Schema、来源和分区合同表达，附加动作直接由 `TaskSpec` 字段表达。`native_task_validation_class` 和不可变计算基底的 `validation_class()` 仅供本进程选择既有绑定校验，不是传输格式、Worker 能力或持久恢复版本。它们保留当前各计算形态的合法性限制，不参与注册和派发的版本比较。原生恢复继续核对固定 DuckDB 版本及 `native_engine_build_id`，Task 外壳解析成功不授权执行不匹配的原生载荷。
 
@@ -86,7 +86,7 @@ Task 使用一份结构化任务描述。`current_task_protocol=1` 仅表示外�
 
 | 顺序 | 字段 | 合同 |
 |---|---|---|
-| 1 | `LEMO_TASK 1`、任务身份、`operation local_plan` | 身份完整；只允许原生计算操作 |
+| 1 | `LEMO_TASK 3`、任务身份、`operation local_plan` | 身份完整；只允许原生计算操作 |
 | 2 | `table_output BOOL` | 无表输出时不写表专用字段；存在时写下列全部表字段 |
 | 3 | `table_port`、`table_schema`、`table_destination`、`partition_source`、`upload_registry`、`count_matched_rows` | 候选写入合同，不表示已经提交；标量值可为空/零，但仍有标签 |
 | 4 | `partition_spec BOOL` | 存在时写 `partition SPEC SOURCE FIELD NAME TRANSFORM`、`partition_fields COUNT` 和逐项 `partition_field`；不再用不同外壳区分字段数 |
@@ -276,3 +276,9 @@ Result 文本按实际字段使用独立格式，完整保存 Attempt 和所有�
 ## Worker 磁盘缓存控制
 
 `CacheUsage` 和 `EvictCache` 仅报告/驱逐各自拥有的空闲缓存，不授权撤销选中输出、活动读者或表文件。控制请求和结果字段以 [Worker 协议](../../../modules/cluster/protocol/include/lemo/protocol/remote_task.hpp)及[集群协议](cluster.md)为准。进程代次、注册围栏、未知回复、取消确认和物理清理仍沿原所有者核对，不因 Task 格式统一而合并状态。
+
+代际2引入、当前代际3保留的 TableOutput 字段包含可选 `table_storage_schema`，字段身份、名称、可空性与逻辑输出一致，只接受受管存储允许的精确类型适配。普通输出不携带此字段。变化属于外壳结构升级，不保留代际1解析器或混合制品执行；保存 Task 需由配套制品重新生成。逻辑 TIME 的整数微秒存储沿[内表类型合同](../../design/managed-tables.md#内表逻辑类型与-parquet-存储类型)，只在该表明确声明物理 Schema 时生效。
+
+TableOutput 的 `preserve_input_file`（Protobuf 字段9）只允许完整单文件来源、单输出、非分区且非 COW 计数的表输出，并要求实际物理 Schema。Worker 在读取前重证原生树为完整逐列恒等复制，拒绝过滤、计算和列重排；随后复制封闭输入字节、执行 DuckDB 验证扫描，再沿原输出文件及位置/指纹回执发布。该位不是通用跳过计算的许可。文本/typed Task、保存计划32及复用比较均包含该位。
+
+受管 S3 目标沿同一 `TableOutput` 及上传登记地址，规范目标为 `s3://`；仍使用当前 Task 代际，不另设 S3 执行族。Worker 在原逐文件上传清单登记后条件发布字节，成功关闭后才返回候选；不使用 HDFS inode 绑定，详细所有权及限制见[S3 warehouse](../../guides/tables/internal.md#s3-内表-warehouse)。

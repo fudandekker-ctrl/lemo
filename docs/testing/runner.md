@@ -493,6 +493,12 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
 
+## standalone 同进程宿主准备
+
+使用 prepare_dev.py --standalone-host 或对具名测试使用 run_tests.py --standalone-host。入口选择与元信息服务相同的 C++ 编译器，原生依赖仍经过正常来源、工具链和文件校验；默认使用独立 build/standalone-host，不借用 common 构建对象。--metadata-compiler 可显式指定。编译标准保持计算库 C++17、元信息适配 C++23；runtime.cmake 复用当前图的基础目标，只编译一套实现。不会将独立服务构建的 metadata_foundations 加入宿主。
+
+部署验收入口 deployment_standalone 检查同进程角色、单实例拒绝、普通内表初始化和同一仓库跨两种部署模式的身份/快照/查询一致性；该用例已在本地统一工具链制品上通过，不表示远端 Linux 部署或 HA 已验收。默认 SQL 测试和安装仍采用 common。
+
 ## Nightly 测试与显式归档
 
 远端打包测试采用三个独立阶段。每个脚本成功退出意味着本阶段的交付条件已经完成；任何失败在当步报错、保留报告并停止。不再要求独立的 `--check-only` 或环境监察；`--list` 只是可选的本地选择预览，不是第四阶段。
@@ -502,6 +508,8 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 | 编译打包：`python3 scripts/build_package.py` | 当前源码；`--build-type Debug\|Release\|RelWithDebInfo`、`--optimization O0\|O1\|O2\|O3\|Og\|Os`、`--build-jobs`、`--compiler-cache auto\|off\|ccache`、`--dependency-reuse auto\|off`、`--dependency-cache`、`--cppgc-dependency-cache`、`--build-keep-going`、`--prepare-timeout` | 基础包和来源/文件回执；输出 `Package:` 目录并登记 `runs/nightly/prepared.json`。不部署，不运行 SQL，也不校验 SF10 数据环境 |
 | 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
 | 执行测试：`python3 scripts/run_tests.py` | `--nightly`、`--tpcds-lemo-once` 或 `--tpcds-trace Q...`，以及 `--nightly-deployment <部署目录>` | 消费该部署，执行已选择的测试、oracle 和比较，生成 `nightly.html` 及原始记录，清理本次实例。失败直接报错，不隐式编译或重新部署 |
+
+nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `prepare_dev.py --with-metadata`。安装阶段的 control 容器仍使用原 CPU/内存预算，由正式 `start_role.py common` 监督两个独立的 metastore/Master 进程；一个退出即停止另一个，正常停止先退出 Master 再退出 metastore。这是 common 的进程部署，不是 standalone 同进程模式。安装客户端在宣布 `lemo.ready` 前通过 metastore CREATE 和标准文件导入初始化固定数据；测试阶段不再初始化。数据量、SQL、轮次和 Worker 预算保持。远端 Linux 打包/部署尚未运行验收。
 
 `--nightly-site <站点文件>` 在编译和部署时选择环境；未指定时读取 `LEMO_NIGHTLY_SITE` 或默认站点。第三阶段使用部署记录中的站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
 

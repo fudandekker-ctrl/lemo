@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include "lemo/transport/endpoint.hpp"
 
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
@@ -32,6 +33,6 @@ inline execution::SparkPlan::Ptr rewrite_aqe_hash_cuts(
 }
 
 enum class PgAqeScenario { ShuffleLoss, AdmissionRejection, InstallAbort, InstallCancel, SourceAdoptionFailure, PostInstallCancel, ResultRetentionLoss, ResultReadLoss, SiblingOrder, DirectJoin };
-void run_pg_aqe_recovery_master(const std::filesystem::path &, std::vector<std::filesystem::path>, PgAqeScenario);
+void run_pg_aqe_recovery_master(const std::filesystem::path &, const Endpoint &, PgAqeScenario);
 
 } // namespace lemo::test

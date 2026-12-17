@@ -106,8 +106,6 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--frontend-role` | `master_frontend_role` | 无；非空，可重复 | 可信前端角色白名单，不代替 PG 认证和表权限 |
 | `--metadata` | `master_metadata_endpoint` | 无；与 --catalog 互斥 | 独立 Metadata RPC |
 | `--catalog` | `master_legacy_catalog_endpoint` | 无；与 --metadata 互斥 | 旧 Catalog RPC，非同义 Metadata 地址 |
-| `--shared-table` | `master_shared_table` | NAME=FILE，可重复 | 固定共享本地文件 |
-| `--object-table` | `master_object_table` | NAME=URI，可重复 | 精确远端固定文件 |
 | `--catalog-table` | `master_catalog_table` | NAME=TABLE，可重复 | 逻辑 Catalog 表映射，需目录服务 |
 | `--internal-table` | `master_internal_table` | NAME=TABLE，可重复 | 受管内表映射 |
 | `--internal-warehouse` | `master_internal_warehouse_directory` | 无；路径 | 旧内表 warehouse 配置 |
@@ -359,18 +357,18 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## 实例文件与部署描述
 
-四份 `.conf` 均为 JSON；下表右侧是部署器生成的规范字段，左侧为启动器继续接受的旧字段。文件路径和角色本身也是作用域的一部分，查询状态/启动快照不能作为可写配置。
+四份 `.conf` 均为 JSON；下表右侧是部署器生成的规范字段，左侧为已退役拼写；启动器只接受右侧字段。文件路径和角色本身也是作用域的一部分，查询状态/启动快照不能作为可写配置。
 
 | 文件 | 当前字段 → 目标语义名 |
 |---|---|
-| master.conf | `listen → master_listen_endpoint`；`advertise_host → master_advertise_host`；`state_directory → master_state_directory`；`frontend_roles → master_frontend_roles`；`metadata → master_metadata_endpoint`；`shared_tables → master_shared_tables` |
+| master.conf | `listen → master_listen_endpoint`；`advertise_host → master_advertise_host`；`state_directory → master_state_directory`；`frontend_roles → master_frontend_roles`；`metadata → master_metadata_endpoint`；`managed_namespaces → master_managed_namespaces` |
 | worker.conf | `master → worker_master_endpoint`；`listen → worker_listen_endpoint`；`advertise_host → worker_advertise_host`；`state_directory → worker_state_directory`；`slots → worker_slots`；`threads → worker_engine_threads`；`memory_bytes → worker_engine_memory_bytes` |
 | metadata.conf | `listen → metadata_listen_endpoint`；`state_directory → metadata_state_directory` |
 | console.conf | `master → console_master_endpoint`；`metadata → console_metadata_endpoint`；`frontend_directory → console_frontend_directory`；`port → console_port`；`workspace_directory → console_workspace_directory`；`deployment_info → console_deployment_info_file`；`result_retention_seconds → console_result_retention_ms`；`cleanup_interval_seconds → console_cleanup_interval_ms` |
 
-Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Console/Metadata 当前不支持同样的任意环境/选项覆盖容器。`start_role.py --instance-dir` 默认当前目录，读取 `conf/<role>.conf`；这是启动器路径选项，保留原名。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
+Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 启动器接受仓库 URI、HDFS/S3 存储环境及 region 设置；不接受任意环境或选项覆盖。Console 不支持此类覆盖容器。`start_role.py --instance-dir` 默认当前目录，读取 `conf/<role>.conf`；这是启动器路径选项，保留原名。`master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 
-整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`tables.<name>[].path/sha256`，以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
+整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`managed_namespaces`、`storage_environment`（部署描述 version 2，旧 `tables` 文件注册已移除），以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
 
 ## 提交、维护与部署工具
 

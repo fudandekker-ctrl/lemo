@@ -61,11 +61,12 @@ public:
     CompiledQuery operator()(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, std::optional<MetadataIntegerEquality> delete_equality,
         const std::vector<std::string> &rewrite_files, bool master_scan,
-        PlanningJobExecutor *jobs = nullptr, bool table_write = false) const;
+        PlanningJobExecutor *jobs = nullptr, bool table_write = false,
+        const std::vector<std::string> &import_files = {}, bool preserve_import_file = false) const;
 private:
     using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
         const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
-        bool, PlanningJobExecutor *, bool)>;
+        bool, PlanningJobExecutor *, bool, const std::vector<std::string> &, bool)>;
     Compile compile_;
 };
 } // namespace lemo

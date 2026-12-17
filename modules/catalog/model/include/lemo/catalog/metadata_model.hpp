@@ -70,6 +70,7 @@ struct MetadataTableInfo {
     int64_t revision = 0, snapshot = 0;
     int32_t schema_id = 0;
     Schema schema;
+    Schema storage_schema = {};
 };
 // V2 descriptions are additive. V1 encodings and transaction requests stay unchanged.
 struct MetadataPartitionField {
@@ -121,6 +122,7 @@ struct MetadataRead {
     std::vector<std::string> files;
     std::optional<uint64_t> deleted_rows;
     std::string pinned_iceberg_uuid = {};
+    Schema storage_schema = {}; // Actual versioned native Schema before logical annotations.
 };
 struct MetadataDataRewriteCheck {
     MetadataTable table;

@@ -163,6 +163,45 @@ TEST_F(S3Contract, LocalSourceRemovalComparesBytesBeforeConditionalDelete) {
     EXPECT_EQ(read(source_),"abc");
 }
 struct BadReceipt {const char *name;FileFingerprint receipt;};
+TEST_F(S3Contract, WarehouseReadsPinHeadIdentityAndRequireExactRange) {
+    http::responses.push_back({200,{}, {"ETag: \"known\"","Content-Length: 9"}});
+    const auto identity=inspect_s3_object(object);
+    EXPECT_EQ(identity.bytes,9u);EXPECT_EQ(identity.etag,"\"known\"");
+    http::responses.push_back({206,"abc",{"ETag: \"known\"","Content-Range: bytes 2-4/9"}});
+    EXPECT_EQ(read_s3_object_range(object,identity,2,3),"abc");
+    EXPECT_NE(std::find(http::requests.back().headers.begin(),http::requests.back().headers.end(),
+        "If-Match: \"known\""),http::requests.back().headers.end());
+    for(const auto &response:std::vector<http::Response>{
+        {200,"abc",{"ETag: \"known\"","Content-Range: bytes 2-4/9"}},
+        {206,"abc",{"ETag: \"changed\"","Content-Range: bytes 2-4/9"}},
+        {206,"ab",{"ETag: \"known\"","Content-Range: bytes 2-4/9"}},
+        {206,"abc",{"ETag: \"known\"","Content-Range: bytes 1-3/9"}}}) {
+        http::responses.push_back(response);
+        EXPECT_THROW(read_s3_object_range(object,identity,2,3),std::runtime_error);
+    }
+    const auto dispatched=http::requests.size();
+    EXPECT_THROW(read_s3_object_range(object,identity,8,2),std::runtime_error);
+    EXPECT_EQ(http::requests.size(),dispatched);
+}
+TEST_F(S3Contract, WarehouseHeadAndDeletionDistinguishAbsentChangedAndUnqualifiedStorage) {
+    http::responses.push_back({404});EXPECT_THROW(inspect_s3_object(object),S3ObjectNotFound);
+    for(const auto &response:std::vector<http::Response>{
+        {403}, {200,{}, {"ETag: \"known\""}},
+        {200,{}, {"ETag: \"known\"","Content-Length: 3","x-amz-version-id: version"}},
+        {200,{}, {"ETag: \"known\"","Content-Length: -1"}}}) {
+        http::responses.push_back(response);EXPECT_THROW(inspect_s3_object(object),std::runtime_error);
+    }
+    http::responses.push_back({200,{}, {"ETag: \"known\"","Content-Length: 3"}});
+    http::responses.push_back({204});
+    EXPECT_EQ(remove_s3_object_identity(object,{3,"\"known\""}),S3Removal::Removed);
+    http::responses.push_back({200,{}, {"ETag: \"changed\"","Content-Length: 3"}});
+    EXPECT_THROW(remove_s3_object_identity(object,{3,"\"known\""}),std::runtime_error);
+    EXPECT_EQ(http::requests.back().method,"HEAD");
+    environment_.set("LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED","false");
+    const auto dispatched=http::requests.size();
+    EXPECT_THROW(remove_s3_object_identity(object,{3,"\"known\""}),std::runtime_error);
+    EXPECT_EQ(http::requests.size(),dispatched);
+}
 class S3BadReceipt : public S3Contract,public testing::WithParamInterface<BadReceipt> {};
 TEST_P(S3BadReceipt, InvalidReceiptRefusesBeforeGet) {
     EXPECT_THROW(verify_s3_receipt(object,GetParam().receipt),std::runtime_error);

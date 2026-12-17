@@ -29,6 +29,9 @@ def main(argv=None):
     parser.add_argument('--duckdb-dependency-cache', type=Path)
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--metadata-dependency-cache', type=Path)
+    parser.add_argument('--metadata-compiler')
+    parser.add_argument('--standalone-host',action='store_true',help='Compose the same-process metastore/Master using the metadata toolchain')
+    parser.add_argument('--with-metadata', action='store_true', help='Prepare the independent metastore artifact for common deployments')
     parser.add_argument('--dependency-archive', type=Path)
     parser.add_argument('--with-cppgc', action='store_true', help='Compatibility flag; daily native builds always include the planning heap dependency')
     parser.add_argument('--cppgc-root', type=Path)
@@ -65,6 +68,12 @@ def main(argv=None):
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
     if args.offline:
         command.append('--offline')
+    if args.metadata_compiler:
+        command += ['--metadata-compiler',args.metadata_compiler]
+    if args.standalone_host:
+        command.append('--standalone-host')
+    if args.with_metadata or args.standalone_host:
+        command.insert(command.index('--with-cppgc'), 'metadata_runtime')
     if args.build_keep_going:
         command += ['--build-keep-going']
     if args.optimization:

@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from spark_sql_cluster_fixture import close_cluster, start_cluster
+from spark_sql_cluster_fixture import close_cluster, start_cluster, start_metastore
 from spark_sql_grouping_cases import GROUPING_ENTRY_CASES
 from spark_sql_value_cases import VALUE_ENTRY_CASES
 from spark_sql_insert_cases import INSERT_ENTRY_CASES, check_insert, insert_cli, prepare_insert
@@ -33,12 +33,13 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
         subprocess.run([data_python, str(Path(__file__).with_name('spark_sql_cluster_fixture.py')), str(root)],
                        check=True)
         facts = [root / f'part-{i}.parquet' for i in range(2)]
+        catalog = start_metastore(e2e_command[2], root, children)
         if writable:
             shared_cases=shared_info.get('success_cases', ()) if shared_info is not None else ()
-            schemas, extra_sources = prepare_insert(binary, root, children, metadata=e2e_command[2], shared_cases=shared_cases)
-            extra_sources += tuple(arg for case in shared_cases for fact in facts
-                                   for arg in ('--master-shared-table',f'shared_{case}.slice_source={fact}'))
-            settings = start_cluster(binary, root, children, facts, extra_sources)
+            schemas, extra_sources = prepare_insert(binary, root, children, catalog=catalog, shared_cases=shared_cases)
+            extra_sources += tuple(arg for case in shared_cases
+                                   for arg in ('--master-internal-table',f'shared_{case}.slice_source=local.default.slice_source'))
+            settings = start_cluster(binary, root, children, extra_sources, catalog=catalog)
             if shared_info is not None:
                 shared_info.update(settings=settings)
                 if shared_cases:
@@ -55,8 +56,8 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
                 timing.switch('shared_environment')
             yield insert_cli(binary, settings, schemas)
         else:
-            extra_sources = ('--master-shared-table', f'showdb.slice_source={facts[0]}') if session_sources else ()
-            settings = start_cluster(binary, root, children, facts, extra_sources)
+            extra_sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0') if session_sources else ()
+            settings = start_cluster(binary, root, children, extra_sources, catalog=catalog)
             if session_sources:
                 settings['LEMO_SPARK_SQL_READ_SOURCES'] += '\nshowdb.slice_source'
                 yield binary, root, settings

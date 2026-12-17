@@ -50,24 +50,27 @@ class ApplicationParameters(unittest.TestCase):
     def test_launch_spec_master_preserves_literal_paths_roles_and_environment(self):
         config = {'master_listen_endpoint': '127.0.0.1:1', 'master_advertise_host': 'master', 'master_state_directory': '/state dir',
                   'master_frontend_roles': ['reader', 'writer'], 'master_metadata_endpoint': 'meta:2',
-                  'master_shared_tables': {'orders': ['/data/one file', '/data/two']},
+                  'master_managed_namespaces': {'business':'local.default'},
                   'options': {'--query-aqe-enabled': True}, 'environment': {'LEMO_TEST_SETTING': False}}
         original = copy.deepcopy(config)
         args, env = launch_spec('master', config, Path('/release dir'))
         self.assertEqual(args[:4], ['/release dir/bin/lemo', 'master', '127.0.0.1:1', '/state dir'])
-        self.assertEqual(args[4:14], ['--master-advertise-host', 'master', '--master-frontend-role', 'reader',
-                         '--master-frontend-role', 'writer', '--master-metadata-endpoint', 'meta:2',
-                         '--master-shared-table', 'orders=/data/one file'])
-        self.assertEqual(args[-4:], ['--master-shared-table', 'orders=/data/two', '--query-aqe-enabled', 'true'])
+        self.assertEqual(args[4:12], ['--master-advertise-host', 'master', '--master-frontend-role', 'reader',
+                         '--master-frontend-role', 'writer', '--master-metadata-endpoint', 'meta:2'])
+        self.assertEqual(args[-4:], ['--master-managed-namespace','business=local.default','--query-aqe-enabled','true'])
         self.assertEqual(env, {'LEMO_TEST_SETTING': 'false'})
         self.assertEqual(config, original)
+        for field in ('shared_tables','master_shared_tables'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,'registration is retired'):
+                launch_spec('master',{**config,field:{}})
 
     def test_launch_spec_metadata_console_and_unknown_fields(self):
         args, env = launch_spec('metadata', {'metadata_listen_endpoint': 'meta:2', 'metadata_state_directory': '/state'}, Path('/release'))
         self.assertEqual(args, ['/release/bin/lemo-metadata', 'meta:2', '/state'])
         self.assertEqual(env, {'LD_LIBRARY_PATH': '/release/metadata/lib'})
-        with self.assertRaisesRegex(ValueError, 'invalid metadata fields'):
-            launch_spec('metadata', {'metadata_listen_endpoint': 'meta:2', 'metadata_state_directory': '/state', 'environment': {}})
+        with self.assertRaisesRegex(ValueError, 'metadata storage'):
+            launch_spec('metadata', {'metadata_listen_endpoint': 'meta:2', 'metadata_state_directory': '/state',
+                                    'environment': {'LEMO_WORKER_SLOTS': '2'}})
         for value in (None, [], 'not an object'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_fields('master', value)
@@ -96,6 +99,49 @@ class ApplicationParameters(unittest.TestCase):
                 with self.assertRaises(SystemExit): start_role.main()
             execute.assert_not_called()
             self.assertEqual(json.loads((instance / 'worker.startup.json').read_text()), snapshot)
+
+
+
+class CommonControlLifecycle(unittest.TestCase):
+    def test_signal_and_child_failure_drain_both_roles_in_order(self):
+        for failure in (None, 'metadata', 'master'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory);(root/'conf').mkdir()
+                (root/'conf/metadata.conf').write_text(json.dumps({
+                    'metadata_listen_endpoint':'meta:2','metadata_state_directory':'/meta'}))
+                (root/'conf/master.conf').write_text(json.dumps({
+                    'master_listen_endpoint':'master:3','master_advertise_host':'master',
+                    'master_state_directory':'/master','master_frontend_roles':['reader'],
+                    'master_metadata_endpoint':'meta:2'}))
+                events=[];handlers={};children={}
+                def launch(argv):
+                    role=argv[2]
+                    child=Mock()
+                    child.poll.return_value=0 if role==failure else None
+                    child.terminate.side_effect=lambda:events.append(role)
+                    children[role]=child
+                    return child
+                def signal_handler(signum,handler):
+                    old=handlers.get(signum);handlers[signum]=handler;return old
+                def sleep(seconds):
+                    handlers[start_role.signal.SIGTERM](start_role.signal.SIGTERM,None)
+                with patch.object(start_role.subprocess,'Popen',side_effect=launch), \
+                     patch.object(start_role.subprocess,'run',return_value=Record(returncode=0)) as probe, \
+                     patch.object(start_role.signal,'signal',side_effect=signal_handler), \
+                     patch.object(start_role.time,'sleep',side_effect=sleep):
+                    if failure:
+                        with self.assertRaisesRegex(RuntimeError,'exited'):
+                            start_role.supervise_common(root,Path('/release'))
+                    else:
+                        start_role.supervise_common(root,Path('/release'))
+                self.assertEqual(list(children),['metadata'] if failure=='metadata' else ['metadata','master'])
+                self.assertEqual(events,[] if failure=='metadata' else
+                                 ['metadata'] if failure=='master' else ['master','metadata'])
+                if failure!='metadata':
+                    self.assertEqual(probe.call_args.args[0],
+                        ['/release/bin/lemo','metadata-catalog','meta:2','list'])
+                for role in events:
+                    children[role].wait.assert_called_once_with(timeout=30)
 
 
 

@@ -11,10 +11,14 @@
 在第一个终端启动 master。
 
 ```sh
-./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-shared-table orders=/absolute/orders.parquet --master-frontend-role "$(id -un)"
+./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/metastore
+# 在另一终端启动 Master：
+./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-metadata-endpoint 127.0.0.1:19093 --master-internal-table orders=local.default.orders --master-frontend-role "$(id -un)"
 ```
 
-在第二个终端启动 Worker。
+使用 prepare_dev.py --with-metadata 准备服务；Worker 注册后，通过[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 local.default.orders，再绑定前端。数据及 Schema 由 metastore 提供。
+
+在另一个终端启动 Worker。
 
 ```sh
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker

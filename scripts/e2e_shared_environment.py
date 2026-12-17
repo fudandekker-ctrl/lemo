@@ -85,15 +85,21 @@ def shared_command(command):
             return None
         return tuple([*args[:-2], '--shared-seed', SHARED_CATALOG_SEEDS[args[-1]]]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident.py').resolve():
+        metadata = []
+        if '--metadata-binary' in args:
+            index = args.index('--metadata-binary')
+            if index + 1 >= len(args) or args.count('--metadata-binary') != 1:
+                return None
+            metadata, args = args[index:index+2], args[:index] + args[index+2:]
         from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
         if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
-            return tuple([*args[:5], '--shared-session-gucs']), args[6]
+            return tuple([*args[:5], *metadata, '--shared-session-gucs']), args[6]
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
                 or not can_share_native_case(args[6], args[8])):
             return None
         if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
-            return tuple([*args[:-2], '--shared-chain-oracle']), args[-1]
-        return tuple(args[:-2]), args[-1]
+            return tuple([*args[:-2], *metadata, '--shared-chain-oracle']), args[-1]
+        return tuple([*args[:-2], *metadata]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None
     from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES

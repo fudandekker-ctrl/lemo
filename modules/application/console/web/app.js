@@ -339,7 +339,7 @@ function instanceConfiguration(instance) {
   const resources=[['配置文件',deployed.config_file],['状态目录',deployed.state_directory],['容器 CPU 集',deployed.cpus],
     ['容器内存上限',bytes(deployed.container_memory_bytes)]];
   if(instance.role==='master')return [...resources,['监听地址',deployed.listen],['元信息地址',deployed.metadata],['允许的 frontend 用户',list(deployed.frontend_roles)],
-    ['登记的文件来源',list(deployed.shared_tables ? Object.entries(deployed.shared_tables).map(([name,paths])=>name+' → '+paths.join(', ')) : deployed.file_sources)],['元信息表映射',list(deployed.sources?.map(s=>s.source+' → '+s.table))]];
+    ['元信息表映射',list(deployed.sources?.map(s=>s.source+' → '+s.table))]];
   if(instance.role==='catalog')return [...resources,['监听地址',deployed.listen],...(deployed.directories || []).map(d=>
     [d.name,[d.type,d.managed?'受管':'外部','配置版本 '+d.version].filter(Boolean).join(' · ')])];
   return [['上游 Master',deployed.master],['槽位',instance.slots],['任务线程预算',instance.thread_budget],

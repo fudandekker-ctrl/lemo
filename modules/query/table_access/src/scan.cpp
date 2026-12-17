@@ -1,3 +1,4 @@
+#include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/iceberg_day.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/catalog_client.hpp"
@@ -504,7 +505,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 .field("manifest_count", uint64_t(manifest_seen.size())).field("manifests_read", uint64_t(manifests.size()))
                 .field("files_selected", uint64_t(identities.size()));
         });
-        result.table.parquet_read_schema = schema;
+        result.table.parquet_read_schema = managed_storage_schema(schema);
         check_cancelled();
         return result;
     }

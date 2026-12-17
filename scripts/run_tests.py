@@ -557,6 +557,7 @@ def parser():
     result.add_argument('--extensions-dir', type=Path, help='Read-only existing extensions, verified against pinned archives')
     result.add_argument('--java-home', type=Path)
     result.add_argument('--metadata-compiler')
+    result.add_argument('--standalone-host',action='store_true',help='Build the same-process metastore/Master with one metadata-compatible toolchain')
     result.add_argument('--metadata-build-dir', type=Path, help='Checkout-owned service build directory; dependency packages stay independent')
     return result
 
@@ -1207,6 +1208,8 @@ class Runner:
             raise EnvironmentError('--prepare-target requires a main-build test selection')
         self.report['prepare_targets'] = self.args.prepare_target
         features = features_for(selection, commands, self.args.prepare_target)
+        if getattr(self.args,'standalone_host',False):
+            features.update({'native','cppgc','metadata'})
         if self.args.with_cppgc or self.args.cppgc_root:
             features.add('cppgc')
         if self.args.with_hdfs_writer:
@@ -1386,6 +1389,9 @@ class Runner:
 
 
 def _main(args):
+    if args.standalone_host and (args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
+        print('--standalone-host is a local host build mode; packaged SQL workflows use common',file=sys.stderr)
+        return 2
     if args.cleanup_deployment and (not args.nightly_deployment or args.prepare_only or args.deploy_only):
         print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)
         return 2
@@ -1516,15 +1522,22 @@ def _main(args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    previous = {name: os.environ.get(name) for name in ('LEMO_DOWNLOADS_DIR',)}
+    previous = {name: os.environ.get(name) for name in ('LEMO_DOWNLOADS_DIR','CXX')}
+    if args.standalone_host:
+        compiler=args.metadata_compiler or os.environ.get('CXX') or ('/opt/homebrew/opt/llvm/bin/clang++'
+            if Path('/opt/homebrew/opt/llvm/bin/clang++').exists() else 'clang++')
+        executable=shutil.which(compiler)
+        args.metadata_compiler=str(Path(executable).absolute()) if executable else compiler
+        os.environ['CXX']=args.metadata_compiler
+        if args.build_dir==Path('build/test-runner'):
+            args.build_dir=Path('build/standalone-host')
     local_override = args.downloads_dir and not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace)
     if local_override:
-        for name in previous:
-            os.environ[name] = str(args.downloads_dir.expanduser().resolve())
+        os.environ['LEMO_DOWNLOADS_DIR'] = str(args.downloads_dir.expanduser().resolve())
     try:
         return _main(args)
     finally:
-        if local_override:
+        if local_override or args.standalone_host:
             for name, value in previous.items():
                 if value is None:
                     os.environ.pop(name, None)

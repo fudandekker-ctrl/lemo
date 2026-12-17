@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/iceberg_day.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
@@ -210,7 +211,8 @@ inline ice::TableIdentifier table_identifier(const MetadataTable &t) {
     identifier(t.name);
     return {{{t.ns}}, t.name};
 }
-inline std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &t) {
+inline std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &logical) {
+    const auto t = managed_storage_type(logical);
     switch (t.kind) {
     case TypeKind::BigInt:
         return ice::int64();
@@ -242,10 +244,14 @@ inline std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &t) {
         throw MetadataError(MetadataErrorCode::Unsupported, "type not supported by the Iceberg SQL bridge");
     }
 }
-inline std::shared_ptr<ice::Schema> ice_schema(const Schema &schema) {
+inline std::shared_ptr<ice::Schema> ice_schema(const Schema &schema, bool extended_time = false,
+        const std::set<uint32_t> &standard_time = {}) {
     std::vector<ice::SchemaField> fields;
-    for (const auto &f : schema)
-        fields.emplace_back(f.id, f.name, ice_type(f.type), f.nullable);
+    for (const auto &f : schema) {
+        const bool microseconds = extended_time && f.type.kind == TypeKind::Time && !standard_time.count(f.id);
+        fields.emplace_back(f.id, f.name, microseconds ? ice::int64() : ice_type(f.type), f.nullable,
+            microseconds ? "lemo.logical-type.v1:TIME" : managed_type_annotation(f.type));
+    }
     return std::make_shared<ice::Schema>(std::move(fields), 0);
 }
 // All Iceberg-created objects pass through this gate. Automatic deletion is
@@ -802,7 +808,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                                                 const Schema &schema, const ice::PartitionSpec &spec,
                                                 const std::shared_ptr<Warehouse> &warehouse = {},
                                                 std::string *validated_identity = nullptr,
-                                                const PositionDeleteInputs *delete_inputs = nullptr) {
+                                                const PositionDeleteInputs *delete_inputs = nullptr, const Schema *storage_schema = nullptr) {
     if (f.position_delete) {
         require(delete_inputs && f.bytes <= INT64_MAX, "position delete requires a pinned input inventory");
         const bool remote = warehouse && warehouse->remote();
@@ -866,7 +872,10 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
     file->record_count = f.rows;
     file->file_size_in_bytes = f.bytes;
     for (size_t i = 0; i < schema.size(); ++i) {
-        const auto &field = schema[i];
+        auto field = schema[i];
+        field.type = storage_schema ? storage_schema->at(i).type : managed_storage_type(field.type);
+        const bool extended_time = schema[i].type.kind == TypeKind::Time && field.type.kind == TypeKind::BigInt;
+        const bool adapted_integer = !extended_time && field.type != schema[i].type;
         const auto partition = std::find_if(partition_fields.begin(), partition_fields.end(), [&](const auto &entry) {
             return static_cast<uint32_t>(entry.source_id()) == field.id;
         });
@@ -965,7 +974,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
         std::optional<ice::Literal> float_value;
         const bool boolean_partition = partition_id == field.id && field.type.kind == TypeKind::Boolean;
         const bool decimal_partition = partition_id == field.id && field.type.kind == TypeKind::Decimal;
-        bool complete_bounds = field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
+        bool complete_bounds = extended_time || adapted_integer || field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
             boolean_partition || decimal_partition || timestamp_partition || time_column;
         const auto literal = [&](ice::int128_t value) {
             if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
@@ -1035,7 +1044,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 continue;
             }
             ice::int128_t min_value, max_value;
-            if (decimal_partition) {
+            if (decimal_partition || (adapted_integer && field.type.kind == TypeKind::Decimal)) {
                 std::tie(min_value, max_value) = decimal_bounds(*stats, *col);
                 require(ice::Decimal(min_value).FitsInPrecision(field.type.precision) &&
                         ice::Decimal(max_value).FitsInPrecision(field.type.precision),
@@ -1044,7 +1053,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 const auto &boolean = static_cast<const ::parquet::BoolStatistics &>(*stats);
                 min_value = boolean.min();
                 max_value = boolean.max();
-            } else if (date_partition || int32_partition) {
+            } else if (date_partition || int32_partition || (adapted_integer && field.type.kind == TypeKind::Integer)) {
                 const auto &integer = static_cast<const ::parquet::Int32Statistics &>(*stats);
                 min_value = integer.min();
                 max_value = integer.max();
@@ -1053,6 +1062,8 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 min_value = integer.min();
                 max_value = integer.max();
             }
+            if (extended_time)
+                require(min_value >= 0 && max_value <= 86400000000LL, "managed TIME microseconds exceed [00:00,24:00]");
             if (time_column)
                 require(min_value >= 0 && max_value < 86400000000LL, "Iceberg TIME requires a value within [00:00,24:00)");
             if (min_value > max_value) {
@@ -1062,9 +1073,25 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             lower = lower ? std::min(*lower, min_value) : min_value;
             upper = upper ? std::max(*upper, max_value) : max_value;
         }
+        if (adapted_integer && (nulls != md->num_rows() || !known)) {
+            require(known && complete_bounds && lower && upper,
+                    "managed integer column lacks complete range evidence");
+            ice::int128_t minimum = 0, maximum = 0;
+            switch (schema[i].type.kind) {
+            case TypeKind::TinyInt: minimum = INT8_MIN; maximum = INT8_MAX; break;
+            case TypeKind::SmallInt: minimum = INT16_MIN; maximum = INT16_MAX; break;
+            case TypeKind::UTinyInt: maximum = UINT8_MAX; break;
+            case TypeKind::USmallInt: maximum = UINT16_MAX; break;
+            case TypeKind::UInteger: maximum = UINT32_MAX; break;
+            case TypeKind::UBigInt: maximum = static_cast<ice::int128_t>(UINT64_MAX); break;
+            default: throw std::logic_error("unknown managed integer range");
+            }
+            require(*lower >= minimum && *upper <= maximum,
+                    "managed integer values exceed their logical type");
+        }
         require(field.nullable || (known && nulls == 0),
                 "required target contains NULL or lacks null evidence");
-        if (time_column && (nulls != md->num_rows() || !known))
+        if ((time_column || extended_time) && (nulls != md->num_rows() || !known))
             require(complete_bounds && lower && upper, "TIME column lacks valid range statistics");
         if (partition_id && field.id == partition_id) {
             require(known, "partition file lacks NULL evidence");
@@ -1138,7 +1165,7 @@ public:
 };
 inline ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
     const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse,
-    const PositionDeleteInputs *delete_inputs = nullptr) {
+    const PositionDeleteInputs *delete_inputs = nullptr, const Schema *storage_schema = nullptr) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
     const auto flag=lemo::get_environment("LEMO_METADATA_PARALLEL_VALIDATION_ENABLED");
@@ -1149,7 +1176,7 @@ inline ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &f
     for(size_t i=0;i<files.size();++i)group.Submit([&,i]() -> ice::Status {
         try {
             auto reader=warehouse->independent_reader();
-            result.files[i]=validate_parquet({},files[i],schema,spec,reader,&result.identities[i],delete_inputs);
+            result.files[i]=validate_parquet({},files[i],schema,spec,reader,&result.identities[i],delete_inputs,storage_schema);
             result.files[i]->file_path=files[i].path;
             return {};
         } catch(const std::exception &error) {return ice::IOError(error.what());}

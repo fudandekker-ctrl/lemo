@@ -13,7 +13,7 @@
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
-Master 可通过 `--query-iceberg-scan-planner master --master-extension-directory <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS 模式要求 Master 能通过配置的 HDFS FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
+Master 可通过 `--query-iceberg-scan-planner master --master-extension-directory <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS/S3 模式要求 Master 能通过配置的对应 FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
 
 默认 `--query-iceberg-scan-planner metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态谓词及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
 
@@ -28,6 +28,8 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 `RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 受管 HDFS 上传通过 `RegisterAttemptUploads` 登记已派发 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分区上传可登记多个连续编号的文件，未分区原生上传只能登记与根 URI 相同的单个文件。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。原生 CREATE 成功后，Worker 先调用 `BindAttemptUploadInode` 再发送数据。单文件关闭回执在同一事务中核对 inode 绑定和原登记指纹，并将候选交给既有胜负处理。未知关闭的落选候选进入持久核验流程。
+
+S3 上传复用同一 `RegisterAttemptUploads` 清单和关闭/胜负处理；S3 不绑定 inode。元信息与 Parquet 位于独占未版本化前缀，HEAD/条件 Range 固定对象身份，GC 使用条件 DELETE。限制及凭证/端点要求统一见[S3 warehouse](../guides/tables/internal.md#s3-内表-warehouse)。
 
 ## 内表维护接口
 
@@ -114,3 +116,5 @@ SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列
 ### 类型化分区覆盖范围
 
 `MetadataWrite.partition_values_overwrite` 与旧单值/集合覆盖、COW 和文件重写载荷互斥。外层 `schema_id=-1`，真实 Schema ID、源字段 ID 和值集合放在新载荷内，旧服务不能忽略新字段后执行全表覆盖。值采用 Iceberg binary single-value serialization，字段存在性区分 NULL 与空 bytes。TM 根据固定规格核对源字段及逻辑值类型。identity 使用源类型，并核对 TIME 日内范围、DECIMAL 精度及规范编码。day 使用 DATE，并核对对应的整日区间可由有限时间戳表达。TM 验证每个非空 Parquet 的分区属于选定集合。范围随 operation 持久保存，值排序不影响重放身份。提交、冲突、无变化回执与恢复见[显式分区覆盖设计](../design/managed-tables.md#显式分区覆盖)。
+
+固定 MetadataRead 可携带 `storage_schema`（字段12），MetadataTableInfo 同样在字段11描述它，仅在实际原生物理 Schema 不同于既有窄整数默认映射时设置；当前用于声明 long 存储的逻辑 TIME。它与逻辑 Schema 派生自同一固定版本，不构成第二份目录权威。文本观察/恢复记法在必要时以前缀 `physical_schema <Schema>` 保存该字段，旧无前缀记法仍可读取。该字段未提供时继续使用既有标准 TIME 或整数映射，不能把普通 TIME 文件当作整数文件读取。写入服务从固定目标原生 Schema 验收文件，不信任客户端另行声明存储类型。

@@ -156,7 +156,7 @@ Task 片段按 DuckDB `STATE_EXPORT` 模式与 `AGGREGATE_STATE` 返回类型识
 
 正式RDD→EP入口另核验Right/Full SMJ及集合复制的完整消费者：实际生成body与上层Project/Filter按OneToOne父域切分，复用现有GeneratorNode并使用专用`spark_replicate_rows`角色；master编码严格对应格式94，零业务列marker仍只属于Expand。集成复审发现并补齐该层旧白名单、body选择与编码校验；正式compile断言涵盖默认/可选清理关闭的Right/Full和ALL，均未运行。
 
-最低Worker资格取完整计算能力与指标封套能力的最大值；保留既有Task103指标封套，嵌套104/105/106并按实际计算能力派发，不能因带指标退回103。未知格式、混合能力、表输出及mapped-read封套继续拒绝。原producer、复制body和消费者沿现有Region组合，实际选中Shuffle输入、取消、Attempt发布及回收权威不变；未对失败恢复作运行验证。
+最低Worker资格取完整计算能力与指标封套能力的最大值；保留既有Task103指标封套，嵌套104/105/106并按实际计算能力派发，不能因带指标退回103。未知格式、混合能力及表输出继续拒绝；普通 Expand/ReplicateRows 的字段 ID 读取映射在原生扫描层消费，宽乘数的独立限制保留。原producer、复制body和消费者沿现有Region组合，实际选中Shuffle输入、取消、Attempt发布及回收权威不变；未对失败恢复作运行验证。
 
 上游实读固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SortMergeJoinExec、OuterJoinSuite、Optimizer.scala的RewriteExceptAll/RewriteIntersectAll、SetOperationSuite、generators.scala的ReplicateRows及GenerateExec：保留重复/NULL/空域、完整分组和倍率/payload先求值。DuckDB 2.0.0实读`src/function/table/range.cpp`、`physical_tableinout_function.cpp`、`plan_get.cpp`、`logical_get.cpp`，采用原生流式in/out及原生列引用；列表range的`2^32`限制不适用于此实现。保留DuckDB局部计算、内存/spill和native SUM返回类型，不迁JVM行循环。只认证源规则所需绑定属性payload，不迁通用generator表达式求值及terminate能力。
 

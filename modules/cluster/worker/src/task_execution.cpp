@@ -5,6 +5,7 @@
 #include "lemo/native_planning/task.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/environment.hpp"
+#include "lemo/storage/s3_result.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/query_trace.h"
 #include <chrono>
@@ -247,7 +248,25 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     if(spec.table_output && !spec.table_output->destination.empty()) for(const auto &file:manifest.outputs) {
         const auto source=temporary/file.path.filename();
         const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
-        if(file.uri.rfind("hdfs://",0)==0) {
+        if(file.uri.rfind("s3://",0)==0) {
+            auto owned=provided_executor?nullptr:std::make_unique<DuckDBExecutor>((temporary/"upload-spill").string());
+            auto &executor=provided_executor?*provided_executor:*owned;
+            auto stopped=std::make_shared<std::atomic<bool>>(false);
+            struct UploadStop {
+                DuckDBExecutor &executor;
+                ~UploadStop(){executor.set_stop_handler({});}
+            } upload_stop{executor};
+            executor.set_stop_handler([stopped]{stopped->store(true);});
+            bool dispatched=false;
+            try {
+                (void)publish_s3_result(executor,source,file.uri,{file.bytes,file.sha256},*stopped,dispatched);
+            } catch(const std::exception &error) {
+                check();
+                // A fresh Attempt receives another URI; an unknown PUT is
+                // fenced and reclaimed by the registered metastore inventory.
+                throw NetworkError(std::string("table candidate S3 publication unconfirmed: ")+error.what());
+            }
+        } else if(file.uri.rfind("hdfs://",0)==0) {
             const auto env=[](const char *key){const auto v=lemo::get_environment(key);return v?std::string(v):std::string();};
             struct UploadStop {
                 DuckDBExecutor *executor;

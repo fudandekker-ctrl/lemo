@@ -70,7 +70,6 @@ class SharedSparkWriter:
             self.generator=self.resource_factory(self.info)
             try:
                 self.runner=next(self.generator)
-                self.drained()
                 self.baseline=self.snapshot()
                 self.source_baseline={str(path):hashlib.sha256(path.read_bytes()).hexdigest()
                                       for path in self.info.get('facts',())}
@@ -86,10 +85,11 @@ class SharedSparkWriter:
         return self.runner
 
     def verify(self):
-        self.drained()
+        # snapshot() observes settled catalog state through drained(), so each
+        # boundary needs only that single membership/query/read-pin fence.
+        current=self.snapshot()
         assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest()==digest
                    for path,digest in self.source_baseline.items()), 'Shared Spark input changed'
-        current=self.snapshot()
         if self.current_case is not None:
             from spark_sql_write_state import validate_write_transition
             validate_write_transition(self.baseline,current,self.current_case)

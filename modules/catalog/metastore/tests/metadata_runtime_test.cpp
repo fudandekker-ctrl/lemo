@@ -1,3 +1,5 @@
+#include "lemo/catalog/managed_types.hpp"
+#include <nlohmann/json.hpp>
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
@@ -1672,7 +1674,15 @@ int main(int argc, char **argv) {
                 c.create_namespace("analytics", "invalid", "location", {{"location", "/outside"}});
             });
             c.create_namespace("analytics", "sales", "create-sales", {{"owner", "finance"}});
-            c.create(t, "create-orders", schema);
+            const auto initialized = c.create(t, "create-orders", schema);
+            auto metadata_path = initialized.metadata;
+            if (metadata_path.rfind("file://", 0) == 0) metadata_path.erase(0, 7);
+            std::ifstream metadata_file(metadata_path);
+            check(bool(metadata_file), "initialized internal table metadata must exist");
+            const auto document = nlohmann::json::parse(metadata_file);
+            check(document.at("properties").at("write.format.default") == "parquet" &&
+                  document.at("properties").at("write.delete.format.default") == "parquet",
+                  "standard internal table initialization persists Parquet defaults");
             c.create({"local", "sales", "orders"}, "create-orders", schema);
             c.create({"analytics", "other", "orders"}, "create-other-orders", schema);
             const auto listed=c.list_tables("analytics","sales");
@@ -1835,6 +1845,84 @@ int main(int argc, char **argv) {
             c.drop_namespace("analytics", "empty", "drop-empty");
             c.drop_catalog("renamed", "drop-scratch");
             rejects(MetadataErrorCode::NotFound, [&] { c.describe_namespace("analytics", "empty"); });
+            server.stop(); server.join();
+        }
+        {
+            metadata::Service service(root / "managed-types");
+            NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "managed-types");
+            service.install_rpc(server);
+            server.start();
+            MetadataClient c(server.endpoint());
+            c.create_namespace("local", "types", "create-types", {});
+            for (const auto kind : {TypeKind::TinyInt, TypeKind::SmallInt, TypeKind::UTinyInt,
+                                    TypeKind::USmallInt, TypeKind::UInteger, TypeKind::UBigInt}) {
+                const DataType logical{kind};
+                const auto name = "typed_" + std::to_string(static_cast<int>(kind));
+                const MetadataTable typed{"local", "types", name};
+                const Schema columns{{7, "value", logical, true}};
+                // Iceberg assigns fresh field IDs when creating a table.
+                const Schema published_columns{{1, "value", logical, true}};
+                const auto created = c.create(typed, "create-" + name, columns);
+                check(created.schema == published_columns &&
+                      c.describe_table(typed).schema == published_columns &&
+                      c.describe_table_version(typed, created.metadata).table.schema == published_columns,
+                      "managed integer Schema lost its logical type");
+                check(managed_logical_type(managed_storage_type(logical), managed_type_annotation(logical)) == logical,
+                      "managed integer storage mapping changed its logical type");
+                c.drop_table(typed, "drop-" + name, created.table_id, created.metadata, "purge");
+                await_description_purge(c, "drop-" + name);
+            }
+            const MetadataTable time_table{"local","types","extended_time"};
+            const auto time_created=c.create(time_table,"create-extended-time",{{1,"key",{TypeKind::Time},true}});
+            const Schema time_storage{{1,"key",{TypeKind::BigInt},true}};
+            check(time_created.schema.front().type.kind==TypeKind::Time && time_created.storage_schema==time_storage,
+                "managed TIME lost its native microsecond storage description");
+            check(c.describe_table_version(time_table,time_created.metadata).table.storage_schema==time_storage,
+                "versioned TIME lost physical Schema");
+            std::ostringstream time_text;metadata_read(time_text,time_created);
+            std::istringstream time_input(time_text.str());
+            check(metadata_read(time_input).storage_schema==time_storage,
+                "TIME physical Schema was lost in persisted metadata read notation");
+            check(protobuf::from_wire(protobuf::to_wire(time_created)).storage_schema==time_storage,
+                "TIME physical Schema was lost over RPC");
+            for (const auto value : {int64_t{0},int64_t{86400000000LL},int64_t{-1},int64_t{86400000001LL}}) {
+                const auto base=c.describe_table(time_table);
+                const auto operation="time-range-"+std::to_string(value);
+                MetadataWrite write{time_table,operation,operation,base.table_id,base.metadata,
+                    false,base.schema_id,base.schema};
+                c.begin(write);
+                if (value<0 || value>86400000000LL) {
+                    rejects(MetadataErrorCode::Validation,[&] {seal_key_write(c,write,value);});
+                    c.abort(write);
+                } else {
+                    seal_key_write(c,write,value);
+                    check(c.commit(write).storage_schema==time_storage,"TIME commit changed physical Schema");
+                }
+            }
+            const auto time_base=c.describe_table(time_table);
+            const auto time_added=c.add_nullable_column({time_table,"add-time",time_base.table_id,time_base.metadata,
+                time_base.schema_id,"another_time",{TypeKind::Time}});
+            check(time_added.schema.back().type.kind==TypeKind::Time &&
+                time_added.storage_schema.back().type.kind==TypeKind::BigInt,
+                "TIME schema evolution lost logical or physical type");
+            const MetadataTable range_table{"local", "types", "u32_range"};
+            const auto range_created = c.create(range_table, "create-u32-range",
+                {{1,"key",{TypeKind::UInteger},true}});
+            for (const auto value : {int64_t{0}, int64_t{4294967295}, int64_t{-1}, int64_t{4294967296}}) {
+                const auto base = c.describe_table(range_table);
+                const auto operation = "range-" + std::to_string(value);
+                MetadataWrite write{range_table, operation, operation, base.table_id, base.metadata,
+                    false, base.schema_id, base.schema};
+                c.begin(write);
+                if (value < 0 || value > 4294967295LL) {
+                    rejects(MetadataErrorCode::Validation, [&] { seal_key_write(c,write,value); });
+                    c.abort(write);
+                } else {
+                    seal_key_write(c,write,value);
+                    check(c.commit(write).schema == range_created.schema,
+                        "managed range commit lost logical Schema");
+                }
+            }
             server.stop(); server.join();
         }
         fs::remove_all(root);

@@ -1,4 +1,5 @@
 #include "provider.hpp"
+#include "lemo/catalog/managed_types.hpp"
 #include "provider_description.hpp"
 #include <iomanip>
 #include <sstream>
@@ -116,7 +117,7 @@ void InternalIcebergProvider::manage(const std::string &op, const std::string &a
         throw MetadataError(MetadataErrorCode::Conflict, e.what());
     }
 }
-Schema iceberg_public_schema(const iceberg::Schema &schema) {
+Schema iceberg_public_schema(const iceberg::Schema &schema, bool logical) {
     Schema result;
     for (const auto &f : schema.fields()) {
         DataType t;
@@ -165,6 +166,10 @@ Schema iceberg_public_schema(const iceberg::Schema &schema) {
         }
         default:
             throw MetadataError(MetadataErrorCode::Unsupported, "unsupported Iceberg type");
+        }
+        try { if (logical) t = managed_logical_type(t, f.doc()); }
+        catch (const std::invalid_argument &error) {
+            throw MetadataError(MetadataErrorCode::Validation, error.what());
         }
         result.push_back({static_cast<uint32_t>(f.field_id()), std::string(f.name()), t, f.optional()});
     }

@@ -135,6 +135,7 @@ MetadataNamespace metadata_namespace(std::istream &in) {
     return n;
 }
 void metadata_table_info(std::ostream &out, const MetadataTableInfo &t) {
+    if (!t.storage_schema.empty()) {out << "physical_schema ";metadata_schema(out,t.storage_schema);}
     metadata_table(out, t.table);
     out << std::quoted(t.table_id) << ' ' << std::quoted(t.format) << ' ' << std::quoted(t.ownership) << ' '
         << std::quoted(t.metadata) << ' ' << std::quoted(t.location) << ' ' << t.revision << ' '
@@ -143,6 +144,11 @@ void metadata_table_info(std::ostream &out, const MetadataTableInfo &t) {
 }
 MetadataTableInfo metadata_table_info(std::istream &in) {
     MetadataTableInfo t;
+    in >> std::ws;
+    if (in.peek()=='p') {
+        std::string marker;in >> marker;require(marker=="physical_schema");
+        t.storage_schema=metadata_schema(in);
+    }
     t.table = metadata_table(in); t.table_id = text(in); t.format = text(in); t.ownership = text(in);
     t.metadata = text(in); t.location = text(in);
     require(bool(in >> t.revision >> t.snapshot >> t.schema_id));
@@ -410,6 +416,9 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
     return files;
 }
 void metadata_read(std::ostream &out, const MetadataRead &r) {
+    if (!r.storage_schema.empty()) {
+        out << "physical_schema "; metadata_schema(out,r.storage_schema);
+    }
     metadata_table(out, r.table);
     out << std::quoted(r.transaction_id) << ' ' << std::quoted(r.table_id) << ' ' << std::quoted(r.metadata) << ' '
         << r.snapshot << ' ' << r.schema_id << ' ' << r.revision << ' ';
@@ -420,6 +429,11 @@ void metadata_read(std::ostream &out, const MetadataRead &r) {
 }
 MetadataRead metadata_read(std::istream &in) {
     MetadataRead r;
+    in >> std::ws;
+    if (in.peek() == 'p') {
+        std::string marker; in >> marker; require(marker == "physical_schema");
+        r.storage_schema = metadata_schema(in);
+    }
     r.table = metadata_table(in);
     r.transaction_id = text(in);
     r.table_id = text(in);

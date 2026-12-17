@@ -1,3 +1,4 @@
+#include "lemo/catalog/managed_types.hpp"
 #pragma once
 #include "provider.hpp"
 #include <iceberg/table_metadata.h>
@@ -29,6 +30,8 @@ inline MetadataTableDescription read(InternalIcebergProvider::DescriptionRead pr
     if (prepared.schema) {
         auto current = take(md->Schema());
         info.schema = iceberg_public_schema(*current);
+        const auto storage_schema=iceberg_public_schema(*current,false);
+        if (storage_schema!=managed_storage_schema(info.schema)) info.storage_schema=storage_schema;
     }
     result.source_identity = md->table_uuid;
     result.definition_version = info.metadata;

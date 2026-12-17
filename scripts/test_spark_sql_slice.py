@@ -7,7 +7,7 @@ import tempfile
 
 import duckdb
 
-from spark_sql_cluster_fixture import close_cluster, prepare_facts, start_cluster
+from spark_sql_cluster_fixture import close_cluster, prepare_facts, start_cluster, start_metastore
 from spark_sql_cli_assertions import verify_cli_batches
 from spark_sql_value_cases import VALUES_ENTRIES, VALUE_ENTRY_CASES
 from spark_sql_grouping_cases import GROUPING_ENTRY_CASES
@@ -22,18 +22,27 @@ from spark_sql_select_cases import SPARK_SQL_CASES, UNORDERED_SET_CASES, expecte
 binary = Path(sys.argv[1]).resolve()
 root = Path(tempfile.mkdtemp(prefix='spark-sql-slice-', dir=Path(__file__).resolve().parents[1]/'runs'))
 children = []
+if '--metadata' in sys.argv:
+    index = sys.argv.index('--metadata')
+    metadata_binary = sys.argv[index + 1]
+    del sys.argv[index:index + 2]
+elif sys.argv[2:3] == ['insert'] and len(sys.argv) == 4:
+    metadata_binary = sys.argv[3]
+else:
+    raise ValueError('Spark SQL system tests require --metadata PATH')
 
 
 try:
     db = duckdb.connect()
     facts = prepare_facts(db, root)
-    extra_sources = ('--shared-table', f'showdb.slice_source={facts[0]}') if sys.argv[2:] == ["session"] else ()
+    catalog = start_metastore(metadata_binary, root, children)
+    extra_sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0') if sys.argv[2:] == ["session"] else ()
     manifest_path = os.environ.get('LEMO_SPARK_SQL_REGRESSION_MANIFEST') if sys.argv[2:] == ["grouping"] else None
     upstream_input = os.environ.get('LEMO_SPARK_SQL_REGRESSION_INPUT', 'linear-regression.sql')
     upstream_cases = regression_manifest(manifest_path, upstream_input) if manifest_path else None
     if sys.argv[2:3] == ["insert"]:
-        table_schemas, extra_sources = prepare_insert(binary, root, children, metadata=sys.argv[3])
-    settings = start_cluster(binary, root, children, facts, extra_sources)
+        table_schemas, extra_sources = prepare_insert(binary, root, children, catalog=catalog)
+    settings = start_cluster(binary, root, children, extra_sources, catalog=catalog)
     if upstream_cases:
         cases, directives = upstream_cases
         replay_regression(binary, root, upstream_input, cases, directives, settings)

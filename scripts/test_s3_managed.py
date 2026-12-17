@@ -1,0 +1,127 @@
+"""Common metastore table import, query and fenced purge over a private S3 API."""
+import json
+import logging
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+
+import boto3
+import pyarrow as pa
+import pyarrow.parquet as pq
+from moto.server import ThreadedMotoServer
+from pyiceberg.table import StaticTable
+
+from managed_table_fixture import initialize_parquet_table, describe_table_head
+from spark_sql_cluster_fixture import start, wait_for, close_cluster
+
+
+def main():
+    binary, metadata, extensions = map(lambda value: Path(value).resolve(), sys.argv[1:])
+    root = Path(tempfile.mkdtemp(prefix='managed-s3-', dir=Path(__file__).resolve().parents[1] / 'runs'))
+    logging.getLogger('werkzeug').setLevel(logging.ERROR)
+    server = ThreadedMotoServer(ip_address='127.0.0.1', port=0, verbose=False)
+    children = []
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        endpoint = f'http://{host}:{port}'
+        environment = dict(AWS_ACCESS_KEY_ID='lemo-test', AWS_SECRET_ACCESS_KEY='lemo-test-secret',
+            AWS_SESSION_TOKEN='', AWS_REGION='us-east-1', LEMO_STORAGE_S3_ENDPOINT=f'{host}:{port}',
+            LEMO_STORAGE_S3_SSL_ENABLED='false', LEMO_STORAGE_S3_URL_STYLE='path',
+            LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED='true',
+            LEMO_METADATA_WAREHOUSE_URI='s3://lemo-managed/warehouse',
+            LEMO_EXTENSION_DIRECTORY=str(extensions))
+        client = boto3.client('s3', endpoint_url=endpoint, region_name='us-east-1',
+            aws_access_key_id='lemo-test', aws_secret_access_key='lemo-test-secret')
+        client.create_bucket(Bucket='lemo-managed')
+        original = server._server.app
+        requests = []
+        lock = threading.Lock()
+        fault = {'put': True}
+
+        def observe(environ, respond):
+            method, path = environ['REQUEST_METHOD'], environ['PATH_INFO']
+            with lock:
+                requests.append((method, path, environ.get('HTTP_IF_MATCH'), environ.get('HTTP_IF_NONE_MATCH')))
+                lose = (fault['put'] and method == 'PUT' and path.startswith('/lemo-managed/warehouse/')
+                        and path.endswith('.parquet') and not environ.get('QUERY_STRING'))
+                if lose:
+                    fault['put'] = False
+            if not lose:
+                return original(environ, respond)
+            captured = []
+            result = original(environ, lambda status, headers, exc_info=None: captured.append((status, headers)))
+            try:
+                list(result)  # Storage accepts the bytes before the response becomes unknown.
+            finally:
+                if hasattr(result, 'close'):
+                    result.close()
+            assert captured and captured[0][0].startswith('200'), captured
+            body = b'<Error><Code>InternalError</Code></Error>'
+            respond('500 Internal Server Error', [('Content-Length', str(len(body)))])
+            return [body]
+
+        server._server.app = observe
+        with patch.dict(os.environ, environment):
+            def command(*arguments):
+                result = subprocess.run([str(binary), *map(str, arguments)], capture_output=True,
+                    text=True, timeout=60)
+                assert result.returncode == 0, (arguments, result.stdout, result.stderr)
+                return result.stdout.strip()
+
+            warehouse = root / 'metastore'
+            warehouse.mkdir()
+            catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
+            command('metadata-namespace', catalog, 'create', 'local', 'default', 'default-namespace')
+            master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'master',
+                '--master-metadata-endpoint', catalog, '--master-frontend-role', 'fixture',
+                '--master-managed-namespace', 'business=local.default')
+            start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker',
+                '--worker-heartbeat-interval-ms', '250')
+            wait_for(lambda: ' alive ' in command('cluster-members', master))
+            source = root / 'source.parquet'
+            pq.write_table(pa.table({'k': pa.array([1, 1, None], pa.int64()),
+                                    'v': pa.array(['one', None, 'null'], pa.string())}), source)
+            client.upload_file(str(source), 'lemo-managed', 'seed/source.parquet')
+            result = initialize_parquet_table(binary, catalog, master, 'fixture', 'managed:business:sample',
+                'local.default.sample', 's3-seed', ['s3://lemo-managed/seed/source.parquet'],
+                [('k', 'BIGINT', True), ('v', 'VARCHAR', True)], root, partitions=1)
+            assert 'rows=3' in result, result
+            assert not fault['put'], 'unknown publication fault was not exercised'
+            table_id, head = describe_table_head(binary, catalog, 'local.default.sample')
+            table = StaticTable.from_metadata(head, properties={'s3.endpoint': endpoint,
+                's3.access-key-id': 'lemo-test', 's3.secret-access-key': 'lemo-test-secret', 's3.region': 'us-east-1'})
+            files = [task.file.file_path for task in table.scan().plan_files()]
+            assert files and all(path.startswith('s3://lemo-managed/warehouse/') for path in files), files
+            assert sum(task.file.record_count for task in table.scan().plan_files()) == 3
+            client.delete_object(Bucket='lemo-managed', Key='seed/source.parquet')
+            with patch.dict(os.environ, LEMO_SPARK_SQL_MASTER=master, LEMO_SPARK_SQL_ROLE='fixture',
+                            LEMO_SPARK_SQL_READ_SOURCES='managed:business:sample'):
+                rows = command('frontend', 'spark-sql', '-e',
+                    'SELECT count(*),count(k),sum(k) FROM `managed:business:sample`')
+            assert rows == '3\t2\t2', rows
+            command('metadata-drop', catalog, 'local.default.sample', 'drop-sample', table_id, head, 'purge')
+            status = wait_for(lambda: (value if 'done' in shlex.split(value) else None)
+                if (value := command('metadata-drop-status', catalog, 'drop-sample')) else None)
+            for path in files:
+                objects = client.list_objects_v2(Bucket='lemo-managed', Prefix=path.split('/', 3)[3])
+                assert not objects.get('Contents'), objects
+            deletes = [request for request in requests if request[0] == 'DELETE' and '/warehouse/' in request[1]]
+            assert deletes and all(request[2] and request[2] != '*' for request in deletes), deletes
+            puts = [request for request in requests if request[0] == 'PUT' and '/warehouse/' in request[1]]
+            assert puts and all(request[3] == '*' for request in puts), puts
+            (root / 'result.json').write_text(json.dumps({'rows': rows, 'files': files,
+                'unknown_put_retried': True, 'drop': status, 'conditional_deletes': len(deletes)}, indent=2) + '\n')
+            print('PASS S3 common import, unknown PUT recovery, owned query and conditional purge', flush=True)
+    finally:
+        close_cluster(root, children)
+        server.stop()
+
+
+if __name__ == '__main__':
+    main()

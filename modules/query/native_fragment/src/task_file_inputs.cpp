@@ -1,6 +1,9 @@
+#include "lemo/catalog/managed_types.hpp"
 #include "lemo/native_planning/offset.hpp"
 #include "task_internal.hpp"
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/main/connection.hpp>
 #include <limits>
 #include <duckdb/catalog/catalog.hpp>
@@ -69,10 +72,15 @@ d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,
     d::vector<d::Value> keys,values;
     for(size_t i=0;i<definition.names.size();++i) {
         const auto found=std::find_if(mapping.begin(),mapping.end(),[&](const auto &field){return field.name==definition.names[i];});
-        if(found==mapping.end() || !found->id || found->id>INT32_MAX || decode_duckdb_type(found->type)!=definition.types[i])
+        if(found==mapping.end() || !found->id || found->id>INT32_MAX ||
+           (decode_duckdb_type(found->type)!=definition.types[i] &&
+            found->type!=managed_storage_type(encode_duckdb_type(definition.types[i])) &&
+            !(definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==TypeKind::BigInt)))
             throw std::invalid_argument("Iceberg projection differs from fixed source");
         keys.push_back(d::Value::INTEGER(found->id));
-        values.push_back(d::Value::STRUCT({{"name",d::Value(definition.names[i])},{"type",d::Value(definition.types[i].ToString())},{"default_value",d::Value()}}));
+        const auto requested = definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==TypeKind::BigInt
+            ? d::LogicalType::BIGINT : definition.types[i];
+        values.push_back(d::Value::STRUCT({{"name",d::Value(definition.names[i])},{"type",d::Value(requested.ToString())},{"default_value",d::Value()}}));
     }
     const auto value_type=values.front().type();
     options["schema"]=d::Value::MAP(d::LogicalType::INTEGER,value_type,std::move(keys),std::move(values));
@@ -101,6 +109,71 @@ d::unique_ptr<d::QueryNode> empty_file_query(const NativeFragmentSource &definit
         value->SetAlias(d::Identifier(definition.names[i]));select->select_list.push_back(std::move(value));
     }
     return std::move(select);
+}
+constexpr const char *table_time_adapter = "__lemo_table_time_microseconds";
+using TimeAdapter = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
+void table_time_microseconds(d::DataChunk &input, d::ExpressionState &, d::Vector &output) {
+    output.Reinterpret(input.data[0]);
+}
+bool needs_table_time(const NativeFragmentSource &definition, const Schema &mapping) {
+    return std::any_of(mapping.begin(),mapping.end(),[&](const auto &field) {
+        const auto name=std::find(definition.names.begin(),definition.names.end(),field.name);
+        return field.type.kind==TypeKind::BigInt && name!=definition.names.end() &&
+            definition.types[static_cast<size_t>(name-definition.names.begin())].id()==d::LogicalTypeId::TIME;
+    });
+}
+void register_table_time(d::Connection &connection) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    connection.context->RunFunctionInTransaction([&] {
+        d::ScalarFunction function(d::Identifier(table_time_adapter),{d::LogicalType::BIGINT},
+            d::LogicalType::TIME,TimeAdapter(table_time_microseconds));
+        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+        d::CreateScalarFunctionInfo info(std::move(function));
+        info.internal=true;info.on_conflict=d::OnCreateConflict::IGNORE_ON_CONFLICT;
+        d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
+        auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system","main",d::Identifier(table_time_adapter)));
+        const auto actual=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT});
+        const auto actual_callback=actual->GetFunctionCallback();
+        const auto callback=actual_callback.target<TimeAdapter>();
+        if (!callback || *callback!=table_time_microseconds || actual->HasBindCallback() ||
+                actual->HasBindExpressionCallback() || actual->GetReturnType()!=d::LogicalType::TIME)
+            throw std::invalid_argument("managed TIME adapter registration conflict");
+    });
+}
+// Explicit table-storage vector adapter. A named internal function survives
+// DuckDB plan copies without rebinding to the unrelated ordinary SQL cast.
+void restore_table_time(d::Connection &connection, d::Binder &binder, const NativeFragmentSource &definition,
+        const Schema &mapping, d::BoundStatement &bound) {
+    if (!needs_table_time(definition,mapping)) return;
+    d::vector<d::unique_ptr<d::Expression>> columns;
+    bound.plan->ResolveOperatorTypes();
+    const auto bindings = bound.plan->GetColumnBindings();
+    bool adapted = false;
+    for (size_t i=0;i<bound.types.size();++i) {
+        d::unique_ptr<d::Expression> column = d::make_uniq<d::BoundColumnRefExpression>(bound.types[i],bindings[i]);
+        const auto physical = i<definition.names.size() ? std::find_if(mapping.begin(),mapping.end(),
+            [&](const auto &field) { return field.name==definition.names[i]; }) : mapping.end();
+        if (physical!=mapping.end() && definition.types[i].id()==d::LogicalTypeId::TIME &&
+                physical->type.kind==TypeKind::BigInt) {
+            if (bound.types[i].id()!=d::LogicalTypeId::BIGINT)
+                throw std::invalid_argument("managed TIME storage differs from integer microseconds");
+            d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(column));
+            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+                d::QualifiedName("system","main",d::Identifier(table_time_adapter)));
+            d::FunctionBinder functions(binder);d::ErrorData error;
+            column=functions.BindScalarFunction(entry,std::move(arguments),error);
+            if (!column) throw std::invalid_argument("cannot bind managed TIME adapter");
+            bound.types[i]=d::LogicalType::TIME;
+            adapted=true;
+        }
+        columns.push_back(std::move(column));
+    }
+    if (!adapted) return;
+    auto projection=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(columns));
+    projection->children.push_back(std::move(bound.plan));
+    bound.plan=std::move(projection);
 }
 void check_file_columns(const NativeFragmentSource &definition,const d::BoundStatement &bound,bool ranged,bool storage) {
     if(bound.types.size()!=definition.types.size()+(ranged?1:0))throw std::invalid_argument("native file physical schema width mismatch");
@@ -178,6 +251,7 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
 std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const NativeFragmentSource &definition,
         const NativeFileInput &input, d::unique_ptr<d::QueryNode> decoded_parquet) {
     auto result=std::make_shared<NativeLogicalPlan>();
+    if (needs_table_time(definition,input.parquet_read_schema)) register_table_time(connection);
     connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
         d::vector<d::unique_ptr<d::LogicalOperator>> parts;
@@ -185,6 +259,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
         if (decoded_parquet) {
             auto child = d::Binder::CreateBinder(*connection.context, binder.get());
             auto bound = child->Bind(*decoded_parquet);
+            restore_table_time(connection,*binder,definition,input.parquet_read_schema,bound);
             check_file_columns(definition, bound, false, false);
             parts.push_back(std::move(bound.plan));
         }
@@ -192,6 +267,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
             auto query=parquet_collection_query(connection,input.locations,definition,input.parquet_read_schema);
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
+            restore_table_time(connection,*binder,definition,input.parquet_read_schema,bound);
             check_file_columns(definition,bound,false,false);
             check_collection_files(connection,definition,input,bound,false);
             result->root=std::move(bound.plan);
@@ -218,6 +294,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
             }
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
+            restore_table_time(connection,*binder,definition,input.parquet_read_schema,bound);
             check_file_columns(definition,bound,bool(range),false);
             if(!input.parquet_read_schema.empty()) {
                 auto single=input;single.locations={input.locations[file]};single.physical_files.clear();

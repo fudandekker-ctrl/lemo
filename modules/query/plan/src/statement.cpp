@@ -34,6 +34,12 @@ NativeQuery rewrite_files_query(const SourceBinding &target) {
     query.native_blocks.push_back(std::move(block));
     return query;
 }
+NativeQuery import_files_query(const SourceBinding &target) {
+    auto input = target;
+    input.source_name = "__lemo_file_import";
+    input.snapshot.reset();
+    return rewrite_files_query(input);
+}
 Schema statement_query_schema(const NativeQuery &p) {
     validate_native_query(p);
     return p.native_blocks.at(p.native_root-1).output_schema;
@@ -78,6 +84,19 @@ std::vector<Expression> overwrite_scope_literals(const NativeQuery &query) {
 }
 namespace {
 void validate_statement_body(const StatementPlan &s, const Schema &output) {
+    require(!s.preserve_import_file || s.import_files.size()==1,"preserved import requires exactly one file");
+    if (!s.import_files.empty()) {
+        require(s.insert_target && !s.cow_delete && !s.cow_update && !s.overwrite_scope &&
+            s.overwrite_partitions.empty() && s.rewrite_files.empty() && !s.rewrite_partition,
+            "file import cannot combine write modes");
+        require(s.import_files.size() <= 10000, "file import input occurrence limit");
+        for (const auto &file : s.import_files)
+            require(!file.empty() && file.size() <= 4096 && file.find('\0') == file.npos &&
+                (file.front() == '/' || file.rfind("file:///",0) == 0 || file.rfind("hdfs://",0) == 0 || file.rfind("s3://",0) == 0),
+                "file import requires absolute local or HDFS paths");
+        require(encode_native_query(s.query) == encode_native_query(import_files_query(*s.insert_target)),
+            "file import must copy the complete declared input");
+    }
     if (s.overwrite_scope) {
         require(s.insert_target && s.overwrite_partitions.empty() && !s.cow_delete &&
             s.rewrite_files.empty(), "typed overwrite cannot combine write modes");
@@ -180,8 +199,12 @@ std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "LEMO_STATEMENT " << (s.overwrite_scope ? 8 : s.rewrite_partition ? 7 : !s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
+    out << "LEMO_STATEMENT " << (s.preserve_import_file ? 10 : !s.import_files.empty() ? 9 : s.overwrite_scope ? 8 : s.rewrite_partition ? 7 : !s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.import_files.empty() ? " IMPORT " : !s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
+    if (!s.import_files.empty()) {
+        out << ' ' << s.import_files.size();
+        for (const auto &file : s.import_files) out << ' ' << std::quoted(file);
+    }
     if (s.overwrite_scope) out << ' ' << std::quoted(encode_native_query(*s.overwrite_scope));
     if (s.rewrite_partition) out << ' ' << *s.rewrite_partition;
     if (!s.rewrite_files.empty()) {
@@ -202,8 +225,14 @@ StatementPlan decode_statement(const std::string &wire) {
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "LEMO_STATEMENT" && (((version == "2" || version == "3" || version == "8") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || ((version == "6" || version == "7") && command == "REWRITE")), "statement version/command");
+    require(magic == "LEMO_STATEMENT" && (((version == "2" || version == "3" || version == "8") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || ((version == "6" || version == "7") && command == "REWRITE") || ((version == "9" || version == "10") && command == "IMPORT")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
+    s.preserve_import_file = version == "10";
+    if (version == "9" || version == "10") {
+        size_t count = 0;
+        require(bool(in >> count) && count > 0 && count <= 10000, "import file count");
+        for (size_t i = 0; i < count; ++i) s.import_files.push_back(wire_text::quoted(in));
+    }
     if (version == "8") s.overwrite_scope = decode_native_query(wire_text::quoted(in));
     if (version == "7") require(bool(in >> s.rewrite_partition.emplace()), "missing rewrite partition");
     if (version == "6" || version == "7") {

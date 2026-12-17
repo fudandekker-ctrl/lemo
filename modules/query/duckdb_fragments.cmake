@@ -34,4 +34,4 @@ lemo_module(lemo_native_fragment
   modules/query/native_fragment/src/hash_contract.cpp
   modules/query/native_fragment/src/runtime_functions.cpp)
 target_link_libraries(lemo_native_fragment PUBLIC lemo_plan lemo_duckdb_semantics "${DUCKDB_LIBRARY}" Threads::Threads PRIVATE lemo_rdd)
-target_link_libraries(lemo_native_fragment PUBLIC lemo_native_fragment_headers)
+target_link_libraries(lemo_native_fragment PUBLIC lemo_native_fragment_headers PRIVATE lemo_metadata_model_headers)
