@@ -149,7 +149,7 @@ macro(lemo_register_cluster_tests_part_077)
   add_executable(worker_publication_cleanup_test modules/cluster/worker/tests/publication_cleanup_test.cpp
     modules/cluster/worker/tests/publication_cleanup_server.cpp modules/cluster/worker/tests/publication_cleanup_artifacts.cpp
     modules/cluster/worker/tests/publication_cleanup_fragment.cpp)
-  target_link_libraries(worker_publication_cleanup_test PRIVATE lemo_task_wire)
+  target_link_libraries(worker_publication_cleanup_test PRIVATE lemo_task_wire lemo_metadata_model_headers)
   target_link_libraries(worker_publication_cleanup_test PRIVATE lemo_worker lemo_spark_read_application lemo_result lemo_storage lemo_master)
   add_test(NAME worker_publication_cleanup COMMAND lemo_it_scenario_test worker_publication_cleanup -1 -- $<TARGET_FILE:worker_publication_cleanup_test>)
   lemo_label_googletest(worker_publication_cleanup)
