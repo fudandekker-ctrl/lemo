@@ -373,7 +373,7 @@ Stage 生成采用 Spark v4.0.1 的 NarrowDependency 连续执行、ShuffleDepen
 
 普通 SELECT 在 AQE 关闭时，Range 采样准备与最终 lowering 可在同一查询内复用已编译的普通原生计算定义。复用要求实际 RDD 根、每个输入边界及其所有者、输入角色和输入输出 Schema 一致；缓存只在准备期间写入，在最终 lowering 结束后释放，无缓存回退会清空记录。命中后仍按最终 Job 的输出布局、区域组成、分区和端口绑定生成并验证执行图。Range 边界、准备结果、Stage/Task 状态及运行时输出仍由原所有者处理。依据为 Spark 4.0.1 固定提交的 [ShuffleExchangeExec.inputRDD / shuffleDependency](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala#L193) 和 [ExchangeSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ExchangeSuite.scala#L142)；Lemo 在实际 RDD 身份之外核对原生编译输入，复用固定计算载荷。
 
-同一 AQE 准备服务中的 Shuffle 和 Broadcast Job 也可复用受检的普通 Region 编译产物。匹配继续要求实际 RDD 根和各输入边界、所有者、角色及 Schema 一致，输出布局由每次 lowering 重新核验。索引最多 512 项，布局由准备服务的 planning heap 追踪。每个 Job 仍独立构造及校验 Stage、端口、分区与依赖，物化和恢复仍由原流程管理。遥测用 `prepared_exchange_compilation_reuse` 记录命中数。
+普通 SELECT 在 AQE 开启时，同一准备服务中的 Shuffle、Broadcast 和 Range 采样 Job 共享受检的普通 Region 编译产物，最终 lowering 只读该索引。匹配继续要求实际 RDD 根、选择范围是否存在、各输入边界、所有者、角色及 Schema 一致，输出布局由每次 lowering 重新核验。未命中时正常编译。索引最多 512 项，布局由准备服务的 planning heap 追踪，服务重建后不沿用旧索引。每个 Job 仍独立构造及校验 Stage、端口、分区与依赖，物化和恢复仍由原流程管理。遥测用 `prepared_exchange_compilation_reuse` 记录各次 lowering 的命中数。
 
 连续区域生成是必经步骤，旧 `--narrow-pipeline` 开关与可选两两组合器已经删除。区域收集不读取广播阈值或重选物理算子；已有 Hash 分区利用、自动广播及 Exchange 复用仍分别由原开关控制。普通 Union 按分支分区域生成 Task 变体；含共享引用且窄依赖父分区 ID 有完整包含域的分支，在对应分区内组成原生 Union/CTE，避免因分支重编号另写普通中间文件。两种路径均保留 occurrence 和袋次数，逐端口保留独立来源，不把该配对当成 Hash/排序保证，也对缺失分支显式提供带类型空输入，不对无法证明包含关系的域强行配对。证明与源码依据见[共享 Union](../../work-items/native-task-multi-output.md#共享-union-的非-shuffle-文件复现与闭合)。多输入区域在单个 Task 中同时绑定其全部输入。范围排序的实际路由/边界合同继续由既有校验负责；不能用编码能力不足或片段大小超限无声增加文件边界。
 
@@ -442,6 +442,8 @@ Spark v4.0.1 的 `EnsureRequirements.ensureDistributionAndOrdering` 与 `EnsureR
 Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `LoweringResult`、`CompiledQuery` 传到首次执行快照。快照仍比较完整计划头、Stage 内容及依赖；完全一致时共享已有 Task 基底和绑定校验证据，任何改动沿既有失效传播重新检查，不提供可由调用方设置的“已验证”标志。外部 wire 解码不接纳此内存证据，查询身份和 wire 容量检查仍在快照边界执行。公共 Task 定义与逐分区绑定的契约见[Task 协议](../../reference/protocols/task.md)。
 
 受检计算的共享覆盖原生编译、Region 组装、多输出折叠、校验用 Region/Task 绑定视图、AQE 编译和描述。`EncodedPhysicalFragment`、编译 Region 及 `PlanStage.checked_computations` 交接不可变计算所有者；此附加项不编码、不参与业务语义比较、不拥有调度状态。每个可变值入口按完整片段内容核对附加对象，不一致则重新校验，不能凭 Stage ID 或地址复用。生产校验直接借用受检 Region 的子计算与原始 Task 绑定，以节点索引维持依赖和 AQE 失效传播，不构造临时 Stage/Task 图。公开的 owning 展开入口仅供检查与差分测试使用；AQE 替换计算时同步交接新对象，输入域改变仍沿完整绑定/依赖验收。
+
+Master 组装 Range Map 时直接引用受检子计算及其规范编码，保留子计算的指标和验证信息。构造时仍检查子计算能力、嵌套格式、分区域、排序键、边界顺序和载荷上限，并编码新的路由定义。Worker 接收时仍独立解码和验证完整定义。
 
 外层 Region 和内部叶绑定的端口、覆盖、输出布局及动作约束共用协议层的只读绑定规则；生产校验直接读取 PlanTask/TaskView，不构造临时 TaskSpec 或虚构文件路径。真实 TaskSpec 仍校验查询身份、计算来源、实际目录、输入位置和字节声明，外部解码及运行请求入口不因共享规则而跳过检查；计划的生产者域、读取种类及 AQE 传递失效仍由原分布式校验负责。
 

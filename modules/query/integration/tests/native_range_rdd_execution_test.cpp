@@ -10,6 +10,7 @@
 #include <thread>
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "../src/rdd_graph/region_analysis.hpp"
+#include "../src/range_compilation_reuse.hpp"
 #include <cctype>
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/query/native_job.hpp"
@@ -240,6 +241,38 @@ void detached_range_region_contract() {
         check(copied->region()->children()[0]!=parent->range(),"Range fixture must cross a detached physical copy");
         check(native_rdd_execution_detail::regions(copied).size()==1,
             "detached equivalent Range must retain its one actual region");
+        {
+            using Reuse = native_rdd_execution_detail::RangeCompilationReuse;
+            Reuse exchange(Reuse::Scope::PreparedExchange);
+            const auto schema = prepare_native_rdd_output_schema(*parent);
+            size_t builds = 0;
+            const auto build = [&] {
+                ++builds;
+                return compile_native_rdd_region(*parent, schema);
+            };
+            const auto sample = exchange.compile(parent, {}, schema, build);
+            const auto shuffle = exchange.compile(parent, {}, schema, build);
+            check(builds == 1 && exchange.hits() == 1 && sample.computation == shuffle.computation,
+                "prepared exchange rebuilt a matching sampling computation");
+            exchange.finish_preparation();
+            const auto result = exchange.compile(parent, {}, schema, build);
+            check(builds == 1 && exchange.hits() == 2 && sample.computation == result.computation,
+                "final lowering lost the prepared computation");
+            const NativeRDDRegionSelection selected{parent, {}};
+            exchange.compile(parent, selected, schema, build);
+            exchange.compile(parent, selected, schema, build);
+            check(builds == 3 && exchange.hits() == 2,
+                "final lowering ignored selection identity or populated the read-only index");
+            bool propagated = false;
+            try {
+                exchange.compile(parent, selected, schema, []() -> NativeRDDCompiledRegion {
+                    throw FixtureFailure("fresh compilation failed");
+                });
+            } catch (const FixtureFailure &) { propagated = true; }
+            check(propagated, "cache miss masked a compilation failure");
+            exchange.clear();
+            check(exchange.empty() && !exchange.hits(), "reset retained prepared definitions");
+        }
         constexpr size_t depth = 64;
         NativeBatchPlanningRDD::Ptr nested = copied;
         for (size_t level = 0; level < depth; ++level) {

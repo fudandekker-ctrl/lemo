@@ -148,10 +148,14 @@ private:
     std::vector<TaskMetricsBinding> metrics_;
     std::vector<TaskMetricExpectation> metric_expectations_;
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
+    friend std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
+        const std::shared_ptr<const TaskComputationBase> &, const NativeRangeMapSpec &, bool);
     friend std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
         std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
 };
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
+std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
+    const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general);
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
     std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>> = {});
 struct TaskSpec {

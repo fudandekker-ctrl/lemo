@@ -1268,9 +1268,12 @@ static void check_range_child(uint32_t validation_class, const NativeTaskRegion 
             "general Range action requires one actual child output");
 }
 
-static std::string encode_range_child(const NativeTaskFragment &input, bool general) {
+static void check_range_input(const NativeTaskFragment &input, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) &&
         (general || (!is_native_region(input) && !is_native_tail(input))), "nested Range input is not supported");
+}
+static std::string encode_range_child(const NativeTaskFragment &input, bool general) {
+    check_range_input(input, general);
     auto encoded = encode_native_task_fragment(input);
     const auto region = is_native_region(input) ? std::optional<NativeTaskRegion>(decode_native_region(input)) : std::nullopt;
     check_range_child(native_task_validation_class(input), region ? &*region : nullptr, general);
@@ -1437,10 +1440,13 @@ WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment) {
     native_fragment(counter, fragment);
     return counter.size();
 }
+static size_t fragment_wire_limit(uint32_t format) {
+    return 2 * native_fragment_payload_limit(format) + 1024u * 1024u;
+}
 static NativeTaskFragment read_fragment(const std::string &text, CheckedChildren *children) {
     require(text.size() <= 11 * 1024 * 1024 && text.find('\0') == std::string::npos, "native envelope limit/NUL");
     std::istringstream header(text);field(header,"native_fragment");const auto format=number(header,UINT32_MAX);
-    require(text.size() <= ((format==85 || format==87 || format==91)?11u:(format==84 || format==86 || format==88 || format==90)?7u:format==52?5u:3u)*1024u*1024u,"native envelope limit/NUL");
+    require(text.size() <= fragment_wire_limit(format),"native envelope limit/NUL");
     std::istringstream in(text); auto result = native_fragment(in, children); end(in); return result;
 }
 NativeTaskFragment decode_native_task_fragment(const std::string &text) {
@@ -1465,6 +1471,31 @@ std::vector<TaskMetricExpectation> metric_expectations(const std::vector<TaskMet
     return result;
 }
 }
+static std::string encode_checked_base(const NativeTaskFragment &fragment) {
+    std::ostringstream out; native_fragment(out, fragment);
+    auto encoded = out.str();
+    require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
+    return encoded;
+}
+
+std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
+        const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general) {
+    require(bool(child), "Range map requires a checked computation");
+    const auto &input = child->fragment();
+    check_range_input(input, general);
+    check_range_child(child->validation_class(), child->region().get(), general);
+    // Keep the embedded reader's size budget even though the child is already checked.
+    require(child->encoded_fragment().size() <= fragment_wire_limit(input.format_version),
+        "native envelope limit/NUL");
+    auto fragment = build_range_map(input, map, general, child->encoded_fragment());
+    auto encoded = encode_checked_base(fragment);
+    const auto ordinary = native_validation_class_impl(fragment, nullptr);
+    const auto validation = child->metrics().empty() ? ordinary : std::max(103u, ordinary);
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(
+        std::move(fragment), std::move(encoded), validation, {}, {child}, {}, map,
+        child->metrics(), child->metric_expectations()));
+}
+
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment) {
     validate_fragment_metrics(fragment);
     CheckedChildren children;
@@ -1493,9 +1524,7 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
         if (is_native_sample(fragment))
             children.push_back(make_task_computation_base(decode_native_sample(fragment).input));
     }
-    std::ostringstream out; native_fragment(out, fragment);
-    auto encoded = out.str();
-    require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
+    auto encoded = encode_checked_base(fragment);
     const auto ordinary_class = native_validation_class_impl(fragment, region.get());
     std::vector<TaskMetricsBinding> metrics;
     if (region || sample || map) {

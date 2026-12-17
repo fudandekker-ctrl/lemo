@@ -115,6 +115,21 @@ void sparse_roundtrip(TaskSpec task) {
     wrong.replace(at,end-at,"sparse_shuffle 2");
     if(wrong!=wire) rejects([&]{(void)decode_task_spec(wrong);});
 }
+void check_range_map_base(const NativeTaskFragment &input, const NativeRangeMapSpec &map, bool general) {
+    const auto child = make_task_computation_base(input);
+    const auto direct = make_native_range_map_base(child, map, general);
+    const auto decoded = make_task_computation_base(make_native_range_map(input, map, general));
+    require(direct->children().size() == 1 && direct->children().front() == child &&
+        direct->range_map() && direct->range_map()->bounds == map.bounds &&
+        direct->encoded_fragment() == decoded->encoded_fragment() &&
+        direct->validation_class() == decoded->validation_class() &&
+        direct->metrics() == decoded->metrics() &&
+        direct->metric_expectations().size() == decoded->metric_expectations().size(),
+        "checked Range map changed its child, wire bytes or validation contract");
+    const auto received = protobuf::definition_from_wire(protobuf::definition_to_wire(*direct));
+    require(received->encoded_fragment() == direct->encoded_fragment() &&
+        received->metrics() == direct->metrics(), "checked Range map changed at Worker receipt");
+}
 // Ordinary Spark Range Exchange uses immutable source transforms; original
 // split zero must keep presence through both cached and transport paths.
 void range_transform_roundtrip(const TaskSpec &seed) {
@@ -123,6 +138,17 @@ void range_transform_roundtrip(const TaskSpec &seed) {
     NativeRangeMapSpec map;map.input_partitions=1;map.buckets=3;map.keys=sample.keys;
     map.bounds={std::string("a\0b",3),std::string("b\xff",2)};
     const auto mapped=make_native_range_map(*seed.native_fragment,map);
+    check_range_map_base(*seed.native_fragment, map, false);
+    const auto child = make_task_computation_base(*seed.native_fragment);
+    rejects([&] { make_native_range_map_base({}, map, false); });
+    rejects([&] { make_native_range_map_base(make_task_computation_base(sampled), map, true); });
+    rejects([&] { make_native_range_map_base(make_task_computation_base(mapped), map, true); });
+    auto invalid_map = map;
+    invalid_map.bounds[1] = invalid_map.bounds[0];
+    rejects([&] { make_native_range_map_base(child, invalid_map, false); });
+    invalid_map = map;
+    invalid_map.keys.front().column_index = UINT32_MAX;
+    rejects([&] { make_native_range_map_base(child, invalid_map, false); });
     for(bool route:{false,true}) {
         auto task=seed;task.native_fragment=route?mapped:sampled;task.input_partition=0;
         if(route)task.output_ports={{0,OutputLayout::Range,3,0,seed.native_fragment->output_schema.front().id}};
@@ -164,6 +190,7 @@ void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &inp
     require(input.sources.size()==1,"external Range fixture requires one real source");
     NativeRangeSampleSpec sample;sample.partitions=7;sample.sample_size=3;sample.seed=31;sample.keys={{0,false,true}};
     NativeRangeMapSpec map;map.input_partitions=7;map.buckets=3;map.keys=sample.keys;map.bounds={std::string("a\0",2),"b"};
+    check_range_map_base(input, map, false);
     for(bool route:{false,true})for(bool mapped:{false,true}) {
         auto task=seed;task.native_fragment=route?make_native_range_map(input,map):make_native_range_sample(input,sample);
         task.input_partition=0;TaskInput empty;empty.empty=true;if(mapped)empty.parquet_read_schema=input.sources.front().schema;task.inputs={empty};task.input_ports={{input.sources[0].port,{0}}};
@@ -2098,6 +2125,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         map.buckets = 2;
         map.keys = sample.keys;
         map.bounds = {std::string("a\0b", 3)};
+        check_range_map_base(explicit_region, map, true);
+        check_range_map_base(add_transport_metrics(explicit_region), map, true);
+        rejects([&] { make_native_range_map_base(make_task_computation_base(explicit_region), map, false); });
         for (bool route : {false, true}) {
             const auto outer = route ? make_native_range_map(explicit_region, map, true) :
                 make_native_range_sample(explicit_region, sample, true);

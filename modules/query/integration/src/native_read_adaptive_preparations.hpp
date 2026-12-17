@@ -14,6 +14,7 @@ template<> struct NativeQualification<std::shared_ptr<NativeJobStageIds>> {
 } // namespace lemo::catalyst
 
 namespace lemo {
+namespace native_rdd_execution_detail { class RangeCompilationReuse; }
 class NativeSparkPlanRDDBackend;
 class NativePreparedExchangeData;
 // Execution-frame leases only. Neither a GC field nor a qualified native
@@ -70,6 +71,7 @@ public:
     NativePreparedResultJob take_result(execution::PlanningOwnerAccess &) const;
     void completed(execution::PlanningOwnerAccess &, NativePreparedExchangeJob &, const PreparedExchangeOutputs &) const;
     void close(execution::PlanningOwnerAccess &, std::exception_ptr) const;
+    native_rdd_execution_detail::RangeCompilationReuse &compilation_reuse() const;
     std::string execution_query() const;
     execution::adaptive::ResultQueryStageExec::Handler result_handler() const;
     void Trace(cppgc::Visitor *) const override;

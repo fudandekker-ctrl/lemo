@@ -582,6 +582,9 @@ NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::Planni
     }
     return {access.member(c::NodeFactory<State>::make(access, session, query, plan, backend, std::move(ids)))};
 }
+native_rdd_execution_detail::RangeCompilationReuse &NativeReadPreparedServices::compilation_reuse() const {
+    return e::CurrentAccess::get().local(state_)->exchange_compilation_;
+}
 std::string NativeReadPreparedServices::execution_query() const { return e::CurrentAccess::get().local(state_)->execution_query_; }
 int32_t NativeReadPreparedServices::runtime_default_parallelism() const {
     const auto state = e::CurrentAccess::get().local(state_);

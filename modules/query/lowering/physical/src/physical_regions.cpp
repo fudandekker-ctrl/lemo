@@ -515,7 +515,8 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             const bool general = computed_input || is_native_region(input) || is_native_tail(input) ||
                 input.sources.size() > 1 || input.range || input.offset || input.rank || input.topn ||
                 (!input.sources.empty() && input.partitioning.scope != NativePartitionScope::RowLocal);
-            auto routed = make_task_computation_base(make_native_range_map(input, map, general));
+            StartupTrace timing("master", "stages.range_map_build");
+            auto routed = make_native_range_map_base(stage.checked_computations[i], map, general);
             if (i) stage.variants[i - 1] = routed->fragment();
             else stage.fragment = routed->fragment();
             stage.checked_computations[i] = std::move(routed);
