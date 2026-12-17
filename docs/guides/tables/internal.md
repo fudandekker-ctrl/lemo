@@ -10,7 +10,7 @@
 
 Catalog/TM 是独立 C++23 进程 `lemo-metadata`。现有 frontend、master、Worker 保持 C++17，通过版本化 RPC 连接；运行链路不启动 Python 或 JVM，也不在两套 C++ 标准库之间传递对象或异常。
 
-当前闭环为**本地或 HDFS warehouse、受管 Iceberg v2、单语句单目标表**：
+当前闭环为**本地、HDFS 或受限 S3 warehouse、受管 Iceberg v2、单语句单目标表**：
 
 - Doris 风格 Catalog → Namespace → Table/Column 组织；Catalog 的稳定 ID 与名称双索引、启动重建、重复检查、注册/改名/卸载与配置版本。必要管理流程按固定 Doris CatalogMgr 适配，持久化改用 SQLite；不移植 Env、Java FE 日志、Tablet/Replica 或 Doris 存储事务。
 - 直接调用 iceberg-cpp SqlCatalog、TableMetadata、固定 metadata/snapshot 扫描、FastAppend、多个有效 Task 文件的 MergeAppend、全表 Overwrite 和单表 Transaction。重试/requirements/updates/manifest/snapshot 算法由上游库执行。
@@ -26,6 +26,38 @@ SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映�
 受管 SQL 建表可用 `WITH (lemo_partition_by = '列名')` 按上述任意一个列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
 
 按时间戳的日期分区时，使用 `WITH (lemo_partition_by = 'event_ts', lemo_partition_transform = 'day')`。此选项适用于 TIMESTAMP 和 TIMESTAMPTZ，支持追加和查询。TIMESTAMPTZ 的日界线为 UTC 午夜。详见[单列 day 分区设计](../../design/managed-tables.md#受管表单列-day-分区)。
+
+## 批量 Parquet 初始化
+
+先通过 metastore 的 `metadata-create` 或普通 SQL CREATE 创建内表，再使用同一集群的标准导入作业：
+
+```text
+lemo cluster-import-files MASTER PRINCIPAL TARGET OPERATION PARTITIONS [--preserve-file] FILE [FILE ...]
+```
+
+`OPERATION` 使用至多80字节的字母、数字或连字符，接纳前校验，失败/Unknown 时保持原身份。`TARGET` 是已映射的内表来源（例如 `managed:business:orders`），不是文件注册名。输入为绝对本地路径、`file:///` 路径、HDFS 或 S3 URI，同一请求不混合存储 scheme。文件必须在所有可能执行该作业的 Worker 上可读，列名及逻辑类型与固定目标完全一致；不做自动类型猜测或隐式目标转换。输入允许为空的有类型 Parquet 文件，允许重复文件出现以保留重复数据；请求最多10000个文件出现，仍受原请求大小限制。调用方负责整个作业期间输入内容不可变，导入不获得外部数据的快照保证。
+
+Master 为该次作业建立只读文件来源，沿现有扫描、Worker 表 Writer、完整 Attempt 选择和 metastore 事务提交生成内表文件。输入不登记为 Master 表，也不成为内表快照直接引用的数据；成功后原始种子文件可按其自身所有权清理。命令等待终态并输出提交位置与行数，随后释放 Query。失败或提交未知保留原 operation 与现有 `metadata-writes/OPERATION` 恢复材料，按本文写入恢复流程处理，不换 operation 重试。该命令仅使用已有获准 frontend principal；没有新增独立绕过权限的初始化通道。
+
+`--preserve-file` 是受限的单文件追加模式：一次操作只接收一个完整文件，目标必须无分区。输入已经具有与固定内表物理 Schema 一致的字段 ID 和类型；不使用名称猜测修补缺失 ID。Worker 重证原生片段为完整、有序、无过滤的逐列复制，复制封闭字节后仍由 DuckDB 扫描验证并产生行数，再交原有候选发布、选择及事务验收。SHA-256、row group、统计缺失及压缩布局都保留；不能用它跳过表达式、过滤、列重排或分区写入。副本属于内表，原输入不取得内表 GC 身份。普通导入仍使用 Parquet Writer。
+
+保真请求使用提交/Statement 版本10，旧版本携带保真位拒绝，Task 的 TableOutput 显式携带保真位及固定物理 Schema。夹具适配对多个输入逐个使用稳定的 operation 后缀，每个文件独立提交；不宣称多文件原子初始化。失败/Unknown 仍按对应原身份处理，不能删除已提交文件后重新初始化冒充回滚。
+
+协议使用 SubmitWritePlan 版本9及独立的作业文件清单，旧服务拒绝版本9；旧版本携带清单或与覆盖、DELETE、UPDATE、重写模式混用均拒绝。部署配置仍只保存 metastore 定位信息。测试夹具的 `scripts/managed_table_fixture.py` 仅串联上述标准创建与导入入口，不直接生成 Iceberg 元信息或操作事务数据库。
+
+## standalone 与 common
+
+common 是默认安装及 SQL 测试模式，metastore 与 Master 独立进程。standalone 将相同 metastore Runtime 组装到 Master 进程，不创建另一套目录、Schema 或初始化逻辑；计算库仍为 C++17，格式适配仍为 C++23，统一使用 metadata-compatible C++ 编译器及标准库，并只链接一份 transport、模型与字节 I/O 基础库。
+
+```sh
+python3 scripts/prepare_dev.py --standalone-host
+./build/standalone-host/lemo standalone 127.0.0.1:19090 runs/standalone \
+  --master-managed-namespace business=local.default --master-frontend-role "$USER"
+```
+
+可用 --metadata-compiler 显式选择同一 C++23 工具链；不直接拼接另一个构建的对象或依赖。普通 common 构建不包含同进程宿主时，standalone 命令明确拒绝。standalone 启动输出 metadata 与 coordinator 地址，普通创建/导入及前端仍消费相同服务合同。ROOT/metastore 保存同一原生表状态；相同 ROOT 的第二个 standalone 实例被排他锁拒绝，不提供该模式的 HA。后台独立合并进程继续接收原 metastore 地址，不重新创建元数据角色。
+
+当前 standalone 的统一工具链构建及同一仓库 standalone→common→standalone 切换验收仍在进行；以上源码组装不等于已完成运行验证。
 
 ## 构建与固定依赖
 
@@ -92,7 +124,7 @@ SHOW lemo.session_last_write_operation;
 
 入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
 
-Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 验收读取文件头、尾标记和 footer，完整文件 SHA-256 由 Worker 提供。本地 warehouse 验收会重新计算完整文件 SHA-256，再读取 footer。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 验收读取文件头、尾标记和 footer，完整文件 SHA-256 由 Worker 提供。本地 warehouse 验收会重新计算完整文件 SHA-256，再读取 footer。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS 或受限 S3 warehouse。
 
 一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
@@ -206,6 +238,16 @@ Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述
 
 依据为 Iceberg 1.10.0 [HadoopOutputFile.create](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopOutputFile.java)、[HadoopStreams.HadoopPositionOutputStream.close](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopStreams.java) 与 `TestHadoopStreams.closeShouldThrowIOExceptionWhenInterrupted`（S3 中断关闭专用，非 HDFS 运行证据）、`TestHadoopFileIO.testFileExists`，以及 Hadoop 3.4.2 [WebHdfsHandler.onCreate](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/WebHdfsHandler.java) 和 [HdfsWriter.channelRead0/releaseDfsResourcesAndThrow](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/HdfsWriter.java)：输出流与 DFSClient 关闭成功后才发送 201；关闭异常传播失败。lemo 以现有 WebHDFS 字节适配这一语义，不引入 JVM 或改变 Catalog 权威。响应失败/丢失不会借助文件存在性认领结果、不自动重发同一 CREATE、不确认所有权、不发布表头；恢复仍使用原操作身份，由原生库产生新候选，旧未知对象保守保留。未运行上游测试集。
 
+
+### S3 内表 warehouse
+
+新服务 ROOT 可设置 `LEMO_METADATA_WAREHOUSE_URI=s3://BUCKET/独占前缀`；本地数据库、操作回执和读取保护保持原位置。S3 前缀须由该服务独占，支持未版本化对象；检测到版本 ID 时拒绝，不能切换仓库位置或绕过原表身份。metastore、Master 和 Worker 配置同一端点、region 及凭证，扫描仍需要固定 httpfs/Avro 扩展。`LEMO_STORAGE_S3_ENDPOINT`、`LEMO_STORAGE_S3_URL_STYLE`、`LEMO_STORAGE_S3_SSL_ENABLED` 和 AWS 凭证环境沿现有存储适配。自定义端点的回收要求已验证条件 DELETE，并显式设置 `LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true`；未资格确认时拒绝删除，不退回无条件删除。
+
+Worker 在原上传清单登记后，复用 DuckDB/httpfs 字节发布，不重编码 Parquet。沿现有适配限制，每个候选文件最大5 GiB。表格式元信息使用原 C++23 字节发布适配和条件 PUT；元信息服务不执行 SQL。PUT/CompleteMultipartUpload 使用 `If-None-Match: *`，失败或未知不自动重放同一路径、不删除未知对象，重试使用新的 Attempt 路径。元信息服务按稳定 HEAD 的长度/ETag 和条件 Range 验收 footer；命名空间标记与固定身份继续围栏 Seal/Commit/GC。S3 没有 HDFS inode 或 lease，不调用其接口。
+
+已提交数据的回收核对持久命名空间及所确认的对象身份，并用 `If-Match: ETAG` 条件删除；没有身份绑定的元信息及放弃对象按原大小/SHA核对后条件删除。存储/权限错误不表示不存在，身份变化保留待处理。Unknown 上传候选沿原派发清单和持久胜负状态核验；观察到一次缺失不证明迟到 PUT 不会出现。
+
+机制参考实读 Iceberg 1.10.0 `S3OutputStream.close/completeMultiPartUpload/abortUpload` 和 `TestS3OutputStream` 的单次/分段上传、失败与 staging 清理，以及 AWS [条件写入](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)和[条件删除](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)。保留标准关闭完成/失败传播语义；生产仍使用已有 DuckDB/httpfs 与 C++ 字节适配，不引入 Java S3 SDK；Lemo 的条件创建、命名空间所有权和 Unknown 围栏比上游通用 FileIO 更严格。上游测试未执行。当前本项目运行证据覆盖私有 Moto 上的无分区导入、存储已接受后的失败回复/新 Attempt、删除输入后的查询和条件 purge；不代表真实 AWS、所有兼容端点或其他写入模式均已运行验收。
 
 ## Catalog 首期管理（C03）
 

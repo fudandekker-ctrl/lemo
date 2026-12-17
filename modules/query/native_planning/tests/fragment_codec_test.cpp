@@ -692,6 +692,29 @@ void ordered_join_contracts() {
         require(outer==2 || std::is_sorted(actual_keys.begin(),actual_keys.end()),"ordered Join native output violated its declared key order");
         std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
         require(actual==expected,"ordered Join changed duplicate/NULL/residual bag");
+        const auto directory=std::filesystem::temp_directory_path()/
+            ("lemo-ordered-mapped-"+std::to_string(getpid()));
+        std::filesystem::create_directories(directory);
+        std::vector<NativeFileInput> mapped_inputs;
+        for (const auto &source : {left,right}) {
+            const auto path=(directory/(std::to_string(source.port)+".parquet")).string();
+            execute(owner,"COPY (SELECT v AS physical_value,k AS physical_key FROM ("+
+                (source.port==1?l:r)+")) TO "+sql_string(path)+
+                " (FORMAT PARQUET,FIELD_IDS {physical_value:2,physical_key:1})");
+            NativeFileInput input;input.port=source.port;input.locations={path};
+            input.parquet_read_schema=source.schema;mapped_inputs.push_back(std::move(input));
+        }
+        auto mapped_result=owner.Query(d::make_uniq<d::LogicalPlanStatement>(
+            restore_native_task(owner,task,mapped_inputs)));
+        auto mapped_rows=collect(*mapped_result);
+        std::vector<std::pair<Key,Key>> mapped_keys;
+        for (const auto &row : mapped_rows)
+            mapped_keys.push_back({key(row[0]),composite?key(row[1]):Key{false,0}});
+        require(outer==2 || std::is_sorted(mapped_keys.begin(),mapped_keys.end()),
+            "mapped ordered Join violated its declared key order");
+        std::sort(mapped_rows.begin(),mapped_rows.end());
+        require(mapped_rows==expected,"mapped ordered Join changed renamed/reordered field-ID inputs");
+        std::filesystem::remove_all(directory);
         if (kind == 0) {
             const auto retained = serialize_native_ordered_join_fragment(owner,graph,false,0,0,true);
             std::vector<NativeFragmentInput> retained_inputs;
@@ -2120,6 +2143,53 @@ void parquet_unsigned_input_contracts() {
         fails([&] { (void)read(TypeKind::BigInt, {signed_file, modern_only}, mapped); }, diagnostic);
         fails([&] { (void)read(TypeKind::BigInt, {modern_only}, mapped, true); }, diagnostic);
     }
+    // Managed tables store narrow/unsigned domains in standard Iceberg types.
+    // Field-ID mapping must recover the logical type using DuckDB native casts.
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("lemo-managed-integers-" + std::to_string(getpid()));
+    require(std::filesystem::create_directory(directory), "managed type fixture already exists");
+    struct Domain { TypeKind logical; DataType physical; const char *minimum; const char *maximum;
+        const char *expected_minimum = nullptr; const char *expected_maximum = nullptr; };
+    for (const auto &domain : {
+            Domain{TypeKind::TinyInt, {TypeKind::Integer}, "-128", "127"},
+            Domain{TypeKind::SmallInt, {TypeKind::Integer}, "-32768", "32767"},
+            Domain{TypeKind::UTinyInt, {TypeKind::Integer}, "0", "255"},
+            Domain{TypeKind::USmallInt, {TypeKind::Integer}, "0", "65535"},
+            Domain{TypeKind::UInteger, {TypeKind::BigInt}, "0", "4294967295"},
+            Domain{TypeKind::UBigInt, {TypeKind::Decimal, 20, 0}, "0", "18446744073709551615"},
+            Domain{TypeKind::Time, {TypeKind::BigInt}, "0", "86400000000", "00:00:00", "24:00:00"}}) {
+        d::Connection planner(database), reader(worker);
+        const Schema logical{{7, "x", {domain.logical}, true}};
+        const Schema physical{{7, "x", domain.physical, true}};
+        const NativeTaskSource source{1, "managed-integer", logical};
+        register_native_fragment_source(planner, native_source_definition(source));
+        auto graph = lemo::test::bind_fragment(planner, parse(planner, "SELECT x FROM lemo_fragment_input_1()"));
+        auto native = serialize_native_fragment(planner, graph);
+        auto output = native_intermediate_schema(graph.types);
+        output.front().name = native.names.front();
+        const auto fragment = native_task_fragment(native, {source}, output);
+        const auto file = (directory / (type_sql({domain.logical}) + ".parquet")).string();
+        execute(reader, "COPY (SELECT v::" + type_sql(domain.physical) +
+            " old_name FROM (VALUES (" + std::string(domain.minimum) + "),(" + domain.maximum +
+            "),(NULL)) t(v)) TO " + sql_string(file) + " (FORMAT PARQUET, FIELD_IDS {old_name:7})");
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = {file};
+        input.parquet_read_schema = physical;
+        auto result = reader.Query(d::make_uniq<d::LogicalPlanStatement>(restore_native_task(reader, fragment, {input})));
+        auto rows = collect(*result);
+        Rows expected{{domain.expected_minimum ? domain.expected_minimum : domain.minimum},
+            {domain.expected_maximum ? domain.expected_maximum : domain.maximum}, {"<NULL>"}};
+        std::sort(rows.begin(), rows.end());
+        std::sort(expected.begin(), expected.end());
+        require(rows == expected, "managed physical domain read lost boundary values or NULL");
+        if (domain.logical==TypeKind::Time) fails([&] {
+            auto ordinary=reader.Query("SELECT CAST(86400000000::BIGINT AS TIME)");
+            (void)collect(*ordinary);
+        },"Unimplemented type for cast");
+    }
+    std::filesystem::remove_all(directory);
+
 }
 void map_join_execution_contracts() {
     using namespace lemo;

@@ -107,6 +107,7 @@ def main():
     parser.add_argument('--worker-replacement-fixture', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
+    parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     if (args.shared_session_gucs or args.shared_chain_oracle) and not args.shared_native_cases:
         parser.error('Private Resident fixture flags require the shared fixture host')
@@ -563,7 +564,9 @@ def main():
         if args.case=='statistics-contract':
             import pyarrow as pa
             import pyarrow.parquet as pq
-            values=pa.table({'k':pa.array([1,2,None,4],type=pa.int64()),'s':['a',None,'bbbb','c']})
+            schema=pa.schema([pa.field('k',pa.int64(),metadata={'PARQUET:field_id':'1'}),
+                              pa.field('s',pa.string(),metadata={'PARQUET:field_id':'2'})])
+            values=pa.Table.from_pydict({'k':[1,2,None,4],'s':['a',None,'bbbb','c']},schema=schema)
             for name,enabled in (('footer_complete',True),('footer_missing',False)):
                 path=root/(name+'.parquet');pq.write_table(values,path,write_statistics=enabled,row_group_size=2)
                 statistics_tables.append((name,path))
@@ -588,7 +591,10 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'master','127.0.0.1:0',root/'master','--master-shared-table','orders='+str(file),'--master-shared-table','items='+str(typed),'--master-shared-table','money='+str(money),'--master-shared-table','money_overflow='+str(money_overflow),'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
+        fixture_sources={'orders':[file], 'items':[typed], 'money':[money], 'money_overflow':[money_overflow]}
+        warehouse=root/'warehouse';warehouse.mkdir()
+        metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
+        master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
         if args.case == 'extension-assessment':
             master_args.extend(['--master-frontend-role', 'lemo_lateral_reader'])
         spark_source_files=[]
@@ -600,8 +606,7 @@ def main():
                 for path,offset in [(first,0),(second,40000)]:
                     db.execute("COPY (SELECT (i+"+str(offset)+")::BIGINT user_id,CASE WHEN i%19=0 THEN NULL ELSE (hash(i+"+str(offset)+")%9223372036854775807)::BIGINT END amount FROM range(40000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             spark_source_files=[first,second,first]  # Three fixed occurrences, including a repeated real file.
-            master_args[master_args.index('orders='+str(file))]='orders='+str(first)
-            for part in spark_source_files[1:]:master_args.extend(['--master-shared-table','orders='+str(part)])
+            fixture_sources['orders']=spark_source_files
             if args.case == 'spark-shared-grouping':
                 master_args.extend(['--query-exchange-reuse-enabled','on'])
             if args.case == 'spark-shared-branches-reuse-off':
@@ -624,38 +629,37 @@ def main():
                 db.execute('COPY (SELECT * FROM read_parquet('+literal(typed)+') WHERE id%3='+str(bucket)+') TO '+literal(part)+' (FORMAT PARQUET)')
                 parts.append(part)
             # Same fixed relation and row bag, separate real map input files.
-            master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
-            for part in parts[1:]:master_args.extend(['--master-shared-table','items='+str(part)])
+            fixture_sources['items']=parts
 
         if args.case in ('native-query-ordering', 'native-query-window-values'):
             for partition in range(2):
                 part = root / f'window-cte-{partition}.parquet'
                 db.execute('COPY (SELECT * FROM read_parquet(' + literal(typed) + ') WHERE id%2=' +
                            str(partition) + ') TO ' + literal(part) + ' (FORMAT PARQUET)')
-                master_args.extend(['--master-shared-table', 'window_cte_split=' + str(part)])
-        master_args.extend(['--master-shared-table','floating='+str(floating_file),'--master-shared-table','small_numbers='+str(small_file),'--master-shared-table','real_numbers='+str(real_file),'--master-shared-table','date_values='+str(dates_file),'--master-shared-table','date_infinite='+str(date_inf_file)])
-        for name,path in statistics_tables:master_args.extend(['--master-shared-table',name+'='+str(path)])
-        for name,path in optimizer_tables:master_args.extend(['--master-shared-table',name+'='+str(path)])
+                fixture_sources.setdefault('window_cte_split',[]).append(part)
+        fixture_sources.update({name:[path] for name,path in [('floating',floating_file),('small_numbers',small_file),('real_numbers',real_file),('date_values',dates_file),('date_infinite',date_inf_file)]})
+        for name,path in statistics_tables:fixture_sources[name]=[path]
+        for name,path in optimizer_tables:fixture_sources[name]=[path]
         if args.case=='integer-types':
-            for name,path in integer_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
+            for name,path in integer_files.items():fixture_sources[name]=[path]
         if args.case=='uint64-boundary':
             for path in uint64_parts:
-                master_args.extend(['--master-shared-table', 'uint64_boundary='+str(path)])
-            master_args.extend(['--master-shared-table', 'uint64_rejection='+str(unsigned_rejection_path),
-                                '--query-aqe-enabled', 'off', '--query-join-strategy', 'shuffle'])
+                fixture_sources.setdefault('uint64_boundary',[]).append(path)
+            fixture_sources['uint64_rejection']=[unsigned_rejection_path]
+            master_args.extend(['--query-aqe-enabled','off','--query-join-strategy','shuffle'])
         if args.case=='temporal':
-            for name,path in temporal_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
-        if args.case=='timestamp':master_args.extend(['--master-shared-table','timestamp_values='+str(timestamp_file)])
-        if args.case=='blob':master_args.extend(['--master-shared-table','blob_values='+str(blob_file)])
-        if args.case=='uuid':master_args.extend(['--master-shared-table','uuid_values='+str(uuid_file)])
+            for name,path in temporal_files.items():fixture_sources[name]=[path]
+        if args.case=='timestamp':fixture_sources['timestamp_values']=[timestamp_file]
+        if args.case=='blob':fixture_sources['blob_values']=[blob_file]
+        if args.case=='uuid':fixture_sources['uuid_values']=[uuid_file]
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
-            master_args.extend(['--master-shared-table',name+'='+str(path)])
-        for name,path in using_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
+            fixture_sources[name]=[path]
+        for name,path in using_files.items():fixture_sources[name]=[path]
         if args.case=='optimizer':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
-        for name,path in native_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
+        for name,path in native_files.items():fixture_sources[name]=[path]
         # The lifecycle and AQE checks need a Shuffle -> broadcast transition.
         if args.case in (None, 'resident-lifecycle', 'resident-windows', 'resident-aqe'):
             master_args.extend(['--query-join-strategy','shuffle'])
@@ -663,9 +667,50 @@ def main():
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident',
             'common_checks_executed':args.case is None and args.subcase in (None, 'two_worker_query_acceptance'),
-            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--master-shared-table'],
+            'tables':list(fixture_sources),
+            'metadata_endpoint':metadata_endpoint,
         },indent=2)+'\n')
+        for name in fixture_sources:
+            master_args.extend(['--master-internal-table',name+'=local.resident.'+name])
+        def initialize_tables(master_endpoint):
+            nonlocal statistics_tables,unsigned_rejection_path
+            from managed_table_fixture import initialize_parquet_table
+            run([binary,'metadata-namespace',metadata_endpoint,'create','local','resident','create-resident'])
+            owned_statistics={};statistics_table_ids={}
+            for name,paths in fixture_sources.items():
+                columns=[(row[0],row[1],row[2]!='NO') for row in
+                         db.execute('DESCRIBE SELECT * FROM read_parquet('+literal(paths[0])+')').fetchall()]
+                initialize_parquet_table(binary,metadata_endpoint,master_endpoint,getpass.getuser(),name,
+                    'local.resident.'+name,'seed-'+name,paths,columns,root,partitions=max(1,len(paths)),
+                    preserve=name in dict(statistics_tables))
+                if name in dict(statistics_tables):
+                    from managed_table_fixture import owned_parquet_files,describe_table_head
+                    from urllib.parse import urlsplit,unquote
+                    owned=owned_parquet_files(binary,metadata_endpoint,'local.resident.'+name)
+                    assert len(owned)==1,owned
+                    owned_statistics[name]=Path(unquote(urlsplit(owned[0]).path))
+                    fixture_sources[name]=[owned_statistics[name]]
+                    statistics_table_ids[name]=describe_table_head(binary,metadata_endpoint,'local.resident.'+name)[0]
+            statistics_tables=[(name,owned_statistics[name]) for name,_ in statistics_tables]
+            if args.case=='uint64-boundary':
+                from managed_table_fixture import owned_parquet_files
+                from urllib.parse import urlsplit,unquote
+                owned=owned_parquet_files(binary,metadata_endpoint,'local.resident.uint64_rejection')
+                assert len(owned)==1,owned
+                unsigned_rejection_path=Path(unquote(urlsplit(owned[0]).path))
+            return statistics_tables,statistics_table_ids
         timing_phase('coordinator_start')
+        if recovery:
+            seed_args=list(master_args);seed_args[3]=root/'seed-master'
+            seed_endpoint=start(seed_args,'coordinator-seed')
+            seed_master=children[-1]
+            start([binary,'worker',seed_endpoint,'127.0.0.1:0',root/'seed-worker'],'worker-seed')
+            seed_worker=children[-1]
+            initialize_tables(seed_endpoint)
+            for process in (seed_worker,seed_master):
+                process.terminate()
+                process.wait(timeout=15)
+                children.remove(process)
         if recovery:
             if result_read_loss:
                 os.environ['LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY'] = str(root / 'result-diagnostics')
@@ -684,8 +729,7 @@ def main():
                               else '--pg-shared-graph-result-read-loss' if result_read_loss
                               else '--pg-shared-graph-sibling-order' if sibling_order
                               else '--pg-direct-join-aqe' if direct_join
-                              else '--pg-shared-graph-recovery', root,
-                              *spark_source_files], 'coordinator')
+                              else '--pg-shared-graph-recovery', root,metadata_endpoint], 'coordinator')
         else:
             endpoint=start(master_args,'coordinator')
         master_process=children[-1]
@@ -715,6 +759,8 @@ def main():
                 assert all(process.poll() is None for process in worker_processes), members
                 assert time.monotonic() < deadline, ('Worker registration deadline', members)
                 time.sleep(.02)
+        if not recovery:
+            statistics_tables,statistics_table_ids=initialize_tables(endpoint)
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([binary,'frontend','pg','init',frontend,'--frontend-pg-dependency-directory',args.deps,'--frontend-pg-module-path',module,'--frontend-pg-master-endpoint',endpoint,'--frontend-pg-port','55439','--frontend-pg-socket-directory',sockets,'--frontend-pg-listen-address','','--frontend-pg-password-file',password,'--frontend-pg-local-auth-method','trust'])
@@ -858,8 +904,7 @@ def main():
         def native_request(options):
             assert len(options)%2==0,options
             saved=None;partitions=2;policy=[]
-            registered={str(master_args[i+1]).split('=',1)[0]:str(master_args[i+1]).split('=',1)[1]
-                        for i,key in enumerate(master_args) if key=='--master-shared-table'}
+            registered={name:str(paths[-1]) for name,paths in fixture_sources.items()}
             for key,value in zip(options[::2],options[1::2]):
                 if key=='--native-query':assert saved is None; saved=Path(value)
                 elif key=='--partitions':partitions=int(value)
@@ -2139,7 +2184,7 @@ print(json.dumps(result))
         if args.case=='statistics-contract':
             from pg_resident_special_read_cases import run_statistics_contract
             def execute_special_case(case_root, duckdb_cursor):
-                run_statistics_contract(args=args, binary=binary, explain_native=explain_native, literal=literal, query=query, root=case_root, statistics_tables=statistics_tables)
+                run_statistics_contract(args=args, binary=binary, explain_native=explain_native, literal=literal, query=query, root=case_root, statistics_tables=statistics_tables, table_ids=statistics_table_ids)
             if args.shared_native_cases:
                 run_shared_resident_cases(execute_special_case)
             else:
@@ -2233,13 +2278,17 @@ print(json.dumps(result))
             assert query('SELECT x FROM business.uint64_boundary ORDER BY x DESC') == [
                 [value] for value in reversed(boundary) for _ in uint64_parts]
 
-            # Inject a changed file behind an already bound BIGINT source to
-            # exercise Worker rejection through PG, rather than startup discovery.
+            # Deliberately corrupt this test's owned file after metastore
+            # publication to exercise the Worker physical-type guard through PG.
             replacement = root/'uint64-replacement.parquet'
-            shutil.copyfile(integer_fixtures/'uint64_modern_only.parquet', replacement)
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+            corrupt_schema=pa.schema([pa.field('x',pa.uint64(),metadata={b'PARQUET:field_id':b'1'})])
+            pq.write_table(pa.Table.from_arrays([pa.array([2**64-1],type=pa.uint64())],
+                                              schema=corrupt_schema),replacement)
             replacement.replace(unsigned_rejection_path)
             rejected_rows, rejected_errors, _, _ = client.query('SELECT x FROM business.uint64_rejection')
-            assert not rejected_rows and rejected_errors and 'native file physical schema mismatch' in (
+            assert not rejected_rows and rejected_errors and 'Parquet field ID type mismatch' in (
                 rejected_errors[0]['M']), (rejected_rows, rejected_errors)
             (root/'uint64-boundary-acceptance.json').write_text(json.dumps({
                 'grouped_rows': boundary_rows, 'pg_oid': 1700, 'pg_typmod': (20 << 16) + 4,

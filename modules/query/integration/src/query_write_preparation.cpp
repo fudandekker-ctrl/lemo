@@ -1,3 +1,4 @@
+#include "lemo/catalog/managed_types.hpp"
 #include "lemo/cli/query_write_preparation.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/metadata_execution.hpp"
@@ -136,11 +137,20 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                 const auto target_write = lemo::prepare_managed_iceberg_target(
                     client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
                 check_cancelled();
-                auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                    principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true);
+                auto input_query=statement.query;
+                if (statement.preserve_import_file) {
+                    require(target_write.partition_spec.fields.empty(),"preserved import requires an unpartitioned table");
+                    auto &input=input_query.relational->relations.front().definition;
+                    input.parquet_read_schema=target_write.storage_schema.empty()?managed_storage_schema(target_write.schema):target_write.storage_schema;
+                }
+                auto plan = lower_with_scope(input_query, statement.rewrite_files.empty() ? partitions : 1,
+                    principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true,statement.import_files,statement.preserve_import_file);
                 const auto lifecycle=plan.lifecycle;
                 try {
                 TableOutput output{plan.result_port,target_write.schema};
+                output.storage_schema=target_write.storage_schema;
+                output.preserve_input_file=statement.preserve_import_file;
+                if (output.preserve_input_file && output.storage_schema.empty()) output.storage_schema=managed_storage_schema(output.schema);
                 output.count_matched_rows=statement.cow_update;
                 output.destination=target_write.location + "/data/" + operation;
                 const auto &partition_fields = target_write.partition_spec.fields;
@@ -160,7 +170,8 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                 const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
                 const bool native_table_write = table_write_backend &&
                     std::string_view(table_write_backend) == "native";
-                if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
+                if ((output.partition_source() || native_table_write) &&
+                    (target_write.location.rfind("hdfs://", 0) == 0 || target_write.location.rfind("s3://",0)==0))
                     output.upload_registry = catalog_endpoint->str();
                 const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
                 const bool append = !statement.cow_delete && !statement.cow_update &&

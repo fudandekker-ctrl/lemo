@@ -45,10 +45,25 @@ def prepare_facts(db, root):
     return facts
 
 
-def start_cluster(binary, root, children, facts, extra_sources=()):
+def start_metastore(metadata, root, children):
+    warehouse = root / 'warehouse'
+    warehouse.mkdir()
+    return start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
+
+
+def start_cluster(binary, root, children, extra_sources=(), *, catalog):
+    schema = root / 'source-schema.txt'
+    schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n')
+    part0 = 'showdb.slice_source=local.default.slice_source_part0' in extra_sources
+    for table in (('slice_source', 'slice_source_part0') if part0 else ('slice_source',)):
+        subprocess.run([str(binary), 'metadata-create', catalog, 'local.default.' + table,
+                        'create-' + table, str(schema)], check=True, capture_output=True,
+                       text=True, timeout=30)
     master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root/'master',
-                   '--master-frontend-role', 'fixture', '--master-shared-table', f'slice_source={facts[0]}',
-                   '--master-shared-table', f'slice_source={facts[1]}', *extra_sources)
+                   '--master-frontend-role', 'fixture', '--master-metadata-endpoint', catalog,
+                   '--master-internal-table', 'slice_source=local.default.slice_source',
+                   *(('--master-internal-table', '__seed_part0=local.default.slice_source_part0') if part0 else ()),
+                   *extra_sources)
     for i in range(2):
         start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root/f'worker-{i}', '--worker-heartbeat-interval-ms', '250')
 
@@ -60,6 +75,19 @@ def start_cluster(binary, root, children, facts, extra_sources=()):
     wait_for(members_ready)
     settings = dict(os.environ, LEMO_SPARK_SQL_MASTER=master,
                     LEMO_SPARK_SQL_ROLE='fixture', LEMO_SPARK_SQL_READ_SOURCES='slice_source')
+    seed_settings = dict(settings, LEMO_SPARK_SQL_WRITE_TARGETS='slice_source' + ('\n__seed_part0' if part0 else ''))
+    rows = [(1, 4), (1, 6), (2, 10), (2, None), (3, None), (3, None),
+            (4, 12), (4, -1), (None, 7), (0, 50)]
+    def select_rows(selected):
+        return ' UNION ALL '.join('SELECT ' + ', '.join(
+            'CAST(' + ('NULL' if value is None else str(value)) + ' AS BIGINT)'
+            for value in row) for row in selected)
+    seeds = [('slice_source', rows)] + ([('__seed_part0', rows[::2])] if part0 else [])
+    for table, selected in seeds:
+        result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e',
+                                 'INSERT INTO ' + table + ' ' + select_rows(selected)],
+                                env=seed_settings, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (result.stdout, result.stderr)
     return settings
 
 

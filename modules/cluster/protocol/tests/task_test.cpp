@@ -73,9 +73,9 @@ void failure_roundtrip() {
 }
 void result_port_roundtrip(TaskSpec task) {
     static bool mapped_checked=false;
-    // Task's mapped-read wrapper accepts only the existing ordinary <=76
-    // family. New Tail/Region capabilities must exercise their own codecs;
-    // adding result intent does not authorize a mapped-read wrapper for them.
+    // Sample the ordinary family here. Specialized families exercise their
+    // mapped-read contracts in their own cases; result intent alone does not
+    // qualify an otherwise unsupported input binding.
     const auto *fragment=task_native_fragment(task);
     const bool mapped_eligible=fragment && native_task_validation_class(*fragment)<=76 && !is_native_range_external(*fragment) &&
         !task.result_port && !task.table_output && !task.sparse_shuffle;
@@ -144,9 +144,9 @@ void range_transform_roundtrip(const TaskSpec &seed) {
         invalid=task;invalid.input_partition=1;rejects([&]{validate_task_spec(invalid);});
         invalid=seed;invalid.input_partition=0;rejects([&]{validate_task_spec(invalid);});
         if(route)sparse_roundtrip(task);else result_port_roundtrip(task);
-        auto downgraded=wire;const auto header=downgraded.find(std::string("LEMO_TASK 1"));
+        auto downgraded=wire;const auto header=downgraded.find(std::string("LEMO_TASK 3"));
         require(header!=std::string::npos,"Range transform Task header missing");
-        downgraded.replace(header,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        downgraded.replace(header,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(downgraded);});
     }
     auto bad=map;bad.bounds={"b","a"};rejects([&]{make_native_range_map(*seed.native_fragment,bad);});
@@ -285,6 +285,16 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(decode_task_spec(registered))==registered &&
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
                                 "upload registry lost in Task codec");
+                        auto s3_intent=intent;
+                        s3_intent.table_output->destination="s3://warehouse/tables/t/data/op";
+                        const auto s3_text=encode_task_spec(s3_intent);
+                        require(!task_protocol_compatible(s3_intent,2),"pre-S3 Worker admitted S3 table output");
+                        auto old_s3=s3_text;
+                        old_s3.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 2");
+                        rejects([&]{decode_task_spec(old_s3);});
+                        require(encode_task_spec(decode_task_spec(s3_text))==s3_text &&
+                            encode_task_spec(protobuf::from_wire(protobuf::to_wire(s3_intent)))==s3_text,
+                            "S3 upload registry lost in Task codec");
                         auto fixed_spec = intent;
                         fixed_spec.table_output->identity_partition_source = 0;
                         fixed_spec.table_output->partition_spec = IcebergWritePartitionSpec{7, field->id, 1000,
@@ -336,7 +346,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(single_upload))) == single_wire,
                                 "single-file upload registry lost in Task codec");
                         auto old_wrapper = single_wire;
-                        old_wrapper.replace(0, std::string("LEMO_TASK 1").size(), "LEMO_TASK 0");
+                        old_wrapper.replace(0, std::string("LEMO_TASK 3").size(), "LEMO_TASK 0");
                         rejects([&]{decode_task_spec(old_wrapper);});
                         rejects([&]{decode_task_spec(single_wire + "unexpected_field 1\n");});
                     }
@@ -701,7 +711,7 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     TaskProtocolFixture fixture("structured-envelope");
     auto task = fixture.task;
     const auto ordinary = encode_task_spec(task);
-    require(ordinary.rfind("LEMO_TASK 1\n", 0) == 0, "Task schema must have one current envelope");
+    require(ordinary.rfind("LEMO_TASK 3\n", 0) == 0, "Task schema must have one current envelope");
     require(ordinary.find("ordinary_task") == std::string::npos &&
             ordinary.find("computation_task_protocol") == std::string::npos,
             "Task options must not create nested protocol wrappers");
@@ -751,6 +761,27 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     validate_task_spec(boundary);
     require(decode_task_spec(encode_task_spec(boundary)).table_output->identity_partition_source == INT32_MAX,
             "identity partition source lost the maximum signed field ID");
+    auto stored = boundary;
+    stored.table_output->storage_schema = stored.table_output->schema;
+    require(decode_task_spec(encode_task_spec(stored)).table_output->storage_schema == stored.table_output->schema,
+            "table storage Schema did not survive Task transport");
+    require(protobuf::from_wire(protobuf::to_wire(stored)).table_output->storage_schema==stored.table_output->storage_schema,
+            "table storage Schema did not survive typed Worker transport");
+    auto preserved = stored;
+    preserved.table_output->preserve_input_file=true;
+    rejects([&] {validate_task_spec(preserved);}); // Partitioning changes the file contract.
+    preserved.table_output->identity_partition_source=0;
+    require(protobuf::from_wire(protobuf::to_wire(preserved)).table_output->preserve_input_file &&
+        decode_task_spec(encode_task_spec(preserved)).table_output->preserve_input_file,
+        "preserved table output lost its typed/text contract");
+    auto sliced_preserved=preserved;sliced_preserved.inputs.front().range=ParquetReadRange{0,1};
+    rejects([&] {validate_task_spec(sliced_preserved);});
+    auto wrong_storage = stored;
+    wrong_storage.table_output->storage_schema.front().id = 1;
+    rejects([&] { validate_task_spec(wrong_storage); });
+    wrong_storage = stored;
+    wrong_storage.table_output->storage_schema.front().type = {TypeKind::Boolean};
+    rejects([&] { validate_task_spec(wrong_storage); });
     auto high = boundary;
     high.table_output->schema.front().id = 0x80000000u;
     high.table_output->identity_partition_source = 0x80000000u;
@@ -763,9 +794,9 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     malformed.replace(at, std::string("result_port 1 0").size(), "result_port 2 0");
     rejects([&] { decode_task_spec(malformed); });
     rejects([&] { decode_task_spec(result + "extra 1\n"); });
-    for (const auto version : {0u, lemo::current_task_protocol + 1}) {
+    for (const auto version : {0u, 1u, 2u, lemo::current_task_protocol + 1}) {
         auto mismatch = result;
-        mismatch.replace(0, std::string("LEMO_TASK 1").size(), "LEMO_TASK " + std::to_string(version));
+        mismatch.replace(0, std::string("LEMO_TASK 3").size(), "LEMO_TASK " + std::to_string(version));
         rejects([&] { decode_task_spec(mismatch); });
     }
 }
@@ -901,9 +932,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             require(encode_task_spec(decode_task_spec(wire))==wire &&
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire &&
                 encode_task_spec(make_task_spec_snapshot(selected))==wire,"ordered candidate Task roundtrip changed capability");
-            auto old=wire;const auto at=old.find("LEMO_TASK 1");
+            auto old=wire;const auto at=old.find("LEMO_TASK 3");
             require(at!=std::string::npos,"ordered candidate lacks Task header");
-            old.replace(at,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+            old.replace(at,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
             rejects([&] { decode_task_spec(old); });
             auto forged=wire;const auto marker=forged.find("sparse_shuffle ");
             require(marker!=std::string::npos,"ordered candidate lacks exact capability marker");
@@ -957,9 +988,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected))) == wire &&
                 encode_task_spec(make_task_spec_snapshot(selected)) == wire, "Tail lost a canonical recipe in Task codec");
             auto old = wire;
-            const auto header = old.find("LEMO_TASK 1");
+            const auto header = old.find("LEMO_TASK 3");
             require(header != std::string::npos, "Tail Task wire has no version gate");
-            old.replace(header, std::string("LEMO_TASK 1").size(), "LEMO_TASK 0");
+            old.replace(header, std::string("LEMO_TASK 3").size(), "LEMO_TASK 0");
             rejects([&] { decode_task_spec(old); });
         }
         auto forged = tail; forged.partitioning.scope = NativePartitionScope::Single;
@@ -990,7 +1021,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto region=make_native_region_base({{{1,full,{{port,0,port,{}}}}},{{0,1}}},full.sources)->fragment();
         require(native_task_validation_class(region)==106,"Region hid Full BNLJ phase capability");
         auto wrapped=selected;wrapped.native_fragment=region;result_port_roundtrip(wrapped);
-        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(old);});
         auto bad=full;bad.partitioning.scope=NativePartitionScope::RowLocal;
         rejects([&]{validate_native_task_fragment(bad);});
@@ -1015,7 +1046,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         const auto encoded = encode_task_spec(selected);
         require(encode_task_spec(decode_task_spec(encoded)) == encoded, "MERGE Task must round trip");
         auto downgraded = encoded;
-        downgraded.replace(0, std::string("LEMO_TASK 1").size(), "LEMO_TASK 0");
+        downgraded.replace(0, std::string("LEMO_TASK 3").size(), "LEMO_TASK 0");
         rejects([&] { decode_task_spec(downgraded); });
         auto region = make_native_region_base({{{1, merge, {{port, 0, port, {}}}}}, {{0, 1}}}, merge.sources);
         require(region->validation_class() == 111, "Region must advertise its MERGE child's protocol");
@@ -1073,12 +1104,16 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
                 "Expand changed in Task/base/snapshot/Protobuf codecs");
         }
         auto downgraded=encode_task_spec(selected);
-        downgraded.replace(0,std::string(std::string("LEMO_TASK 1")).size(),"LEMO_TASK 0");
+        downgraded.replace(0,std::string(std::string("LEMO_TASK 3")).size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(downgraded);});
         auto mixed=expand;mixed.values=true;rejects([&]{validate_native_task_fragment(mixed);});
         mixed=expand;mixed.sources.push_back(mixed.sources[0]);rejects([&]{validate_native_task_fragment(mixed);});
         auto mapped=selected;mapped.inputs[0].parquet_read_schema=expand.sources[0].schema;
-        rejects([&]{encode_task_spec(mapped);});
+        const auto mapped_wire=encode_task_spec(mapped);
+        require(encode_task_spec(decode_task_spec(mapped_wire))==mapped_wire &&
+            encode_task_spec(protobuf::from_wire(protobuf::to_wire(mapped)))==mapped_wire &&
+            encode_task_spec(make_task_spec_snapshot(mapped))==mapped_wire,
+            "Expand lost its field-ID read mapping");
     }
     {
         for(unsigned kind:{0u,1u,2u,3u,4u,5u,6u,7u,8u,9u}) {
@@ -1120,7 +1155,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
                 sparse_roundtrip(wide);
                 result_port_roundtrip(wide);
                 auto downgraded = wire;
-                const auto header = std::string("LEMO_TASK 1");
+                const auto header = std::string("LEMO_TASK 3");
                 downgraded.replace(0, header.size(), "LEMO_TASK 0");
                 rejects([&] { decode_task_spec(downgraded); });
                 auto region = make_native_region_base(
@@ -1157,14 +1192,18 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
                 }
             }
             auto downgraded=encode_task_spec(selected);
-            const auto header=downgraded.find(std::string("LEMO_TASK 1"));
+            const auto header=downgraded.find(std::string("LEMO_TASK 3"));
             require(header!=std::string::npos,"ordered Join lost Task envelope");
-            downgraded.replace(header,std::string(std::string("LEMO_TASK 1")).size(),"LEMO_TASK 0");
+            downgraded.replace(header,std::string(std::string("LEMO_TASK 3")).size(),"LEMO_TASK 0");
             rejects([&]{decode_task_spec(downgraded);});
 
             auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;
             require(!task_protocol_compatible(mapped, lemo::current_task_protocol + 1),"mapped wrapper hid ordered Join capability");
-            rejects([&]{validate_task_spec(mapped);});
+            const auto mapped_wire=encode_task_spec(mapped);
+            require(encode_task_spec(decode_task_spec(mapped_wire))==mapped_wire &&
+                encode_task_spec(protobuf::from_wire(protobuf::to_wire(mapped)))==mapped_wire &&
+                encode_task_spec(make_task_spec_snapshot(mapped))==mapped_wire,
+                "ordered Join lost its field-ID read mapping");
             auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
             selected.native_fragment=region;sparse_roundtrip(selected);
             auto writing = selected;
@@ -1212,7 +1251,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_remote_task(protobuf::from_wire(protobuf::to_wire(remote)))==wire,
             "source-free Task changed in Remote/base/snapshot codecs");
         auto downgraded=encode_task_spec(selected);
-        downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(downgraded);});
         auto table=selected;table.table_output=TableOutput{0,empty.output_schema,"/iceberg/data/operation"};
         rejects([&]{encode_task_spec(table);});
@@ -1243,7 +1282,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         invalid=selected;invalid.collection_partition=3;rejects([&]{encode_task_spec(invalid);});
         invalid=selected;invalid.native_fragment=identity;rejects([&]{encode_task_spec(invalid);});
         auto downgraded=encode_task_spec(selected);
-        downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(downgraded);});
         for(uint32_t format:{68u,70u,74u}) {
             auto mixed=collection;mixed.format_version=format;mixed.values=true;
@@ -1286,7 +1325,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         invalid=selected;invalid.range_partition=100;rejects([&]{encode_task_spec(invalid);});
         invalid=selected;invalid.native_fragment=identity;rejects([&]{encode_task_spec(invalid);});
         auto downgraded=encode_task_spec(selected);
-        downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{decode_task_spec(downgraded);});
+        downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{decode_task_spec(downgraded);});
         auto malformed=range;malformed.range_input->step=0;rejects([&]{validate_native_task_fragment(malformed);});
         malformed=range;malformed.range_input->partitions=0;rejects([&]{validate_native_task_fragment(malformed);});
         malformed=range;malformed.generators=false;rejects([&]{validate_native_task_fragment(malformed);});
@@ -1319,7 +1358,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto invalid=selected;invalid.range_partition.reset();invalid.collection_partition.reset();
         rejects([&]{validate_task_spec(invalid);});
         auto downgraded=encode_task_spec(selected);
-        downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{decode_task_spec(downgraded);});
+        downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{decode_task_spec(downgraded);});
     }
     auto scan=task;scan.native_fragment=identity;
     scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
@@ -1345,7 +1384,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         sparse_roundtrip(selected);
         auto region=make_native_region_base({{{1,window,{{port,0,port,{}}}}},{{0,1}}},window.sources)->fragment();
         require(native_task_validation_class(region)==66,"region hid composite Window capability");
-        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto wrong=window;wrong.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(wrong);});
         wrong=window;wrong.format_version=9;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1360,7 +1399,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         selected.inputs={empty};selected.input_ports={{port,{0}}};sparse_roundtrip(selected);
         const auto region=make_native_region_base({{{1,distinct,{{port,0,port,{}}}}},{{0,1}}},distinct.sources)->fragment();
         require(native_task_validation_class(region)==68,"region hid composite Distinct capability");
-        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto bad=distinct;bad.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(bad);});
         bad=distinct;bad.format_version=7;rejects([&]{validate_native_task_fragment(bad);});
@@ -1372,7 +1411,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         selected.native_fragment=ordered;sparse_roundtrip(selected);
         const auto ordered_region=make_native_region_base({{{1,ordered,{{port,0,port,{}}}}},{{0,1}}},ordered.sources)->fragment();
         require(native_task_validation_class(ordered_region)==69,"region hid DISTINCT ON tuple capability");
-        old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         bad=ordered;bad.format_version=36;rejects([&]{validate_native_task_fragment(bad);});
 
@@ -1388,7 +1427,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         selected.inputs={empty,empty};selected.input_ports={{left.port,{0}},{right.port,{1}}};sparse_roundtrip(selected);
         const auto region=make_native_region_base({{{1,set,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},set.sources)->fragment();
         require(native_task_validation_class(region)==70,"region hid composite Set capability");
-        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto bad=set;bad.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(bad);});
         bad=set;bad.format_version=30;rejects([&]{validate_native_task_fragment(bad);});
@@ -1406,7 +1445,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         sparse_roundtrip(selected);
         auto region=make_native_region_base({{{1,aggregate,{{source,0,source,{}}}}},{{0,1}}},aggregate.sources)->fragment();
         require(native_task_validation_class(region)==65,"region hid aggregate output capability");
-        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
         bad=aggregate;bad.format_version=21;rejects([&]{validate_native_task_fragment(bad);});
@@ -1418,7 +1457,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             selected.native_fragment=partial;sparse_roundtrip(selected);
             auto wrapped=make_native_region_base({{{1,partial,{{source,0,source,{}}}}},{{0,1}}},partial.sources)->fragment();
             require(native_task_validation_class(wrapped)==67,"region hid partial aggregate lineage capability");
-            auto downgraded=encode_task_spec(selected);downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+            auto downgraded=encode_task_spec(selected);downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
             rejects([&]{(void)decode_task_spec(downgraded);});
             bad=partial;bad.format_version=54;rejects([&]{validate_native_task_fragment(bad);});
             bad=partial;bad.state_codec=false;rejects([&]{validate_native_task_fragment(bad);});
@@ -1442,7 +1481,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto region=make_native_region_base({{{1,dedup,inputs}},{{0,1}}},dedup.sources)->fragment();require(native_task_validation_class(region)==74,"region hid dedup proof");
         selected.native_fragment=region;sparse_roundtrip(selected);
         const auto wire=encode_task_spec(selected);require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"dedup protobuf roundtrip");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=dedup;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=dedup;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
     }
@@ -1458,7 +1497,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(region)==73,"region hid aggregate tuple proof");selected.native_fragment=region;sparse_roundtrip(selected);
         const auto wire=encode_task_spec(selected);
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"aggregate tuple protobuf roundtrip");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=aggregate;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=aggregate;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=aggregate;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1478,7 +1517,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         selected.native_fragment=region;sparse_roundtrip(selected);
         const auto wire=encode_task_spec(selected);
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Window proof protobuf roundtrip");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=window;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=window;wrong.window=false;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=window;wrong.partitioning.scope=NativePartitionScope::RowLocal;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1500,7 +1539,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto region=make_native_region_base({{{1,nested,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},nested.sources)->fragment();
         require(native_task_validation_class(region)==76,"region hid left-build capability");
         selected.native_fragment=region;sparse_roundtrip(selected);
-        auto wire=encode_task_spec(selected);wire.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto wire=encode_task_spec(selected);wire.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(wire);});
         auto wrong=nested;wrong.partition_pairs=true;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=nested;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1522,7 +1561,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==encoded,
             "composite Join Task text/protobuf roundtrip");
         sparse_roundtrip(selected);
-        auto old=encoded;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=encoded;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         for(bool proof:{false,true}) {
             auto inherited=tuple;inherited.format_version=60;
@@ -1534,7 +1573,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             const auto wire=encode_task_spec(selected);
             require(encode_task_spec(decode_task_spec(wire))==wire &&
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"inherited tuple text/protobuf roundtrip");
-            auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+            auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
             rejects([&]{(void)decode_task_spec(downgraded);});
             auto wrong=inherited;wrong.partitioning.scope=NativePartitionScope::BroadcastJoin;
             rejects([&]{validate_native_task_fragment(wrong);});
@@ -1563,7 +1602,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,
             "preserved Join lineage text/protobuf roundtrip");
         sparse_roundtrip(selected);
-        auto old=wire; old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=wire; old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto wrong=retained; wrong.output_lineage.clear();
         rejects([&]{validate_native_task_fragment(wrong);});
@@ -1593,7 +1632,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(encode_task_spec(decode_task_spec(task_wire))==task_wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(codec_task)))==task_wire,
             "Task text/protobuf roundtrip changed codec lineage");
-        auto old=task_wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=task_wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         DataType inner{TypeKind::InternalStruct};
         inner.child_names = {"value"}; inner.children = {{TypeKind::UBigInt}};
@@ -1604,7 +1643,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         stored.sources.front().schema.front().type = nested;
         codec_task.native_fragment = stored;
         const auto nested_wire = encode_task_spec(codec_task);
-        require(nested_wire.rfind("LEMO_TASK 1\n",0)==0 &&
+        require(nested_wire.rfind("LEMO_TASK 3\n",0)==0 &&
             !task_protocol_compatible(codec_task, lemo::current_task_protocol + 1) && task_protocol_compatible(codec_task, lemo::current_task_protocol),
             "STRUCT storage lost Task capability fence");
         require(encode_task_spec(decode_task_spec(nested_wire)) == nested_wire &&
@@ -1612,7 +1651,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             "nested storage text/protobuf identity changed");
         check_fragment_size(stored);
         auto old_storage = nested_wire;
-        old_storage.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        old_storage.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old_storage);});
         rejects([&]{validate_schema(stored.output_schema);});
         auto invalid_storage = stored; invalid_storage.output_schema.front().type.child_names.pop_back();
@@ -1632,7 +1671,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(window_task)))==wire,
             "codec Window Task roundtrip changed fields");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto legacy=window;legacy.format_version=8;rejects([&]{validate_native_task_fragment(legacy);});
         auto missing=window;missing.state_codec=false;rejects([&]{validate_native_task_fragment(missing);});
@@ -1653,7 +1692,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             "codec TopN lost its Task gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(top_task)))==wire,"codec TopN roundtrip changed fields");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto wrong=candidate;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1670,7 +1709,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(generator)==version && !task_protocol_compatible(selected, lemo::current_task_protocol + 1),"partitioned Generator capability gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"partitioned Generator roundtrip");
-        auto old=wire;const auto prefix=std::string("LEMO_TASK 1");
+        auto old=wire;const auto prefix=std::string("LEMO_TASK 3");
         old.replace(0,prefix.size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=generator;wrong.generators=false;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=generator;wrong.partitioning.scope=NativePartitionScope::Single;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1687,7 +1726,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(local)==version && !task_protocol_compatible(selected, lemo::current_task_protocol + 1),"local pipeline version gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"local pipeline roundtrip");
-        auto old=wire; const auto prefix=std::string("LEMO_TASK 1");
+        auto old=wire; const auto prefix=std::string("LEMO_TASK 3");
         old.replace(0,prefix.size(),"LEMO_TASK 0"); rejects([&]{(void)decode_task_spec(old);});
         auto wrong=local; wrong.partitioning.scope=NativePartitionScope::Single; rejects([&]{validate_native_task_fragment(wrong);});
         wrong=local; wrong.state_codec=!codec; rejects([&]{validate_native_task_fragment(wrong);});
@@ -1748,7 +1787,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_task_spec(result_decoded)==result_wire,
             "result wrapper lost its raw decoded format66 region or capability");
         auto old=encode_task_spec(selected);
-        old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(old);});
         auto wrong=sorted;wrong.format_version=65;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=sorted;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
@@ -1777,7 +1816,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(subquery)==version && !task_protocol_compatible(selected_task, lemo::current_task_protocol + 1),"partitioned subquery lost its capability gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"partitioned subquery protocol roundtrip");
-        auto old=wire;const auto prefix=std::string("LEMO_TASK 1");
+        auto old=wire;const auto prefix=std::string("LEMO_TASK 3");
         old.replace(0,prefix.size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=subquery;wrong.format_version=22;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=subquery;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1807,7 +1846,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         pair_task.input_ports={{pairs.sources.front().port,{0}},{2,{1}}};
         sparse_roundtrip(pair_task);
         auto downgrade=encode_task_spec(pair_task);
-        downgrade.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        downgrade.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(downgrade);});
         auto pair_region=make_native_region_base({{{1,pairs,{{pairs.sources.front().port,0,pairs.sources.front().port,{}},{2,0,2,{}}}}},{{0,1}}},pairs.sources)->fragment();
         require(native_task_validation_class(pair_region)==64,"region hid Cartesian capability");
@@ -1827,7 +1866,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(selection)==46 && !task_protocol_compatible(selected_task, lemo::current_task_protocol + 1),"DISTINCT ON lost Task gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"DISTINCT ON protocol roundtrip");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=selection;wrong.partitioning.keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=selection;wrong.composition=false;rejects([&]{validate_native_task_fragment(wrong);});
     }
@@ -1853,7 +1892,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             selected.sparse_shuffle=sparse;const auto wire=encode_task_spec(selected);const auto version=codec?59u:58u;
             require(required_task_protocol(selected)==lemo::current_task_protocol && !task_protocol_compatible(selected, lemo::current_task_protocol + 1),"GlobalRank capability lost under sparse wrapper");
             require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire && encode_task_spec(make_task_spec_snapshot(selected))==wire,"GlobalRank roundtrip changed capability/formula");
-            auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(downgraded);});
+            auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(downgraded);});
         }
         check_fragment_size(ranked);
         auto wrong=ranked;wrong.rank.reset();rejects([&]{validate_native_task_fragment(wrong);});
@@ -1871,7 +1910,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             require(required_task_protocol(selected)==lemo::current_task_protocol && !task_protocol_compatible(selected, lemo::current_task_protocol + 1),"state Window lost Task gate");
             require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire &&
                 encode_task_spec(make_task_spec_snapshot(selected))==wire,"state Window protocol roundtrip");
-            auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+            auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         }
         auto wrong=scan;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=scan;wrong.partitioning={NativePartitionScope::RowLocal,{}};rejects([&]{validate_native_task_fragment(wrong);});
@@ -1899,7 +1938,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(offset)==version && !task_protocol_compatible(selected, lemo::current_task_protocol + 1),"Offset old Worker gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Offset text/protobuf roundtrip");
-        auto old=wire;const auto prefix=std::string("LEMO_TASK 1");old.replace(0,prefix.size(),"LEMO_TASK 0");
+        auto old=wire;const auto prefix=std::string("LEMO_TASK 3");old.replace(0,prefix.size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto wrong=offset;wrong.offset.reset();rejects([&]{validate_native_task_fragment(wrong);});
         wrong=offset;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
@@ -1941,7 +1980,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(summary)==43 && !task_protocol_compatible(sample_task, lemo::current_task_protocol + 1),"local extrema lost Task gate");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==wire,"local extrema protocol roundtrip");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");rejects([&]{(void)decode_task_spec(old);});
         auto wrong=summary;wrong.range->role=NativeRangeRole::MergedBounds;
         rejects([&]{validate_native_task_fragment(wrong);});
         auto codec=summary;codec.format_version=33;codec.state_codec=true;
@@ -1977,7 +2016,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto legacy=summary;legacy.payload.assign(1024*1024+1,'x');
         rejects([&]{validate_native_task_fragment(legacy);});
         sample_task.native_fragment=sampled;
-        auto downgrade=sampled_wire;downgrade.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto downgrade=sampled_wire;downgrade.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(downgrade);});
         auto missing=sampled;missing.range->sampled=false;rejects([&]{validate_native_task_fragment(missing);});
         missing=sampled;missing.format_version=33;rejects([&]{validate_native_task_fragment(missing);});
@@ -2003,7 +2042,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         const auto nested_region = make_native_region_base({{{1,nested_groups,{{1,0,1,{}}}}},{{0,1}}},nested_groups.sources)->fragment();
         require(native_task_validation_class(nested_region)==56,
             "nested storage masked the region leaf capability");
-        auto old=wire;old.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto old=wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
         auto wrong=groups;wrong.state_codec=true;rejects([&]{validate_native_task_fragment(wrong);});
         wrong=groups;wrong.format_version=2;rejects([&]{validate_native_task_fragment(wrong);});
@@ -2023,7 +2062,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(native_task_validation_class(*set_task.native_fragment)==40,"HashSet lost its Task computation protocol");
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(set_task)))==wire,"HashSet text/protobuf roundtrip changed fields");
-        auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        auto downgraded=wire;downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(downgraded);});
         auto legacy=set;legacy.format_version=11;rejects([&]{validate_native_task_fragment(legacy);});
         auto missing=set;missing.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(missing);});
@@ -2111,19 +2150,19 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             encode_task_spec(make_task_spec_snapshot(v4_task))==plain,
             "V4 ordinary Task changed across text/protobuf/snapshot codecs");
         auto downgraded=plain;
-        downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(downgraded);});
         v4_task.result_port=0;
         const auto wrapped=encode_task_spec(v4_task);
-        require(wrapped.rfind("LEMO_TASK 1\n",0)==0,"V4 result fixture lost the result wrapper");
+        require(wrapped.rfind("LEMO_TASK 3\n",0)==0,"V4 result fixture lost the result wrapper");
         auto invalid=wrapped;
-        const auto inner=invalid.find("LEMO_TASK 1");
+        const auto inner=invalid.find("LEMO_TASK 3");
         require(inner!=std::string::npos,"V4 result fixture lost its ordinary Task");
-        invalid.replace(inner,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+        invalid.replace(inner,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(invalid);});
     }
     const auto encoded = encode_task_spec(region_task);
-    require(encoded.rfind("LEMO_TASK 1\n",0)==0 && required_task_protocol(region_task)==lemo::current_task_protocol,
+    require(encoded.rfind("LEMO_TASK 3\n",0)==0 && required_task_protocol(region_task)==lemo::current_task_protocol,
         "region Task missing minimum capability");
     require(encode_task_spec(decode_task_spec(encoded))==encoded &&
         encode_task_spec(protobuf::from_wire(protobuf::to_wire(region_task)))==encoded,
@@ -2216,7 +2255,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     require(region_snapshot.spec.computation_base == region_base &&
         encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == lemo::current_task_protocol,
         "region base changed wire/capability or was expanded");
-    auto downgraded = encoded; downgraded.replace(0,std::string("LEMO_TASK 1").size(),"LEMO_TASK 0");
+    auto downgraded = encoded; downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
     rejects([&]{(void)decode_task_spec(downgraded);});
     auto cyclic = explicit_graph; cyclic.nodes.back().inputs.front().node = 2;
     rejects([&]{(void)make_native_region_base(cyclic,{})->fragment();});
@@ -2271,7 +2310,7 @@ TEST(TaskProtocol, TaskRemoteAndResultWireLifecycle) {
     const auto key = task.native_fragment->output_schema.front().id;
     composite.output_ports = {{0,OutputLayout::Hash,3,0,0,{key,key}}};
     const auto tuple_wire = encode_task_spec(composite);
-    require(tuple_wire.rfind("LEMO_TASK 1\n",0)==0, "composite output requires Task");
+    require(tuple_wire.rfind("LEMO_TASK 3\n",0)==0, "composite output requires Task");
     require(tuple_wire.find("native_task ")==std::string::npos, "retired computation switch returned");
     require(encode_task_spec(decode_task_spec(tuple_wire))==tuple_wire, "composite text roundtrip");
     require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(composite)))==tuple_wire, "composite protobuf roundtrip");
@@ -2307,7 +2346,7 @@ TEST(TaskProtocol, TaskRemoteAndResultWireLifecycle) {
     retired.GetReflection()->MutableUnknownFields(&retired)->AddLengthDelimited(5,"old graph");
     rejects([&]{protobuf::from_wire(retired);});
     auto missing=task;missing.native_fragment.reset();rejects([&]{validate_task_spec(missing);});
-    for (const auto version : {0u, lemo::current_task_protocol + 1})
+    for (const auto version : {0u, 1u, 2u, lemo::current_task_protocol + 1})
         rejects([&] { decode_task_spec("LEMO_TASK " + std::to_string(version) + "\n"); });
     RemoteTask remote;remote.spec=task;const auto canonical=encode_remote_task(remote);
     require(encode_remote_task(decode_remote_task(canonical))==canonical,"native remote canonical roundtrip");

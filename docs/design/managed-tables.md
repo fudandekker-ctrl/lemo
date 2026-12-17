@@ -1,6 +1,25 @@
 # 受管 Iceberg 内表：事务、恢复与维护
 
+内表默认数据文件格式为 Parquet；标准建表入口显式持久化数据及 delete 文件的 Parquet 默认属性。目录、Schema、快照与提交状态由 metastore／事务层统一管理，测试初始化复用内表入口，不自行生成另一套权威元信息。
+
+
 本文维护标准 Iceberg 内表的固定读取持有、写入交接、提交确认、恢复、Schema 与回收合同。对象与目录管理归[元信息设计](metadata.md)，精确 RPC 归[服务参考](../reference/metadata-service.md)，操作入口归[内部表指南](../guides/tables/internal.md)。内部表仅采用受管 Iceberg；旧自有格式的入口、读取、写入与恢复已移除，不迁移旧数据或操作日志。
+
+## 内表逻辑类型与 Parquet 存储类型
+
+内表 Schema 保留 TINYINT、SMALLINT、UTINYINT、USMALLINT、UINTEGER、UBIGINT 的逻辑域。标准 Iceberg 存储类型分别使用 int、int、int、int、long、decimal(20,0)。字段 ID、名称和可空性仍取自同一个版本化 Iceberg Schema；适配字段的标准 `doc` 属性保留 `lemo.logical-type.v1:<SQL类型>` 标记，不另建 Schema 权威。普通文档不改变类型；未知保留标记版本或与物理类型不匹配的标记拒绝解析。外部引擎看到标准物理类型，不能据此推断 Lemo 的窄整数约束。现有 PG DDL 的 SMALLINT→INTEGER 规范化仍保持原行为。
+
+Worker 仅在受管表输出端使用 DuckDB 原生向量转换生成上述物理类型，NULL 和批次边界不变；Shuffle 类型不因此改变。固定读取同时携带逻辑 Schema 和由其推导的物理字段映射，先校验文件真实类型，再由 DuckDB 原生 Parquet 字段 ID 读取及转换恢复逻辑域。事务服务按物理类型验收 footer，并要求适配整数的完整 NULL/上下界证据，拒绝超出逻辑域的候选文件；没有在服务中实现逐行转换。此适配不扩展 identity 分区源类型的准入范围。
+
+依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `SchemaField` 文档所有权、`json_serde.cc` Schema 文档序列化与 `schema_json_test.cc` 标准类型往返，以及 DuckDB v2.0.0 `MultiFileReader::FinalizeChunk` 和 `VectorOperations::DefaultCast` 的原生字段转换。保留标记及逻辑域验收是 Lemo 的适配，上游不解释该标记；未运行上游测试。项目验证须分别覆盖元信息往返、物理读取、Worker 输出和非法范围拒绝，不以模型 helper 往返代替执行验证。
+
+新建表的非分区 TIME 数据列使用标准 Iceberg long/Parquet BIGINT 保存微秒，并以同一字段的 `lemo.logical-type.v1:TIME` 标记恢复逻辑 TIME，允许 `[00:00:00,24:00:00]`。TIME identity 分区源仍使用标准 Iceberg TIME，保持原生 `[00:00:00,24:00:00)` 域及分区合同；已有标准 TIME 字段也保留其实际存储类型。新增可空 TIME 列采用 long 存储。metastore 从固定版本原生 Schema 同时派生逻辑及实际物理 Schema，读写端不凭逻辑类型猜测旧表的存储。
+
+TIME 与整数微秒之间复用 DuckDB v2.0.0 `Vector::Reinterpret`，保持字典、NULL 和批次引用；读取在原生 Parquet 字段 ID 扫描后插入具名私有向量适配，名称绑定在引擎计划复制/恢复后仍保留；普通 SQL cast 的绑定不会替换它。该适配只用于明确的表存储边界，不注册通用 SQL BIGINT/TIME 转换，不增加逐值序列化器。已读固定上游 `vector.cpp::CheckTypeIsReinterpretable/Reinterpret` 和 `time_casts.cpp::TimeCastSwitch`：二者物理域均为64位，普通 SQL 没有这种 TIME/BIGINT cast。事务服务对 long 存储 TIME 要求完整非 NULL 范围证据并拒绝小于0或大于86400000000的微秒值；标准 TIME 的原有限制不放宽。
+
+保真文件导入使用既有读 Task 的完整逐列复制计算与表输出候选生命周期，不增加计算 Stage。Worker 只在一个完整输入、无分区表、固定物理映射和经原生树重证无过滤/计算/列重排时启用封闭字节复制；仍由 DuckDB 解码扫描副本，C++ 仅观察批次行数。TM 继续按目标实际原生 Schema、字段 ID、NULL、类型和范围验收；统计缺失不获得额外豁免。取消检查在有界文件读写、扫描及指纹阶段，失败临时文件、已选文件、发布 Unknown 仍沿原所有权围栏处理。
+
+参考 Apache Iceberg 1.10.0 `AddFilesProcedure`、`SparkTableUtil.importSparkPartitions`、`TableMigrationUtil.listPartition/getParquetMetrics` 及 `TestAddFilesProcedure.addDataUnpartitioned`、`TestTableMigrationUtil` 的文件、空分区和缺失文件用例：footer 事实构造 DataFile，由原生 append 提交，失败清理该次 manifest。Lemo 保留原生快照验收和提交约束，差异是先复制为内表拥有的文件，强制字段 ID、单文件/无分区限制，使用既有 Master Attempt 选择和 Unknown 回执；不采用上游名称映射、直接引用源文件、Java RDD 序列化或失败即删除未知发布的策略。未运行上游测试。
 
 ## 事务权威与写入交接
 
@@ -20,7 +39,7 @@ Worker 直接向表存储写数据；Master 选择完整有效 Attempt 并交接
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表、[单列 identity](#内表单列-identity-分区) 或[单列 day](#受管表单列-day-分区)分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。
+内部表当前开放本地、HDFS 或[受限 S3 warehouse](../guides/tables/internal.md#s3-内表-warehouse)、Iceberg v2 和 Parquet，可创建无分区表、[单列 identity](#内表单列-identity-分区) 或[单列 day](#受管表单列-day-分区)分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。
 
 ### 与前端、计算的交接
 
@@ -42,7 +61,7 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 独立服务的 SqliteStore 拥有目录身份、metadata location 与原子操作回执，Iceberg 原生库构造并发布标准快照；同一 SQLite 事务执行表头 CAS、回执及写入终态。统一 provider 仅负责访问和描述，不把各格式的事务统一成通用提交算法。内部托管与外部连接器类别分别判定，外部来源未实现的执行/写入必须明确拒绝。
 
-单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT（包含无业务表来源的单个 SELECT 输入，仍要求全列精确类型）、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
 
 行级写入设置按 DELETE、UPDATE、MERGE 各自的 Iceberg 属性键解析，沿 Iceberg 1.10.0 默认使用 copy-on-write 和 serializable。等值谓词 COW DELETE／UPDATE 的生产提交入口从请求固定的基准表元数据读取这组设置。两种隔离均校验冲突删除及被替换文件，serializable 同时校验匹配的并发新增数据。当前 COW 入口明确拒绝其他模式，包括 merge-on-read。重试仍使用同一基准元数据；发布、冲突结果和未知回执沿用原提交合同。
 
@@ -120,7 +139,7 @@ Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文�
 
 TIMESTAMP 和 TIMESTAMPTZ 共用有符号微秒统计，分别校验 Parquet 的 UTC 标注，拒绝无穷时间戳分区。BYTEA 复用精确字节上下界校验，manifest 记录 Iceberg binary 值，包括独立于 NULL 的空字节串。浮点按 Iceberg 的位编码分组，归一化 NaN 并区分正负零。DuckDB v2.0.0 的常规 min/max 忽略 NaN，无法证明零的符号，且固定 Arrow 的统计接口未暴露 NaN 计数。受管分区列的 Parquet writer 按实际编码值在每个同值的非空列块写入 `Lemo.identity.float_bits`。TM 核对所有 row group 的精确值及 NULL 计数，拒绝缺少证据或分区值不同的文件。普通 Parquet 读者可忽略这项列块元数据，标准 manifest 的分区值由 Iceberg 原生 Float/Double 字面量写出。
 
-TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UTC 标注为 false。Worker 拒绝越出一天范围的分区值，TM 还对普通 TIME 列核对 footer 的有效范围；24:00:00 不在 Iceberg TIME 值域内。UUID 使用 DuckDB 原生 128 位值分组，TM 校验 Parquet UUID 标注、固定 16 字节长度及各 row group 的精确上下界一致性，使用原生 Literal::UUID 写 manifest。SQL SMALLINT 声明在 PG 建表及新增列入口规范化为 Iceberg int，PG 映射回 INTEGER；没有在 Catalog 另存 16 位逻辑类型。固定 C++ reader 的 UUID fixed-size-binary 分区解码、分区行 Scalar 转换和 UUID 比较由 `modules/catalog/service/iceberg_partition_patch.py` 在依赖准备阶段补齐。UUID 上下界顺序与 Iceberg Java 1.10.0 Comparators 的 UUID.compareTo 一致，先比较有符号高 64 位再比较有符号低 64 位；Master 使用相同顺序解释摘要，等值条目匹配保留全部 128 位。实现依据固定 iceberg-cpp 的 parquet_schema_util.cc、manifest_adapter.cc、Literal::Time/UUID 和 transform_test.cc 的 identity 测试，以及 DuckDB v2.0.0 的 ParquetUUIDOperator、UUIDStatisticsState 与 test_uuid_cast.test。
+TIME identity 分区及已有标准 TIME 字段使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UTC 标注为 false。Worker 拒绝越出一天范围的分区值，TM 对上述标准 TIME 字段核对 footer 的有效范围；24:00:00 不在 Iceberg TIME 值域内。UUID 使用 DuckDB 原生 128 位值分组，TM 校验 Parquet UUID 标注、固定 16 字节长度及各 row group 的精确上下界一致性，使用原生 Literal::UUID 写 manifest。SQL SMALLINT 声明在 PG 建表及新增列入口规范化为 Iceberg int，PG 映射回 INTEGER；没有在 Catalog 另存 16 位逻辑类型。固定 C++ reader 的 UUID fixed-size-binary 分区解码、分区行 Scalar 转换和 UUID 比较由 `modules/catalog/service/iceberg_partition_patch.py` 在依赖准备阶段补齐。UUID 上下界顺序与 Iceberg Java 1.10.0 Comparators 的 UUID.compareTo 一致，先比较有符号高 64 位再比较有符号低 64 位；Master 使用相同顺序解释摘要，等值条目匹配保留全部 128 位。实现依据固定 iceberg-cpp 的 parquet_schema_util.cc、manifest_adapter.cc、Literal::Time/UUID 和 transform_test.cc 的 identity 测试，以及 DuckDB v2.0.0 的 ParquetUUIDOperator、UUIDStatisticsState 与 test_uuid_cast.test。
 
 固定 C++ 上游的 manifest adapter 原先把存在的零字节上下界写成 NULL，空 TEXT/BLOB 分区因此可能被原生等值过滤错误排除。依赖适配保留 optional 的存在性，按标准 bytes 编码写出空边界；对旧 manifest 已缺失的字符串/二进制边界，原生等值和 IN 评估保守保留候选，再由条目分区值确认归属。依据同一固定版本的 ManifestAdapter、ManifestEvaluator 和 Conversions 的单值编码；Metadata 契约与 PG 类型化覆盖用例覆盖空边界和旧摘要兼容。
 

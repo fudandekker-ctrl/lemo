@@ -157,6 +157,7 @@ def main():
     parser.add_argument('--dataset', required=True, type=Path, help='create if absent; reuse checked manifest otherwise')
     parser.add_argument('--queries-dir', type=Path, help='read-only original SQL directory; all 99 hashes must match the repository pin')
     parser.add_argument('--scale', type=float, default=.01)
+    parser.add_argument('--metadata-binary',type=Path,default=ROOT / '.deps/test-runner/metadata-build/lemo-metadata')
     parser.add_argument('--binary', type=Path, default=ROOT / 'build/test-runner/lemo')
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/test-runner/lemo_pg.so')
@@ -251,16 +252,23 @@ def main():
 
     save()
     try:
+        warehouse=output/'metastore';warehouse.mkdir()
+        catalog=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         command = [binary, 'master', '127.0.0.1:0', output / 'master',
-                   '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe]
+                   '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe,
+                   '--master-metadata-endpoint',catalog,'--master-managed-namespace','business=local.baseline']
         for rule in args.native_optimizer_rule:
             command += ['--query-optimizer-rule', rule]
         command += ['--task-execution-timeout-ms', str(args.coordinator_timeout_ms), '--task-admission-timeout-ms', str(args.coordinator_timeout_ms)]
-        for table in manifest['tables']:
-            command += ['--master-shared-table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
         workers = [start([binary, 'worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
                          f'worker-{i}') for i in range(2)]
+        from managed_table_fixture import initialize_parquet_table
+        run([binary,'metadata-namespace',catalog,'create','local','baseline','baseline-namespace'])
+        for table in manifest['tables']:
+            initialize_parquet_table(binary,catalog,endpoint,getpass.getuser(),'managed:business:'+table['name'],
+                'local.baseline.'+table['name'],'baseline-seed-'+table['name'],[dataset/table['file']],
+                [(field['name'],field['type'],True) for field in table['fields']],output,partitions=16,timeout=1800)
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', args.deps,
              '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', endpoint, '--frontend-pg-socket-directory', sockets, '--frontend-pg-port', '55443',
@@ -273,7 +281,7 @@ def main():
         for table in manifest['tables']:
             name = table['name']
             mapping, errors, _, _ = client.query('SELECT pg_catalog.lemo_source_ddl(' +
-                                           ','.join(literal(x) for x in ('business', name, name)) + ')')
+                                           ','.join(literal(x) for x in ('business', name, 'managed:business:'+name)) + ')')
             report['source_mapping'].append({'table': name, 'status': 'rejected' if errors else 'accepted', 'errors': errors,
                                             'provisioning': 'exact_type_diagnostic' if errors else 'source_ddl'})
             fields = []
@@ -281,7 +289,7 @@ def main():
                 typ = 'text' if field['type'] == 'VARCHAR' else field['type']
                 fields.append(identifier(field['name']) + ' ' + typ)
             ddl = 'CREATE FOREIGN TABLE business.' + identifier(name) + '(' + ','.join(fields) + \
-                  ') SERVER lemo OPTIONS(source ' + literal(name) + ')'
+                  ') SERVER lemo OPTIONS(source ' + literal('managed:business:'+name) + ')'
             if not errors:
                 ddl = mapping[0][0]
             query(ddl); ddls.append(ddl + ';')

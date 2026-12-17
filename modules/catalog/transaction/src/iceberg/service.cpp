@@ -234,6 +234,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         r.snapshot = std::max<int64_t>(0, md->current_snapshot_id);
         r.schema_id = md->current_schema_id;
         r.schema = public_schema;
+        const auto storage_schema = iceberg_public_schema(*take(table->schema()),false);
+        if (storage_schema != managed_storage_schema(public_schema)) r.storage_schema = storage_schema;
         if (snapshot_only) {
             require(!transaction_id.empty() && !equality && !md->table_uuid.empty(),
                     "snapshot-only read requires a fixed transaction without a file predicate");
@@ -483,6 +485,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto target = validate_target(w, s, storage);
         const auto &table_location = target.location;
         const auto &spec = target.spec;
+        const auto storage_schema = iceberg_public_schema(*take(target.base->schema()),false);
         const auto base_snapshot = target.base->metadata()->current_snapshot_id;
         const auto record = take(s->seal_record(ctx));
         require(record.has_value(), "write has no sealed files");
@@ -494,15 +497,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
         { MetadataPhase phase("commit.files",w.operation);
           ValidatedFiles validation(root,storage);
           auto verified = w.row_delta ? std::optional<ValidatedFileSet>{} :
-              validation.load(w, files, ice_schema(w.schema), spec);
+              validation.load(w, files, take(target.base->schema()), spec);
           const bool reused = verified.has_value();
           if(!reused) {
             verified.emplace();
-            if(storage->remote()) *verified=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs);
+            if(storage->remote()) *verified=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs,&storage_schema);
             else for(size_t i=0;i<files.size();++i) {
                 const auto uri=files[i].path==selected_candidate(w,files[i],table_location,*spec)?files[i].path:data_path(w,i,table_location);
                 require(!w.row_delta || uri == files[i].path, "sealed row delta file is outside its Attempt namespace");
-                auto file=validate_parquet(uri,files[i],w.schema,*spec,{},nullptr,&delete_inputs);
+                auto file=validate_parquet(uri,files[i],w.schema,*spec,{},nullptr,&delete_inputs,&storage_schema);
                 file->file_path=uri;
                 verified->files.push_back(std::move(file));
                 verified->identities.emplace_back();
@@ -523,7 +526,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
               }
               for (const auto token : namespaces) storage->require_gc_namespace(token);
           }
-          if (!reused && !w.row_delta) validation.save(w,files,*verified,ice_schema(w.schema),spec);
+          if (!reused && !w.row_delta) validation.save(w,files,*verified,take(target.base->schema()),spec);
           data=std::move(verified->files);
         }
         auto commit_context = ctx;
@@ -791,7 +794,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto actual = storage->fingerprint(object.path, object.bytes);
         require(actual.bytes == static_cast<uint64_t>(object.bytes) && actual.sha256 == object.sha256,
                 "reclaim object changed");
-        storage->remove(object.path);
+        storage->remove_verified(object.path,{static_cast<uint64_t>(object.bytes),object.sha256});
     }
     Response execute(const Command &call, const std::function<void()> &cancelled = {}) {
         MetadataPhase phase(call.action.c_str(),call.write.operation);
@@ -1027,6 +1030,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             const auto &table_location = target.location;
             const auto &spec = target.spec;
+            const auto storage_schema = iceberg_public_schema(*take(target.base->schema()),false);
             const auto delete_inputs = position_delete_inputs(w, files, target.base);
             std::shared_ptr<ice::DataFile> rewrite_input;
             if (!w.rewrite_files.empty()) rewrite_input = rewrite_inputs(w,target.base).front();
@@ -1047,7 +1051,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             ValidatedFiles validation(root,storage);
             // The private validation manifest encodes data files only.
             auto cached = w.row_delta ? std::optional<ValidatedFileSet>{} :
-                validation.load(w, files, ice_schema(w.schema), spec);
+                validation.load(w, files, take(target.base->schema()), spec);
             ValidatedFileSet verified;
             std::string gc_namespace;
             if(storage->remote() && !cached) {
@@ -1055,7 +1059,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     require(file.path==selected_candidate(w,file,table_location,*spec),"selected file outside operation/Attempt namespace");
                     take(s->reserve_object(ctx,file.path));
                 }
-                cached=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs);
+                cached=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs,&storage_schema);
             }
             for (size_t i = 0; i < files.size(); ++i) {
                 const auto candidate=selected_candidate(w,files[i],table_location,*spec);
@@ -1064,7 +1068,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     take(s->reserve_object(ctx,candidate));
                     std::string identity;
                     auto file=cached?cached->files.at(i):
-                        validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity,&delete_inputs);
+                        validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity,&delete_inputs,&storage_schema);
                     validate_overwrite_file(w, *file);
                     if (!w.rewrite_files.empty())
                         require(rewrite_partition_matches(*file,*spec,w.rewrite_partition) &&
@@ -1087,17 +1091,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 take(s->reserve_object(ctx, destination));
                 // Local administrative compatibility import only. Production
                 // Task writes always use candidate_path; HDFS never enters here.
-                if (storage->exists(destination)) validate_parquet(destination,files[i],w.schema,*spec);
+                if (storage->exists(destination)) validate_parquet(destination,files[i],w.schema,*spec,{},nullptr,nullptr,&storage_schema);
                 else {
-                    validate_parquet(files[i].path,files[i],w.schema,*spec);
+                    validate_parquet(files[i].path,files[i],w.schema,*spec,{},nullptr,nullptr,&storage_schema);
                     durable_directories(fs::path(destination).parent_path(),root);
                     storage->publish(destination,files[i].path);
-                    validate_parquet(destination,files[i],w.schema,*spec);
+                    validate_parquet(destination,files[i],w.schema,*spec,{},nullptr,nullptr,&storage_schema);
                 }
                 take(s->acknowledge_object(ctx, destination, files[i].bytes, files[i].sha256));
             }
             save_seal_log(w, ctx, selected);
-            if(storage->remote() && !w.row_delta)validation.save(w,files,verified,ice_schema(w.schema),spec);
+            if(storage->remote() && !w.row_delta)validation.save(w,files,verified,take(target.base->schema()),spec);
             std::vector<std::string> winner_paths(paths.begin(),paths.end());
             take(s->seal_write(ctx, summary.encode(), winner_paths));
             return response;
@@ -1284,13 +1288,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     void remove_committed_object(const SqliteStore::Object &object, const char *identity_error) {
         if (!object.gc_identity.empty()) {
-            maintenance_warehouse->remove_committed_inode(object.path, object.gc_identity);
+            maintenance_warehouse->remove_committed_identity(object.path, object.gc_identity);
             return;
         }
         if (!maintenance_warehouse->exists(object.path)) return;
         const auto actual = maintenance_warehouse->fingerprint(object.path, object.bytes);
         require(actual.bytes == static_cast<uint64_t>(object.bytes) && actual.sha256 == object.sha256, identity_error);
-        maintenance_warehouse->remove(object.path);
+        maintenance_warehouse->remove_verified(object.path,{static_cast<uint64_t>(object.bytes),object.sha256});
     }
     void collect_expiration(const MetadataTable &t,const SqliteStore::Maintenance &job) {
         std::shared_lock catalog_guard(catalog_changes);
@@ -1400,6 +1404,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
         WarehouseIdentity before;
         try {
             before=storage->inspect(object.path);
+        } catch(const S3ObjectNotFound &) {
+            // An absent atomic PUT can still arrive after an unknown response.
+            take(store->progress_partition_upload(object.path,candidate.verified_identity,
+                                                   !candidate.verified_identity.empty()));
+            return;
         } catch(const HdfsObjectNotFound &) {
             // Only NameNode FileStatus can prove absence. A DataNode OPEN
             // failure must leave a previously verified candidate pending.
@@ -1422,7 +1431,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "HDFS upload changed during recovery");
         require(!take(store->is_pinned(object.path)),"upload recovery object is pinned");
         take(store->progress_partition_upload(object.path,before.token,false));
-        storage->remove(object.path);
+        storage->remove_verified(object.path,{static_cast<uint64_t>(object.bytes),object.sha256});
         take(store->progress_partition_upload(object.path,before.token,true));
     }
     void maintenance_loop() noexcept {
@@ -1534,7 +1543,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 day ? field->name + "_day" : field->name,
                 day ? ice::Transform::Day() : ice::Transform::Identity());
         }
-        return take(ice::PartitionSpec::Make(*ice_schema(schema), ice::PartitionSpec::kInitialSpecId,
+        return take(ice::PartitionSpec::Make(*ice_schema(schema,true,sources), ice::PartitionSpec::kInitialSpecId,
             std::move(fields), false));
     }
     CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
@@ -1578,9 +1587,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto location=warehouse->location()+"/"+manager->get(t.catalog).id+"/.tables/"+ctx.table_id;
         if(!warehouse->remote())durable_directories(fs::path(location)/"metadata",root);
         static_assert(ice::TableMetadata::kDefaultTableFormatVersion==2,"managed create requires v2");
-        auto table=take(cat->CreateTable(id,ice_schema(schema),create_partition_spec(schema,partition,by_day,fields),
+        std::set<uint32_t> standard_time;
+        if (partition) standard_time.insert(partition);
+        for (const auto &field : fields) standard_time.insert(field.first);
+        auto table=take(cat->CreateTable(id,ice_schema(schema,true,standard_time),create_partition_spec(schema,partition,by_day,fields),
                                         ice::SortOrder::Unsorted(),location,
-                                        {{"write.metadata.delete-after-commit.enabled","false"}}));
+                                        {{"write.metadata.delete-after-commit.enabled","false"},
+                                         {"write.format.default","parquet"},
+                                         {"write.delete.format.default","parquet"}}));
         return committed_result(t,ctx,s,table);
     }
 
@@ -1826,7 +1840,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if(state=="preparing")take(s->seal_write(ctx,"schema-add"));take(s->mark_committing(ctx));
         auto transaction=take(table->NewTransaction());
-        auto update=take(transaction->NewUpdateSchema());update->AddColumn(request.column_name(),std::move(native_type));
+        auto update=take(transaction->NewUpdateSchema());update->AddColumn(request.column_name(),type.kind == TypeKind::Time ? ice::int64() : std::move(native_type),
+            type.kind == TypeKind::Time ? "lemo.logical-type.v1:TIME" : managed_type_annotation(type));
         take(update->Commit());auto committed=transaction->Commit();
         if(!committed) {
             if(take(s->receipt(ctx))) {state="committed";return committed_result(t,ctx,s);}
@@ -2546,7 +2561,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     request->file_id()>16384 && request->file_id()<=9007199254740991ULL,
                     "invalid managed upload inode binding");
             const auto &root=request->root();
-            require(warehouse->remote() && root.ends_with(".parquet") &&
+            require(warehouse->hdfs() && root.ends_with(".parquet") &&
                     (root.ends_with("-file-0.parquet") || request->path() == root),
                     "invalid upload Attempt root or file");
             warehouse->check(root);

@@ -57,9 +57,10 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"Interval", "--master-auto-rewrite-interval-ms", "999", "1000..3600000"},
     MasterCase{"FileCount", "--master-auto-rewrite-min-files", "33", "2..32"},
     MasterCase{"Join", "--query-join-strategy", "hash", "auto|shuffle|broadcast-right"},
-    MasterCase{"Source", "--master-shared-table", "orders=", "NAME=SOURCE"},
-    MasterCase{"ReservedSource", "--master-shared-table", "managed:orders=/unused", "reserved managed source"},
-    MasterCase{"ObjectScheme", "--master-object-table", "orders=file:///unused", "s3:// or hdfs://"},
+    MasterCase{"Source", "--master-internal-table", "orders=", "NAME=SOURCE"},
+    MasterCase{"ReservedSource", "--master-internal-table", "managed:orders=/unused", "reserved managed source"},
+    MasterCase{"RemovedObject", "--master-object-table", "orders=s3://unused/data", "registration is retired"},
+    MasterCase{"RemovedShared", "--master-shared-table", "orders=/unused", "registration is retired"},
     MasterCase{"RemovedInternalWarehouse", "--master-internal-warehouse-directory", "/unused", "unknown Coordinator option"},
     MasterCase{"ForeignOption", "--worker-heartbeat-interval-ms", "5000", "unknown Coordinator option"}),
     [](const auto &info) { return info.param.name; });

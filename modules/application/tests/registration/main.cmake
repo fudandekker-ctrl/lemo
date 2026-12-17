@@ -1,5 +1,24 @@
 # Module-owned direct application contracts.
 macro(lemo_register_application_tests)
+  if(LEMO_PYTEST_PYTHON)
+    add_test(NAME deployment_common_empty_namespace COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_common_empty_namespace
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_common_empty_namespace" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
+    add_test(NAME deployment_common_file_import COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_common_file_import
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_common_file_import" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_S3_TEST_PYTHON}")
+    set_tests_properties(deployment_common_file_import PROPERTIES TIMEOUT 180)
+    set_tests_properties(deployment_common_empty_namespace PROPERTIES TIMEOUT 120)
+    add_test(NAME deployment_common_s3_warehouse COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_common_s3_warehouse --scenario s3_managed_import
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_s3_managed.py" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(deployment_common_s3_warehouse PROPERTIES TIMEOUT 180)
+    add_test(NAME deployment_common_control COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_common_control
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_common_control_supervisor" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
+    set_tests_properties(deployment_common_control PROPERTIES TIMEOUT 120)
+    if(LEMO_WITH_STANDALONE_HOST)
+      add_test(NAME deployment_standalone COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_standalone
+        --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_standalone_common_store" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_S3_TEST_PYTHON}")
+      set_tests_properties(deployment_standalone PROPERTIES TIMEOUT 180)
+    endif()
+  endif()
   add_executable(parameter_spellings_test modules/application/tests/parameter_spellings_test.cpp)
   target_link_libraries(parameter_spellings_test PRIVATE lemo_common)
   add_test(NAME parameter_spellings_alias_conflict COMMAND parameter_spellings_test --gtest_filter=ParameterSpellingsTest.alias_conflict)

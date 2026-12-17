@@ -80,8 +80,37 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
     }
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
+        if (table.preserve_input_file) {
+            require(!table.destination.empty() && !table.storage_schema.empty() && !table.partition_source() &&
+                !table.count_matched_rows && spec.inputs.size()==1 && !spec.inputs.front().empty &&
+                !spec.inputs.front().range && spec.input_ports.size()==1 && spec.input_ports.front().inputs.size()==1 &&
+                spec.input_ports.front().inputs.front()==0 && spec.output_ports.size()==1 &&
+                spec.output_ports.front().layout==OutputLayout::Single,
+                "preserved table output requires one complete unpartitioned source file");
+        }
+        if (!table.storage_schema.empty()) {
+            validate_schema(table.storage_schema);
+            require(!table.destination.empty() && table.storage_schema.size()==table.schema.size(),
+                "invalid table storage Schema width/destination");
+            for (size_t i=0;i<table.schema.size();++i) {
+                const auto &logical=table.schema[i];const auto &physical=table.storage_schema[i];
+                require(logical.id==physical.id && logical.name==physical.name && logical.nullable==physical.nullable,
+                    "table storage Schema field identity differs");
+                bool compatible=logical.type==physical.type;
+                switch(logical.type.kind) {
+                case TypeKind::TinyInt: case TypeKind::SmallInt: case TypeKind::UTinyInt: case TypeKind::USmallInt:
+                    compatible=compatible || physical.type==DataType{TypeKind::Integer};break;
+                case TypeKind::UInteger: case TypeKind::Time:
+                    compatible=compatible || physical.type==DataType{TypeKind::BigInt};break;
+                case TypeKind::UBigInt:
+                    compatible=compatible || physical.type==DataType{TypeKind::Decimal,20,0};break;
+                default:break;
+                }
+                require(compatible,"unsupported table storage type adaptation");
+            }
+        }
         if(!table.upload_registry.empty())
-            require(table.destination.rfind("hdfs://",0)==0 &&
+            require((table.destination.rfind("hdfs://",0)==0 || table.destination.rfind("s3://",0)==0) &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,
                     "invalid managed upload registry");
         const auto identity_partition_type = [](TypeKind kind) {
@@ -129,7 +158,7 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
         if(!table.destination.empty()) {
             require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&
                 table.destination.back()!='/',"invalid table destination");
-            if(table.destination.rfind("hdfs://",0)==0)validate_object_uri(table.destination);
+            if(table.destination.rfind("hdfs://",0)==0 || table.destination.rfind("s3://",0)==0)validate_object_uri(table.destination);
             else {
                 const std::filesystem::path path(table.destination);
                 require(path.is_absolute() && path.lexically_normal()==path &&

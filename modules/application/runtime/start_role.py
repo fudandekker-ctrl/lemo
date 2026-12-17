@@ -4,6 +4,9 @@ import argparse
 import json
 import os
 import sys
+import signal
+import subprocess
+import time
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 
@@ -19,8 +22,12 @@ ROLE_FIELDS = {role: set(fields.values()) for role, fields in NAMES['fields'].it
 
 def launch_spec(role, config, release=RELEASE):
     config = normalize_fields(role, config)
-    fields = ROLE_FIELDS[role]
+    fields = ROLE_FIELDS[role] - {'master_managed_namespaces'}
     optional = {'options', 'environment'} if role in ('master', 'worker') else set()
+    if role == 'master':
+        optional.add('master_managed_namespaces')
+    if role == 'metadata':
+        optional.add('environment')
     if not isinstance(config, dict) or not fields <= config.keys() or config.keys() - fields - optional:
         raise ValueError(f'invalid {role} fields (expected {", ".join(sorted(fields))})')
     env = {}
@@ -32,9 +39,11 @@ def launch_spec(role, config, release=RELEASE):
             args += ['--master-frontend-role', user]
         if config['master_metadata_endpoint']:
             args += ['--master-metadata-endpoint', config['master_metadata_endpoint']]
-        for name, paths in config['master_shared_tables'].items():
-            for path in paths:
-                args += ['--master-shared-table', f'{name}={path}']
+        namespaces = config.get('master_managed_namespaces', {})
+        if not isinstance(namespaces, dict) or (namespaces and not config['master_metadata_endpoint']):
+            raise ValueError('managed namespaces require a metastore endpoint and a mapping')
+        for schema, target in namespaces.items():
+            args += ['--master-managed-namespace', schema + '=' + target]
     elif role == 'worker':
         args = [binary, 'worker', config['worker_master_endpoint'], config['worker_listen_endpoint'], config['worker_state_directory'],
                 '--worker-advertise-host', config['worker_advertise_host']]
@@ -43,6 +52,14 @@ def launch_spec(role, config, release=RELEASE):
     elif role == 'metadata':
         args = [str(release / 'bin/lemo-metadata'), config['metadata_listen_endpoint'], config['metadata_state_directory']]
         env['LD_LIBRARY_PATH'] = str(release / 'metadata/lib')
+        storage = config.get('environment', {})
+        if not isinstance(storage, dict) or any(not isinstance(value, str) or not value or '\0' in value for value in storage.values()):
+            raise ValueError('invalid metadata storage environment')
+        validate_environment(storage)
+        for key, value in storage.items():
+            if key not in ('LEMO_METADATA_WAREHOUSE_URI','AWS_REGION') and not key.startswith(('LEMO_STORAGE_HDFS_','LEMO_STORAGE_S3_')):
+                raise ValueError('invalid metadata storage environment key ' + repr(key))
+            env[key] = str(value)
     else:
         args = [sys.executable, str(release / 'modules/application/console/server.py'), '--console-master-endpoint', config['console_master_endpoint'],
                 '--console-frontend-directory', config['console_frontend_directory'], '--console-port', str(config['console_port']),
@@ -70,13 +87,74 @@ def launch_spec(role, config, release=RELEASE):
     return args, env
 
 
+def supervise_common(instance, release=RELEASE):
+    """Run distinct metadata/Master processes within one control resource budget."""
+    metadata = normalize_fields('metadata', json.loads((instance / 'conf/metadata.conf').read_text()))
+    master = normalize_fields('master', json.loads((instance / 'conf/master.conf').read_text()))
+    launch_spec('metadata', metadata, release)
+    launch_spec('master', master, release)
+    if master['master_metadata_endpoint'] != metadata['metadata_listen_endpoint']:
+        raise ValueError('common control endpoints must identify the same metastore')
+    children = []
+    stopping = False
+    previous = {}
+    def stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous[signum] = signal.signal(signum, stop)
+        launcher = release / 'modules/application/runtime/start_role.py'
+        def start(role):
+            child = subprocess.Popen([sys.executable, str(launcher), role, '--instance-dir', str(instance)])
+            children.append(child)
+            return child
+        catalog = start('metadata')
+        deadline = time.monotonic() + 60
+        while not stopping:
+            if catalog.poll() is not None:
+                raise RuntimeError('common metastore exited before readiness')
+            try:
+                ready = subprocess.run([str(release / 'bin/lemo'), 'metadata-catalog',
+                    metadata['metadata_listen_endpoint'], 'list'], stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=2)
+                if ready.returncode == 0:
+                    break
+            except subprocess.TimeoutExpired:
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError('common metastore readiness deadline')
+            time.sleep(.1)
+        if not stopping:
+            start('master')
+        while not stopping:
+            if any(child.poll() is not None for child in children):
+                raise RuntimeError('common control role exited')
+            time.sleep(.1)
+    finally:
+        # Master exits before metadata so its normal shutdown can still use it.
+        for child in reversed(children):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('master', 'worker', 'metadata', 'console'))
+    parser.add_argument('role', choices=('master', 'worker', 'metadata', 'console', 'common'))
     parser.add_argument('--instance-dir', type=Path, default=Path.cwd())
     args = parser.parse_args()
     path = args.instance_dir / 'conf' / (args.role + '.conf')
     try:
+        if args.role == 'common':
+            supervise_common(args.instance_dir)
+            return
         config = json.loads(path.read_text())
         argv, environment = launch_spec(args.role, config)
         config = normalize_fields(args.role, config)
@@ -85,14 +163,14 @@ def main():
         with NamedTemporaryFile(mode='w', dir=args.instance_dir, prefix='.startup-', delete=False) as stream:
             temporary = Path(stream.name)
             try:
-                json.dump({key: config[key] for key in ROLE_FIELDS[args.role]}, stream)
+                json.dump({key: config[key] for key in ROLE_FIELDS[args.role] if key in config}, stream)
                 stream.flush()
                 temporary.replace(snapshot)
             finally:
                 temporary.unlink(missing_ok=True)
         validate_environment(os.environ)
         os.execve(argv[0], argv, {**os.environ, **environment})
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
         parser.exit(1, f'{path}: {error}\n')
 
 

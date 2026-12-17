@@ -452,7 +452,6 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
             for sql in (
                 'INSERT INTO created.lifecycle DEFAULT VALUES',
                 'INSERT INTO created.lifecycle VALUES (1,2),(3,4)',
-                'INSERT INTO created.lifecycle SELECT 1::BIGINT,2::NUMERIC(38,6)',
                 'INSERT INTO created.lifecycle SELECT user_id::INTEGER,amount FROM business.input',
             ):
                 failed(sql, '0A000')

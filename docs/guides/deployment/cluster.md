@@ -15,7 +15,7 @@
 `lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
 独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
 
-仅生成上述正式制品，角色命令统一为 `master`、`worker` 和 `frontend pg`。
+默认生成上述正式制品；可选的同进程宿主使用同一 `lemo` 的 `standalone` 入口，准备方式见下节。
 运行时环境变量仅使用 `LEMO_` 前缀；PG 配置使用 `lemo.*`，SQL 管理函数使用 `lemo_*`。
 参数后缀的作用域映射见[配置参考](../../reference/configuration.md#迁移与兼容边界)。
 
@@ -30,11 +30,26 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 启动前确定以下内容：
 
 - 每个进程独立的工作目录、监听端口和可达地址；示例路径相对仓库根目录，首次演示使用未占用的新目录，不覆盖已有部署。
-- 实际存在的输入 Parquet、master 注册来源名和 PG Foreign Table 映射；第一次建议使用[首次部署教程的演示数据](../getting-started.md#3-生成演示数据)。
+- metastore 中的 namespace、通过标准建表和导入初始化的内表，以及 PG Foreign Table 映射；第一次建议使用[首次部署教程的演示数据](../getting-started.md#3-生成演示数据)。
 - PG 用户、认证文件及 master 的 frontend 角色白名单，按[frontend 指南](frontend.md#一次部署常驻运行)配置。
 - Worker 的槽位、线程、内存与 spill，以及输入/输出暂存磁盘空间；资源配置见[Worker 指南](worker.md)。
 
 首次闭环使用单机回环地址，成功后再按实际网络规划部署地址。master、Worker 和 PG 各自保持常驻；以下命令分别在独立终端执行。
+
+## 部署模式
+
+默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，共享同一套元信息服务、表模型和初始化逻辑。standalone 将这两个角色组装在同一进程中，仅允许同一状态根运行一个实例；Worker 和 frontend 仍按原入口启动。
+
+先通过正式入口准备宿主，再使用独立状态目录：
+
+```bash
+python3 scripts/prepare_dev.py --standalone-host
+build/standalone-host/lemo standalone 127.0.0.1:30300 runs/standalone \
+  --master-frontend-role postgres \
+  --master-managed-namespace public=local.default
+```
+
+宿主输出 `metadata=HOST:PORT` 和 `coordinator=HOST:PORT`。使用输出的元信息地址创建 namespace、初始化内表，沿用[标准建表及导入](../tables/internal.md#批量-parquet-初始化)；Master 不接收文件注册。元信息状态位于状态根的 `metastore/`，该目录可在停止宿主后由独立 metastore 打开；两种模式共用原始表身份、Schema 和快照，不能同时打开同一状态目录。构建边界与验收范围见[runner](../../testing/runner.md#standalone-同进程宿主准备)。
 
 ## 启动与查询
 
@@ -42,12 +57,12 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 
 master 与所有 Worker 启动时使用一致的环境：
 
-| 配置 | 业务输入配置 | SELECT 结果保留 |
-|---|---|---|
-| `LEMO_STORAGE_RESULT_MODE=local`（默认） | 本地文件通过 `--master-shared-table` 登记 | Worker 本地独立结果文件 |
-| `LEMO_STORAGE_RESULT_MODE=cluster` | S3/HDFS 精确文件通过 `--master-object-table` 登记 | Worker 写入 `LEMO_STORAGE_RESULT_ROOT_URI` 指定的 S3/HDFS 前缀 |
+| 配置 | SELECT 结果保留 |
+|---|---|
+| `LEMO_STORAGE_RESULT_MODE=local`（默认） | Worker 本地独立结果文件 |
+| `LEMO_STORAGE_RESULT_MODE=cluster` | Worker 写入 LEMO_STORAGE_RESULT_ROOT_URI 指定的 S3/HDFS 前缀 |
 
-模式选择结果保留位置；来源仍以实际登记的文件为准，不自动搬迁输入或禁止混合来源。cluster 必须配置 `LEMO_STORAGE_RESULT_ROOT_URI=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
+模式选择结果保留位置；业务来源由 metastore 固定表 Schema、快照及文件，不自动搬迁输入或禁止混合来源。cluster 必须配置 `LEMO_STORAGE_RESULT_ROOT_URI=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
 
 HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。兼容模式的本地副本继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
 
@@ -68,7 +83,9 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
-./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --master-shared-table orders=/absolute/a.parquet --master-frontend-role "$USER"
+./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/metastore
+# 另一个终端：
+./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --master-metadata-endpoint 127.0.0.1:19093 --master-internal-table orders=local.default.orders --master-frontend-role "$USER"
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
@@ -245,11 +262,11 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 所有 Worker 均有本地副本
 
-常驻类型化入口可用 `master ... --master-shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+本地业务表也由 metastore 管理；先通过[标准创建与导入](../tables/internal.md#批量-parquet-初始化)初始化内表，Master 只配置表或 namespace 定位。Worker 直接读取表拥有的文件，本地 warehouse 要求各候选 Worker 可访问同一路径；跨主机采用 HDFS 或受限 S3 warehouse。原始导入清单只属于该次导入作业。
 
 调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
-远端不可变 Parquet 文件可逐文件使用 `--master-object-table NAME=s3://bucket/key` 或 `--master-object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
+HDFS/S3 原始文件通过同一标准导入作业初始化内表，不注册给 Master。来源固定读取和格式解析见[扫描参考](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试数据仍使用专属目录。
 
 `--task-broadcast-metadata-reuse-enabled on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 

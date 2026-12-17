@@ -14,6 +14,7 @@ namespace {
 constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
 constexpr uint64_t max_total_entries = 4000000;
+constexpr uint32_t execution_plan_version_with_storage_schema = 32;
 constexpr uint32_t execution_plan_version_without_cache = 26;
 constexpr uint32_t execution_plan_version_with_partition_spec = 28;
 constexpr uint32_t execution_plan_version_with_partition_spec_and_cache = 29;
@@ -110,12 +111,17 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
         return stage.table_output && stage.table_output->partition_spec &&
             !stage.table_output->partition_spec->additional_fields.empty();
     });
-    const auto version = has_multi_partition_spec
+    const bool has_storage_schema=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+        return stage.table_output && !stage.table_output->storage_schema.empty();
+    });
+    const auto version = has_storage_schema ? execution_plan_version_with_storage_schema : has_multi_partition_spec
         ? (has_cache ? execution_plan_version_with_multi_partition_spec_and_cache : execution_plan_version_with_multi_partition_spec)
         : has_partition_spec
         ? (has_cache ? execution_plan_version_with_partition_spec_and_cache : execution_plan_version_with_partition_spec)
         : (has_cache ? execution_plan_wire_version : execution_plan_version_without_cache);
-    out << "LEMO_EXECUTION_PLAN " << version << "\nquery " << wire_quoted(query_id)
+    out << "LEMO_EXECUTION_PLAN " << version << '\n';
+    if (has_storage_schema) out << "features " << has_cache << ' ' << has_partition_spec << ' ' << has_multi_partition_spec << '\n';
+    out << "query " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -143,6 +149,8 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
         if (s.table_output) {
             out << "table_port " << s.table_output->port << '\n';
             schema(out, s.table_output->schema);
+            if (has_storage_schema) {out << "table_storage_schema\n";schema(out,s.table_output->storage_schema);
+                out << "preserve_input_file " << s.table_output->preserve_input_file << '\n';}
             out << "table_destination " << wire_quoted(s.table_output->destination) << '\n';
             out << "partition_source " << s.table_output->identity_partition_source << '\n';
             if (has_partition_spec) {
@@ -261,7 +269,7 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
             count(read.inputs.size()); count(read.tasks.size()); count(read.boundaries.size());
             for (auto boundary : read.boundaries) require(boundary <= 4096, "Shuffle boundary limit");
         }
-        if (stage.table_output) count(stage.table_output->schema.size());
+        if (stage.table_output) {count(stage.table_output->schema.size());count(stage.table_output->storage_schema.size());}
         require(stage.native_variants.size() <= 128, "native variant limit");
         count(stage.exchanges.size());
         for (const auto &exchange : stage.exchanges) {
@@ -330,16 +338,21 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
     Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number();
-    const bool has_multi_partition_spec = version == execution_plan_version_with_multi_partition_spec ||
+    const bool has_storage_schema = version == execution_plan_version_with_storage_schema;
+    bool has_multi_partition_spec = version == execution_plan_version_with_multi_partition_spec ||
         version == execution_plan_version_with_multi_partition_spec_and_cache;
-    const bool has_partition_spec = has_multi_partition_spec || version == execution_plan_version_with_partition_spec ||
+    bool has_partition_spec = has_multi_partition_spec || version == execution_plan_version_with_partition_spec ||
         version == execution_plan_version_with_partition_spec_and_cache;
-    const bool has_cache = version == execution_plan_wire_version ||
+    bool has_cache = version == execution_plan_wire_version ||
         version == execution_plan_version_with_partition_spec_and_cache ||
         version == execution_plan_version_with_multi_partition_spec_and_cache;
-    require(version == execution_plan_version_without_cache || version == execution_plan_wire_version ||
+    require(has_storage_schema || version == execution_plan_version_without_cache || version == execution_plan_wire_version ||
         has_partition_spec,
         "unsupported version; recompile saved plan");
+    if (has_storage_schema) {
+        r.field("features");has_cache=r.number(1);has_partition_spec=r.number(1);has_multi_partition_spec=r.number(1);
+        require(!has_multi_partition_spec || has_partition_spec,"invalid storage plan features");
+    }
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -377,6 +390,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("table_output");
         if (r.number(1)) {
             r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema();
+            if (has_storage_schema) {r.field("table_storage_schema");table.storage_schema=r.schema();
+                r.field("preserve_input_file");table.preserve_input_file=r.number(1);}
             r.field("table_destination"); table.destination = r.quoted();
             r.field("partition_source"); table.identity_partition_source = r.number();
             if (has_partition_spec) {

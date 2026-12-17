@@ -856,6 +856,8 @@ def main():
             run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
         first = location()
         source = root / 'source.parquet'
+        # Retain the independent Arrow input consumed by GC/format fixtures;
+        # This file is never registered as the input table with Master.
         pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
                                 'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
                                                     None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
@@ -886,8 +888,15 @@ def main():
         held_begin = None
         worker_proof_write = None
 
+        input_initializing = True
+
         def handle(request, context, connection):
             nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin, worker_proof_write
+            # Bootstrap and immutable fixture reads use the real service without
+            # consuming faults aimed at the table under test.
+            table = getattr(request.message, 'table', None)
+            if input_initializing or (table is not None and table.ns == 'fixture'):
+                return forward(connection, request, timeout=30)
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
@@ -1003,7 +1012,7 @@ def main():
                     assert not reply.pinned_iceberg_uuid and len(reply.files) == 3
                 if request.message.snapshot_only:
                     assert reply.pinned_iceberg_uuid and not reply.files
-                    if benchmark_source:
+                    if benchmark_source and request.message.table.ns != 'seed':
                         if daily_source:
                             faults.setdefault('daily_reads', []).append((request.message.table.name, reply))
                         else:
@@ -1030,7 +1039,8 @@ def main():
                     rewrite_checks.append(('discover', request.message.ns, None))
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and 'scan_counts' in faults:
                 faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
-            if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and tpcds_partition:
+            if (request.service == 'Metadata' and request.method == 'BeginReadTransaction' and tpcds_partition
+                    and request.message.table.ns != 'seed'):
                 faults['tpcds_reads'].append({
                     'table': request.message.table.name,
                     'integer_equality': request.message.HasField('integer_equality'),
@@ -1064,7 +1074,7 @@ def main():
                             '--master-internal-table', 'cancel_orders=local.default.cancel_orders',
                             '--master-internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--master-internal-table', 'schema_orders=local.default.schema_orders',
-                            '--master-shared-table', 'input=' + str(source), '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
+                            '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
         use_default_auto_budget = (auto_rewrite_case and not
                                    (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
         if use_default_auto_budget:
@@ -1078,6 +1088,8 @@ def main():
                 rewrite_source = 'native_crash,1' if worker_restart_proof else 'native_crash'
                 coordinator_args += ['--master-auto-rewrite-target', f'{rewrite_source},{getpass.getuser()}',
                                      '--master-auto-rewrite-resource-percent', '100']
+        run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'fixture', 'fixture-namespace'])
+        coordinator_args += ['--master-managed-namespace', 'fixture=local.fixture']
         if worker_restart_proof:
             coordinator_args += ['--master-worker-lease-ms', '2000']
         if overwrite_case:
@@ -1090,13 +1102,12 @@ def main():
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created_peer',
                  'sql-created-peer-namespace'])
             coordinator_args += ['--master-managed-namespace', 'created_peer=local.sql_created_peer']
+        import_sources={}
         if tpcds_partition:
             if not compact_source and (not pruning_suite or not experiment['previous']):
                 run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])
             coordinator_args += ['--master-managed-namespace', 'bench=local.tpcds']
-            for name, paths in experiment['sources'].items():
-                for path in paths:
-                    coordinator_args += ['--master-shared-table', f'{name}={path}']
+            import_sources.update(experiment['sources'])
         if tpcds_nightly:
             coordinator_args += ['--query-aqe-enabled', 'on', '--task-execution-timeout-ms', '300000', '--task-admission-timeout-ms', '300000']
         if pruning_suite:
@@ -1120,10 +1131,11 @@ def main():
             coordinator_args += ['--query-join-strategy', 'shuffle']
             if not real_hdfs:
                 # Keep the matching row and grow only the two eliminated partitions.
-                dpp_probe = root / 'dpp-probe.parquet'
-                pq.write_table(pa.table({'part_key': pa.array([-1] * 128 + [2] + [None] * 128, pa.int64()),
-                                         'v': pa.array([1] * 128 + [2] + [None] * 128, pa.int64())}), dpp_probe)
-                coordinator_args += ['--master-shared-table', f'dpp_probe={dpp_probe}']
+                probe_schema = root / 'probe-schema.txt'
+                probe_schema.write_text('2 1 "part_key" 0 0 0 1 2 "v" 0 0 0 1\n')
+                run([binary, 'metadata-create', endpoint, 'local.fixture.dpp_probe',
+                     'create-dpp-probe', probe_schema])
+                coordinator_args += ['--master-internal-table', 'dpp_probe=local.fixture.dpp_probe']
         if master_scan:
             coordinator_args += ['--query-iceberg-scan-planner', 'master', '--master-extension-directory', master_scan]
             if not benchmark_source and not tpcds_nightly:
@@ -1139,14 +1151,19 @@ def main():
                 else:
                     prepare_q55_daily(ROOT, root, benchmark_dataset)
                     sources = {'q55_sales': root / 'q55-sales.parquet'}
-                for name, path in sources.items():
-                    coordinator_args += ['--master-shared-table', f'{name}={path}']
+                import_sources.update({name:[path] for name,path in sources.items()})
             coordinator_args += ['--query-iceberg-partition-pruning-enabled', os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']]
             coordinator_args += ['--master-managed-namespace', 'bench=local.tpcds', '--query-aqe-enabled', 'on',
                                  '--task-execution-timeout-ms', '300000', '--task-admission-timeout-ms', '300000']
             for dimension in dimensions:
-                for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
-                    coordinator_args += ['--master-shared-table', f'{dimension}={path}']
+                import_sources[dimension]=sorted((benchmark_dataset / dimension).glob('*.parquet'))
+        reuse_seed=bool(compact_source or (benchmark_source and not benchmark_prepare) or
+                        (pruning_suite and experiment['previous']))
+        if import_sources:
+            if not reuse_seed:
+                run([binary,'metadata-namespace',endpoint,'create','local','seed','seed-namespace'])
+            for name in import_sources:
+                coordinator_args += ['--master-internal-table',name+'=local.seed.'+name]
         coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
         timings.switch('master_start')
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
@@ -1169,6 +1186,12 @@ def main():
                   'worker', worker_env)
             workers.append(worker)
             worker_endpoints.append(worker_endpoint)
+        if import_sources and not reuse_seed:
+            from managed_table_fixture import initialize_parquet_table,parquet_columns
+            for name,paths in import_sources.items():
+                initialize_parquet_table(binary,endpoint,master_ep,getpass.getuser(),name,
+                    'local.seed.'+name,'seed-'+name,paths,parquet_columns(paths[0]),root,
+                    partitions=max(1,len(paths)),timeout=1800)
         timings.switch('frontend_init')
         password = root / 'password'
         password.write_text('iceberg-test\n')
@@ -1180,12 +1203,60 @@ def main():
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
         timings.switch('source_binding')
+        from test_pg_resident import bind_test_source
+        client = new_ddl_client()
+        query('CREATE SCHEMA fixture')
+        query('CREATE TABLE fixture.input (user_id BIGINT, amount NUMERIC(38,6))')
+        first_row = 'SELECT 1::BIGINT,12345678901234567890123456789012.123456::NUMERIC(38,6)'
+        remaining_rows = ('SELECT 2::BIGINT,NULL::NUMERIC(38,6) '
+                          'UNION ALL SELECT NULL::BIGINT,(-0.000001)::NUMERIC(38,6)')
+        if sql_only:
+            query('INSERT INTO fixture.input SELECT 0::BIGINT,NULL::NUMERIC(38,6) WHERE FALSE')
+            assert query('SELECT count(*) FROM fixture.input') == [['0']]
+            query('INSERT INTO fixture.input ' + first_row)
+            query('INSERT INTO fixture.input ' + remaining_rows)
+        else:
+            # Preserve the original single input file for scan/pruning
+            # scenarios; empty and incremental seed writes belong to DDL.
+            query('SET lemo.query_partitions=1')
+            try:
+                query('INSERT INTO fixture.input SELECT '
+                      'CASE WHEN i = 3 THEN NULL ELSE i END::BIGINT,'
+                      'CASE i WHEN 1 THEN 12345678901234567890123456789012.123456::NUMERIC(38,6) '
+                      'WHEN 3 THEN (-0.000001)::NUMERIC(38,6) END::NUMERIC(38,6) '
+                      'FROM generate_series(1::BIGINT,3::BIGINT) AS seed(i)')
+            finally:
+                query('RESET lemo.query_partitions')
+        initialized_rows = Counter((None if key is None else int(key),
+                                    None if value is None else Decimal(value))
+                                   for key, value in query('SELECT user_id,amount FROM fixture.input'))
+        assert initialized_rows == bag, (initialized_rows, bag)
+        if not sql_only:
+            assert len(list(StaticTable.from_metadata(location('input', 'fixture')).scan().plan_files())) == 1
+        if master_scan_contract and not real_hdfs:
+            bind_test_source(sockets / '.s.PGSQL.55442', 'dpp_probe',
+                             'managed:fixture:dpp_probe', schema='fixture',
+                             retry_metadata_busy=True, timeout=45)
+            probe_rows = [(-1, 1)] * 128 + [(2, 2)] + [(None, None)] * 128
+            query('SET lemo.query_partitions=1')
+            try:
+                query('INSERT INTO fixture.dpp_probe SELECT '
+                      'CASE WHEN i <= 128 THEN -1 WHEN i = 129 THEN 2 END::BIGINT,'
+                      'CASE WHEN i <= 128 THEN 1 WHEN i = 129 THEN 2 END::BIGINT '
+                      'FROM generate_series(1::BIGINT,257::BIGINT) AS seed(i)')
+            finally:
+                query('RESET lemo.query_partitions')
+            actual_probe = Counter(tuple(None if value is None else int(value) for value in row)
+                                   for row in query('SELECT part_key,v FROM fixture.dpp_probe'))
+            assert actual_probe == Counter(probe_rows), (actual_probe, Counter(probe_rows))
+        input_initializing = False
         for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
-            bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
-            from test_pg_resident import bind_test_source
+            bound_source = ('managed:fixture:input' if name == 'input' else
+                            'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name)
             bind_test_source(sockets / '.s.PGSQL.55442', name, bound_source,
                              retry_metadata_busy=True, timeout=45)
-        client = new_ddl_client()
+        if client is None:
+            client = new_ddl_client()
         timings.switch('scenario_execution')
         if shared_reads and shared_family not in ('cow', 'basic:seeded', 'ddl:all'):
             run_shared_reads()
@@ -1341,6 +1412,9 @@ def main():
 
                 def restart_scan_master(label, options):
                     nonlocal client, master, workers
+                    # This is a normal on/off comparison, not a crash test.
+                    # Finish managed source reads before retiring their Workers.
+                    reads_drained()
                     client.close()
                     client = None
                     for worker in workers:

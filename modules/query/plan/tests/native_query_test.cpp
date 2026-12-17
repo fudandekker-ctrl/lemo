@@ -273,6 +273,20 @@ static int run_contract() {
             auto overwrite=insert;overwrite.overwrite_partitions={1,2};
             auto rewrite=insert;rewrite.rewrite_files={"/tmp/a.parquet","/tmp/b.parquet"};
             auto partition_rewrite=rewrite;partition_rewrite.rewrite_partition=4;
+            auto importing=insert;importing.query=import_files_query(target);
+            importing.import_files={"/tmp/input-a.parquet","/tmp/input-b.parquet"};
+            auto wrong_import=importing;wrong_import.query=insert.query;
+            rejects([&]{validate_statement(wrong_import);});
+            auto preserved_import=importing;preserved_import.import_files.resize(1);preserved_import.preserve_import_file=true;
+            check(decode_statement(encode_statement(preserved_import)).preserve_import_file);
+            auto wide_preserved=importing;wide_preserved.preserve_import_file=true;
+            rejects([&]{validate_statement(wide_preserved);});
+            auto repeated_import=importing;repeated_import.import_files.push_back(importing.import_files.front());
+            check(decode_statement(encode_statement(repeated_import)).import_files == repeated_import.import_files);
+            wrong_import=importing;wrong_import.import_files={"relative.parquet"};
+            rejects([&]{validate_statement(wrong_import);});
+            wrong_import=importing;wrong_import.overwrite_partitions={1};
+            rejects([&]{validate_statement(wrong_import);});
             const auto key=test::query_column(insert.query,1,"k");
             const auto match=comparison_expression("=",key,integer_expression(7));
             BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
@@ -285,7 +299,7 @@ static int run_contract() {
             auto &block=updated.query.native_blocks[0];
             block.projections[1].expression=std::make_shared<const BoundExpression>(assignment);
             block.projections.push_back({"match",match});block.output_schema.push_back({3,"match",{TypeKind::Boolean},false});
-            for (const auto &statement : {insert,overwrite,deleted,updated,rewrite,partition_rewrite}) {
+            for (const auto &statement : {insert,overwrite,deleted,updated,rewrite,partition_rewrite,importing}) {
                 validate_statement(statement);
                 const auto wire=encode_statement(statement);
                 check(encode_statement(decode_statement(wire))==wire);

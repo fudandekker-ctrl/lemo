@@ -1,6 +1,5 @@
 #include "lemo/common/log_record.hpp"
-#include "../../transaction/src/iceberg/service.hpp"
-#include "lemo/transport/server.hpp"
+#include "lemo/catalog/metadata_runtime.hpp"
 #include <iostream>
 int main(int argc, char **argv) {
     try {
@@ -13,9 +12,7 @@ int main(int argc, char **argv) {
         auto endpoint = lemo::Endpoint::parse(bind);
         if (ephemeral)
             endpoint.port = 0;
-        lemo::metadata::Service service(argv[2]);
-        lemo::NetworkServer server(endpoint, endpoint.host, argv[2]);
-        service.install_rpc(server);
+        lemo::metadata::Runtime server(endpoint, argv[2]);
         server.start();
         lemo::write_log_line(std::cout, "metadata=" + server.endpoint().str(), true);
         server.wait();

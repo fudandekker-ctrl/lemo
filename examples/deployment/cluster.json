@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "example-sf10-v1",
   "root": "/srv/lemo/example-sf10-v1",
   "control": "192.0.2.10",
@@ -12,14 +12,6 @@
   "console_port": 18765,
   "control_cpus": "8-11",
   "control_memory_bytes": 17179869184,
-  "tables": {
-    "orders": [
-      {
-        "path": "/data/lemo/orders.parquet",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
-    ]
-  },
   "nodes": [
     {
       "host": "192.0.2.10",
@@ -51,5 +43,16 @@
       "memory_bytes": 17179869184,
       "container_memory_bytes": 25769803776
     }
-  ]
+  ],
+  "managed_namespaces": {
+    "business": "local.default"
+  },
+  "storage_environment": {
+    "LEMO_METADATA_WAREHOUSE_URI": "hdfs://warehouse/lemo",
+    "LEMO_STORAGE_HDFS_AUTHORITY": "warehouse",
+    "LEMO_STORAGE_HDFS_USER": "bench",
+    "LEMO_STORAGE_HDFS_READ_BACKEND": "webhdfs",
+    "LEMO_STORAGE_HDFS_WEB_ENDPOINT": "http://192.0.2.20:9870",
+    "LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND": "webhdfs"
+  }
 }

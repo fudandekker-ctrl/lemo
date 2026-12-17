@@ -1,8 +1,7 @@
 #include "../../../../tests/expression_builders.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/plan/source_binding.hpp"
-#include "lemo/table/parquet.hpp"
-#include "lemo/catalog/metadata_model.hpp"
+#include "lemo/client/cluster.hpp"
 #include <fstream>
 #include <iostream>
 #include <iomanip>
@@ -60,7 +59,11 @@ int main(int argc,char **argv) {
     using namespace lemo;
     try {
         if(argc==4 && std::string(argv[1])=="source") {
-            std::ofstream out(argv[3]);out<<encode_source_binding(source_binding("orders",discover_parquet_table({argv[2]})));
+            ClusterClient client(Endpoint::parse(argv[2]));
+            const auto bindings=client.read_context("fixture",{"orders"});
+            if(bindings.size()!=1 || bindings.front().source_name!="orders")
+                throw std::runtime_error("unexpected source binding");
+            std::ofstream out(argv[3]);out<<encode_source_binding(bindings.front());
             if(!out)throw std::runtime_error("cannot write source fixture");return 0;
         }
         if(argc!=5 || std::string(argv[4])!="--native")throw std::invalid_argument("CASE SOURCE OUTPUT --native");

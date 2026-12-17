@@ -1,3 +1,6 @@
+#include "preserved_table_input.hpp"
+#include "lemo/catalog/managed_types.hpp"
+#include <duckdb/common/vector_operations/vector_operations.hpp>
 #include "lemo/common/iceberg_day.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/common/environment.hpp"
@@ -251,7 +254,7 @@ private:
         if (next_ == 10000) throw std::invalid_argument("partitioned table Task exceeds its file limit");
         if (active_) close();
         const auto index=next_++;
-        auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.schema,
+        auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.destination.empty()?table_.schema:(table_.storage_schema.empty()?managed_storage_schema(table_.schema):table_.storage_schema),
             std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true,false,
             PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_columns_);
         if(!metadata_.empty())writer->set_file_metadata(metadata_);
@@ -575,6 +578,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     const auto fragment_begin = now();
     std::atomic<uint64_t> append_ns{0}, append_calls{0}, bind_ns{0};
     executor.check_stopped();
+    if (table_output && table_output->preserve_input_file)
+        return preserve_table_input(spec,bindings,executor,temporary,committed,hashes,blocks);
     const auto &fragment=*task_native_fragment(spec);
     const auto computation=spec.computation_base?spec.computation_base:
         ((is_native_region(fragment) || is_native_range_sample(fragment) || is_native_range_map(fragment))?make_task_computation_base(fragment):nullptr);
@@ -621,6 +626,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
             emit_log(std::cout,std::move(record));
         });
     }
+    const auto table_storage = table_output && !table_output->destination.empty()
+        ? (table_output->storage_schema.empty()?managed_storage_schema(table_output->schema):table_output->storage_schema) : (table_output ? table_output->schema : Schema{});
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
     std::map<uint32_t,NativeBoundaryEncoder> encoders;
@@ -634,7 +641,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         const auto &leaf=*leaf_ptr;
         encoders.try_emplace(output.port);
         if (!partition_writer && !native_copy && !native_storage) writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
-            table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
+            table_output?table_storage:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:(result_store && spec.result_port && output.port==*spec.result_port?result_store:output_store)));
         leaves.emplace(output.port,leaf);
     }
@@ -687,7 +694,27 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
                 projected.data[i].Reference(input.data[i]);
             projected.SetCardinalityUnsafe(input.size());
         }
-        auto &native = table_output && table_output->count_matched_rows ? projected : input;
+        auto &logical = table_output && table_output->count_matched_rows ? projected : input;
+        duckdb::DataChunk physical;
+        auto *selected = &logical;
+        if (table_output && table_storage != table_output->schema) {
+            duckdb::vector<duckdb::LogicalType> types;
+            for (const auto &field : table_storage) types.push_back(decode_duckdb_type(field.type));
+            physical.Initialize(duckdb::Allocator::DefaultAllocator(), types);
+            if (logical.ColumnCount() != types.size()) throw std::invalid_argument("managed output width mismatch");
+            for (size_t i = 0; i < types.size(); ++i) {
+                if (logical.data[i].GetType() != decode_duckdb_type(table_output->schema[i].type))
+                    throw std::invalid_argument("managed output logical type mismatch");
+                if (logical.data[i].GetType() == types[i]) physical.data[i].Reference(logical.data[i]);
+                else if (logical.data[i].GetType().id() == duckdb::LogicalTypeId::TIME &&
+                         types[i].id() == duckdb::LogicalTypeId::BIGINT)
+                    physical.data[i].Reinterpret(logical.data[i]);
+                else duckdb::VectorOperations::DefaultCast(logical.data[i], physical.data[i], logical.size());
+            }
+            physical.SetCardinalityUnsafe(logical.size());
+            selected = &physical;
+        }
+        auto &native = *selected;
         if(partition_writer) {
             if(std::any_of(native.data.begin(),native.data.end(),[](const auto &value) {return native_value_codec_type(value.GetType());}))
                 partition_writer->append(encoders.at(output).encode(native));

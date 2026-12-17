@@ -228,3 +228,7 @@ PG 标记 lateral 的单个非 ordinal 整数 generate_series 先规范化为一
 增层/别名、拒绝与未运行边界见 [LP-BOUND-98](../planning-kernel.md#bound-lateral-series)。
 
 函数 WITH ORDINALITY 的当前左前缀入口另用 [关联序号输入](#v29-lateral-ordinality)。
+
+保存 Statement v9 的命令为 `IMPORT`，依次保存完整复制 NativeQuery、固定目标 SourceBinding、输入出现数量与带引号路径。至多10000个出现，允许重复路径以保留重复数据；仍受512 KiB Statement 大小限制。该模式不与任何其他写入模式混用。其文本协议和 [SubmitWritePlan v9](frontend-master.md#作业文件导入)分别校验；旧解码器拒绝版本9。
+
+保真单文件追加使用 Statement v10 `IMPORT`，保留v9的载荷顺序，但必须恰好一个输入出现；独立模式位由版本决定。该值经完整模式校验后才能提交，不能在普通INSERT或其他写入上附加保真语义。

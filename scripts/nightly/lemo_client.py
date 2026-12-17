@@ -63,6 +63,17 @@ def main():
     try:
         command(['python3', script, 'start', front])
         started = True
+        idle()
+        from managed_table_fixture import initialize_parquet_table
+        catalog=CONFIG['metadata_endpoint']
+        command([BINARY,'metadata-namespace',catalog,'create','local','nightly','nightly-namespace'])
+        for table in CONFIG['manifest']['tables']:
+            files=[CONFIG['import_prefix']+entry['file'] for entry in table['files']]
+            initialize_parquet_table(BINARY,catalog,MASTER,'bench','managed:business:'+table['name'],
+                'local.nightly.'+table['name'],'nightly-seed-'+table['name'],files,
+                [(field['name'],field['type'],True) for field in table['fields']],OUT,
+                partitions=16,timeout=1800)
+        idle()
         client = Client(sock / '.s.PGSQL.56058')
         client.socket.settimeout(360)
         def query(sql):

@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 
 DEFAULT_CONSOLE_PORT = 18765
@@ -60,7 +61,8 @@ def catalog_endpoint(config, bundled):
 
 def load_config(path):
     config = json.loads(Path(path).read_text())
-    check(config.get('version') == 1, 'config version must be 1')
+    check(config.get('version') == 2, 'config version must be 2; initialize tables through metastore')
+    check('tables' not in config, 'tables file registration is retired; use managed_namespaces')
     check(re.fullmatch(r'[a-z][a-z0-9-]{0,39}', config['name']), 'invalid deployment name')
     base = PurePosixPath(config['root'])
     check(base.is_absolute() and '..' not in base.parts and len(base.parts) >= 4,
@@ -99,13 +101,34 @@ def load_config(path):
         check(match and 1 <= int(match[1]) <= 65535, 'invalid catalog endpoint')
     check(re.fullmatch(r'[0-9,-]+', config['control_cpus']), 'invalid control CPU set')
     check(type(config['control_memory_bytes']) is int and config['control_memory_bytes'] > 0, 'invalid control budget')
-    check(config['tables'], 'at least one registered source is required by master')
-    for name, files in config['tables'].items():
-        check(re.fullmatch(r'[a-z_][a-z0-9_]*', name) and files, 'invalid table')
-        for item in files:
-            path = PurePosixPath(item['path'])
-            check(path.is_absolute() and '..' not in path.parts and ',' not in str(path), 'invalid data path')
-            check(re.fullmatch(r'[0-9a-f]{64}', item['sha256']), 'data SHA256 required')
+    namespaces = config.get('managed_namespaces')
+    check(isinstance(namespaces, dict) and namespaces, 'managed_namespaces must map PG schemas to Catalog namespaces')
+    for schema, target in namespaces.items():
+        check(isinstance(schema, str) and len(schema) < 64 and re.fullmatch(r'[a-z_][a-z0-9_]*', schema), 'invalid PG schema')
+        check(isinstance(target, str) and re.fullmatch(r'[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*', target), 'invalid Catalog namespace')
+    check(len(set(namespaces.values())) == len(namespaces), 'Catalog namespace already mapped')
+    storage = config.get('storage_environment', {})
+    allowed_storage = {'LEMO_METADATA_WAREHOUSE_URI', 'LEMO_STORAGE_HDFS_AUTHORITY',
+                       'LEMO_STORAGE_HDFS_USER', 'LEMO_STORAGE_HDFS_WEB_ENDPOINT',
+                       'LEMO_STORAGE_HDFS_RPC_ENDPOINT', 'LEMO_STORAGE_HDFS_READ_BACKEND',
+                       'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'}
+    check(isinstance(storage, dict) and not storage.keys() - allowed_storage and
+          all(isinstance(value, str) and value and '\0' not in value for value in storage.values()),
+          'invalid storage_environment')
+    warehouse = storage.get('LEMO_METADATA_WAREHOUSE_URI')
+    check(len(nodes) == 1 or warehouse, 'multiple nodes require a shared HDFS warehouse')
+    if warehouse:
+        uri = urlsplit(warehouse)
+        check(uri.scheme == 'hdfs' and uri.netloc == storage.get('LEMO_STORAGE_HDFS_AUTHORITY') and
+              uri.path.startswith('/') and not uri.path.endswith('/') and '..' not in PurePosixPath(uri.path).parts and
+              not uri.query and not uri.fragment, 'invalid HDFS warehouse/authority')
+        backend = storage.get('LEMO_STORAGE_HDFS_READ_BACKEND', 'libhdfspp')
+        check(backend in ('libhdfspp', 'webhdfs'), 'invalid HDFS read backend')
+        check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT' if backend == 'webhdfs' else 'LEMO_STORAGE_HDFS_RPC_ENDPOINT'),
+              'HDFS backend endpoint required')
+        check(storage.get('LEMO_STORAGE_HDFS_USER'), 'HDFS user required')
+        check(storage.get('LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
+              'invalid HDFS table write backend')
     return config
 
 
@@ -299,9 +322,11 @@ def container_name(config, role):
     return 'lemo-' + config['name'] + '-' + role
 
 
-def docker(config, role, *args):
-    return ['docker', 'exec', '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', '-e', 'PGOPTIONS=-c statement_timeout=30000',
-            container_name(config, role), *map(str, args)]
+def docker(config, role, *args, environment=None):
+    argv = ['docker', 'exec', '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', '-e', 'PGOPTIONS=-c statement_timeout=30000']
+    for key, value in (environment or {}).items():
+        argv += ['-e', key + '=' + value]
+    return [*argv, container_name(config, role), *map(str, args)]
 
 
 def owned_container(config, role, release_path):
@@ -390,20 +415,38 @@ def list_catalogs(config, endpoint, role, wait=False):
 INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console'}
 
 
+def initialize_namespaces(config, endpoint, run):
+    known = {}
+    for schema, target in config['managed_namespaces'].items():
+        catalog, namespace = target.split('.')
+        if catalog not in known:
+            known[catalog] = set()
+            for line in run('metadata-namespace', endpoint, 'list', catalog).splitlines():
+                fields = shlex.split(line)
+                check(len(fields) >= 3 and fields[0] == catalog and len(fields) == 3 + 2 * int(fields[2]),
+                      'invalid metastore namespace response')
+                known[catalog].add(fields[1])
+        if namespace not in known[catalog]:
+            operation = 'deployment-namespace-' + hashlib.sha256((identity(config) + schema).encode()).hexdigest()
+            run('metadata-namespace', endpoint, 'create', catalog, namespace, operation)
+            known[catalog].add(namespace)
+
+
 def role_configuration(config, node, role, metadata_endpoint):
     master = f'{config["control"]}:{config["master_port"]}'
+    storage = dict(config.get('storage_environment', {}))
     if role == 'master':
         return dict(master_listen_endpoint=master, master_advertise_host=node['host'],
                     master_state_directory='/state/master', master_metadata_endpoint=metadata_endpoint,
                     master_frontend_roles=[config['pg_user']],
-                    master_shared_tables={name: [item['path'] for item in files] for name, files in config['tables'].items()})
+                    master_managed_namespaces=config['managed_namespaces'], environment=storage)
     if role == 'worker':
         return dict(worker_master_endpoint=master, worker_listen_endpoint=f'{node["host"]}:{config["worker_port"]}',
                     worker_advertise_host=node['host'], worker_state_directory='/state/worker',
                     worker_slots=node['slots'], worker_engine_threads=node['threads'],
-                    worker_engine_memory_bytes=node['memory_bytes'])
+                    worker_engine_memory_bytes=node['memory_bytes'], environment=storage)
     if role == 'metadata':
-        return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/catalog')
+        return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/catalog', environment=storage)
     return dict(console_master_endpoint=master, console_metadata_endpoint=metadata_endpoint,
                 console_frontend_directory='/state/frontend', console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
                 console_workspace_directory='/state/console', console_deployment_info_file='/state/console-deployment.json',
@@ -462,9 +505,6 @@ def node_action(config, node, action, release, progress=None):
         if console_port is not None:
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', console_port))
-        for files in config['tables'].values():
-            for item in files:
-                check(Path(item['path']).is_file() and digest(item['path']) == item['sha256'], 'data missing/changed: ' + item['path'])
         print('preflight OK: ' + node['host']); return
     check(marker.is_file() and json.loads(marker.read_text()) == config, 'deployment ownership mismatch')
     release_path = root / 'releases' / release
@@ -472,7 +512,7 @@ def node_action(config, node, action, release, progress=None):
     bundled_metadata = METADATA_BINARY in manifest['files']
     managed_catalog = control and catalog_port(config) is not None and bundled_metadata
     metadata_endpoint = catalog_endpoint(config, bundled_metadata)
-    if control and action in ('runtime', 'initialize', 'start') and catalog_port(config) is not None:
+    if control and action in ('runtime', 'initialize', 'start', 'bind', 'verify') and catalog_port(config) is not None:
         check(bundled_metadata, 'managed Catalog requires a bundle with lemo-metadata; prepare and pack again')
     if action in ('status', 'verify', 'progress') and 'modules/application/console/server.py' not in manifest['files']:
         console_port = None
@@ -487,16 +527,10 @@ def node_action(config, node, action, release, progress=None):
              (['control', 'worker'] if control else ['worker']))
     if action == 'runtime':
         mounts = ['--mount', 'type=bind,src=' + str(release_path) + ',dst=/release,readonly']
-        data_paths = sorted({item['path'] for files in config['tables'].values() for item in files})
-        for path in data_paths:
-            mounts += ['--mount', 'type=bind,src=' + path + ',dst=' + path + ',readonly']
         code = """import subprocess,sys,pwd,platform
 from pathlib import Path
 assert pwd.getpwuid(int(sys.argv[1])).pw_name==sys.argv[2], 'uid must resolve to pg_user in image'
 assert platform.machine()==sys.argv[3], 'image architecture differs'
-import json
-for name in json.loads(sys.argv[4]):
- with Path(name).open('rb') as f: assert f.read(4)==b'PAR1', 'unreadable or invalid Parquet: '+name
 paths=[Path('/release/bin/lemo'),Path('/release/lib/lemo_pg.so')]+list(Path('/release/pg/install').rglob('*'))
 for p in paths:
  if not p.is_file(): continue
@@ -528,7 +562,7 @@ try:
 except Exception as error:
  raise RuntimeError('Console requires compatible grpcio, protobuf, and the console release files') from error
 """
-        command(['docker', 'run', '--rm', '--read-only', '--network', 'none', '--user', str(config['uid']) + ':' + str(config['uid']), '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', *mounts, node['image'], 'python3', '-c', code, str(config['uid']), config['pg_user'], manifest['machine'], json.dumps(data_paths)]); return
+        command(['docker', 'run', '--rm', '--read-only', '--network', 'none', '--user', str(config['uid']) + ':' + str(config['uid']), '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', *mounts, node['image'], 'python3', '-c', code, str(config['uid']), config['pg_user'], manifest['machine']]); return
 
     state = root / 'state'
     if action in ('initialize', 'start'):
@@ -568,9 +602,6 @@ except Exception as error:
                        '--memory', str(node['container_memory_bytes'] if role == 'worker' else config['control_memory_bytes']),
                        *runtime_mounts(release_path, state, config['uid']),
                        '--workdir', '/state/instances/' + instance_role]
-            if role in ('control', 'worker'):
-                for path in sorted({f['path'] for files in config['tables'].values() for f in files}):
-                    runtime += ['--mount', 'type=bind,src=' + path + ',dst=' + path + ',readonly']
             if role == 'console':
                 write_console_status(config, release, manifest, 'start', node['host'])
             runtime += [node['image'], 'python3', '/release/modules/application/runtime/start_role.py', instance_role]
@@ -601,11 +632,24 @@ except Exception as error:
         if control:
             command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
                            'bootstrap', '/state/frontend'))
-            pg_sql(config, 'CREATE SCHEMA IF NOT EXISTS business')
-            for table in config['tables']:
-                exists = pg_sql(config, "SELECT to_regclass('business." + table + "') IS NOT NULL")
-                if exists == 'f':
-                    pg_sql(config, pg_sql(config, "SELECT pg_catalog.lemo_source_ddl('business','" + table + "','" + table + "')"))
+            initialize_namespaces(config, metadata_endpoint,
+                                  lambda *args: output(docker(config, 'control', '/release/bin/lemo', *args)))
+            for schema, target in config['managed_namespaces'].items():
+                pg_sql(config, 'CREATE SCHEMA IF NOT EXISTS "' + schema + '"')
+                catalog, namespace = target.split('.')
+                tables = output(docker(config, 'control', '/release/bin/lemo', 'metadata-tables',
+                                       metadata_endpoint, catalog, namespace))
+                for line in tables.splitlines():
+                    fields = shlex.split(line)
+                    check(len(fields) >= 3 and fields[:2] == [catalog, namespace], 'invalid metastore table response')
+                    table = fields[2]
+                    qualified = '"' + schema + '"."' + table.replace('"', '""') + '"'
+                    literal = lambda value: "'" + value.replace("'", "''") + "'"
+                    exists = pg_sql(config, 'SELECT to_regclass(' + literal(qualified) + ') IS NOT NULL')
+                    if exists == 'f':
+                        source = 'managed:' + schema + ':' + table
+                        pg_sql(config, pg_sql(config, 'SELECT pg_catalog.lemo_source_ddl(' +
+                                              ','.join(map(literal, (schema, table, source))) + ')'))
         return
     check(action == 'verify', 'unknown node action')
     if not control:
@@ -633,13 +677,14 @@ except Exception as error:
         check(pg_sql(config, 'SELECT 1', tcp_host) == '1', 'PostgreSQL TCP smoke failed')
         print(f'PostgreSQL TCP: {tcp_host}:{config["pg_port"]}')
     check(pg_sql(config, 'SELECT 1') == '1', 'frontend smoke failed')
-    # Execute distributed work as well as PG-local SELECT 1.
-    if config['tables']:
-        if console_port is not None:
-            write_console_status(config, release, manifest, 'verify', node['host'], check_name='query')
-        table = next(iter(config['tables']))
-        pg_sql(config, 'SELECT * FROM business."' + table + '" LIMIT 1', tcp_host)
-    print('frontend and distributed smoke OK' if config['tables'] else 'frontend OK; no table configured for distributed smoke')
+    if console_port is not None:
+        write_console_status(config, release, manifest, 'verify', node['host'], check_name='query')
+    rows = output(docker(config, 'control', '/release/bin/lemo', 'frontend', 'spark-sql', '-e',
+                         'SELECT count(*) FROM range(3)', environment={
+                             'LEMO_SPARK_SQL_MASTER': config['control'] + ':' + str(config['master_port']),
+                             'LEMO_SPARK_SQL_ROLE': config['pg_user']}))
+    check(rows == '3', 'distributed query smoke failed: ' + rows)
+    print('frontend and distributed smoke OK')
 
 
 def stage(config, node, bundle):

@@ -5,8 +5,6 @@
       "--frontend-role": "--master-frontend-role",
       "--metadata": "--master-metadata-endpoint",
       "--catalog": "--master-legacy-catalog-endpoint",
-      "--shared-table": "--master-shared-table",
-      "--object-table": "--master-object-table",
       "--catalog-table": "--master-catalog-table",
       "--internal-table": "--master-internal-table",
       "--managed-namespace": "--master-managed-namespace",
@@ -171,7 +169,7 @@
       "state_directory": "master_state_directory",
       "frontend_roles": "master_frontend_roles",
       "metadata": "master_metadata_endpoint",
-      "shared_tables": "master_shared_tables"
+      "managed_namespaces": "master_managed_namespaces"
     },
     "worker": {
       "master": "worker_master_endpoint",

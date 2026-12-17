@@ -302,6 +302,7 @@ wire::TableOutput to_wire(const TableOutput &value) {
     result.set_identity_partition_source(value.identity_partition_source);
     result.set_upload_registry(value.upload_registry);
     result.set_count_matched_rows(value.count_matched_rows);
+    result.set_preserve_input_file(value.preserve_input_file);
     if (value.partition_spec) {
         const auto &spec = *value.partition_spec;
         auto *out = result.mutable_partition_spec();
@@ -319,6 +320,7 @@ wire::TableOutput to_wire(const TableOutput &value) {
         }
     }
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
+    for (const auto &field : value.storage_schema) *result.add_storage_schema() = to_wire(field);
     return result;
 }
 TableOutput from_wire(const wire::TableOutput &value) {
@@ -328,6 +330,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
     decoded.identity_partition_source = value.identity_partition_source();
     decoded.upload_registry = value.upload_registry();
     decoded.count_matched_rows = value.count_matched_rows();
+    decoded.preserve_input_file = value.preserve_input_file();
     if (value.has_partition_spec()) {
         const auto &spec = value.partition_spec();
         decoded.partition_spec = IcebergWritePartitionSpec{spec.spec_id(), spec.source_id(),
@@ -337,6 +340,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
                 field.name(), field.transform()});
     }
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
+    for (const auto &field : value.storage_schema()) decoded.storage_schema.push_back(from_wire(field));
     return decoded;
 }
 namespace {

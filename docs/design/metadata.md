@@ -11,9 +11,34 @@
 <a id="6-元信息服务"></a>
 ## 元信息服务
 
-本页 Catalog 的“内部/外部”描述管理归属。新内部表由 lemo 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务独立成进程，内部按目录管理、来源 provider 和格式事务适配分层。内部表不再支持旧自有 Parquet 快照格式。
+本页 Catalog 的“内部/外部”描述管理归属。新内部表由 lemo 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务是独立角色，内部按目录管理、来源 provider 和格式事务适配分层；角色如何组合成进程见下述部署模式。内部表不再支持旧自有 Parquet 快照格式。
 
 元信息是独立服务角色，对外采用参考 Doris 的 Catalog → Database → Table/Column 描述与管理能力。服务契约与内部保存、加载方式分离：Doris 用于目录管理和对象接口；内部 Iceberg 表的详细定义以原生元信息文件为权威，外部表代理来源系统。客户端不依赖服务内部采用 SQLite、元信息文件还是远端接口。分区、分桶描述映射 Iceberg 的 PartitionSpec / PartitionField / Transform。本文不展开数据索引或 transaction；表格式原生事务及现有 TX 封装边界仍见[内部事务表与外部表访问](managed-tables.md#内部事务表与外部表访问)。
+
+### 部署模式与同一实现
+
+部署目标包含 standalone 和 common 两种模式。两者共享表身份、Schema、快照、目录模型、初始化业务逻辑及元数据服务实现，不维护两套表注册权威。Master 只消费 metastore 的服务合同；同进程部署也不能将元数据职责转交给 Master。 `--master-shared-table`／`--master-object-table` 等直接向 Master 注入表定义的产品入口及其文件发现分支已删除，旧参数明确拒绝，不作为第三种模式、common 的降级路径或 standalone 的实现方式。测试数据生成与表初始化必须向同一 metastore 角色登记，Master 的连接配置只携带目录定位信息，不再携带另一份权威表定义。
+
+- **standalone**：metastore 与 Master 同进程组装，角色和生命周期边界清晰；仅支持单实例，不提供该模式的 HA。调用适配可以使用进程内接口。
+- **common**：metastore 与 Master 独立进程，通过 RPC 消费同一服务合同。各角色的 HA 按实际需求另行实现，独立进程不代表已有 HA。
+
+进程内与 RPC 适配必须保留相同的错误分类、来源身份、操作身份、提交确认和恢复约束。超时与未知提交不能因部署模式改变而被当成成功或重新执行。目录状态与事务状态各沿既有 owner，不因部署组合新增第二份权威。
+
+默认安装部署、启动产品系统的 IT/E2E 及内部执行 SQL 的测试采用 common。测试初始化复用标准的数据生成与元数据初始化入口，通过 metastore 登记和解析表，不将同一表的 Schema、文件清单另行注册到 Master。纯算法 UT、metastore 自身 UT 和仅验证隔离接口的测试按其对象运行，不为无关测试启动完整集群。
+
+**实现状态与约束**：当前入口按上述角色边界组装。独立集群部署描述 version 2 已改为 metastore namespace 定位，默认不再传入表文件；多节点要求共享 HDFS 或 S3 仓库，角色间复用同一存储设置。Linux/Docker 多节点部署尚待运行验收。普通 SQL 测试及 nightly 初始化已接标准内表；nightly 的 control 预算内由正式启动器监督独立 metastore/Master，远端运行仍未验收。旧直接文件注册不再可用，历史/专项脚本的剩余验收单独报告。现有 Master 为 C++17，metastore／Iceberg 服务采用独立 C++23 构建；standalone 源码使用统一 runtime.cmake 与 Runtime，在同一编译器/标准库下只链接一份基础库；正式 --standalone-host 已完成本地编译和部署切换验收：同一仓库先后由 standalone、common、standalone 重启读取，表身份、快照与查询结果一致；不据此外推多机或 HA 能力。当前源码事实见[模块参考](../reference/modules.md)。
+
+### 初始化迁移与现有执行边界
+
+内表种子初始化使用标准 CREATE TABLE 与全列、精确类型的 INSERT SELECT。单个 SELECT 输入可以没有业务表来源，仍交给同一原生规划链；DuckDB／RDD 的 OneRow、Values 及既有 Worker Writer 承担计算与写出。VALUES、DEFAULT、RETURNING、ON CONFLICT 及隐式目标列转换不随初始化开放。权限、自动提交、目标约束、操作身份和原事务确认合同保持。
+
+已有批量 Parquet 数据通过[标准文件导入作业](../guides/tables/internal.md#批量-parquet-初始化)初始化，不展开为巨大的字面量查询。导入清单是单次写作业的输入描述，不是另一个表目录；计算仍归 Worker DuckDB，提交及回收归原 metastore 事务。该适配复用固定 Spark 4.0.1 的 DataFrameReader 显式 Schema/多路径来源及 FileFormatWriter 的子计划→分区 Task→完整输出后提交语义；实读 `DataFrameReaderWriterSuite` 的显式 Schema/路径配置及 `FileFormatWriterSuite` 的空文件、查询 Schema 和 namespace insert 测试。未迁移 Hadoop committer，未运行上游测试；精确 Attempt 和 Unknown 恢复保持本项目既有合同。
+
+SQL-DDL 夹具的输入表通过独立 metastore 的 namespace、普通 PG 建表与写入创建，再绑定至受管来源，不向 Master 传入输入数据文件或另一份 Schema。Spark SQL 家族也统一启动独立 metastore，通过标准建表与 INSERT SELECT 初始化内表；本地生成的 Parquet 文件仅用于独立参考结果，不注册给 Master。迁移同时补齐普通 ordered Join/Expand 的字段 ID 读取封套；输出资格、混合映射和文件类型校验不随之放宽。PG 事务夹具在本地及 HDFS 模式下共用的三行输入和模拟裁剪场景的 257 行 probe 表也使用这一初始化入口，不再保留直接注册分支；非 SQL-DDL 的三行输入保持一次写入、单数据文件，正常裁剪开关比较在重启前等待读取持有排空；故障代理对初始化与只读 fixture 命名空间透明转发，故障与发布计数仍针对被测表。真实 HDFS 故障组合、大规模输入及历史专项脚本仍有运行验收缺口；standalone 已通过上述本地切换验收，远端部署的验证边界单独报告。
+
+字段映射适配核读固定 DuckDB 2.0.0 的 `src/common/multi_file/multi_file_reader.cpp::MultiFileReader::Bind` 及 `test/parquet/test_parquet_schema.test`：整数键按字段 ID 绑定，映射在查询算子前完成。Lemo 复用现有 native 文件扫描，不新增映射算法；保留更严格的字段类型与必填字段校验，未知或不一致映射仍报错。上游测试未执行；本项目证据分别覆盖协议往返、重命名／换序文件的 Join 结果与排序，以及内表上的 Spark SQL 场景。
+
+首次探测的 INSERT VALUES 与无表来源 INSERT SELECT 均被旧前端门禁拒绝，报告 `runs/test-runner/20261216T161646Z-dffe637b`、`runs/test-runner/20261216T162129Z-dfba78c0` 保留。后续源码核对确认已有 OneRow／Values 执行链，不能据空结果适配推断非空种子计算缺失；当前改动复用此路径，不新增 Task 阶段或传输协议。
 
 ### 对象模型与权威归属
 

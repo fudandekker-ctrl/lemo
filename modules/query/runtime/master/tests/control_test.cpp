@@ -199,7 +199,7 @@ void offer_batch_contract() {
     offers.update(1, true, 0);
     check(reserve_worker(offers, 3, task, {}) == 1, "released slot not reusable in same batch");
     auto old_worker = worker, new_worker = worker;
-    old_worker.task_protocol = lemo::current_task_protocol + 1; new_worker.task_protocol = lemo::current_task_protocol;
+    old_worker.task_protocol = 2; new_worker.task_protocol = lemo::current_task_protocol;
     SchedulingOfferBatch mixed({{old_worker, true, 0}, {new_worker, true, 0}});
     size_t reserved = 0;
     SchedulingHooks compatible_hooks;

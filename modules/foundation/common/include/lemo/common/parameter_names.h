@@ -66,8 +66,6 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--frontend-role", "--master-frontend-role"},
     {"master", "--metadata", "--master-metadata-endpoint"},
     {"master", "--catalog", "--master-legacy-catalog-endpoint"},
-    {"master", "--shared-table", "--master-shared-table"},
-    {"master", "--object-table", "--master-object-table"},
     {"master", "--catalog-table", "--master-catalog-table"},
     {"master", "--internal-table", "--master-internal-table"},
     {"master", "--managed-namespace", "--master-managed-namespace"},

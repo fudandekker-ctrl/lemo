@@ -1,12 +1,12 @@
 # 从零部署到第一条 SQL
 
-本教程在一台机器上启动一个 master、两个 Worker 和一个常驻 PG frontend，注册两份演示 Parquet，通过 psql 查询并核对结果。所有命令从仓库根目录执行，以普通用户运行；PG initdb 不接受 root 用户。这里完成本地查询闭环，不部署 Catalog、外部表服务或远端存储。
+本教程在一台机器上启动独立 metastore、一个 master、两个 Worker 和常驻 PG frontend，将两份演示 Parquet 导入内表，通过 psql 查询并核对结果。所有命令从仓库根目录执行，以普通用户运行；PG initdb 不接受 root 用户。这里完成本地查询闭环，不部署外部表服务或远端存储；Schema 和表状态统一由 metastore 管理。
 
 命令按当前部署脚本和演示数据生成代码核对；本教程编写时未重新执行整套部署。预期结果根据生成公式独立计算，不作为当前二进制的运行验收记录。
 
 ## 1. 准备环境和固定依赖
 
-需要 C 编译器和支持 C++17 的编译器、CMake 3.21 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库，首次制包需要 patchelf。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
+需要 C 编译器和支持 C++17 的编译器及 metastore 所需的 C++23 工具链、CMake 3.21 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库，首次制包需要 patchelf。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
 
 Ubuntu 可先安装系统依赖：
 
@@ -19,16 +19,16 @@ sudo apt-get install build-essential cmake ninja-build python3 \
 macOS 先准备 Command Line Tools，以及 CMake、Ninja、Python 3 和 bison/flex；配置时以实际找到的工具及库版本为准。系统依赖由部署者管理，bootstrap 只准备仓库固定依赖。平台与环境边界见[项目说明](../../README.md#构建与演示)。
 
 ```sh
-python3 scripts/prepare_dev.py
+python3 scripts/prepare_dev.py --with-metadata
 ```
 
-预期得到 `build/test-runner/lemo`、`build/test-runner/lemo_pg.so`。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
+预期得到 build/test-runner/lemo、build/test-runner/lemo_pg.so 和 .deps/test-runner/metadata-build/lemo-metadata。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
 
 这里使用默认 Debug，不作为性能测量配置。构建失败先检查系统依赖和 runner 输出的日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)保留原安装；新的包身份不会覆盖旧包。
 
 ## 2. 准备独立目录和认证文件
 
-本教程使用 `runs/first-sql/`。该目录必须尚不存在；已有同名部署时换一个新路径，并一致替换后续命令，不删除旧目录。19090、19091、19092 和 55432 端口须未被其他服务占用。
+本教程使用 `runs/first-sql/`。该目录必须尚不存在；已有同名部署时换一个新路径，并一致替换后续命令，不删除旧目录。19090、19091、19092、19093 和 55432 端口须未被其他服务占用。
 
 ```sh
 mkdir -p runs
@@ -84,18 +84,24 @@ with duckdb.connect() as db:
 PYTHON
 ```
 
-两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都注册到同一来源 `orders`。
+两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都导入同一内表 orders。
 
-## 4. 启动 master 和两个 Worker
+## 4. 启动 common 角色并初始化内表
 
-打开三个终端，各自在仓库根目录执行一条命令。命令会保持前台运行；看到进程未退出并不代表部署已完成，下一步还要检查成员。
+先在独立终端 M 启动 metastore：
+
+```sh
+./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/first-sql/metastore
+```
+
+再打开三个终端，各自在仓库根目录执行一条命令。命令会保持前台运行；看到进程未退出并不代表部署已完成，下一步还要检查成员。
 
 终端 A：
 
 ```sh
 ./build/test-runner/lemo master 127.0.0.1:19090 runs/first-sql/master \
-  --master-shared-table orders=runs/first-sql/input/a.parquet \
-  --master-shared-table orders=runs/first-sql/input/b.parquet \
+  --master-metadata-endpoint 127.0.0.1:19093 \
+  --master-internal-table orders=local.default.orders \
   --master-frontend-role "$(id -un)"
 ```
 
@@ -116,6 +122,20 @@ PYTHON
 ```sh
 ./build/test-runner/lemo cluster-members 127.0.0.1:19090
 ```
+
+两个 Worker 就绪后，在终端 D 通过标准入口创建 Schema 并导入数据：
+
+```sh
+./build/test-runner/lemo metadata-namespace 127.0.0.1:19093 create local default first-sql-namespace
+cat > runs/first-sql/schema.txt <<'SCHEMA'
+2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1
+SCHEMA
+./build/test-runner/lemo metadata-create 127.0.0.1:19093 local.default.orders first-sql-create runs/first-sql/schema.txt
+./build/test-runner/lemo cluster-import-files 127.0.0.1:19090 "$(id -un)" orders first-sql-import 2 \
+  "$PWD/runs/first-sql/input/a.parquet" "$PWD/runs/first-sql/input/b.parquet"
+```
+
+Schema、表身份和快照由 metastore 保存；Master 不再接收表文件注册。导入完成后再执行前端绑定。
 
 等待两个 Worker 完成注册，确认出现两个不同 Worker ID、对应 19091/19092 的 endpoint 和有效成员状态。未设置资源环境变量时，预期各 Worker 为 shared 模式、2 个槽位、总线程预算 4、总内存预算 512000000 字节。若父终端设置过 `LEMO_WORKER_*`，以实际生效配置为准，可进一步读取：
 
@@ -188,7 +208,7 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 | bind 报认证或来源错误 | 核对密码文件、PG 用户/master 白名单，以及来源 `orders` 是否已注册 |
 | psql 无法连接或认证失败 | 核对 init 输出的 socket、端口、用户和输入密码；工具使用的单行密码文件不是 `.pgpass` 格式 |
 | SQL 等待或返回错误 | 读取 `cluster-diagnostics`，先区分容量等待、来源/Schema、计算错误和结果消费故障，见[排查表](deployment/cluster.md#启动后的检查与常见故障) |
-| 行数或总和不同 | 确认两份原始演示文件都注册到 `orders`，保存查询输出与实际配置，停止把它作为性能基线 |
+| 行数或总和不同 | 确认两份原始演示文件都已导入 orders，保存查询输出与实际配置，停止把它作为性能基线 |
 
 ## 8. 停止服务并保存本次部署
 
@@ -199,6 +219,6 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 ./build/test-runner/lemo frontend pg stop runs/first-sql/frontend
 ```
 
-随后在终端 A 停止 master（Ctrl-C），等待其退出；再分别在 B、C 停止 Worker 并等待退出。未完成查询的处理和停止顺序见[部署验收与停止](deployment/cluster.md#部署验收与停止顺序)。保留 `runs/first-sql/` 以及依赖和构建，不通过删除目录停服。
+随后在终端 A 停止 master（Ctrl-C），等待其退出；再分别在 B、C 停止 Worker 并等待退出，最后在 M 停止 metastore。未完成查询的处理和停止顺序见[部署验收与停止](deployment/cluster.md#部署验收与停止顺序)。保留 `runs/first-sql/` 以及依赖和构建，不通过删除目录停服。
 
 再次启动 PG 使用 start，不重复 init/bind；启动 master 会创建新 session，旧查询不会自动接管。保存本次版本、启动参数和结果；需要处理未完成的查询时先读[恢复指南](recovery.md)。下一步可以进入[SQL 使用](sql.md)、[内部表](tables/internal.md)或[性能诊断与调优](performance.md)。

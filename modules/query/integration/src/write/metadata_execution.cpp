@@ -218,7 +218,7 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
         if (!keys.empty()) write.overwrite_partitions = keys;
         return write;
     };
-    return {base.schema, base.location, partition_spec, delete_equality, make_write};
+    return {base.schema, base.location, partition_spec, delete_equality, make_write, base.storage_schema};
 }
 
 PreparedClusterWrite make_cluster_metadata_write(

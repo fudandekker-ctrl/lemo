@@ -31,13 +31,15 @@ Worker 的 `result_lease_protocol` 随 Registry 已核验的 incarnation/registr
 
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_native_query_analysis，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
-表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。`lemo_transaction` 仅保留已有 S3 文件发布与回收；旧自有内表编解码及事务已删除。
+表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约、LocalFileIO、S3 条件字节 I/O 及原生 HDFS byte/writer 接口，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。`lemo_transaction` 仅保留已有 S3 文件发布与回收；旧自有内表编解码及事务已删除。
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
 查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 值契约及原文本编码/校验位于 cluster/protocol，由 `lemo_protocol` 编译，单向依赖 lemo_query_protocol 和轻量 lemo_endpoint；protobuf 适配的头与实现位于 cluster/protocol_wire，由 `lemo_task_wire` 显式链接 lemo_protocol 和 lemo_transport。成员/容量契约只依赖值库，RPC 实现和使用 wire 夹具的测试显式消费适配库。原 `lemo/protocol/worker_wire.hpp` 拼写保留，字段、版本、序列化和校验正文不变。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
 
-独立 metadata 服务仍由 `modules/catalog/service/CMakeLists.txt` 拥有，不与主工程跨工具链共享库对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。runner 通过 scripts/cmake_test_sources.py 递归读取项目内显式 include 的注册源，选择和构建目标发现共用该来源。cmake/ModuleTests.cmake 按原顺序调用各模块宏，宏保留原调用作用域、条件、资源预算、RUN_SERIAL 与超时。特殊 frontend/foundation 模式由其各自注册文件拥有。
+独立 metadata 工具链的 `metadata_foundations` 同样重编译 storage 所属的 S3 条件字节发布与 URI 校验；不链接主工程对象或 DuckDB，不复制第二套存储算法。
+
+独立 metadata 入口由 `modules/catalog/service/CMakeLists.txt` 拥有；实现目标唯一声明于 `modules/catalog/service/runtime.cmake`。common 继续独立工具链/进程；standalone 使用同一工具链，复用主工程已有基础目标，不链接另一个构建中的基础对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。runner 通过 scripts/cmake_test_sources.py 递归读取项目内显式 include 的注册源，选择和构建目标发现共用该来源。cmake/ModuleTests.cmake 按原顺序调用各模块宏，宏保留原调用作用域、条件、资源预算、RUN_SERIAL 与超时。特殊 frontend/foundation 模式由其各自注册文件拥有。
 
 V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。V1 原生 recipe、候选引用本身不依赖协议；execution → protocol 的新增依赖来自独立指标完成 adapter，具体 V1 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
 
@@ -91,6 +93,12 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_ex
 ## 跨模块接口与实现隔离
 
 Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
+
+`catalog/model/managed_types.hpp` 拥有内表逻辑类型到标准存储类型的纯值映射及版本化字段标记。原生文件适配和 Worker 只私有依赖 `lemo_metadata_model_headers`，不依赖元信息客户端、Catalog 或事务实现；实际向量转换仍归 DuckDB。固定读取提供者与扫描适配据同一映射生成物理读取 Schema。
+
+实际物理 Schema 随 `MetadataRead`/`MetadataTableInfo` 从同一原生版本派生，经 TableOutput、Task 文本及 Worker Protobuf 传递；计划比较、保存与调度容量核算包含该字段。TIME 的微秒向量适配归原生文件入口与 Worker 表输出，复用 DuckDB `Vector::Reinterpret`，不进入公共 SQL cast 注册或 Shuffle 编码。
+
+Worker 私有 `preserved_table_input.*` 拥有保真表输出的恒等计算重证、有界字节复制、DuckDB 验证扫描及封闭文件回执；它不成为 Shuffle 计算或元数据权威。输入归原持有者，输出沿既有 Task/Attempt 候选及 transaction 生命周期。集群请求/Statement 的模式校验归现有 query protocol/plan，单文件配置归 QueryWritePreparer，真实 Schema 映射归原编译入口；无新模块依赖。
 
 持久视图命令的目录 RPC 适配归 `lemo_metadata_view_command_host`。入口向它提供写入授权与解析作用域，具体 RPC 由 `lemo_metadata_client` 承担。原生读取 Session 持有命令宿主角色及独立授权的持久视图查找闭包。
 
@@ -236,7 +244,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 | 原入口 | 当前实现归属 | 边界 |
 |---|---|---|
-| services/catalog | modules/catalog/service | 独立 C++23 服务入口、工具链与依赖包；不与 C++17 执行库合并对象 |
+| services/catalog | modules/catalog/service | C++23 metastore 角色运行时、独立服务入口、工具链与依赖包；standalone 目标与当前 ABI 约束见[部署设计](../design/metadata.md#部署模式与同一实现) |
 | services/hudi | modules/catalog/adapters/hudi | 原 Hudi metadata/commit/recovery 适配；oracle 归 catalog/tests/oracle |
 | services/frontend | modules/frontend/postgres/service | 复用正式源码的独立 frontend 构建入口 |
 | tools/console | modules/application/console | 产品 Console、静态资源和诊断展示 |
@@ -738,7 +746,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 - master Query 管理幂等计划提交、消费租约、类型化结果游标与清理；结果读取使用 master 独立 DuckDB 连接，frontend 仅消费有界批次。
 - 正常阶段推进归 [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)，资源竞争归 [TaskScheduler](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)，TaskSet 内运行处理归 [TaskSetManager](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)，RPC 交接归 [SchedulerBackend](../../modules/query/runtime/master/src/scheduling/scheduler_backend.cpp)。依赖恢复决策在 DAGScheduler，StageOutputTracker 管理输出事实，Coordinator 衔接 Worker 元信息恢复核验及最终文件交付；没有新增独立服务进程。
 - 中间输出由 Worker 直传，Coordinator 保存原 Worker、Manifest 和摘要；输出丢失交 DAG 重算，不创建 Master 中间镜像。普通 PG 结果走远端分区保留、按需完整分区暂存及 DuckDB 有界读取；普通合并 Parquet 导出入口保留。`NetworkServer` 提供通用文件服务，尚无独立 Shuffle 服务。
-- 业务来源由 Worker 直接读取存储 URI；lowering 将本地元信息路径规范化为 file:/// URI。PlanInput 不持有 master 文件来源，Coordinator 不创建输入 depot；Worker 仅保留选中 Exchange 的下载/广播缓存。常驻入口保留显式 --shared-table 及 Catalog/表格式来源，元信息读取、结果返回和 Shuffle 各自保持原职责。
+- 业务来源由 Worker 直接读取存储 URI；lowering 将本地元信息路径规范化为 file:/// URI。PlanInput 不持有 master 文件来源，Coordinator 不创建输入 depot；Worker 仅保留选中 Exchange 的下载/广播缓存。常驻入口通过 metastore 解析内表及 Catalog/表格式来源，元信息读取、结果返回和 Shuffle 各自保持原职责。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
 - TableFormat/Scan 归 query/table_access；FileIO 契约与 LocalFileIO 归 storage_base，原生扫描能力委派归 file_io_binding，S3/HDFS 及 DuckDB 文件系统适配归 storage；现有格式算法与生命周期不改写。
 
@@ -1577,3 +1585,5 @@ LateralJoin/LateralSubquery 的完整 native Product 诊断及 AsOfJoin 的 deri
 RowToColumnar/ColumnarToRow 及其 Transition 专属类型、缓存解包已删除；现有缓存批次、列式执行和 AQE 能力协商仍归原模块。通用复制上下文断言使用 execution/tests/copy_context_guard_fixture.hpp 测试专用 unary 夹具，不向产品增加转换节点。
 
 ExperimentalMethods 的扩展列表只读消费继续归 execution；两个 setter 已设为私有，clone 在类内复制。测试注入仅经 tests/experimental_methods_access.hpp 的具名友元夹具，不新增产品加载器或扩展注册入口。现有规则与策略顺序、规划堆 Trace 和复制语义保留；本次未编译、未运行测试。
+
+`modules/catalog/service/include/lemo/catalog/metadata_runtime.hpp` 与 `src/runtime.cpp` 封装既有 Service 与 NetworkServer 的同一角色生命周期，归 `lemo_metadata_runtime`。独立 lemo-metadata 入口使用该运行时；Service 先构造、Server 后构造，析构时 Server 先退出，保留状态目录锁及原 RPC 安装路径。standalone 组合入口保留 C++17 计算库与 C++23 格式适配各自标准，但编译器与标准库必须一致；通过受管 --standalone-host 构建启用，当前运行验收仍在进行。

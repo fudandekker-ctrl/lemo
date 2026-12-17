@@ -39,7 +39,7 @@ ALLOWED = {
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"query_handoff", "runtime_filter", "plan", "protocol", "common"},
     "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
-    "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb"},
+    "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb", "metadata_model"},
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
     "spark_sql_frontend": {"spark_sql_frontend", "client", "plan", "common", "query_protocol", "protocol", "transport"},
@@ -50,7 +50,7 @@ ALLOWED = {
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "catalog", "common", "storage", "executor", "protocol", "transport"},
     "cli": set(),  # Query integration composes planning/runtime adapters.
-    "metadata_service": {"catalog", "transaction", "transport", "common"},
+    "metadata_service": {"metadata_service", "catalog", "transaction", "transport", "common"},
     "application": set(),  # Product entry composes role services.
 }
 # Query wire was split from Task wire; existing protocol consumers retain the
@@ -62,6 +62,7 @@ for dependencies in ALLOWED.values():
         dependencies.add("native_fragment")
     if "catalog" in dependencies:
         dependencies.add("metadata_model")
+ALLOWED["worker"].add("metadata_model")
 for module in ("client", "master", "worker", "storage"):
     ALLOWED[module].add("protocol_wire")
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
@@ -628,6 +629,7 @@ def main():
             "modules/catalog/metastore/src/metadata_rpc_client.cpp", "modules/catalog/metastore/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",
             "modules/foundation/common/src/fingerprint.cpp", "modules/storage/files/src/immutable_file.cpp", "modules/storage/files/src/hdfs.cpp",
             "modules/storage/files/src/hdfs_native_backend.cpp", "modules/storage/files/src/hdfs_writer.cpp",
+            "modules/storage/files/src/s3_write.cpp", "modules/storage/files/src/uri.cpp",
             "modules/foundation/transport/src/endpoint.cpp", "modules/foundation/transport/src/client.cpp", "modules/foundation/transport/src/server.cpp", "modules/foundation/transport/src/rpc_pool.cpp", "modules/foundation/transport/src/rpc_trace.cpp",
         }
         expected = 2 if source in isolated_foundations else 1

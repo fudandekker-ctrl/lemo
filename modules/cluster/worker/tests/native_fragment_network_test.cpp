@@ -184,6 +184,60 @@ void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
         }
     }
 }
+void managed_integer_writer(const fs::path &root, DuckDBExecutor &executor) {
+    const Schema logical{{1,"tiny",{TypeKind::TinyInt},true},
+        {2,"small",{TypeKind::SmallInt},true},{3,"u8",{TypeKind::UTinyInt},true},
+        {4,"u16",{TypeKind::USmallInt},true},{5,"u32",{TypeKind::UInteger},true},
+        {6,"u64",{TypeKind::UBigInt},true}};
+    auto fragment = compile("SELECT a::TINYINT tiny,b::SMALLINT small,c::UTINYINT u8,"
+        "d::USMALLINT u16,e::UINTEGER u32,f::UBIGINT u64 FROM (VALUES "
+        "(-128,-32768,0,0,0,0),(127,32767,255,65535,4294967295,18446744073709551615),"
+        "(NULL,NULL,NULL,NULL,NULL,NULL)) t(a,b,c,d,e,f)", {}, logical);
+    auto request = task(root,"managed-integer-writer",90,std::move(fragment),{},{});
+    request.spec.input_ports.clear();
+    request.spec.table_output = TableOutput{0,logical,(root/"managed-table/data/op").string()};
+    execute_task(request.spec,&executor);
+    const auto result = accept_result(request.spec);
+    require(result.outputs.size()==1 && result.outputs.front().rows==3,"managed integer writer lost rows");
+    const auto &file=result.outputs.front();
+    const auto location=file.uri.rfind("file://",0)==0 ? file.uri.substr(7) : file.uri;
+    require(scalar(executor,"SELECT count(*) FROM read_parquet("+sql_string(location)+") WHERE "
+        "tiny=-128 AND small=-32768 AND u8=0 AND u16=0 AND u32=0 AND u64=0")==1,
+        "managed integer writer lost minimum values");
+    require(scalar(executor,"SELECT count(*) FROM read_parquet("+sql_string(location)+") WHERE "
+        "tiny=127 AND small=32767 AND u8=255 AND u16=65535 AND u32=4294967295 AND "
+        "u64=18446744073709551615::DECIMAL(20,0)")==1,"managed integer writer lost maximum values");
+    require(scalar(executor,"SELECT count(*) FROM read_parquet("+sql_string(location)+") WHERE "
+        "tiny IS NULL AND small IS NULL AND u8 IS NULL AND u16 IS NULL AND u32 IS NULL AND u64 IS NULL")==1,
+        "managed integer writer lost NULLs");
+    require(scalar(executor,"SELECT count(*) FROM parquet_schema("+sql_string(location)+") WHERE "
+        "(name IN ('tiny','small','u8','u16') AND type='INT32') OR (name='u32' AND type='INT64') "
+        "OR (name='u64' AND logical_type LIKE '%DecimalType%')")==6,
+        "managed integer writer did not use standard storage domains");
+}
+
+void preserved_copy_rejections(const fs::path &root,DuckDBExecutor &executor) {
+    const auto input=root/"preserved-source.parquet";
+    executor.query("COPY (SELECT 1::BIGINT k,2::BIGINT v,'a'::VARCHAR unused) TO "+
+        sql_string(input.string())+" (FORMAT PARQUET, FIELD_IDS {k:1,v:2,unused:3})");
+    uint32_t stage=91;
+    for (const std::string sql : {"SELECT k,v,unused FROM lemo_fragment_input_1() WHERE k>0",
+            "SELECT v AS k,k AS v,unused FROM lemo_fragment_input_1()"}) {
+        auto fragment=compile(sql,{source()},columns());
+        auto request=task(root,"preserved-rejection",stage++,std::move(fragment),
+            {{{},0,"file://"+input.string()}},{{}});
+        request.spec.inputs.front().parquet_read_schema=columns();
+        request.spec.table_output=TableOutput{0,columns(),(root/"preserved-table/data/op").string()};
+        request.spec.table_output->storage_schema=columns();
+        request.spec.table_output->preserve_input_file=true;
+        bool rejected=false;
+        try {execute_task(request.spec,&executor);}
+        catch(const std::exception &error) {rejected=std::string(error.what()).find("preserved import cannot")!=std::string::npos;}
+        require(rejected,"preserved import skipped a filter or column reorder");
+        require(!fs::exists(root/"preserved-table/data/op"),"invalid preserved computation published table bytes");
+    }
+}
+
 void cancel_before_launch_contract(NetworkClient &client,const Worker &worker,const RemoteTask &produce) {
     auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
     require(client.cancel(worker.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
@@ -224,6 +278,8 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     }
     DuckDBExecutor oracle((root/"oracle-spill").string());
     native_writer_receipts(root,oracle);
+    managed_integer_writer(root,oracle);
+    preserved_copy_rejections(root,oracle);
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
     for(size_t i=0;i<2;++i) {
         const auto path=i?b:a;

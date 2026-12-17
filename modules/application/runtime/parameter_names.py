@@ -28,6 +28,8 @@ def normalize_arguments(role, argv):
 def normalize_fields(role, config):
     if not isinstance(config, dict):
         raise ValueError(f'invalid {role} configuration')
+    if role=='master' and any(key in config for key in ('shared_tables','master_shared_tables')):
+        raise ValueError('direct table file registration is retired; use managed_namespaces')
     for old, new in NAMES['fields'][role].items():
         if old != new and old in config:
             raise ValueError(f'retired {role} field {old}; use {new}')

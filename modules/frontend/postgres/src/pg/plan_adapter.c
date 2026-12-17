@@ -1058,6 +1058,7 @@ static char *overwrite_partition_values(Query *q) {
 }
 /* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
  * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
+static PlannedStmt *plan_native_query(Query *q);
 static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type previous) {
     RangeTblEntry *target,*source=NULL,*target_copy;RTEPermissionInfo *permission;Relation relation;
     Query *select;PlannedStmt *planned;ListCell *cell;int index=0,column=0;const char *names[1];
@@ -1076,8 +1077,8 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
         if(index==q->resultRelation)continue;
         if(r->rtekind!=RTE_SUBQUERY || source)lemo_pg_unsupported("INSERT requires one SELECT input");source=r;
     }
-    if(!source || source->subquery->commandType!=CMD_SELECT || !lemo_pg_business(source->subquery))
-        lemo_pg_unsupported("INSERT VALUES and local input queries are unsupported");
+    if(!source || source->subquery->commandType!=CMD_SELECT)
+        lemo_pg_unsupported("INSERT requires one SELECT input; VALUES is unsupported");
     if (overwrite)
         list_nth_node(RTEPermissionInfo,q->rteperminfos,target->perminfoindex-1)->requiredPerms |= ACL_DELETE;
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
@@ -1101,7 +1102,7 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
         binding=pstrdup(lemo_pg_context_binding(context,0));verify_mapping(target->relid,binding);
     }PG_FINALLY();{lemo_pg_context_free(context);}PG_END_TRY();
     select=copyObject(source->subquery);select->canSetTag=true;
-    planned=lemo_pg_plan_business(select,text,options,params,previous);
+    planned=lemo_pg_business(select) ? lemo_pg_plan_business(select,text,options,params,previous) : plan_native_query(select);
     planned->commandType=CMD_INSERT;planned->canSetTag=q->canSetTag;
     planned->stmt_location=q->stmt_location;planned->stmt_len=q->stmt_len;
     target_copy=copyObject(target);permission=copyObject(list_nth(q->rteperminfos,target->perminfoindex-1));

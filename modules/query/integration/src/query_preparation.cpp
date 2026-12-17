@@ -144,7 +144,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan,
-         lemo::PlanningJobExecutor *jobs, bool table_write) {
+         lemo::PlanningJobExecutor *jobs, bool table_write, const std::vector<std::string> &import_files, bool preserve_import_file) {
 
                 const auto scope = [&] {
                     lemo::StartupTrace timing("master", "query.read_scope_create");
@@ -153,12 +153,34 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 try {
                 PartitionFileSelectors selectors;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
+                    if (!import_files.empty()) {
+                        require(table_write && !delete_equality && rewrite_files.empty() &&
+                            plan.relational && plan.relational->relations.size() == 1 &&
+                            plan.relational->relations.front().table == "__lemo_file_import" &&
+                            !plan.relational->relations.front().definition.snapshot,
+                            "invalid job-owned import source");
+                        TableDefinition input;
+                        input.schema = plan.relational->relations.front().definition.schema;
+                        if (preserve_import_file) {
+                            require(import_files.size()==1,"preserved import requires one file");
+                            input.parquet_read_schema=plan.relational->relations.front().definition.parquet_read_schema;
+                        }
+                        const bool remote = import_files.front().rfind("hdfs://", 0) == 0 || import_files.front().rfind("s3://",0)==0;
+                        const auto scheme=remote?import_files.front().substr(0,import_files.front().find("://")):std::string{};
+                        for (const auto &file : import_files) {
+                            require(remote ? file.rfind(scheme+"://",0)==0 : file.find("://")==std::string::npos || file.rfind("file:///",0)==0,
+                                "file import cannot mix storage schemes");
+                            if (remote) input.object_uris.push_back(file);
+                            else input.files.emplace_back(file.rfind("file://", 0) == 0 ? file.substr(7) : file);
+                        }
+                        return TableCatalog{{"__lemo_file_import", std::move(input)}};
+                    }
                     return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
                         !table_write && source_aqe_enabled ? &selectors : nullptr); }();
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
-                native_options.single_source_partition = !rewrite_files.empty();
+                native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.state_aggregates=state_aggregates;
@@ -229,7 +251,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
 CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t partitions,
     const std::string &principal, const PlanningCheck &check_cancelled,
     std::optional<MetadataIntegerEquality> delete_equality, const std::vector<std::string> &rewrite_files,
-    bool master_scan, PlanningJobExecutor *jobs, bool table_write) const {
-    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, jobs, table_write);
+    bool master_scan, PlanningJobExecutor *jobs, bool table_write,
+    const std::vector<std::string> &import_files, bool preserve_import_file) const {
+    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, jobs, table_write, import_files, preserve_import_file);
 }
 } // namespace lemo

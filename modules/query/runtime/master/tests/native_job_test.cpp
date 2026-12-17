@@ -733,7 +733,7 @@ void source_graph_installation_inflight(InstallationFailurePoint point, bool rea
         check(remote->closes == 2 && registry.members().front().reserved == 0, "confirmed close failed to release the original reservation");
     }
 }
-void partitioned_saved_plan_contract(bool counted) {
+void partitioned_saved_plan_contract(bool counted, bool stored = false) {
     auto plan = counted ? test::native_join_tasks({"a", "b"}, {"c"}) :
         test::native_shuffle_tasks({"a", "b"}, 2);
     auto &stage = plan.stages.back();
@@ -750,6 +750,7 @@ void partitioned_saved_plan_contract(bool counted) {
         output.partition_spec->additional_fields.push_back({third.id, 1002, third.name, "identity"});
     }
 
+    if (stored) output.storage_schema=output.schema;
     const auto wire = encode_plan(plan, "partition-plan");
     const auto restored = make_plan_snapshot(decode_plan(wire, "partition-plan"), "partition-plan");
     const auto &saved_stage = restored->plan().stages.back();
@@ -757,6 +758,7 @@ void partitioned_saved_plan_contract(bool counted) {
     const auto bound = restored->task_base(saved_stage.id, task.native_variant)->bind(
         task, {"partition-plan", saved_stage.id, task.id, 0}, "/partition-plan");
     check(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
+            bound.table_output->storage_schema == output.storage_schema &&
             required_task_protocol(bound) == lemo::current_task_protocol &&
             !task_protocol_compatible(bound, lemo::current_task_protocol + 1),
         "saved plan lost the additional partition field before Task binding");
@@ -909,10 +911,12 @@ void source_graph_installation() {
 
 TEST(NativeJob, PartitionedSavedPlan) {
     partitioned_saved_plan_contract(false);
+    partitioned_saved_plan_contract(false,true);
 }
 
 TEST(NativeJob, PartitionedSavedPlanRecovery) {
     partitioned_saved_plan_contract(true);
+    partitioned_saved_plan_contract(true,true);
 }
 
 TEST(NativeJob, SourceGraphInstallation) {

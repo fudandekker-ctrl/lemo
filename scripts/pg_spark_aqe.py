@@ -507,7 +507,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     plan = observation.execution_plan
     assert 'Spark SQLExecutionRDD' in plan, plan
     assert any(stage.startswith('format 26 ') and
-               '\nrequired_task_protocol 1\n' in stage
+               '\nrequired_task_protocol 3\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
     if reuse_switch is not None:
         _assert_branch_switches(observation, reuse_switch)

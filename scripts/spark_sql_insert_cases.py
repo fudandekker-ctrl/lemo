@@ -2,13 +2,9 @@
 
 import subprocess
 
-from spark_sql_cluster_fixture import start
 
 
-def prepare_insert(binary, root, children, *, metadata, shared_cases=()):
-    warehouse = root / 'warehouse'
-    warehouse.mkdir()
-    catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
+def prepare_insert(binary, root, children, *, catalog, shared_cases=()):
     schema = root / 'insert-schema.txt'
     table_schemas = {
         'orders': '2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n',
@@ -31,7 +27,7 @@ def prepare_insert(binary, root, children, *, metadata, shared_cases=()):
     aliases.update({f'shared_{case}.{table}': f'shared_{case}__{table}'
                     for case in shared_cases for table in original_schemas})
     table_args = tuple(arg for alias, table in aliases.items() for arg in ('--master-internal-table', f'{alias}=local.default.{table}'))
-    extra_sources = ('--master-metadata-endpoint', catalog, *table_args)
+    extra_sources = table_args
     return table_schemas, extra_sources
 
 

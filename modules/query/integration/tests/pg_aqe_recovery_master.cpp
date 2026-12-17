@@ -2,6 +2,9 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/fixed_sources.hpp"
+#include "lemo/cli/query_preparation.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/adaptive/materialization.hpp"
 #include "lemo/adaptive/native_planning.hpp"
@@ -658,13 +661,20 @@ private:
 };
 } // namespace
 
-void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> files, PgAqeScenario scenario) {
-    const TableDefinition orders(std::move(files), {{1, "user_id", {TypeKind::BigInt}}, {2, "amount", {TypeKind::BigInt}}});
+void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, PgAqeScenario scenario) {
+    const std::map<std::string,std::string> tables{{"orders","local.resident.orders"}};
+    const FixedSourceResolver resolve({},tables,metadata,{},true,
+        [](const std::string &) -> std::optional<std::string> {return {};});
+    const FixedQuerySources sources(resolve,[](const std::string &) {},true,true);
+    auto reads=std::make_shared<MetadataReadManager>(metadata,root/"metadata-reads");
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication application(runtime, context);
-    auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &, const PlanningCheck &check) {
+    auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &principal, const PlanningCheck &check) {
+        auto scope=reads->create();
+        try {
+        auto fixed=sources(query,principal,SourceAccess::Read,check,scope);
         const bool direct_join = scenario == PgAqeScenario::DirectJoin;
         auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join || dual_join_loss(scenario), !direct_join);
         // NativeReadSession reads these thresholds from the query SQLConf.
@@ -692,25 +702,26 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
             };
             return options;
         };
-        auto execution = application.compile(query, {{"orders", orders}}, std::move(preparation.conf), configure,
+        auto execution = application.compile(query, std::move(fixed), std::move(preparation.conf), configure,
             preparation.identity, preparation.session, check, query.native_blocks.at(query.native_root - 1).output_schema);
         require(bool(execution.query.result_action_factory), "PG fixture requires the Spark Result action");
         execution.query.result_action_factory = std::make_shared<RecoveryActionFactory>(
             std::move(execution.query.result_action_factory), std::move(recovery));
+        execution.query.lifecycle=scope;
         return std::move(execution.query);
+        } catch (...) {try {scope->finish(false);}catch (...) {}throw;}
     };
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000, lower, {},
-        [&](const std::vector<std::string> &names, const std::string &, const PlanningCheck &) {
-            std::vector<SourceBinding> bindings;
-            for (const auto &name : names) {
-                require(name == "orders", "unknown PG fixture source");
-                bindings.push_back(source_binding(name, orders));
-            }
-            return bindings;
-        }, {}, {}, [&](const NativeAnalysisRequest &request, const std::string &, const PlanningCheck &check) {
+        [&](const std::vector<std::string> &names, const std::string &principal, const PlanningCheck &check) {
+            return describe_source_bindings(resolve,[](const std::string &) {},names,principal,check);
+        }, {{"orders",metadata.str(),"local.resident.orders"}}, {},
+        [&](const NativeAnalysisRequest &request, const std::string &principal, const PlanningCheck &check) {
             check();
-            return analyze_native_query(request, {{"orders", orders}}, runtime);
+            return analyze_native_query(request,sources(request.query,principal,SourceAccess::Describe,check),runtime);
         });
+    reads->activate([&service](const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
+        service.watch_query_drain(worker,query,std::move(closed));
+    });
     std::cout << "coordinator=" << service.endpoint().str() << std::endl;
     for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
 }

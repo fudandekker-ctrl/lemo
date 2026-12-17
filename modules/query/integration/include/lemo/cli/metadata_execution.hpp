@@ -20,6 +20,7 @@ struct ManagedIcebergWriteTarget {
     MetadataPartitionSpec partition_spec;
     std::optional<MetadataIntegerEquality> delete_equality;
     std::function<MetadataWrite(const std::string &)> make_write;
+    Schema storage_schema = {};
 };
 ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     MetadataClient &, const MetadataTable &, const StatementPlan &, NativePlanningRuntime &,

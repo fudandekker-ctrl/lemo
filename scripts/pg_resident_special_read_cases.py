@@ -782,7 +782,7 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
             assert any(explain_task_count(stage)>=3 and local.search(stage)
                        for stage in explain_stage_sections(described)),(name,described)
         elif candidate:
-            assert any(re.search(r'(?m)^required_task_protocol 1$', stage) and explain_task_count(stage)>=3 for stage in explain_stage_sections(described)),(name,described)
+            assert any(re.search(r'(?m)^required_task_protocol 3$', stage) and explain_task_count(stage)>=3 for stage in explain_stage_sections(described)),(name,described)
         output=execute_native(root/name,options)
         result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
         if candidate or name in ('offset_unordered','offset_nested'):
@@ -821,7 +821,7 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
                            for producer,exchange in reachable_reads),(name,actual_plan)
             elif candidate:
                 matches=[stage for stage in actual_stages if explain_task_count(stage)>=3 and
-                         (local.search(stage) if ordered else re.search(r'(?m)^required_task_protocol 1$', stage))]
+                         (local.search(stage) if ordered else re.search(r'(?m)^required_task_protocol 3$', stage))]
                 assert matches,(name,actual_plan)
                 candidate_stages=[int(stage.split()[0]) for stage in matches]
                 executions.update((stage_query[stage],stage) for stage in candidate_stages)
@@ -1186,7 +1186,7 @@ def run_calendar_expression(*, args, client, dates_file, db, endpoint, error_evi
     print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
     return
 
-def run_statistics_contract(*, args, binary, explain_native, literal, query, root, statistics_tables):
+def run_statistics_contract(*, args, binary, explain_native, literal, query, root, statistics_tables, table_ids):
     if args.subcase is not None and args.subcase not in (
         'footer_complete_null_filter', 'footer_complete_empty_range', 'footer_missing_null_filter', 'footer_missing_empty_range',
         'removed_option_on', 'removed_option_off',
@@ -1198,7 +1198,7 @@ def run_statistics_contract(*, args, binary, explain_native, literal, query, roo
             bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
             command=['--native-query',bound,'--shared-table',name+'='+str(path)]
             text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
-            assert 'native_fragment' in text and ' local_plan' not in text and str(path) in text,text
+            assert 'native_fragment' in text and ' local_plan' not in text and ('source_snapshot '+json.dumps(table_ids[name])) in text,text
             # Collection provenance is covered by scan_test; native Explain
             # exposes execution stages, without retired width estimates.
             import pyarrow.parquet as pq
