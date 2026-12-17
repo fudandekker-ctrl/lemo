@@ -1369,6 +1369,24 @@ class ArchitectureTimingContracts(unittest.TestCase):
                     measure(query, output, binary, {'items': source}, reference_query=lambda sql: [(999,)])
                 self.assertEqual(json.loads(output.read_text())['reference_samples'][0]['status'], 'result-mismatch')
 
+    def test_scan_preserves_duplicates_but_does_not_require_order(self):
+        from architecture_query_timing import measure
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / 'binary'
+            binary.write_bytes(b'fixed binary')
+            output = root / 'report.json'
+            with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '0',
+                                         'LEMO_ARCHITECTURE_TIMING_CASES': 'scan'}):
+                measure(lambda sql: [['3'], ['1'], ['2']], output, binary, {},
+                        reference_query=lambda sql: [(2,), (1,), (3,)])
+                report = json.loads(output.read_text())
+                self.assertEqual(report['samples'][0]['rows'], [['3'], ['1'], ['2']])
+                self.assertEqual(len(report['reference_samples']), 11)
+                with self.assertRaises(AssertionError):
+                    measure(lambda sql: [['1'], ['2'], ['2']], output, binary, {})
+                self.assertEqual(json.loads(output.read_text())['samples'][0]['status'], 'result-mismatch')
+
     def test_duckdb_path_comparison_rejects_trace(self):
         from architecture_query_timing import measure
         query = Mock()

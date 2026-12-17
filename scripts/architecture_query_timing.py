@@ -7,6 +7,12 @@ from pathlib import Path
 import time
 
 
+def _matches(name, rows, expected):
+    if name in ('scan', 'plain_join'):
+        return sorted(rows) == sorted(expected)
+    return rows == expected
+
+
 def measure(query, output, binary, sources, *, reference_query=None, reference_metadata=None):
     cases = (
         ('join', 'SELECT m.id,i.amount FROM business.money m JOIN business.items i ON m.id=i.id ORDER BY m.id',
@@ -18,6 +24,16 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
     )
     selected = os.environ.get('LEMO_ARCHITECTURE_TIMING_CASES')
     if selected is not None:
+        # Extended probes are opt-in so the default workload stays comparable.
+        cases += (
+            ('scan', 'SELECT id FROM business.money', [['1'], ['2'], ['3']]),
+            ('filter', 'SELECT id FROM business.money WHERE id = 2', [['2']]),
+            ('aggregate', 'SELECT COUNT(*),SUM(id) FROM business.money', [['3', '6']]),
+            ('plain_join', 'SELECT m.id,i.amount FROM business.money m JOIN business.items i ON m.id=i.id',
+             [['1', '10'], ['2', '20'], ['3', '30']]),
+            ('multi_join', 'SELECT COUNT(*),SUM(i.amount) FROM business.money m '
+             'JOIN business.items i ON m.id=i.id JOIN business.money n ON i.id=n.id', [['3', '60']]),
+        )
         names = selected.split(',')
         available = {case[0]: case for case in cases}
         if not names or len(names) != len(set(names)) or any(name not in available for name in names):
@@ -70,7 +86,7 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
                 sample['end_monotonic_ns'] = time.monotonic_ns()
                 sample['end_unix_ns'] = time.time_ns()
                 sample['rows'] = rows
-                if rows != expected:
+                if not _matches(name, rows, expected):
                     sample['status'] = 'result-mismatch'
                     raise AssertionError((name, rows, expected))
                 sample['status'] = 'passed'
@@ -117,7 +133,7 @@ def _reference_sample(query, report, name, sql, expected, round_index):
     sample.update(elapsed_ns=time.perf_counter_ns() - begin,
                   end_monotonic_ns=time.monotonic_ns(), end_unix_ns=time.time_ns())
     sample['rows'] = [[None if value is None else str(value) for value in row] for row in rows]
-    if sample['rows'] != expected:
+    if not _matches(name, sample['rows'], expected):
         sample['status'] = 'result-mismatch'
         raise AssertionError((name, sample['rows'], expected))
     sample['status'] = 'passed'

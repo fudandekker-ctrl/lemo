@@ -32,6 +32,10 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。 `LEMO_ARCHITECTURE_TIMING_TRACE=1` 仅在该计时调用内保存并开启 PG session trace，退出时恢复原值；样本另存 Unix/monotonic 起止锚点，以对齐已有日志，不把不同进程的未校准时钟直接相减。可用 `LEMO_ARCHITECTURE_TIMING_CASES=join,aggregate_join` 显式选择诊断子集，未知、空或重复项拒绝；默认仍执行全部三条，报告列出实际 SQL，局部成功不能覆盖其他 SQL 的失败。恢复 trace 的次生错误单列，保留原查询异常。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
 
+分层诊断可显式选用 `LEMO_ARCHITECTURE_TIMING_CASES=scan,filter,aggregate,plain_join,join,aggregate_join,multi_join`。其中 scan 和 plain_join 在计时外按多重集校验，保留原始顺序。join 包含排序，multi_join 用三份关系输入和全局聚合。对照组可用 `LEMO_ARCHITECTURE_TIMING_DUCKDB=1` 在同一夹具内交替执行嵌入式 DuckDB 并取完结果。该选项与 trace 互斥。
+
+开启 trace 后，Master 的 `query_execution.analysis`、`query_execution.optimizer` 和 `query_execution.physical_plan` 分别记录按依赖顺序读取惰性计划的区间，含缓存命中。`query_execution.optimize` 包含分析和优化，`query_execution.prepare` 记录随后读取准备计划的区间。Worker 的 `native_region.restore` 包含逐节点的 `native_region.connection`，`native_plan.submit` 只覆盖 DuckDB Submit 调用，后续 Fetch 仍可能执行计算。嵌套区间不可相加，多任务累计时间不代表关键路径。macOS 详细 trace 会额外解析调用栈符号，延迟基线使用关闭 trace 的独立样本。
+
 ## HDFS SELECT 结果写出对比
 
 显式入口与配置见[runner](runner.md#hdfs-select-结果写出性能对比)。同一 Release 制品只切换本地封存后 WebHDFS 上传与原生 HDFS 直写，两套计算实例使用相同数据、SQL、资源和读取后端；一次只运行一条查询。记录 Shuffle 输出内存配置，不能把禁用内存存储的磁盘路径结果外推为所有默认配置收益。热缓存预热和交替顺序固定，不清共享缓存；单机 NN/DN、同一数据盘及复制数1的观察不外推物理多机。

@@ -1,3 +1,4 @@
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/offset.hpp"
 #include "task_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -97,6 +98,8 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
     const NativeTaskOutputFactory &outputs, const NativeTaskRegion *cached,
     std::optional<NativeRegionRecipeSelection> recipe, std::optional<uint32_t> sample_partition) {
+    const char *role = metadata ? "master" : "worker";
+    StartupTrace restore_timing(role, "native_region.restore");
     const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
     const auto &region = cached ? *cached : decoded;
     if (sample_partition && !std::any_of(region.nodes.begin(), region.nodes.end(),
@@ -107,7 +110,10 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
     std::map<uint32_t,std::shared_ptr<NativeLogicalPlan>> definitions;
     for (const auto &node : region.nodes) {
-        lifetime->connections.push_back(d::make_uniq<d::Connection>(*connection.context->db));
+        {
+            StartupTrace timing(role, "native_region.connection");
+            lifetime->connections.push_back(d::make_uniq<d::Connection>(*connection.context->db));
+        }
         auto &local = *lifetime->connections.back();
         d::HTTPTransportManager::SetInterruptOwner(*local.context, *connection.context);
         if(lifetime->connections.size()>1)

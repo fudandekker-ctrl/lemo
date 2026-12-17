@@ -1,3 +1,4 @@
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -235,7 +236,10 @@ public:
         } catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
         check();
         order_ = std::make_unique<NativeResultOrder>(connection, preserve_order);
-        auto handle = connection.Submit(std::move(statement));
+        auto handle = [&] {
+            StartupTrace timing("worker", "native_plan.submit");
+            return connection.Submit(std::move(statement));
+        }();
         if (handle->HasError())
             fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
         result_ = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(handle));

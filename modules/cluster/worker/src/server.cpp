@@ -563,7 +563,20 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         return loading->publish(std::move(bytes)).base;
     }
 
-    Response handle(Operation command, const Request &call) {
+    struct SubmissionTiming {
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point previous;
+        uint64_t validation_ns = 0, replay_ns = 0, admission_ns = 0;
+
+        uint64_t lap() {
+            const auto now = Clock::now();
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous).count();
+            previous = now;
+            return static_cast<uint64_t>(ns);
+        }
+    };
+
+    Response handle(Operation command, const Request &call, SubmissionTiming *timing = nullptr) {
         Response response;
         const auto reply = [&](uint8_t status, const std::string &text) {
             if (status == 2) throw NetworkError(text);
@@ -659,6 +672,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");
             require(!request.spec.output_ports.empty() && request.spec.output_ports.size()<=128, "task output port limit");
+            if (timing) timing->validation_ns = timing->lap();
             TaskReplayShare sharing;
             if(replay_fragments.enabled())sharing=[&](const auto &bytes,bool quoted) {
                 return share_replay_bytes(request.registration,request.spec.identity.query_id,bytes,quoted);
@@ -673,6 +687,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 return definition->replay_computation(task,build);
             };
             auto canonical = make_task_replay(request,sharing,prepared,computation);
+            if (timing) timing->replay_ns = timing->lap();
             const auto resident=worker_detail::MemoryAdmission::rss();
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -693,6 +708,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     task_ready.notify_one();retained_changed.notify_all();
                 }
             }
+            if (timing) timing->admission_ns = timing->lap();
             reply(0, "accepted");
             return response;
         }
@@ -813,7 +829,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     grpc::ServerUnaryReactor *SubmitDefinitionTask(grpc::CallbackServerContext *context,
         const wire::DefinitionTaskRequest *request,wire::DefinitionTaskResponse *response) override {
-        return transport.dispatch(context,[this,request,response] {
+        const auto received = SubmissionTiming::Clock::now();
+        return transport.dispatch(context,[this,request,response,received] {
+            const bool trace = lemo_query_trace_enabled();
+            SubmissionTiming timing{received};
+            const auto queue_ns = trace ? timing.lap() : 0;
             require(request->ByteSizeLong()<=transport_detail::metadata_limit,"definition request too large");
             require(valid_key(request->owner()) && request->definition_id().size()==64 &&
                 request->definition_id().find_first_not_of("0123456789abcdef")==std::string::npos,"invalid definition identity");
@@ -835,11 +855,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(request->has_metadata())require(protobuf::broadcast_metadata_id(request->metadata())==request->metadata_id(),"metadata fingerprint differs");
             DefinitionCache::Key key{registration, request->owner(), identity.query_id,
                 request->definition_id(), identity.stage_id};
+            const auto envelope_ns = trace ? timing.lap() : 0;
             auto lease=definitions.find(key);
+            const bool hit = bool(lease.base);
+            const auto lookup_ns = trace ? timing.lap() : 0;
+            uint64_t fingerprint_ns = 0;
             std::unique_ptr<DefinitionCache::Loading> loading;
             std::shared_ptr<const TaskComputationBase> computation;
             if(request->has_definition()) {
                 require(protobuf::definition_id(request->definition())==request->definition_id(),"definition fingerprint differs");
+                if (trace) fingerprint_ns = timing.lap();
                 if(lease.base)require(lease.base->matches(request->definition()),"definition identity content conflict");
                 else {
                     const auto charge=request->definition().ByteSizeLong()*128+65536;
@@ -854,6 +879,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 response->set_missing(true);response->set_definition_id(request->definition_id());response->set_metadata_id(request->metadata_id());return;
             }
             if(lease.base)computation=std::shared_ptr<const TaskComputationBase>(lease.base,lease.base->computation().get());
+            const auto definition_ns = trace ? timing.lap() : 0;
             using MetadataCache=worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata>;
             MetadataCache::Key metadata_key{registration,request->owner(),identity.query_id,request->metadata_id(),identity.stage_id};
             MetadataCache::Lease metadata_lease;
@@ -891,6 +917,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             } else task=protobuf::definition_binding_from_wire(request->binding(),computation);
             for(size_t i=0;i<task.files.size();++i)
                 require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
+            const auto binding_ns = trace ? timing.lap() : 0;
             // Only a fully checked immutable native description may be published.
             {std::lock_guard<std::mutex> lock(mutex);fence();
                 if(metadata_loading) {auto published=metadata_loading->publish(metadata_lease.base);if(published)metadata_lease=std::move(published);}
@@ -903,10 +930,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             Request call;call.incarnation=request->incarnation();call.task=std::move(task);
             call.replay_metadata=metadata_lease.base;call.replay_definition=lease.base;
-            handle(Operation::Submit,call);
+            const auto publish_ns = trace ? timing.lap() : 0;
+            handle(Operation::Submit, call, trace ? &timing : nullptr);
             response->set_definition_id(request->definition_id());response->set_resident(bool(definitions.find(key).base));
             response->set_metadata_id(request->metadata_id());response->set_metadata_resident(bool(broadcast_metadata.find(metadata_key).base));
-            if(!request->metadata_id().empty() && lemo_query_trace_enabled())capture_log([&] {
+            if (trace) capture_log([&] {
+                const auto response_ns = timing.lap();
+                LogRecord record("worker", "admission", "DEBUG", "submit_definition_timing");
+                record.context(attempt_context(*call.task)).field("submission_trace", current_rpc_trace_parent())
+                    .field("inline", request->has_definition()).field("cache_hit", hit)
+                    .field("request_bytes", request->ByteSizeLong()).field("queue_ns", queue_ns)
+                    .field("envelope_ns", envelope_ns).field("lookup_ns", lookup_ns)
+                    .field("fingerprint_ns", fingerprint_ns).field("definition_ns", definition_ns)
+                    .field("binding_ns", binding_ns).field("publish_ns", publish_ns)
+                    .field("validation_ns", timing.validation_ns).field("replay_ns", timing.replay_ns)
+                    .field("admission_ns", timing.admission_ns).field("response_ns", response_ns);
+                emit_log(std::cout, std::move(record));
+            });
+            if(!request->metadata_id().empty() && trace)capture_log([&] {
                 LogRecord record("worker","admission","DEBUG","broadcast_metadata_submission");
                 record.context(attempt_context(*call.task)).field("metadata_id",request->metadata_id())
                     .field("inline",request->has_metadata()).field("resident",response->metadata_resident());

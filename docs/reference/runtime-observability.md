@@ -27,6 +27,10 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 
 按 `request_id` 可在 Master 根目录 `logs/query-history.log` 和上一轮转文件 `query-history.log.1` 中查找已释放查询的关键事件。当前文件达到 32 MiB 后在下一次写入时轮转，仅保留上一份。历史包括查询状态、游标打开和关闭、结果读取失败、释放、Stage 状态及 Master 观测到的 Attempt 终态和失效。每次打开游标后，尾批首次通过游标关闭检查、可交付时记录 `result_eof`。客户端是否收到仍由客户端侧确认。持久结果的消费分离记录 `result_consumer_detached`，最终回收另记 `query_released`。查询暂存和失败归档继续沿原生命周期。
 
+启用 trace 后，Worker 对成功接纳或确认重放的 `SubmitDefinitionTask` 记录 `submit_definition_timing`。按请求、Stage、Task、Attempt 和 `submission_trace` 关联服务端 RPC。缺少定义或元数据而要求重发、接纳失败等提前返回路径不发这条记录。`inline` 表示请求携带计算定义，`cache_hit` 表示首次查找已命中，二者可同时为真。`request_bytes` 是 protobuf 请求大小。
+
+各 `_ns` 字段按单调时钟连续分段。`queue` 从服务回调入口到控制任务开始，`envelope` 含身份与元数据指纹检查，`lookup` 是计算定义缓存查找，`fingerprint` 是内联定义指纹校验，`definition` 含内容比对或定义解码、验证及构建，`binding` 含广播元数据处理和输入绑定，`publish` 包含缓存发布与请求组装。`validation` 包括请求复制和任务规格检查，`replay` 是重放凭据构造，`admission` 包括内存检查、锁等待、接纳及通知，`response` 到响应字段填充完成为止。区间不覆盖网络往返或后台 Task 执行，不与 RPC 总耗时相加。
+
 `stage_state` 在离开 running 时带本轮任务数及单调时钟耗时。已收到对应 TaskSet 终态时再记本轮选中任务数、失败 Attempt 数（含失联、读取失败及候选无效）、重新派发的新 Attempt 数及本轮选中输出的行数和字节数。重新绑定明确未被接纳的同一 Attempt 不计作重试，补算轮次各自计数。取消或围栏先于 TaskSet 终态时，事件保留已经确认的阶段和耗时。Worker 在原 `logs/worker.log` 记录本地 Attempt 终态、最后进入的执行边界、已开始执行的耗时和输入绑定数，成功时附加 manifest 输出条目、行数和字节数。输出条目包含空 Shuffle 块。HDFS 请求和实读字节仍在同一 Attempt 的 `hdfs_request_summary`。
 
 此处对照 Spark v4.0.1 的 `DAGScheduler.postTaskEnd/markStageAsFinished`、`Executor.TaskRunner`、`EventLoggingListener.onTaskEnd/onStageCompleted` 和 `EventLoggingListenerSuite` 的历史日志解析断言。采用按实际结束边界记录身份和可用计量的做法，使用既有 C++ 异步日志与本地轮转。未移植 Spark History Server、执行器计量协议或同步 flush，未运行上游测试。

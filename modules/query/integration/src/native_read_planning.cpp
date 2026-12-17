@@ -669,6 +669,11 @@ public:
                 c::AttributeSetCacheReadTrace cache_reads(true);
                 {
                     StartupTrace optimize_timing("master", "query_execution.optimize");
+                    {
+                        StartupTrace analysis("master", "query_execution.analysis");
+                        (void)query()->analyzed();
+                    }
+                    StartupTrace optimizer("master", "query_execution.optimizer");
                     (void)query()->optimized_plan();
                 }
                 log_planning_decision("query_execution", "attribute_set_cache_read", [&](LogRecord &record) {
@@ -686,6 +691,11 @@ public:
                     }
                 });
             }
+            if (lemo_query_trace_enabled()) {
+                StartupTrace physical("master", "query_execution.physical_plan");
+                (void)query()->spark_plan();
+            }
+            StartupTrace prepare("master", "query_execution.prepare");
             return query()->executed_plan(independent_pruning ? access.local(adaptive_context_) :
                 e::adaptive::AdaptiveExecutionContext::Ptr{});
         }();
