@@ -1,5 +1,6 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/aggregate_state_binding.hpp"
+#include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
@@ -70,6 +71,12 @@ void identity_contracts() {
         a->engine_version()==d::DuckDB::LibraryVersion() &&
         a->codec_identity()==std::string("LEMO_NATIVE_IO_1:")+lemo::native_engine_build_id,"state/carrier/codec does not reuse actual native owner facts");
     const auto &identity=a->function_identity();
+    const auto inspected = lemo::aggregate_detail::inspect_definition(connection, *count);
+    check(inspected.identity == identity && !inspected.intrinsic_filter,
+        "plain Count inspection must preserve identity without an intrinsic filter");
+    check(identity == lemo::native_aggregate_definition_identity(connection, *count) &&
+        s->function_identity() == lemo::native_aggregate_definition_identity(connection, *star),
+        "qualification and independent identity issuance disagree");
     check(identity.size()>128 && identity.find('\0')==std::string::npos &&
         identity.find("native-aggregate-state-identity:1:")==0,"binary metadata identity is incomplete or unsafe text");
     a->revalidate(connection,*same);
@@ -103,6 +110,7 @@ void identity_contracts() {
     auto access=e::CurrentAccess::get();
     auto stale=access.cast<const c::NativeAggregateFunction>(count->with_new_children({attribute("wide",d::LogicalType::BIGINT)}));
     rejects([&]{lemo::qualify_native_aggregate_state(connection,*stale);},"arguments require rebinding");
+    rejects([&]{lemo::aggregate_detail::inspect_definition(connection,*stale);},"arguments require rebinding");
     // The user argument would throw if evaluated. Binding/restoration operates
     // only on native argument slots, never executes this cast or a data query.
     const c::AttributeSeq input_attributes({});
@@ -127,6 +135,8 @@ void environment_and_lifetime() {
         retained=access.export_root(local_binding);
         sql(connection,"SET default_collation='nocase'");
         rejects([&]{local_binding->revalidate(connection,*local_function);},"binding environment changed");
+        rejects([&]{lemo::native_aggregate_definition_identity(connection,*local_function);},"binding environment changed");
+        rejects([&]{lemo::qualify_native_aggregate_state(connection,*local_function);},"binding environment changed");
     });
     // The original database and Connection are gone. These explicit external
     // tokens preserve the same managed records across a real collection point.

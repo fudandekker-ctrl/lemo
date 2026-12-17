@@ -1,5 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/aggregate_state_binding.hpp"
+#include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
@@ -24,9 +25,7 @@ NativeAggregateStateBinding::GCArgs NativeAggregateStateBinding::prepare(executi
         d::Connection &connection, execution::PlanningBorrow<const c::NativeAggregateFunction> function) {
     // Restore through the actual private provider before any certificate is
     // allocated. Display names and exported signatures cannot authenticate it.
-    auto call = restore_native_aggregate_function(connection, *function, false);
-    auto state_expression = restore_native_aggregate_function(connection, *function, true);
-    auto issued = native_aggregate_definition_identity(connection, *function);
+    auto [call, state_expression, issued] = aggregate_detail::restore_for_qualification(connection, *function);
     auto native_facts = native_aggregate_properties(*call);
     auto definition = function->definition();
     auto state = definition->state_type();

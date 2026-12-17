@@ -62,6 +62,7 @@
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
@@ -331,8 +332,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // must separately certify any surviving physical DISTINCT marker.
         // The semantic owner proves the real private definition and environment.
         // This foundation does not depend on Task/Shuffle storage adapters.
-        (void)native_aggregate_definition_identity(connection,*function);
-        const bool intrinsic_filter = bool(restore_native_aggregate_function(connection,*function)->GetFilter());
+        const bool intrinsic_filter = aggregate_detail::inspect_definition(connection, *function).intrinsic_filter;
         for (const auto &argument:function->children()) {
             check_expression(argument,visible,compiler,connection,false,false,false,subqueries,lambda_scope,nonnull_scope);
             if(contains_planning_subquery(argument))continue;

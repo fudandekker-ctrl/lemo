@@ -10,6 +10,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/function/aggregate/distributive_function_utils.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -576,16 +577,31 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     return c::NodeFactory<c::NativeAggregateFunction>::make(access, std::move(children), std::move(definition));
 }
 }
-std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
+aggregate_detail::RestoredAggregate aggregate_detail::restore_for_qualification(
+        d::Connection &connection, const c::NativeAggregateFunction &function) {
+    if (!function.binding_matches_input()) throw std::invalid_argument("Native aggregate arguments require rebinding");
+    auto access = execution::CurrentAccess::get();
+    const auto definition = access.cast<const Definition>(function.definition());
+    if (!definition) throw std::invalid_argument("Unported native aggregate definition provider");
+    // Issue identity from the same private provider only after both snapshots pass.
+    auto call = definition->restore(connection, false);
+    auto state = definition->restore(connection, true);
+    return {std::move(call), std::move(state), definition_identity(*definition)};
+}
+aggregate_detail::AggregateInspection aggregate_detail::inspect_definition(
+        d::Connection &connection, const c::NativeAggregateFunction &function) {
     auto access = execution::CurrentAccess::get();
     if(!function.binding_matches_input())throw std::invalid_argument("Native aggregate state arguments require rebinding");
     const auto definition=access.cast<const Definition>(function.definition());
     if(!definition)throw std::invalid_argument("Unported native aggregate state definition provider");
     // The private semantic owner authenticates both snapshots and environment.
     // A caller-supplied virtual metadata interface cannot mint this identity.
-    (void)definition->restore(connection,false);
-    (void)definition->restore(connection,true);
-    return definition_identity(*definition);
+    auto call = definition->restore(connection, false);
+    (void)definition->restore(connection, true);
+    return {definition_identity(*definition), bool(call->GetFilter())};
+}
+std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
+    return aggregate_detail::inspect_definition(connection, function).identity;
 }
 NativeCountRole native_count_role(const catalyst::AggregateFunction &function) {
     const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
