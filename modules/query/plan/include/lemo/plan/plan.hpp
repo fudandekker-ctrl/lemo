@@ -16,6 +16,14 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The graph is rejected when its native descriptors cannot certify a required
+// partition domain. Optional replanning may retain its already validated base;
+// this exception never makes the rejected candidate executable.
+class NativePartitionProofUnavailable : public std::invalid_argument {
+public:
+    using std::invalid_argument::invalid_argument;
+};
+
 enum class PartitionRule { DuckDBHash };
 
 struct ProducerPartition {

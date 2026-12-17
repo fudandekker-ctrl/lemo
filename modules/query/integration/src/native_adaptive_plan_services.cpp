@@ -93,9 +93,14 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
         } else {
             require_hash_capability(!access.cast<const e::exchange::Exchange>(native->region()),"source Hash DAG has an unsigned or non-Hash Exchange");
             const auto inputs=native->inputs();const auto children=native->region()->children();
-            require_hash_identity(inputs.size()==children.size(),"source Hash DAG requires exact physical/RDD child positions");
+            // Native phase RDDs may introduce local/gather/final dependencies
+            // beneath one physical operator. Their constructors and lowering
+            // authenticate those edges, but this source AQE profile requires
+            // a direct physical/RDD correspondence. Ineligibility here is not
+            // evidence of a broken lowering identity.
+            require_hash_capability(inputs.size()==children.size(),"source Hash DAG requires exact physical/RDD child positions");
             for(size_t i=0;i<inputs.size();++i) {
-                require_hash_identity(children[i]->fast_equals(*inputs[i]->region()),"source Hash DAG has a foreign native child");
+                require_hash_capability(children[i]->fast_equals(*inputs[i]->region()),"source Hash DAG requires direct physical/RDD children");
                 cuts+=visit(inputs[i]);
             }
         }

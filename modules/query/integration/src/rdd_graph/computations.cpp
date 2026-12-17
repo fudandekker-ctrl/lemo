@@ -1503,6 +1503,20 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             require(shuffle && region.root==shuffle,"keyed reader lineage lost its actual Hash Shuffle root");
             selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
         }
+        if (!selection && (keyed_sort_inputs.count(&*region.root) || keyed_finals.count(&*region.root) ||
+                keyed_outputs.count(&*region.root))) {
+            const auto actual = region.root->task_inputs();
+            require(actual.size() == region.parents.size(), "keyed region changed its actual parent cutoffs");
+            selection = NativeRDDRegionSelection{region.root, {}};
+            for (size_t i = 0; i < actual.size(); ++i) {
+                const auto &producer = outputs.at(region.parents[i]);
+                // The Task cutoff can be a read facade over the graph's writer.
+                // Its layout must belong to that actual RDD, never the writer.
+                const auto input_layout=prepare_native_rdd_output_layout(actual[i].owner,producer.schema);
+                selection->inputs.push_back({actual[i].boundary, actual[i].owner, producer.schema,
+                    NativeRDDRegionInputRole::Boundary, input_layout});
+            }
+        }
         if (selection) {
             for (auto &input : selection->inputs) {
                 for (const auto parent_id : region.parents) {

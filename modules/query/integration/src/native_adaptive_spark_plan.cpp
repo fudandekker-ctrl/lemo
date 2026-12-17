@@ -23,7 +23,7 @@ namespace a = execution::adaptive;
 namespace c = catalyst;
 class InstalledBroadcastRuntime final : public a::BroadcastExchangeRuntime {
 public:
-    explicit InstalledBroadcastRuntime(e::PlanningObjectIdentity exchange) : exchange_(std::move(exchange)) {}
+    explicit InstalledBroadcastRuntime(e::PlanningObjectIdentity exchange) : exchanges_{std::move(exchange)} {}
     a::NativeMaterializationSignal signal() const override { return signal_; }
     a::NativeMaterializationSignal submit_broadcast_job(const BroadcastPtr &exchange) override {
         verify(exchange);
@@ -36,20 +36,25 @@ public:
     c::Statistics runtime_statistics(const BroadcastPtr &exchange) const override {
         verify(exchange);
         if (!statistics_) throw std::logic_error("Broadcast statistics require a selected build output");
-        return *statistics_;
+        // AttributeMap is callback-local even when empty. Retain only native
+        // facts and reconstruct the Catalyst view in the requesting frame.
+        return c::Statistics(c::BigInt(statistics_->first), c::BigInt(statistics_->second), {}, true);
     }
+    void add_view(e::PlanningObjectIdentity exchange) { exchanges_.push_back(std::move(exchange)); }
     void complete(uint64_t bytes,uint64_t rows) {
         if (cancelled_ || statistics_) throw std::logic_error("invalid Broadcast build completion");
-        statistics_.emplace(c::BigInt(bytes),c::BigInt(rows),c::AttributeMap<c::ColumnStat>{},true);
+        statistics_.emplace(bytes, rows);
     }
 private:
     void verify(const BroadcastPtr &exchange) const {
-        if (!e::CurrentAccess::get().matches_identity(exchange_,exchange))
+        if (std::none_of(exchanges_.begin(),exchanges_.end(),[&](const auto &identity) {
+                return e::CurrentAccess::get().matches_identity(identity,exchange);
+            }))
             throw std::invalid_argument("Broadcast runtime requires its installed Exchange");
     }
-    e::PlanningObjectIdentity exchange_;
+    std::vector<e::PlanningObjectIdentity> exchanges_;
     a::NativeMaterializationSignal signal_=a::NativeMaterializationSignal::create();
-    std::optional<c::Statistics> statistics_;
+    std::optional<std::pair<uint64_t,uint64_t>> statistics_;
     bool cancelled_=false;
 };
 }
@@ -63,21 +68,45 @@ template<> struct NativeQualification<std::shared_ptr<InstalledBroadcastRuntime>
 }
 namespace lemo {
 namespace {
+template<class Binding>
+bool owns_broadcast(e::PlanningOwnerAccess &access, const Binding &binding,
+        e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) {
+    return access.local(binding.exchange)==exchange ||
+        std::any_of(binding.views.begin(),binding.views.end(),[&](const auto &view) { return access.local(view)==exchange; });
+}
 // An installed Broadcast owns its submitted read layout. Accept only reader
 // views over the exact original Shuffle stages under unchanged operators.
-bool only_adds_shuffle_reads(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &original,
-        const e::SparkPlan::Ptr &proposed) {
-    if (original == proposed) return true;
-    if (const auto read = access.cast<const a::AQEShuffleReadExec>(proposed))
-        return access.cast<const a::ShuffleQueryStageExec>(original) && read->child() == original;
+e::SparkPlan::Ptr installed_broadcast_input_view(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &original,
+        const e::SparkPlan::Ptr &proposed,
+        const std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const a::BroadcastQueryStageExec>)> &installed_broadcast,
+        const std::function<bool(e::PlanningBorrow<const a::ShuffleQueryStageExec>)> &installed_shuffle) {
+    if (original == proposed) return proposed;
+    const auto expected=original->output(),actual=proposed->output();
+    if (expected.size()!=actual.size() || !std::equal(expected.begin(),expected.end(),actual.begin(),
+            [](const auto &left,const auto &right) { return left->fast_equals(*right); })) return {};
+    if (const auto stage=access.cast<const a::BroadcastQueryStageExec>(proposed))
+        return installed_broadcast(original,stage) ? proposed : e::SparkPlan::Ptr{};
+    if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(proposed))
+        return stage->shuffle()==original && installed_shuffle(stage) ? proposed : e::SparkPlan::Ptr{};
+    if (const auto read = access.cast<const a::AQEShuffleReadExec>(proposed)) {
+        // This installed writer has not admitted a new Task domain. Keep its
+        // original read while preserving newly created Stage publications.
+        return access.cast<const a::ShuffleQueryStageExec>(original) && read->child() == original ?
+            original : e::SparkPlan::Ptr{};
+    }
     const auto original_children = original->children();
     const auto proposed_children = proposed->children();
     if (original->node_name() != proposed->node_name() || original_children.empty() ||
-            original_children.size() != proposed_children.size()) return false;
-    for (size_t i = 0; i < original_children.size(); ++i)
-        if (!only_adds_shuffle_reads(access,original_children[i],proposed_children[i])) return false;
-    return proposed->with_new_children(e::SparkPlan::Children(original_children.begin(),original_children.end()))
-        ->fast_equals(*original);
+            original_children.size() != proposed_children.size() ||
+            !proposed->with_new_children(e::SparkPlan::Children(original_children.begin(),original_children.end()))->fast_equals(*original)) return {};
+    e::SparkPlan::Children children;
+    bool changed=false;
+    for (size_t i = 0; i < original_children.size(); ++i) {
+        const auto child=installed_broadcast_input_view(access,original_children[i],proposed_children[i],installed_broadcast,installed_shuffle);
+        if (!child) return {};
+        changed|=child!=proposed_children[i];children.push_back(child);
+    }
+    return changed ? proposed->make_copy(std::move(children)) : proposed;
 }
 
 // Bind by actual lowering lineage and child position. A deep-cloned Exchange
@@ -165,7 +194,9 @@ void NativeAdaptiveSparkPlanExec::Trace(cppgc::Visitor *v) const {
     pending_reuse_.Trace(v);
     for (const auto &rejected : rejected_reuses_) rejected.Trace(v);
     for (const auto &binding : broadcast_bindings_) {
-        v->Trace(binding.exchange);v->Trace(binding.outcome);v->Trace(binding.submission);
+        v->Trace(binding.exchange);v->Trace(binding.outcome);
+        for (const auto &submission : binding.submissions) v->Trace(submission);
+        for (const auto &view : binding.views) v->Trace(view);
     }
 }
 void NativeAdaptiveSparkPlanExec::enable_result_admission() const {
@@ -346,7 +377,7 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
     // Discard cached Broadcasts from this traversal that have no submission
     // yet, so the next traversal can actually start their shared build.
     for (const auto &binding : broadcast_bindings_)
-        if (!binding.submission) context()->evict_stage(access.local(binding.outcome));
+        if (binding.submissions.empty()) context()->evict_stage(access.local(binding.outcome));
     pending_shuffles_.clear();
     return StageReuseSelection::Defer;
 }
@@ -466,9 +497,31 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
     if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeLike>(plan)) {
         if (plan->child()==child) return plan;
         const bool installed = std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
-            return access.local(binding.exchange)==broadcast;
+            return owns_broadcast(access,binding,broadcast);
         });
-        if (installed && only_adds_shuffle_reads(access,plan->child(),child)) return plan;
+        const auto known_broadcast = [&](e::SparkPlan::Ptr original,e::PlanningBorrow<const a::BroadcastQueryStageExec> stage) {
+            const auto exchange=access.cast<const e::exchange::BroadcastExchangeLike>(original);
+            if (!exchange) return false;
+            return std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
+                return owns_broadcast(access,binding,exchange) && owns_broadcast(access,binding,stage->broadcast()) &&
+                    access.local(binding.outcome)==stage->outcome() && binding.runtime.get()==stage->runtime();
+            });
+        };
+        const auto known_shuffle = [&](e::PlanningBorrow<const a::ShuffleQueryStageExec> stage) {
+            (void)registry()->replan_input(stage,context());
+            return true;
+        };
+        const auto input=installed ? installed_broadcast_input_view(access,plan->child(),child,known_broadcast,known_shuffle) : e::SparkPlan::Ptr{};
+        if (input) {
+            const auto view=access.cast<const e::exchange::BroadcastExchangeLike>(plan->make_copy({input}));
+            if (!view) throw std::logic_error("installed Broadcast view changed its Exchange role");
+            for (auto &binding : broadcast_bindings_) if (owns_broadcast(access,binding,broadcast)) {
+                std::static_pointer_cast<InstalledBroadcastRuntime>(binding.runtime.get())->add_view(access.identity_key(view));
+                binding.views.push_back(access.member(view));
+                return view;
+            }
+            throw std::logic_error("installed Broadcast view lost its binding");
+        }
     }
     if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires an installed Exchange input");
     return registry()->with_source_child(shuffle,child);
@@ -546,7 +599,7 @@ NativeAdaptiveSparkPlanExec::BroadcastStageRuntime NativeAdaptiveSparkPlanExec::
         e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const {
     auto access=e::CurrentAccess::get();
     for (const auto &binding : broadcast_bindings_)
-        if (access.local(binding.exchange)==exchange)
+        if (owns_broadcast(access,binding,exchange))
             return {binding.runtime,access.local(binding.outcome)};
     auto runtime = services()->broadcast_runtime(exchange);
     return {std::move(runtime.runtime), runtime.outcome};
@@ -570,8 +623,16 @@ void NativeAdaptiveSparkPlanExec::install_broadcast_bindings(
         std::sort(tasks.begin(),tasks.end());
         broadcast_bindings_.push_back({access.member(exchange),access.member(outcome),{},
             a::NativeBroadcastRuntime::make(c::qualify_native(std::move(runtime))),binding.payload,
-            binding.cut.producer,binding.cut.port,binding.cut.exchange,std::move(tasks),initial.query(),initial.sha256()});
+            binding.cut.producer,binding.cut.port,binding.cut.exchange,std::move(tasks),initial.query(),initial.sha256(),{}});
     }
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::with_installed_broadcast_child(
+        e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange,e::SparkPlan::Ptr child) const {
+    auto access=e::CurrentAccess::get();
+    if (!std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
+            return owns_broadcast(access,binding,exchange);
+        })) throw std::invalid_argument("conservative Broadcast reconstruction requires an installed binding");
+    return exchange_with_child(exchange,child);
 }
 std::optional<uint32_t> NativeAdaptiveSparkPlanExec::broadcast_output_port(uint32_t stage) const {
     for (const auto &binding : broadcast_bindings_)
@@ -583,7 +644,7 @@ void NativeAdaptiveSparkPlanExec::complete_broadcast(uint32_t stage,const std::s
     auto access=e::CurrentAccess::get();
     for (const auto &binding : broadcast_bindings_) {
         if (binding.producer!=stage) continue;
-        if (!generation || query!=binding.query || digest!=binding.digest || !binding.submission)
+        if (!generation || query!=binding.query || digest!=binding.digest || binding.submissions.empty())
             throw std::logic_error("Broadcast completion does not match an installed submission");
         std::sort(tasks.begin(),tasks.end());
         if (tasks!=binding.tasks) throw std::logic_error("Broadcast completion has an incomplete build domain");
@@ -592,7 +653,7 @@ void NativeAdaptiveSparkPlanExec::complete_broadcast(uint32_t stage,const std::s
         std::static_pointer_cast<InstalledBroadcastRuntime>(binding.runtime.get())->complete(bytes,rows);
         auto producer=a::MaterializationProducerGuard::create(access,outcome);
         producer.success(a::NativeMaterializationResult::from(c::qualify_native(binding.payload)));
-        access.local(binding.submission)->deliver_ready();
+        for (const auto &submission : binding.submissions) access.local(submission)->deliver_ready();
     }
 }
 a::TableCacheQueryStageExec::Handler NativeAdaptiveSparkPlanExec::table_cache_materialization_handler() const {
@@ -602,10 +663,13 @@ void NativeAdaptiveSparkPlanExec::on_stage_submitted(a::StageMaterializationSubm
     if (!registry()) { services()->register_submission(submission); return; }
     auto access=e::CurrentAccess::get();
     if (const auto stage=access.cast<const a::BroadcastQueryStageExec>(submission->stage())) {
-        for (auto &binding : broadcast_bindings_) if (access.local(binding.exchange)==stage->broadcast()) {
-            if (binding.submission || access.local(binding.outcome)!=submission->outcome())
-                throw std::logic_error("foreign or duplicate installed Broadcast submission");
-            binding.submission=access.member(submission);
+        for (auto &binding : broadcast_bindings_) if (owns_broadcast(access,binding,stage->broadcast())) {
+            if (access.local(binding.outcome)!=submission->outcome() || stage->runtime()!=binding.runtime.get())
+                throw std::logic_error("foreign installed Broadcast submission");
+            if (std::none_of(binding.submissions.begin(),binding.submissions.end(),[&](const auto &previous) {
+                    return access.local(previous)==submission;
+                })) binding.submissions.push_back(access.member(submission));
+            if (submission->outcome()->ready()) submission->deliver_ready();
             return;
         }
     }
@@ -623,10 +687,13 @@ void NativeAdaptiveSparkPlanExec::handoff_result_read_recovery(a::StageMateriali
         const auto exchange=stage ? stage->broadcast() : access.cast<const e::exchange::BroadcastExchangeLike>(node);
         if (!exchange) return {};
         for (const auto &binding : broadcast_bindings_) {
-            if (access.local(binding.exchange)!=exchange || !binding.submission) continue;
-            const auto submitted=access.local(binding.submission)->stage();
-            if (submitted->is_materialized() && (!stage || stage->outcome()==submitted->outcome()))
-                return std::make_pair(binding.cut,binding.producer);
+            if (!owns_broadcast(access,binding,exchange) || binding.submissions.empty()) continue;
+            for (const auto &submission:binding.submissions) {
+                const auto submitted=access.local(submission)->stage();
+                if (submitted->is_materialized() && (!stage ||
+                        (stage->is_materialized() && stage->outcome()==submitted->outcome() && stage->runtime()==binding.runtime.get())))
+                    return std::make_pair(binding.cut,binding.producer);
+            }
         }
         throw std::logic_error("Result handoff encountered a foreign or pending Broadcast Stage");
     });

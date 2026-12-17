@@ -414,7 +414,10 @@ def _assert_branch_switches(observation, reuse_enabled):
         elif line.startswith('selected '):
             selected[stage] += 1
     required = producers[0] | producers[1] | joins.keys()
-    assert all(selected.get(stage) == original[stage] > 0 for stage in required), selected
+    # AQE can retire the initial Join stages. Source cuts remain authenticated
+    # and must execute completely even when their consumer stages are replaced.
+    executed = required if reuse_enabled else producers[0] | producers[1]
+    assert all(selected.get(stage) == original[stage] > 0 for stage in executed), selected
     result = re.search(r'(?m)^result_stage (\d+)$', plan)
     assert result, plan
     reachable = {int(result[1])}

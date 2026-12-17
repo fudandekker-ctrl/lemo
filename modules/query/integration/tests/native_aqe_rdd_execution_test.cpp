@@ -3039,8 +3039,17 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     " jobs=" + std::to_string(facts->jobs) + " submitted=" + std::to_string(facts->submitted) +
                     " results=" + std::to_string(facts->results) + " closed=" + std::to_string(facts->closed) +
                     " error=" + std::to_string(bool(facts->error)) + " final=" + std::to_string(facts->final));
-            if(coalesce_intermediate)check(facts->installations.size()==(hash_dag?0U:before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U))+(before_result?0U:1U),
-                "recovery failure must preserve independently installed source versions without another Result submission");
+            if(coalesce_intermediate) {
+                // The two independent DAG branches each install their own
+                // mapper read layout before the common Join, including when
+                // a later read exhausts recovery or is cancelled.
+                const size_t middle_versions=hash_dag?2U:before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U);
+                check(facts->installations.size()==middle_versions+(before_result?0U:1U),
+                    "recovery failure must preserve independently installed source versions without another Result submission");
+                for(size_t i=1;i<facts->installations.size();++i)
+                    check(facts->installations[i].first==facts->installations[i-1].second,
+                        "recovery failure must retain the exact installed snapshot chain");
+            }
             if(exhaust) {
                 size_t fetched=0;
                 for(const auto &attempt:coordinator.attempts())fetched+=attempt.identity.stage_id==loss_consumer &&

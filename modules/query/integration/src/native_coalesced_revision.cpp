@@ -243,6 +243,13 @@ public:
             } catch (const e::UnsupportedNativePreparation &) {
                 receipt_=false;
                 return {};
+            } catch (const NativePartitionProofUnavailable &) {
+                // No new computation has been installed. A missing native
+                // capability proof rejects only this optional source choice;
+                // malformed identities and contradictory bucket proofs still
+                // propagate through their original error paths.
+                receipt_=false;
+                return {};
             }
             pending_=replan_->revision.decision.snapshot;
             return std::make_unique<SourceAdaptiveRevision>(replan_->revision);
@@ -279,12 +286,30 @@ public:
             // Stage identities already materialized by this action. A rejected
             // computation rewrite must not accidentally execute on the old EP.
             std::vector<e::PlanningBorrow<const a::ShuffleQueryStageExec>> stages;
-            before->foreach([&](const auto &node) {
-                if (auto s = access.cast<const a::ShuffleQueryStageExec>(node)) stages.push_back(s);
-            });
-            auto fallback = original->transform_down([&](const e::SparkPlan::Ptr &node) -> e::SparkPlan::Ptr {
-                auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(node);
-                if (!exchange) return node;
+            std::set<const e::SparkPlan *> visited;
+            const std::function<void(e::SparkPlan::Ptr)> collect_stages = [&](e::SparkPlan::Ptr node) {
+                if (!visited.insert(&*node).second) return;
+                if (const auto source=access.cast<const a::ShuffleQueryStageExec>(node)) {
+                    stages.push_back(source);
+                    collect_stages(source->shuffle()->child());
+                } else if (const auto source=access.cast<const a::BroadcastQueryStageExec>(node)) {
+                    collect_stages(source->broadcast()->child());
+                } else for (auto child:node->children()) collect_stages(child);
+            };
+            collect_stages(before);
+            const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> restore = [&](e::SparkPlan::Ptr node) -> e::SparkPlan::Ptr {
+                const auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(node);
+                if (!exchange) {
+                    e::SparkPlan::Children children;
+                    bool changed=false;
+                    for (auto child:node->children()) {
+                        auto restored=restore(child);changed|=restored!=child;children.push_back(restored);
+                    }
+                    if (!changed) return node;
+                    if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeLike>(node))
+                        return controller->with_installed_broadcast_child(broadcast,children.at(0));
+                    return node->make_copy(std::move(children));
+                }
                 const auto expected = controller->registry()->binding_for(exchange);
                 auto found = std::find_if(stages.begin(),stages.end(),[&](const auto &s) {
                     // Source may have rebuilt the outer Exchange around an inner
@@ -300,8 +325,8 @@ public:
                 require(native_adaptive_task_plan(access,(*found)->plan())->fast_equals(*native_adaptive_task_plan(access,node)),
                     "conservative Result Stage changed its original lowered computation");
                 return *found;
-            });
-            fallback_ = access.export_root(fallback);
+            };
+            fallback_ = access.export_root(restore(original));
         }
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
         const auto original_computation=native_adaptive_task_plan(access,original);

@@ -1348,6 +1348,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         }), "Union local requires independent source reads");
                     continue;
                 }
+                // A row-local Partial only produces states. It does not require
+                // its grouping keys to be co-located; the Final consumer proves
+                // that requirement independently. Keyed partial Join programs
+                // still pass through the Hash lineage checks below.
+                if (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty()) continue;
                 const auto aggregate_format=plan_native_fragment(stage,task).format_version;
                 if(aggregate_format==54 || aggregate_format==56 || aggregate_format==62) {
                     // Partial states retain only authentic grouping lineage;
@@ -1359,7 +1364,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(!grouping.empty(),"aggregate output lacks Hash grouping lineage");
                     std::optional<NativeLayout> retained;
                     for(const auto &group:grouping) {
+                        group_proof_failure.clear();
                         const auto actual=native_group_layout(task,group.first,group.second,0);
+                        if (!actual && !group_proof_failure.empty())
+                            throw NativePartitionProofUnavailable("typed execution plan: aggregate output lacks complete Hash grouping proof (" +
+                                group_proof_failure + ")");
                         require(actual && preserves_bucket(task,*actual) && (!retained || *retained==*actual),
                             "aggregate output changed its actual co-located Hash domain");
                         retained=actual;
@@ -1402,8 +1411,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
                         group_proof_failure.clear();
                         const auto actual=native_group_layout(task,key.port,expected,0);
-                        if(!actual && contract.scope==NativePartitionScope::HashWindow && !group_proof_failure.empty())
-                            throw std::invalid_argument("typed execution plan: Hash Window has no complete co-located grouping/bucket proof (" +
+                        if(!actual && !group_proof_failure.empty())
+                            throw NativePartitionProofUnavailable(std::string("typed execution plan: ") +
+                                (contract.scope==NativePartitionScope::HashWindow?"Hash Window":"Hash Aggregate") +
+                                " has no complete co-located grouping/bucket proof (" +
                                 group_proof_failure + ")");
                         require(actual && (preserves_bucket(task,*actual) ||
                             (contract.scope==NativePartitionScope::HashAggregate &&

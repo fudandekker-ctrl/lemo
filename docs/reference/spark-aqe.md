@@ -95,18 +95,28 @@ Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。�
 
 `pg_resident_shared_aqe_sibling_forward` 和 `pg_resident_shared_aqe_sibling_reverse` 使用同一条 PG SQL。夹具暂存一个新分支的真实 Worker 成功通知，等另一分支在 Master 完成才转发。两种顺序分别检查 Result 的 AQE 准备只能在两个分支的物化齐备后进入、各 Stage 完成一次、两台 Worker 无重复执行，以及与 DuckDB 的完整行袋一致。
 
-`pg_resident_shared_branches_aqe_off` 与 `pg_resident_shared_branches_reuse_off` 使用相同的 PG 双分支 SQL，分别设置 AQE 关闭且 Exchange 复用开启、AQE 开启且 Exchange 复用关闭。用例区分两个 Join 共同读取一个 Hash Shuffle 生产者和各自绑定独立 Shuffle 生产者，检查实际选中物化与 DuckDB 完整行袋，并在 AQE 关闭时核对无自适应修订。
+`pg_resident_shared_branches_aqe_off` 与 `pg_resident_shared_branches_reuse_off` 使用相同的 PG 双分支 SQL，分别设置 AQE 关闭且 Exchange 复用开启、AQE 开启且 Exchange 复用关闭。用例区分两个 Join 共同读取一个 Hash Shuffle 生产者和各自绑定独立 Shuffle 生产者，检查实际选中物化与 DuckDB 完整行袋，并在 AQE 关闭时核对无自适应修订及原图全部任务。仅关闭复用时，独立 source producer 仍须完整执行；AQE 可以退役并替换初始 Join Stage，不能要求这些旧消费者也执行。
 
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 <a id="pg-单-hash-source-aqe-入口"></a>
 ## PG Shuffle 图 source AQE 入口
 
-Spark 规划入口分别冻结 AQE 总开关与 coalesce 开关。生产自动准入沿真实 NativeRDD/物理子节点和 lowering 签发的 Shuffle binding 认证图，不再按终端算子或总 Stage 数选择控制器。每个实际 cut 必须对应唯一生产 Stage，Result 不产生 Exchange，图中不得有表写入。当前沿用普通 Hash（无独立 advisory）及既有 round-robin rebalance cut 的适配；非该范围的 Exchange、尚无共享生产者证明的等价独立 cut 保留普通 Result action。身份、子节点 lineage 或 lowering 证明损坏仍报错，不作为优化不适用吞掉。
+Spark 规划入口分别冻结 AQE 总开关与 coalesce 开关。生产自动准入沿真实 NativeRDD/物理子节点和 lowering 签发的 Shuffle binding 认证图，不再按终端算子或总 Stage 数选择控制器。每个实际 cut 必须对应唯一生产 Stage，Result 不产生 Exchange，图中不得有表写入。当前沿用普通 Hash（无独立 advisory）及既有 round-robin rebalance cut 的适配；非该范围的 Exchange、尚无共享生产者证明的等价独立 cut 保留普通 Result action。Session/QE、lowering 证明及 Shuffle cut 签发身份损坏仍报错，不作为优化不适用吞掉。合法的原生多阶段算子（例如 Local/Gather/Final）不保证 RDD 输入与物理 child 逐位置相等；不满足该 source AQE profile 的直接对应要求时保留已认证的普通 Result action，不能仅由形状差异判定身份损坏。
 
 通过准入后使用已有 source controller、AQEOptimizer、Planner 和重规划 driver。CoalesceShufflePartitions 按 Spark 的兼容读取组选择 partition specs；动态 Join 等规则仍按本次 SQLConf 和各自资格运行。每个候选继续经过 native lowering、当前物化和未启动前沿校验及安装回执，不因图准入扩大而放宽候选的具体执行能力。不支持的候选保留原图；这不表示任意广播、skew、DPP 或混合图已经可执行。
 
-native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本入口复用现有真实 QueryExecution/RDD 上的专用 Result action，不增加第二条执行链。无 Shuffle、AQE 关闭或资格不满足时保留普通执行。coalesce 子开关关闭不关闭整个 AQE controller，其他规则仍由自己的配置决定。
+候选缺少完整 Hash grouping/bucket 证明时，类型化校验仍拒绝该候选；source replan 仅捕获具名的 `NativePartitionProofUnavailable` 并保留最后已验证的计算。矛盾的桶数、外来身份、Schema 或绑定错误继续报错。换图后中间 coalesce 对照已认证 NativeJob 的实际 Stage/输出端口父边，不把 Broadcast 或历史域误当成未绑定 Hash Stage；候选不得改变这些父边。
+
+多分区 Broadcast Join 输出直接作为 Shuffled Join 的 computed input，尚未取得现有原生输入资格。实际同查询输入、输出属性和分布要求先通过校验后，遇到该 RDD 类型返回 `UnsupportedNativePreparation`，使可选 source 候选保留原计划；其他丢失 reader 或身份损坏继续报错。固定 Spark 的 [BroadcastHashJoinExec.outputPartitioning](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala) 可保留或展开 probe 分区属性，[ShuffledHashJoinExec.doExecute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) 按实际 RDD 分区配对；这不替代 Lemo 对 computed cutoff、列位和原生 Hash 域的额外证明。`native_join_rdd` 直接构造满足分布要求的该组合，断言明确的能力拒绝且不改变原 Broadcast 依赖；SQL 结果仍对照独立 oracle。未扩展该 computed input 家族，未运行上游测试。
+
+已安装 Broadcast 的多个 source Stage 提交共享同一 outcome/runtime，分别登记并接收就绪事件，不重复执行生产者。嵌套 Broadcast 的 child 替换仅允许已登记的精确 Exchange 或其已认证视图被真实 QueryStage 包装。保留携带这些 child 的 Exchange 视图并向原 runtime 登记精确身份，使已完成 Stage 在当前计划可见并可替换对应逻辑子树；不得丢掉包装而触发重复重规划。保守 Result 回退替换子 Stage 时也使用同一个受控 Broadcast 重建入口，不能由通用树变换创建未登记副本。已冻结 writer 未接纳新 Task 域时，后来新增的 Local/Coalesced Read 仍保留原读法。视图不按 canonical 名称匹配，不新增生产者或物化权威。跨规划回调只保留字节数和行数，在当前回调重建 Statistics，避免保留包含 frame 局部 AttributeMap 的对象。依据为固定 Spark `QueryStageExec.newReuseInstance` 共享结果/错误及 `AdaptiveSparkPlanExec` 为每个新 Stage 登记完成事件；Lemo 继续使用本机 runtime、物化信号和已有原生输出权威，未运行上游测试。
+
+换图保留 historical Broadcast 时仍要求当前选中的 build 物化。仅修改读取区间的修订保持历史成员和完整 Stage 定义不变，不要求再次把无关 Broadcast 物化放进该读修订的 source 证据列表。保守 Result 重建进入真实 Shuffle/Broadcast Stage 的子树寻找已认证 Shuffle cut，不以 QueryStage 叶节点遍历遗漏其物化祖先。
+
+原生 Window 在建立 RDD 时以实际输入区域对齐 source child，并保留输出属性与 RDD 身份校验。keyed consumer 的显式 selected cutoff 来自实际 RDD task inputs，输入布局属于该读取 RDD，不能复用其上游 writer 的布局。`AQEShuffleReadExec` 与固定 Spark 的 `AQEShuffleReadExec.shuffleRDD/doExecute` 一样，直接消费实际 Stage runtime 的 RDD，不使用普通算子 backend。整树 backend 绑定跳过该读取视图自身，继续校验其实际子计划；真实算子执行后禁止改变 backend 的围栏不变，不从 Session 另选 backend 注入已经执行的读取视图。
+
+native batch preparation 的通用 `adaptive_execution` wrapper 仍关闭；本入口复用现有真实 QueryExecution/RDD 上的专用 Result action，不增加第二条执行链。无 Shuffle、AQE 关闭或资格不满足时保留普通执行。已选择 fixed terminal plan 的请求沿实际准备及降低的 RDD 执行，不为探测 source Hash AQE 再执行 QueryExecution 的原始 Range 计划。coalesce 子开关关闭不关闭整个 AQE controller，其他规则仍由自己的配置决定。
 
 自动准入的两层 Hash 聚合对照复用 `source_chained_application_entry`，检查启用、入口关闭、AQE 关闭、coalesce 关闭和运行侧 AQE 关闭，以及独立 DuckDB 完整行袋。2026-12-16 本 checkout 的 `runs/test-runner/20261216T090337Z-1ea2c116/report.html` 记录 source drivers、source graph、两项 graph loss、动态 Inner/Right Join 和投影 skew 共 7 项 IT，以及文档和模块边界检查通过。探针反例区分等价独立 cut 的能力不适用与损坏 lowering proof 的错误。
 

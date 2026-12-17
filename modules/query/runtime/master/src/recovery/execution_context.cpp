@@ -216,7 +216,7 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
                 "source historical ancestry must preserve the complete base definition");
             if (std::any_of(stage.second->exchanges.begin(),stage.second->exchanges.end(),
                     [](const auto &exchange) { return exchange.kind==ExchangeKind::Broadcast; }))
-                require(source_ids.count(stage.first),"historical Broadcast requires a selected build materialization");
+                require(!graph_replacement || source_ids.count(stage.first),"historical Broadcast requires a selected build materialization");
         }
     }
     if (graph_replacement) {

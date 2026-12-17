@@ -1688,7 +1688,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 // rules decide compatible read groups and profitable replans;
                 // native compilation/installation still validates each candidate.
                 const auto sql_conf = state->session()->sql_conf();
-                const bool source_hash = !table_write && !state->controller() &&
+                // The fixed terminal plan has its own prepared RDD. QueryExecution
+                // still owns the original plan; probing its to_rdd() here would
+                // execute an unprepared Range Exchange that was already removed.
+                const bool source_hash = !table_write && !state->controller() && !state->fixed_sort_plan() &&
                     sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe() &&
                     state->session()->supports_source_hash_result_action(result,state->query());
                 if (!table_write) result.query.result_action_factory=state->controller() ?

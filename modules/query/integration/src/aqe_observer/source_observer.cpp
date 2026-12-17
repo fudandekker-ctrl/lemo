@@ -615,8 +615,33 @@ public:
         nd::require(!closed_ && !result_reads_ && exchange &&
             base == fields_.get<9>().get() && proposed && proposed->query() == base->query(),
             "intermediate admission requires its exact installed base and Exchange");
-        nd::require(dependency_graph(*proposed,bindings()) ==
-            (source_graph_ ? dependency_graph(*base,bindings()) : fields_.get<10>()),
+        if (source_graph_) {
+            // A source replan may have installed Broadcast and historical
+            // domains as well as Hash cuts. The frozen Job graph already
+            // authenticated all of them; coalescing only changes read ranges.
+            const auto edges = [&](const ExecutionPlanSnapshot &definition) {
+                std::map<std::pair<uint32_t,uint32_t>,uint32_t> producers;
+                for (const auto &stage : definition.plan().stages) {
+                    nd::require(fields_.get<10>().count(stage.id), "intermediate admission imported a foreign Stage");
+                    for (const auto &output : stage.exchanges)
+                        nd::require(producers.emplace(std::make_pair(stage.id,output.port),output.id).second,
+                            "intermediate admission has an ambiguous producer");
+                }
+                Parents result;
+                for (const auto &stage : definition.plan().stages) {
+                    auto &parents=result[stage.id];
+                    for (const auto &task : stage.tasks) for (const auto &input : task.inputs) if (input.producer) {
+                        const auto producer=producers.find({input.producer->stage_id,input.producer->port});
+                        nd::require(producer!=producers.end() && fields_.get<10>().at(stage.id).count(producer->second),
+                            "intermediate admission changed its authenticated Job parent");
+                        parents.insert(producer->second);
+                    }
+                }
+                nd::require(result.size()==fields_.get<10>().size(), "intermediate admission omitted an authenticated Stage");
+                return result;
+            };
+            nd::require(edges(*proposed)==edges(*base), "intermediate admission changed the authenticated source Job DAG");
+        } else nd::require(dependency_graph(*proposed,bindings())==fields_.get<10>(),
             "intermediate admission changed the authenticated source Hash DAG");
         const auto b = binding(exchange);
         nd::require(!coalesced_stages_.get<0>().count(b.producer_stage) && !fields_.get<4>().count(b.exchange_id) && !fields_.get<5>().count(b.exchange_id),
@@ -656,7 +681,7 @@ public:
             source->runtime()->num_mappers(source->shuffle());
         for (const auto &stage : fields_.get<9>().get()->plan().stages) {
             if ((consumer && stage.id!=*consumer) || stage.exchanges.size()!=1 ||
-                    stage.exchanges.front().kind!=ExchangeKind::Hash ||
+                    (stage.exchanges.front().kind!=ExchangeKind::Hash && stage.exchanges.front().kind!=ExchangeKind::Broadcast) ||
                     stage.tasks.size()!=read->partition_specs().size() || stage.tasks.empty()) continue;
             bool exact=true;
             for (size_t i=0;i<stage.tasks.size();++i) {
@@ -843,7 +868,7 @@ public:
                 const auto stage=access.cast<const aq::BroadcastQueryStageExec>(node);
                 const auto exchange=stage ? stage->broadcast() : access.cast<const e::exchange::BroadcastExchangeLike>(node);
                 nd::require(bool(exchange),"Result Broadcast frontier has no actual Exchange");
-                const auto parents=visit(exchange->child(),level+1,{});
+                const auto parents=visit(exchange->child(),level+1,cut->second);
                 nd::require(parents==fields_.get<10>().at(cut->second),"Result Broadcast changed its installed build dependencies");
                 visiting.erase(cut->first);
                 return {cut->first};

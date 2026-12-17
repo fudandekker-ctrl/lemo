@@ -1,5 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
@@ -389,6 +391,30 @@ void exercise(const TableDefinition &fixed) {
         foreign_exchange->bind_rdd_backend(backend);
         rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),foreign_exchange->execute_broadcast_value());},
             "native broadcast declaration changed its actual build");
+        {
+            // A legal Spark partitioning property does not by itself issue a
+            // native computed-input certificate for a shuffled consumer.
+            auto producer=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(
+                e::SparkPlan::Expressions{left_plan->output().at(0)},bhj->right_keys(),
+                test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,left_plan,exchange);
+            producer->bind_rdd_backend(backend);
+            auto computed=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(producer->execute());
+            computed->validate();
+            auto consumer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                e::SparkPlan::Expressions{producer->output().at(0)},e::SparkPlan::Expressions{right_plan->output().at(0)},
+                test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,producer,right_plan);
+            check(e::exchange::ValidateRequirements::validate_node(*consumer),
+                "computed Broadcast rejection fixture must first satisfy real Shuffle requirements");
+            const auto dependency=computed->dependencies()->front()->rdd_node();
+            bool unavailable=false;
+            try { (void)backend->shuffled_hash_join(consumer,computed,right); }
+            catch (const e::UnsupportedNativePreparation &error) {
+                unavailable=std::string(error.what()).find("qualified computed Broadcast input")!=std::string::npos;
+            }
+            check(unavailable && computed->dependencies()->front()->rdd_node()==dependency &&
+                computed->declaration().parent()==computed->build()->native_core(),
+                "unqualified computed Broadcast input must reject the candidate without changing its producer");
+        }
         auto right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,probe_scan,build_scan);
         const auto right_requirements=right_hash->required_child_distribution();
