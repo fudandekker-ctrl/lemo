@@ -338,7 +338,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     return compile_native_rdd_region(selection,storage_schema);
 }
 
-std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &rdd) {
+static std::optional<std::vector<std::optional<uint32_t>>> compute_ordered_mapping(const NativeNarrowPlanningRDD &rdd) {
     const auto project=::lemo::native_project_view(rdd.region());
     const auto filter=e::CurrentAccess::get().cast<const e::FilterExec>(rdd.region());
     if((!project && !filter) || rdd.region()->output_ordering().empty())return {};
@@ -382,6 +382,13 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
             std::none_of(mapping.begin(),mapping.end(),[&](const auto &slot){return slot && *slot==uint32_t(index);}))return {};
     }
     return mapping;
+}
+
+std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &rdd) {
+    if (!rdd.projection_filter_input()) return {};
+    auto &cached = rdd.mapping_.get<0>();
+    if (!cached) cached.emplace(compute_ordered_mapping(rdd));
+    return *cached;
 }
 
 e::PlanningBorrow<const NativeNarrowPlanningRDD> native_sample_input(const NativeBatchPlanningRDD &root) {

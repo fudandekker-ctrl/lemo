@@ -385,9 +385,11 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
     auto current=root.self();auto access=e::CurrentAccess::get();
     if(const auto collect=access.cast<const NativeCollectLimitPlanningRDD>(current))current=collect->parent();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if(!::lemo::is_native_projection(narrow->region()) &&
-            !access.cast<const execution::FilterExec>(narrow->region()) &&
-            !access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
+        if (const auto input = narrow->projection_filter_input()) {
+            current = input;
+            continue;
+        }
+        if (!access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
             !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
             !(access.cast<const execution::SortExec>(narrow->region()) &&
               (!access.cast<const execution::SortExec>(narrow->region())->global() ||
@@ -403,9 +405,11 @@ execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_inp
     auto current=root.self();
     auto access=execution::CurrentAccess::get();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if(!::lemo::is_native_projection(narrow->region()) &&
-           !access.cast<const execution::FilterExec>(narrow->region()) &&
-            !access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
+        if (const auto input = narrow->projection_filter_input()) {
+            current = input;
+            continue;
+        }
+        if (!access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
            !access.cast<const execution::BaseLimitExec>(narrow->region()) &&
            !access.cast<const execution::SortExec>(narrow->region()))return {};
         current=narrow->parent();
@@ -525,7 +529,17 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto stored_sort = access.member(sort_binding);
     auto stored_limit = access.member(limit_binding);
     auto core = std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(parent->native_core(), services.get()));
-    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_sort, stored_limit}};
+    Ptr input;
+    if (::lemo::is_native_projection(region) || access.cast<const execution::FilterExec>(region)) {
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(parent);
+        input = narrow ? narrow->projection_filter_input() : Ptr{};
+        if (!input) input = parent;
+    }
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))),
+        {stored_sort, stored_limit, access.member(input)}};
+}
+NativeBatchPlanningRDD::Ptr NativeNarrowPlanningRDD::projection_filter_input() const {
+    return execution::CurrentAccess::get().local(fields_.get<2>());
 }
 void NativeNarrowPlanningRDD::validate() const {
     validate_input(region(), parent(), sort_binding(), limit_binding(), services(), context());

@@ -231,7 +231,10 @@ private:
     Fields fields_;
 };
 class NativeNarrowPlanningRDD final : public NativeBatchPlanningRDD {
-    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields; };
+    using OrderedMapping = std::optional<std::vector<std::optional<uint32_t>>>;
+    friend OrderedMapping native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);
+    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>,
+        cppgc::Member<const NativeBatchPlanningRDD>> fields; };
     friend struct catalyst::NodeFactory<NativeNarrowPlanningRDD>;
     friend class NativeSparkPlanRDDBackend;
     static void validate_input(execution::SparkPlan::Ptr, Ptr, NativeSortBinding::Ptr, NativeLimitBinding::Ptr,
@@ -243,14 +246,19 @@ public:
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     void validate() const;
     Ptr parent() const;
+    // First ancestor outside a Project/Filter chain, empty for other operators.
+    Ptr projection_filter_input() const;
     std::shared_ptr<NativeNarrowRDD> typed_core() const;
     NativeSortBinding::Ptr sort_binding() const;
     NativeLimitBinding::Ptr limit_binding() const;
     Ptr boundary_rdd() const override { return parent()->boundary_rdd(); }
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override { return parent()->source_rdd(); }
-    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); mapping_.Trace(visitor); }
 private:
-    catalyst::PlanningFields<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields_;
+    // Outer optional records whether the mapping has been evaluated.
+    mutable catalyst::PlanningFields<std::optional<OrderedMapping>> mapping_{std::make_tuple(std::optional<OrderedMapping>{})};
+    catalyst::PlanningFields<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>,
+        cppgc::Member<const NativeBatchPlanningRDD>> fields_;
 };
 #define LEMO_NATIVE_BOUND_PLANNING_RDD(Name, Binding, BoundarySelf) \
 class Name##PlanningRDD final : public NativeBatchPlanningRDD { \

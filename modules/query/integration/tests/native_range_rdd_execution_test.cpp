@@ -238,6 +238,17 @@ void detached_range_region_contract() {
                 NativeSortBinding::Ptr{},NativeLimitBinding::Ptr{});
         };
         const auto copied=narrow(leaf);
+        const auto project = make<e::ProjectExec>(
+            c::Project::ProjectList{copied->region()->output()[0]}, copied->region());
+        const auto chained = make<NativeNarrowPlanningRDD>(project, copied, attachment,
+            NativeSortBinding::Ptr{}, NativeLimitBinding::Ptr{});
+        check(chained->parent() == copied && chained->projection_filter_input() == parent &&
+            find_native_partition_input(*chained) == parent && !find_native_one_row_input(*chained),
+            "Project chain lost its immediate parent or Range input");
+        const auto mapping = native_ordered_local_input_mapping(*chained);
+        check(mapping && mapping->size() == 1 && mapping->front() == 0 &&
+            native_ordered_local_input_mapping(*chained) == mapping,
+            "Repeated Project analysis changed the ordered input ordinal");
         check(copied->region()->children()[0]!=parent->range(),"Range fixture must cross a detached physical copy");
         check(native_rdd_execution_detail::regions(copied).size()==1,
             "detached equivalent Range must retain its one actual region");
