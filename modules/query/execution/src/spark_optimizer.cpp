@@ -85,15 +85,21 @@ SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
 std::vector<SparkOptimizer::Batch> SparkOptimizer::default_batches() const {
     // Explicit statement order mirrors eager Scala Seq construction: no partial
     // list is returned or executed if any required group cannot be assembled.
-    const auto before = pre_optimization_batches();
-    const auto catalyst_batches = Optimizer::default_batches();
-    auto result = flatten_batches({before, catalyst_batches,
-        optimize_metadata_only_query_batch(), partition_pruning_batch(),
-        inject_runtime_filter_batch(), merge_scalar_subqueries_batch(),
-        pushdown_partition_pruning_filters_batch(), cleanup_partition_pruning_filters_batch(),
-        post_hoc_optimization_batches(), extract_native_scalar_udfs_batch(),
-        infer_window_group_limit_batch(), user_provided_optimizers_batch(),
-        replace_cte_with_repartition_batch()});
+    auto result = pre_optimization_batches();
+    auto catalyst_batches = Optimizer::default_batches();
+    result.reserve(result.size() + catalyst_batches.size() + 10);
+    for (auto &batch : catalyst_batches) result.push_back(std::move(batch));
+    result.push_back(optimize_metadata_only_query_batch());
+    result.push_back(partition_pruning_batch());
+    result.push_back(inject_runtime_filter_batch());
+    result.push_back(merge_scalar_subqueries_batch());
+    result.push_back(pushdown_partition_pruning_filters_batch());
+    result.push_back(cleanup_partition_pruning_filters_batch());
+    for (auto &batch : post_hoc_optimization_batches()) result.push_back(std::move(batch));
+    result.push_back(extract_native_scalar_udfs_batch());
+    result.push_back(infer_window_group_limit_batch());
+    result.push_back(user_provided_optimizers_batch());
+    result.push_back(replace_cte_with_repartition_batch());
     // Match the source empty-group filtering after removing only proven
     // inapplicable, unported rules. No executable identity group is installed.
     if (has_read_profile())

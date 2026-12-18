@@ -1225,12 +1225,13 @@ void scopes_and_owners(const Directory &directory) {
         auto active = session->activate();
         check(NativeReadSession::active_session() == session && sql::internal::SQLConf::get() == owner.conf,
             "activation uses actual Session and ExistingScope SQLConf");
+        struct ScopeProbe {};
         try {
             auto inside = nested->activate();
             check(NativeReadSession::active_session() == nested && sql::internal::SQLConf::get() == nested_conf,
                 "nested Session activates its actual configuration");
-            throw std::runtime_error("scope probe");
-        } catch (const std::runtime_error &) {}
+            throw ScopeProbe{};
+        } catch (const ScopeProbe &) {}
         check(NativeReadSession::active_session() == session && sql::internal::SQLConf::get() == owner.conf,
             "exceptional nested exit restores exact prior Session and SQLConf");
     }

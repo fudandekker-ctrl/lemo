@@ -2597,7 +2597,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 |---|---|
 | RuleExecutor继承与唯一批次门禁 / 49–74,482–516 | Optimizer继承现有RuleExecutor；batches为final，派生类经default_batches/non_excludable_rules扩展，不能绕过排除保护；fixed point默认100、errorOnExceed=false，保留spark.sql.optimizer.maxIterations键 |
 | 查询配置 | Optimizer继承SQLConfHelper，fixedPoint与每次batches排除配置读取当前conf；OptimizerSettings保留query-owned services、显式RuleExecutor设置、日志与DuckDB grouping能力；显式Spark读会话已有SQLConf供给，具体输入域接缝另列；不创建第二个SQLConf或完整性校验器 |
-| flattenBatches / 79–89 | variant只接受Batch或vector<Batch>，仅展平一层并保留顺序；C++类型系统排除源Any容器的非法形状，不递归展平任意结构 |
+| flattenBatches / 79–89 | 通用辅助函数用 variant 表示 Batch 或 vector<Batch>，只按序展平一层。Optimizer 和 SparkOptimizer 的默认批次直接按源顺序追加，移动本次装配产生的批次列表。两轮 Operator 优化共享规则实例，每次装配重新读取排除配置，所有批次构造成功后才开始执行。 |
 | 正确性规则保护 / 286–303 | 源16项完整canonical ruleName保持；请求禁用它们只Warn并保留，不把必要分析收尾、去关联、集合降低等与可选优化一起关闭 |
 | 可选规则排除 / 482–516 | comma split、Java trim、忽略空项，所有batch中按完整ruleName过滤；未知名称不报错；实际每次移除Info、移空batch另Info；顺序、策略、未变规则共享身份保留。无有效排除时直接返回派生default_batches，不额外清掉派生空batch |
 | Once幂等例外 / 64–69 | PartitionPruning、RewriteSubquery、Extract Python UDFs、Infer Filters四项；仍由RuleExecutor拥有testing幂等行为，FixedPoint(1)不改成Once |

@@ -94,18 +94,36 @@ namespace lemo::catalyst {
 // Optimizer.scala:98-275. Fully assemble before RuleExecutor executes any rule.
 std::vector<Optimizer::Batch> Optimizer::default_batches() const {
     auto operators = operator_optimization_batches();
-    auto result = flatten_batches({
-        finish_analysis_batch(), rewrite_with_expression_batch(), eliminate_distinct_batch(),
-        inline_cte_batch(), union_batch(), local_relation_early_batch(),
-        pullup_correlated_expressions_batch(), subquery_batch(), replace_operators_batch(),
-        aggregate_batch(), std::move(operators), clean_up_temporary_cte_info_batch(),
-        Batch{"Pre CBO Rules", once, pre_cbo_rules()},
-        Batch{"Early Filter and Projection Push-Down", once, early_scan_push_down_rules()},
-        update_cte_relation_stats_batch(), join_reorder_batch(), eliminate_sorts_batch(),
-        decimal_optimizations_batch(), distinct_aggregate_rewrite_batch(),
-        object_expressions_optimization_batch(), local_relation_batch(),
-        optimize_one_row_plan_batch(), check_cartesian_products_batch(), rewrite_subquery_batch(),
-        normalize_floating_numbers_batch(), replace_update_fields_expression_batch()});
+    // Append directly in source order. An initializer_list would copy every
+    // rule list through const NestedBatch entries before flattening.
+    std::vector<Batch> result;
+    result.reserve(25 + operators.size());
+    result.push_back(finish_analysis_batch());
+    result.push_back(rewrite_with_expression_batch());
+    result.push_back(eliminate_distinct_batch());
+    result.push_back(inline_cte_batch());
+    result.push_back(union_batch());
+    result.push_back(local_relation_early_batch());
+    result.push_back(pullup_correlated_expressions_batch());
+    result.push_back(subquery_batch());
+    result.push_back(replace_operators_batch());
+    result.push_back(aggregate_batch());
+    for (auto &batch : operators) result.push_back(std::move(batch));
+    result.push_back(clean_up_temporary_cte_info_batch());
+    result.push_back(Batch{"Pre CBO Rules", once, pre_cbo_rules()});
+    result.push_back(Batch{"Early Filter and Projection Push-Down", once, early_scan_push_down_rules()});
+    result.push_back(update_cte_relation_stats_batch());
+    result.push_back(join_reorder_batch());
+    result.push_back(eliminate_sorts_batch());
+    result.push_back(decimal_optimizations_batch());
+    result.push_back(distinct_aggregate_rewrite_batch());
+    result.push_back(object_expressions_optimization_batch());
+    result.push_back(local_relation_batch());
+    result.push_back(optimize_one_row_plan_batch());
+    result.push_back(check_cartesian_products_batch());
+    result.push_back(rewrite_subquery_batch());
+    result.push_back(normalize_floating_numbers_batch());
+    result.push_back(replace_update_fields_expression_batch());
     result.erase(std::remove_if(result.begin(), result.end(),
         [](const Batch &batch) { return batch.rules.empty(); }), result.end());
     return result;
@@ -114,10 +132,13 @@ std::vector<Optimizer::Batch> Optimizer::operator_optimization_batches() const {
     auto rules = operator_optimization_rule_set();
     auto extra = extended_operator_optimization_rules();
     rules.insert(rules.end(), extra.begin(), extra.end());
-    return {{"Operator Optimization before Inferring Filters", optimizer_fixed_point(), rules},
-        infer_filters_batch(),
-        {"Operator Optimization after Inferring Filters", optimizer_fixed_point(), std::move(rules)},
-        push_extra_predicate_through_join_batch()};
+    std::vector<Batch> result;
+    result.reserve(4);
+    result.push_back({"Operator Optimization before Inferring Filters", optimizer_fixed_point(), rules});
+    result.push_back(infer_filters_batch());
+    result.push_back({"Operator Optimization after Inferring Filters", optimizer_fixed_point(), std::move(rules)});
+    result.push_back(push_extra_predicate_through_join_batch());
+    return result;
 }
 Optimizer::Batch Optimizer::finish_analysis_batch() const {
     return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, access.local(fields_.get<0>()), service_context()->finish_analysis()); }()}};
@@ -167,10 +188,11 @@ Optimizer::Batch Optimizer::local_relation_batch() const {
 // execute and return their input, and are not configurable replacement slots.
 Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     const auto excluded = excluded_rules_for_assembly();
-    const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+    static const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
     RuleList result;
-    const auto append = [&](const char *name, const std::function<PlanningBorrow<const Rule<LogicalPlan>>()> &build) {
-        if (!excluded.count(prefix + name)) result.push_back(build());
+    result.reserve(54);
+    const auto append = [&](const char *name, const auto &build) {
+        if (excluded.empty() || !excluded.count(prefix + name)) result.push_back(build());
     };
     append("PushProjectionThroughUnion", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushProjectionThroughUnion>::make(access); }(); });
     append("PushProjectionThroughLimit", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushProjectionThroughLimit>::make(access); }(); });

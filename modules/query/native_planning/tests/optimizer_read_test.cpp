@@ -1133,6 +1133,23 @@ void original_default_chain(Fixture &f) {
         scan_rules == expected_scan_rules, "complete scan rule group retains its original Once position");
     check(batches[10].strategy.kind == e::SparkOptimizer::Strategy::Kind::FixedPoint &&
         batches[10].rules == batches[12].rules, "two original Operator fixed-point rounds share concrete rules");
+    const auto operator_names = [&](const auto &groups) {
+        check(groups.at(10).rules == groups.at(12).rules, "both Operator rounds share the current rule set");
+        std::vector<std::string> names;
+        for (const auto &rule : groups.at(10).rules) names.push_back(rule->rule_name());
+        return names;
+    };
+    const auto original = operator_names(batches);
+    const auto exclusion_key = "spark.sql.optimizer.excludedRules";
+    const auto saved = f.conf->get_conf_string(exclusion_key).value();
+    const std::string first = "org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughUnion";
+    check(!original.empty() && original.front() == first, "first optional Operator rule starts enabled");
+    f.conf->set_conf_string(exclusion_key, saved + "," + first);
+    check(operator_names(optimizer->default_batches()) == std::vector<std::string>(original.begin() + 1, original.end()),
+        "reassembly removes just the newly excluded rule in both rounds");
+    f.conf->set_conf_string(exclusion_key, saved);
+    check(operator_names(optimizer->default_batches()) == original && operator_names(batches) == original,
+        "restoring exclusions rebuilds the same order without mutating prior batches");
     auto source = f.scan();
     auto key = source->output()[0];
     auto bound = CatalystExpressionCompiler(*f.connection, c::AttributeSeq(source->output())).bind_comparison(
