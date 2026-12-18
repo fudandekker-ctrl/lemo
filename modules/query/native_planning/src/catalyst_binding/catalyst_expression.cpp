@@ -494,8 +494,31 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     auto access = execution::CurrentAccess::get();
     const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
     d::unique_ptr<d::Expression> result;
+    // Resolve inputs and output names before dispatching to function families.
+    // A matched outer reference leaves result empty for compile_bound to capture.
     if (auto literal = access.cast<const c::Literal>(expression)) {
         result = d::make_uniq<d::BoundConstantExpression>(literal->value());
+    } else if (auto reference = access.cast<const c::BoundReference>(expression)) {
+        if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
+        const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];
+        if (!reference->data_type().EqualsIncludingCollation(attribute->data_type())) throw std::invalid_argument("Catalyst bound reference type differs from input layout");
+        if (!scope.parent) {
+            result = d::make_uniq<d::BoundReferenceExpression>(reference->data_type(), static_cast<d::storage_t>(reference->ordinal()));
+        }
+    } else if (auto variable = access.cast<const c::NamedLambdaVariable>(expression)) {
+        for (size_t i = 0; i < scope.parameters.size(); ++i) {
+            const auto &parameter = scope.parameters[i];
+            if (parameter.variable->expr_id() != variable->expr_id()) continue;
+            if (!parameter.variable->data_type().EqualsIncludingCollation(variable->data_type()) ||
+                !parameter.expression || !parameter.expression->GetReturnType().EqualsIncludingCollation(variable->data_type()))
+                throw std::invalid_argument("lambda variable type differs from lexical parameter");
+            result = parameter.expression->Copy();
+            break;
+        }
+        if (!result && !scope.parent) throw std::invalid_argument("lambda variable outside lexical scope");
+    } else if (auto alias = access.cast<const c::Alias>(expression)) {
+        result = compile_child(alias->child());
+        result->SetAlias(d::Identifier(alias->name()));
     } else if (auto pruning = access.cast<const c::DynamicPruningExpression>(expression)) {
         // Source eval/genCode delegates directly to the child. Preserve the
         // existing native expression and scope; no extra computation layer.
@@ -811,25 +834,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lam
     auto access = execution::CurrentAccess::get();
     const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
     d::unique_ptr<d::Expression> result;
-    if (auto reference = access.cast<const c::BoundReference>(expression)) {
-        if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
-        const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];
-        if (!reference->data_type().EqualsIncludingCollation(attribute->data_type())) throw std::invalid_argument("Catalyst bound reference type differs from input layout");
-        if (!scope.parent) {
-            result = d::make_uniq<d::BoundReferenceExpression>(reference->data_type(), static_cast<d::storage_t>(reference->ordinal()));
-        }
-    } else if (auto variable = access.cast<const c::NamedLambdaVariable>(expression)) {
-        for (size_t i = 0; i < scope.parameters.size(); ++i) {
-            const auto &parameter = scope.parameters[i];
-            if (parameter.variable->expr_id() != variable->expr_id()) continue;
-            if (!parameter.variable->data_type().EqualsIncludingCollation(variable->data_type()) ||
-                !parameter.expression || !parameter.expression->GetReturnType().EqualsIncludingCollation(variable->data_type()))
-                throw std::invalid_argument("lambda variable type differs from lexical parameter");
-            result = parameter.expression->Copy();
-            break;
-        }
-        if (!result && !scope.parent) throw std::invalid_argument("lambda variable outside lexical scope");
-    } else if (auto transform = access.cast<const c::ArrayTransform>(expression)) {
+    if (auto transform = access.cast<const c::ArrayTransform>(expression)) {
         if (!transform->check_argument_data_types().is_success())
             throw std::invalid_argument("ArrayTransform native compilation requires valid argument types");
         auto argument = compile_child(transform->argument());
@@ -1840,9 +1845,6 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         d::vector<d::unique_ptr<d::Expression>> arguments;
         for (const auto &value : named->val_exprs()) arguments.push_back(compile_child(value));
         result = bind_native_struct(connection_, names, std::move(arguments));
-    } else if (auto alias = access.cast<const c::Alias>(expression)) {
-        result = compile_child(alias->child());
-        result->SetAlias(d::Identifier(alias->name()));
     } else if (dynamic_cast<const c::And *>(expression.operator->()) || dynamic_cast<const c::Or *>(expression.operator->())) {
         result = d::make_uniq<d::BoundConjunctionExpression>(dynamic_cast<const c::And *>(expression.operator->()) ?
             d::ExpressionType::CONJUNCTION_AND : d::ExpressionType::CONJUNCTION_OR,
