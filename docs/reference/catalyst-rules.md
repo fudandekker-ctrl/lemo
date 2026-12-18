@@ -1233,7 +1233,9 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 <a id="column-pruning"></a>
 ## ColumnPruning
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后单独普通 transformUp 清理 Project→Filter→Project；不将清理合并为同一方向遍历。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后在改写后的树上单独向上清理 Project→Filter→Project。清理通过 transformUpWithPruning 只遍历同时含 PROJECT 和 FILTER 的子树。清理只删除投影，因此缺少任一标记的子树不会在清理过程中产生匹配。清理用 unknown_rule_id，避免复用向下改写的无效标记。
+
+普通和 Generator 嵌套别名改写都需要字段提取。仅当整棵当前子树含 EXTRACT_VALUE 时才进入对应助手，保留子节点排序键、过滤条件和生成器中的提取。命中后仍收集全部相关表达式中的整列引用，防止将同时使用整列与字段的输入错误裁窄。普通列裁剪和 Generate 输入索引重算不受此条件限制。
 
 当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
 

@@ -85,7 +85,12 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
         }
         return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, generate->generator(), std::move(indices), generate->outer(), generate->qualifier(), generate->generator_output(), pruned); }()});
     }
-    if (generate) {
+    // Both aliasing helpers need an extraction. Include child expressions
+    // (e.g. sort keys) and keep all whole-column references when one exists.
+    const auto has_extract = [&] {
+        return plan->tree_pattern_bits().contains_pattern(TreePattern::EXTRACT_VALUE);
+    };
+    if (generate && has_extract()) {
         auto access = CurrentAccess::get();
         auto helper = NodeFactory<GeneratorNestedColumnAliasing>::make(access, options_value());
         if (auto result = helper->unapply(plan)) return result;
@@ -122,7 +127,8 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
         if (dynamic_cast<const LeafNode *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
         if (CurrentAccess::get().cast<const UpdateEventTimeWatermarkColumn>(child)) return plan;
     }
-    if (project || dynamic_cast<const Aggregate *>(&*plan) || dynamic_cast<const Expand *>(&*plan)) {
+    if ((project || dynamic_cast<const Aggregate *>(&*plan) || dynamic_cast<const Expand *>(&*plan)) &&
+        has_extract()) {
         const auto options = options_value();
         if (options.nested_schema_pruning_enabled) {
             auto access = CurrentAccess::get();
@@ -156,7 +162,11 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
     return {};
 }
 LogicalPlan::Ptr ColumnPruning::remove_project_before_filter(const Ptr &plan) {
-    return plan->transform_up([](const Ptr &node) -> std::optional<Ptr> {
+    // This pass only removes Projects. A missing pattern cannot appear below
+    // us, and the top-down pass's ineffective marks do not apply here.
+    return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_all_patterns({TreePattern::PROJECT, TreePattern::FILTER});
+    }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
         const auto *upper = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); if (!upper) return {};
         const auto *filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = upper->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); if (!filter) return {};
         const auto *lower = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = filter->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); if (!lower) return {};
@@ -171,8 +181,6 @@ LogicalPlan::Ptr ColumnPruning::remove_project_before_filter(const Ptr &plan) {
 LogicalPlan::Ptr ColumnPruning::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ColumnPruning plan");
     const auto rewritten = plan->transform_with_pruning([](const TreePatternBits &) { return true; }, rule_id(), [&](const Ptr &node) { return apply_locally(node); });
-    // Pruning can introduce Projects, so inspect the rewritten tree.
-    if (!rewritten->tree_pattern_bits().contains_all_patterns({TreePattern::PROJECT, TreePattern::FILTER})) return rewritten;
     return remove_project_before_filter(rewritten);
 }
 } // namespace lemo::catalyst
