@@ -52,6 +52,29 @@ INDEPENDENT_NATIVE_CASES = {
 
 SHARED_COLUMN_PERMISSION_CASES = frozenset(['column_select_allowed', 'column_count_star_allowed', 'column_count_constant_allowed', 'column_count_granted_allowed', 'column_count_denied', 'column_order_by_denied', 'column_group_by_denied', 'column_having_denied', 'column_projection_denied', 'column_filter_denied', 'column_star_denied', 'column_qualified_star_denied'])
 
+SHARED_PERMISSION_PROTOCOL_CASES = SHARED_COLUMN_PERMISSION_CASES | frozenset({
+    'table_select_grant',
+    'table_select_direct_denied',
+    'table_select_subquery_denied',
+    'table_select_cte_denied',
+    'set_role_elevation_denied',
+    'set_session_authorization_elevation_denied',
+    'schema_usage_revocation',
+    'table_revoke_local_role',
+    'table_revoke_connected_reader',
+    'table_regrant_and_revoke_connected_reader',
+    'session_role_restore_none',
+    'session_role_restore_reset',
+    'session_role_commit',
+    'session_role_rollback',
+    'session_authorization_reset',
+    'session_authorization_commit',
+    'session_authorization_rollback',
+    'session_local_role_commit',
+    'direct_column_select_revocation',
+    'prepared_column_select_revocation',
+})
+
 SHARED_SCHEMA_OWNER_CASES = frozenset({
     'schema_create_missing_owner', 'schema_create_explicit_owner', 'schema_alter_missing_owner',
     'schema_alter_owner_current_user', 'schema_alter_owner_current_role', 'schema_alter_owner_session_user',
@@ -62,7 +85,7 @@ def can_share_native_case(family, case):
     if family is None:
         return case in SHARED_SESSION_GUCS
     if family == 'resident-lifecycle':
-        return (case in SHARED_SESSION_CASES or case in SHARED_SCHEMA_OWNER_CASES or case in SHARED_COLUMN_PERMISSION_CASES
+        return (case in SHARED_SESSION_CASES or case in SHARED_SCHEMA_OWNER_CASES or case in SHARED_PERMISSION_PROTOCOL_CASES
                 or case in SHARED_RESIDENT_READ_CASES.get(family, ()))
     if family in SHARED_RESIDENT_READ_CASES:
         return case in SHARED_RESIDENT_READ_CASES[family]
@@ -2479,6 +2502,8 @@ SHARED_RESIDENT_READ_CASES.update({family: cases - INDEPENDENT_NATIVE_CASES.get(
 
 def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
+    if family == 'resident-lifecycle' and case in SHARED_PERMISSION_PROTOCOL_CASES:
+        return frozenset({'orders'})
     if family in ('native-query-joins', 'native-query-join-trees') and (case is None or case in REVIEWED_SEED_CASES[family]):
         return frozenset({'orders', 'native_values', 'native_empty'})
     if family in REVIEWED_SEED_CASES and (case is None or case in REVIEWED_SEED_CASES[family]):

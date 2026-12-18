@@ -97,11 +97,13 @@ def shared_command(command):
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
                 or not can_share_native_case(args[6], args[8])):
             return None
-        from resident_shared_cases import BIND_FUNCTION_CASES, READ_REVOCATION_CASES
+        from resident_shared_cases import BIND_FUNCTION_CASES, READ_REVOCATION_CASES, SHARED_PERMISSION_PROTOCOL_CASES
         if args[6] == 'native-query' and args[-1] in BIND_FUNCTION_CASES:
             return tuple([*args[:-2], *metadata, '--shared-bind-function-cases']), args[-1]
         if args[6] == 'native-query' and args[-1] in READ_REVOCATION_CASES:
             return tuple([*args[:-2], *metadata, '--shared-read-revocation-cases']), args[-1]
+        if args[6] == 'resident-lifecycle' and args[-1] in SHARED_PERMISSION_PROTOCOL_CASES:
+            return tuple([*args[:-2], *metadata, '--shared-protocol-permissions']), args[-1]
         if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
             return tuple([*args[:-2], *metadata, '--shared-chain-oracle']), args[-1]
         return tuple([*args[:-2], *metadata]), args[-1]

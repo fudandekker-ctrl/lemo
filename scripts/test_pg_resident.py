@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--shared-native-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--shared-protocol-permissions', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-read-revocation-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-bind-function-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--subcase', help='Run one check from a resident window, relation or value scenario')
@@ -116,6 +117,10 @@ def main():
     if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
             parser.error('Permission fixture requires shared native-query host')
+        seed_tables = frozenset({'orders'})
+    if args.shared_protocol_permissions:
+        if not args.shared_native_cases or args.case != 'resident-lifecycle':
+            parser.error('Protocol permission fixture requires shared resident-lifecycle host')
         seed_tables = frozenset({'orders'})
     if (args.shared_session_gucs or args.shared_chain_oracle) and not args.shared_native_cases:
         parser.error('Private Resident fixture flags require the shared fixture host')
@@ -872,6 +877,9 @@ def main():
                         policy_master(policy, execute=True)
                     assert len(policy_masters) <= 4, 'TopN policy pool exceeded the existing four-policy peak'
                     active_case_root = fixture_root
+                if args.shared_protocol_permissions:
+                    from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES
+                    assert case in SHARED_PERMISSION_PROTOCOL_CASES, ('Case outside protocol permission fixture', case)
                 if args.shared_bind_function_cases:
                     from resident_shared_cases import BIND_FUNCTION_CASES
                     assert case in BIND_FUNCTION_CASES, ('Case outside Bind fixture', case)
@@ -1158,7 +1166,7 @@ def main():
                     finally:
                         close(observer)
             if args.shared_native_cases:
-                from resident_shared_cases import SHARED_SESSION_CASES, SHARED_SCHEMA_OWNER_CASES, SHARED_COLUMN_PERMISSION_CASES
+                from resident_shared_cases import SHARED_SESSION_CASES, SHARED_SCHEMA_OWNER_CASES, SHARED_PERMISSION_PROTOCOL_CASES
                 db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
                 def empty_session_registry(timeout=6):
                     deadline=time.monotonic()+timeout
@@ -1172,11 +1180,12 @@ def main():
                         check_session_behavior(subcase=args.subcase, sockets=sockets, client=client,
                             query=query, failed=failed, literal=literal, empty_registry=empty_session_registry)
                     else:
-                        column_case = args.subcase in SHARED_COLUMN_PERMISSION_CASES
+                        permission_case = args.subcase in SHARED_PERMISSION_PROTOCOL_CASES
                         hba = frontend/'data/pg_hba.conf'
-                        original_hba = hba.read_bytes() if column_case else None
-                        if column_case:
-                            assert query("SELECT rolname FROM pg_roles WHERE rolname='lemo_reader'") == [], 'Column fixture requires an unowned role name'
+                        original_hba = hba.read_bytes() if permission_case else None
+                        original_identity = query('SELECT current_user, session_user') if permission_case else None
+                        if permission_case:
+                            assert query("SELECT rolname FROM pg_roles WHERE rolname='lemo_reader'") == [], 'Protocol permission fixture requires an unowned role name'
                         try:
                             run_lifecycle(binary=binary,root=case_root,endpoint=endpoint,run=run,start=start,
                                 install=install,sockets=sockets,frontend=frontend,db=db,file=file,typed=typed,
@@ -1185,9 +1194,10 @@ def main():
                                 literal=literal,replace_client=replace_client,subcase=args.subcase,
                                 prepare_oracle=False,fixture_root=root,chain_reference=chain_reference)
                         finally:
-                            if column_case:
+                            if permission_case:
                                 try:
-                                    query('RESET ROLE; RESET SESSION AUTHORIZATION')
+                                    query('ROLLBACK; RESET ROLE; RESET SESSION AUTHORIZATION')
+                                    assert query('SELECT current_user, session_user') == original_identity
                                     if query("SELECT rolname FROM pg_roles WHERE rolname='lemo_reader'"):
                                         query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
                                 finally:

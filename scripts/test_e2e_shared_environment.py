@@ -292,6 +292,22 @@ class SharedSelection(unittest.TestCase):
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
 
+    def test_protocol_permission_cases_use_a_bounded_orders_only_host(self):
+        from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES, required_seed_tables
+        host = None
+        for case in SHARED_PERMISSION_PROTOCOL_CASES:
+            selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case])
+            self.assertIsNotNone(selected)
+            self.assertIn('--shared-protocol-permissions', selected[0])
+            if host is not None:
+                self.assertEqual(host, selected[0])
+            host = selected[0]
+            self.assertEqual(required_seed_tables('resident-lifecycle', case), frozenset({'orders'}))
+        for case in ('scram_password_authentication', 'unknown_permission_case'):
+            self.assertIsNone(shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case]))
+            self.assertIsNone(required_seed_tables('resident-lifecycle', case))
+        self.assertIsNone(required_seed_tables('resident-lifecycle', None))
+
     def test_join_and_cte_acl_cases_share_only_after_restoration(self):
         from resident_shared_cases import can_share_native_case
         for family, case in (

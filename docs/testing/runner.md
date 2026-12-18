@@ -112,7 +112,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 多参数 COUNT、regr_count、GROUPING SETS 的具名缓存撤权用例及 generate_series 的 execute/LIMIT 0 两个撤权用例复用各自同族宿主，前后检查 PG 状态。角色、prepared statement 及 PUBLIC 函数授权按自有对象和恢复责任在异常退出时清理；保留 `42501`，恢复后用独立 DuckDB 数值/行袋 oracle 或既有显式序列结果验收。多参数 COUNT 的参考查询显式排除任一参数为 NULL 的行。函数状态快照包含 `count`、`regr_count`、`generate_series`；两个权限组别名仍独立执行，超时不变；受管种表准备采用下文的最小集合。
 
-已审核 COUNT 与 GROUPING SETS 的共享选择仅准备 `native_values`、`native_empty`；生成器仅准备 `orders`。按场景处理器及已注册用例维护种表白名单，未知选择完整准备，原独立权限组别名不进入共享。十二个 `column_*` 权限用例复用 Resident 服务，每例保留原 libpq 结果/错误码/命令标签断言，退出关闭 reader、清理本例角色授权并恢复 `pg_hba.conf` 字节与重新加载配置；PG 状态围栏仍逐例检查。
+已审核 COUNT 与 GROUPING SETS 的共享选择仅准备 `native_values`、`native_empty`；生成器仅准备 `orders`。按场景处理器及已注册用例维护种表白名单，未知选择完整准备，原独立权限组别名不进入共享。十二个 `column_*` 及同族已审核的二十个角色、会话身份、表权限/撤权用例共用专用 orders-only Resident 宿主。每例保留原 libpq 结果/错误码/命令标签及事务身份断言，退出关闭 reader、回滚未完成事务、恢复控制连接身份、清理本例角色授权并恢复 `pg_hba.conf` 字节与重新加载配置；PG 状态围栏仍逐例检查。SCRAM 错误密码认证用例保持独立，私有宿主拒绝其他 case；未知和整族选择保留完整种表准备。
 
 `distributed-topn` 已审核共享用例在宿主内复用同策略测试 Master/Worker；每例仍释放 CLI 查询、确认查询与 Worker 空闲，失败丢弃宿主。同一池最多四种策略，AQE 配置改变前先回收旧池，不扩大原四策略峰值；服务在宿主退出时统一清理。`policy_preparation` 单独计时，`policy-pool.json` 记录池代次和端点供核查复用。
 
