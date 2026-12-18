@@ -238,6 +238,8 @@ Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前
 
 建立或结束读取 pin、提交操作和回收状态仍使用原写事务。每个服务实例为获取读取保护和结束读取分别保留至多一条空闲 SQLite 连接。按当前目录 ID 独占取出，未命中时在槽锁外建连。获取保护须完成持久事务与固定版本描述，结束读取须完成提交、回滚或取消登记。只有操作成功且连接没有其他持有者时才归还。错误、取消退出或提交结果未知时丢弃借出的连接，已持久化的 pin 仍按原事务身份处理。每次请求都执行原身份、版本与重放校验。结束读取只访问事务记录和 pin，无需创建仓库读取器。发布写入和普通描述均不借用这两条连接。
 
+启动时在同一 Schema 事务内为 `ice_commits` 建立两个非唯一索引。`(catalog, table_id)` 使历史版本定位和计数可按表限定范围，表内顺序仍由原提交行的 `rowid` 决定。`(catalog, metadata, table_id)` 用于按元信息 URI 核对身份，仍检查命名空间、表名和多重身份歧义。按版本获取读取保护时，直接使用同一事务内已核对的表 ID。索引不改变[历史版本保留规则](managed-tables.md)，也不消除单表长历史的顺序计数成本。
+
 旧活跃读取缺少身份记录时，在原获取事务内按 catalog/transaction ID 定点恢复，只接受原不可变元信息能唯一证明的身份；无法证明或已有身份冲突时继续拒绝，不用普通描述请求触发全库回填。服务重启仍在接纳请求前执行迁移，不使用跨 root 的进程全局“已初始化”标志。
 
 固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [SqlCatalog::Make](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc) 会调用 store 的 `Initialize`；[SqlCatalogTest.SetUp](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc) 创建并持有 Catalog/Store。Lemo 保留就绪检查和原生加载、提交合同，将持久 Schema 的初始化放到已有服务生命周期。SQLite 的 [事务合同](https://www.sqlite.org/lang_transaction.html#read_transactions_versus_write_transactions) 允许多个读事务，但 `BEGIN IMMEDIATE` 会申请唯一写事务；启用 WAL 不会把这个写事务变成并发读。

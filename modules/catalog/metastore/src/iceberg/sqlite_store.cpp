@@ -192,6 +192,12 @@ Status SqliteStore::InitializeSchema() {
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_commits(catalog TEXT NOT NULL,operation TEXT NOT "
                     "NULL,payload TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT "
                     "NULL,metadata TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
+        // Within one table the implicit rowid suffix preserves commit order.
+        // Metadata identity lookup must still detect ambiguous historical rows.
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_commits_table "
+                                       "ON ice_commits(catalog,table_id)"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_commits_metadata "
+                                       "ON ice_commits(catalog,metadata,table_id)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_unchanged_writes("
             "catalog TEXT NOT NULL,operation TEXT NOT NULL,payload TEXT NOT NULL,table_id TEXT NOT NULL,"
             "ns TEXT NOT NULL,name TEXT NOT NULL,metadata TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
@@ -977,11 +983,10 @@ Result<std::string> SqliteStore::begin_read_transaction(std::string_view transac
             if(!expected_id.empty() && table_id!=expected_id)return CommitFailed("read table identity changed");
             if (revision > 0) {
                 Statement historical(db_,
-                    "SELECT metadata FROM ice_commits WHERE catalog=? AND table_id=(SELECT table_id FROM "
-                    "ice_tables WHERE catalog=? AND ns=? AND name=?) ORDER BY rowid LIMIT 1 OFFSET ?");
-                historical.bind(1, catalog_); historical.bind(2, catalog_);
-                historical.bind(3, ns); historical.bind(4, table);
-                sqlite3_bind_int64(historical.stmt, 5, revision - 1);
+                    "SELECT metadata FROM ice_commits WHERE catalog=? AND table_id=? ORDER BY rowid LIMIT 1 OFFSET ?");
+                historical.bind(1, catalog_);
+                historical.bind(2, table_id);
+                sqlite3_bind_int64(historical.stmt, 3, revision - 1);
                 if (!historical.next()) return NotFound("catalog revision not found");
                 location = historical.text(0);
             }
