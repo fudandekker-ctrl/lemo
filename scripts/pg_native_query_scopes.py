@@ -219,11 +219,22 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
         assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
         query('SET plan_cache_mode=auto')
-        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-        query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
-        failed('EXECUTE native_composition(6,3,1)','42501')
-        failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
-        query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+        owned_role = False
+        try:
+            query('CREATE ROLE lemo_reader LOGIN')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+            assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
+            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+            failed('EXECUTE native_composition(6,3,1)','42501')
+            failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
+            query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+            actual=query('EXECUTE native_composition(6,3,1)')
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(composition_parameter,[6,3,1]),actual
+        finally:
+            query('RESET ROLE; DEALLOCATE native_composition')
+            if owned_role:
+                query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
 
     checks = {
         'correlated_count_subquery': check_correlated_count_subquery,

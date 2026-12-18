@@ -2236,7 +2236,7 @@ print(json.dumps(result))
                 print('PASS native PG scenario '+args.case,flush=True)
                 (root/'native-query-scenario.json').write_text(json.dumps({'case':args.case,'subcase':args.subcase,'status':'passed','partitions':5,'workers':2},indent=2)+'\n')
             if args.shared_native_cases:
-                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case in ('native-query', 'native-query-windows', 'native-query-range', 'native-query-window-values', 'native-query-aggregates', 'native-query-counts', 'native-query-grouping-sets') else None)
+                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case in ('native-query', 'native-query-windows', 'native-query-range', 'native-query-window-values', 'native-query-aggregates', 'native-query-counts', 'native-query-grouping-sets', 'native-query-joins', 'native-query-join-trees', 'native-query-scopes') else None)
             else:
                 run_native_case(root, db)
             return

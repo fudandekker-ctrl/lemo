@@ -157,7 +157,6 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNone(shared.shared_command([*good, '--timing']))
         self.assertIsNone(shared.shared_command([*good[:-1], '../other']))
         self.assertIsNone(shared.shared_command([*base, '--case', 'native-query-protocol', '--subcase', 'cancel_hot_join_and_recover_connection']))
-        self.assertIsNone(shared.shared_command([*base, '--case', 'native-query-joins', '--subcase', 'prepared_outer_join_and_permissions']))
         for family, case in (
             ('native-query-set-operations', 'ordered_except_all'),
             ('native-query-windows', 'typed_frame_rows'),
@@ -284,7 +283,7 @@ class SharedSelection(unittest.TestCase):
     def test_minimal_native_seeds_and_column_permission_sharing(self):
         from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
         for family, cases in REVIEWED_SEED_CASES.items():
-            wanted = frozenset({'orders'} if family == 'native-generators' else {'native_values', 'native_empty'})
+            wanted = (frozenset({'orders'}) if family == 'native-generators' else frozenset({'orders', 'native_values', 'native_empty'}) if family in ('native-query-joins', 'native-query-join-trees') else frozenset({'native_values', 'native_empty'}))
             for case in (None, *cases):
                 self.assertEqual(required_seed_tables(family, case), wanted)
             self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
@@ -292,6 +291,18 @@ class SharedSelection(unittest.TestCase):
             selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case])
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
+
+    def test_join_and_cte_acl_cases_share_only_after_restoration(self):
+        from resident_shared_cases import can_share_native_case
+        for family, case in (
+            ('native-query-joins', 'prepared_outer_join_and_permissions'),
+            ('native-query-join-trees', 'prepared_join_tree_revoke_execute'),
+            ('native-query-join-trees', 'prepared_join_tree_revoke_explain'),
+            ('native-query-scopes', 'prepared_scope_and_permissions'),
+        ):
+            self.assertTrue(can_share_native_case(family, case))
+            self.assertIsNotNone(shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', family, '--subcase', case]))
+        self.assertFalse(can_share_native_case('native-query-join-trees', 'prepared_join_tree_and_permissions'))
 
     def test_count_grouping_and_series_acl_cases_reuse_family_hosts(self):
         from resident_shared_cases import can_share_native_case

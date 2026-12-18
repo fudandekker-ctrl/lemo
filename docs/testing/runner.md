@@ -116,6 +116,8 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `distributed-topn` 已审核共享用例在宿主内复用同策略测试 Master/Worker；每例仍释放 CLI 查询、确认查询与 Worker 空闲，失败丢弃宿主。同一池最多四种策略，AQE 配置改变前先回收旧池，不扩大原四策略峰值；服务在宿主退出时统一清理。`policy_preparation` 单独计时，`policy-pool.json` 记录池代次和端点供核查复用。
 
+Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_join_tree_revoke_*` 和 scope 的 `prepared_scope_and_permissions` 在每次真实 reader 执行成功后撤销 `orders` SELECT，保留原 EXECUTE/EXPLAIN `42501`，恢复授权后用独立 DuckDB 有序参考校验原 prepared statement；退出回收自有角色、授权和 statement。Join reader 同时保有 `native_values` 权限，避免由其他表缺权掩盖目标撤权；四例复用各自同族宿主并逐例核对 PG 状态，Join tree 权限组别名仍独立。已审核 joins/join-trees 仅准备 `orders`、`native_values`、`native_empty` 三张种表，scope 保留完整准备；未知选择完整回退，数据与超时不变。
+
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。
 
 `pg_native_query` 的四个 `bind_function_revocation_*` 用例复用服务，关闭独立 reader 的事务/Portal、恢复内置函数 PUBLIC 权限并清理自有角色；native-query 共享 case 前后核对 PG 状态快照。四个用例使用独立的共享宿主配置，仅导入和绑定 `orders`；五个 `revoked_join_*`、`revoked_scan_*`、`revoked_function_execute` 用例使用另一个仅含 `orders` 的共享宿主配置，逐例恢复权限、清理自有 prepared statement 和角色，并验证恢复后可以继续执行。整族其他共享用例仍保留完整种表；两个权限组别名保持独立执行。

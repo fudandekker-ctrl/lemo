@@ -80,11 +80,13 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
         if subcase in (None, 'left_join_order_and_limit', case_id):
             rows(sql, ordered=True)
 
+    prepared_bodies = {}
     prepared_case = 'prepared_outer_join_and_permissions'
     known.add(prepared_case)
     if selected(prepared_case):
         left_parameter='SELECT l.user_id,r.amount FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id AND $1 ORDER BY l.user_id NULLS LAST,l.amount,r.amount'
         query('SET plan_cache_mode=force_generic_plan; PREPARE native_left(boolean) AS '+left_parameter)
+        prepared_bodies['native_left'] = left_parameter
         for value in ['TRUE','FALSE','NULL']:
             actual=query('EXECUTE native_left('+value+')')
             expected_left=native_ordered_expected(left_parameter,[None if value=='NULL' else value=='TRUE'])
@@ -125,6 +127,7 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
             prepared_name='native_'+outer_kind.lower()
             prepared_outer='SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND $1 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount LIMIT 9 OFFSET 2'
             query('SET plan_cache_mode=force_generic_plan; PREPARE '+prepared_name+'(boolean) AS '+prepared_outer)
+            prepared_bodies[prepared_name] = prepared_outer
             for argument in ['TRUE','FALSE','NULL']:
                 actual=query('EXECUTE '+prepared_name+'('+argument+')')
                 expected_outer=native_ordered_expected(prepared_outer,[None if argument=='NULL' else argument=='TRUE'])
@@ -133,13 +136,29 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
             assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
             query('SET plan_cache_mode=auto')
     if selected(prepared_case):
-        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-        query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
-        failed('EXECUTE native_left(TRUE)','42501')
-        failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
-        failed('EXECUTE native_right(TRUE)','42501')
-        failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
-        query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+        owned_role = False
+        try:
+            query('CREATE ROLE lemo_reader LOGIN')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders,business.native_values TO lemo_reader; SET ROLE lemo_reader')
+            def reader_results():
+                for name, body in prepared_bodies.items():
+                    actual=query('EXECUTE '+name+'(TRUE)')
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body,[True]),(name,actual)
+            reader_results()
+            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+            failed('EXECUTE native_left(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
+            failed('EXECUTE native_right(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
+            query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+            reader_results()
+        finally:
+            query('RESET ROLE')
+            for name in prepared_bodies:
+                query('DEALLOCATE '+name)
+            if owned_role:
+                query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
 
     if subcase is not None and subcase not in known and subcase not in (
         'outer_join_kinds', 'exists_on_outer_join', 'grouped_alias_filters',

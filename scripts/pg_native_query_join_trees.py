@@ -111,15 +111,26 @@ def run_join_trees(*, assert_composition, distributed_explain, failed, literal, 
             assert query('EXECUTE native_multi(TRUE,5,2)')
         query('SET plan_cache_mode=auto')
         if selected in (None, *permission_cases):
-            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+            owned_role = False
             try:
+                query('CREATE ROLE lemo_reader LOGIN')
+                owned_role = True
+                query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders,business.native_values TO lemo_reader; SET ROLE lemo_reader')
+                def reader_result():
+                    actual=query('EXECUTE native_multi(TRUE,5,2)')
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,[True,5,2]),actual
+                reader_result()
+                query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
                 if selected in (None, 'prepared_join_tree_revoke_execute'):
                     failed('EXECUTE native_multi(TRUE,5,2)','42501')
                 if selected in (None, 'prepared_join_tree_revoke_explain'):
                     failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
+                query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+                reader_result()
             finally:
-                query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+                query('RESET ROLE; DEALLOCATE native_multi')
+                if owned_role:
+                    query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
 
     shape_ids = check_distributed_join_tree_shapes()
     ordered_ids = check_ordered_join_trees()
