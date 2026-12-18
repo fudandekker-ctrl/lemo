@@ -29,6 +29,8 @@ def is_named_case(case):
 
 # These named checks change persistent ACL/roles or exercise cancellation.
 # Alias/group selectors reaching those checks must remain excluded too.
+BIND_FUNCTION_CASES = frozenset(['bind_function_revocation_generic_local', 'bind_function_revocation_generic_business', 'bind_function_revocation_custom_local', 'bind_function_revocation_custom_business'])
+
 INDEPENDENT_NATIVE_CASES = {
     'parameter-slice': frozenset({'cached_column_revoke'}),
     'timestamp': frozenset({'text_binary_parameter_roundtrip'}),
@@ -41,8 +43,8 @@ INDEPENDENT_NATIVE_CASES = {
         'read_and_function_permission_revocation', 'bind_time_function_revocation',
         'revoked_join_execute', 'revoked_join_explain', 'revoked_scan_execute',
         'revoked_scan_explain', 'revoked_function_execute',
-        'bind_function_revocation_generic_local', 'bind_function_revocation_generic_business',
-        'bind_function_revocation_custom_local', 'bind_function_revocation_custom_business',
+
+
     }),
     'native-query-scopes': frozenset({'relation_alias_binding', 'prepared_scope_and_permissions'}),
     'native-query-aggregates': frozenset({'cached_statistical_function_permissions'}),
@@ -341,6 +343,8 @@ SHARED_RESIDENT_READ_CASES = {
         'table_correlated_any_all',
     }),
     'correlated-slice': frozenset({
+        'zero_limit_column_acl',
+        'zero_limit_function_acl',
         'exact_decimal_membership',
         'exact_decimal_scalar',
         'limit_cardinality',
@@ -2130,3 +2134,13 @@ SHARED_SPARK_SUCCESSES = frozenset({
     'column_mapping_and_assignment', 'cte_write', 'from_first_write', 'temporal_assignment',
     'ansi_decimal_assignment',
 })
+
+
+def required_seed_tables(family, case):
+    """Reviewed managed seed dependencies; unknown selections keep full setup."""
+    if family == 'native-query' and case in BIND_FUNCTION_CASES:
+        return frozenset({'orders'})
+    if family == 'correlated-slice' and (case in (None, 'scalar_limit_and_offset')
+                                       or case in SHARED_RESIDENT_READ_CASES[family]):
+        return frozenset({'items'})
+    return None

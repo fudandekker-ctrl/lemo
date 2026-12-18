@@ -235,11 +235,17 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
             query('RESET ROLE')
 
     def check_bind_time_function_revocation():
-        if subcase is not None:
-            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; '
-                  'GRANT SELECT ON business.orders TO lemo_reader')
-        selected = subcase if subcase != 'bind_time_function_revocation' else None
-        check_bind_function_revocation(client, root, selected=selected)
+        owned_role = False
+        try:
+            if subcase is not None:
+                query('CREATE ROLE lemo_reader LOGIN')
+                owned_role = True
+                query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+            selected = subcase if subcase != 'bind_time_function_revocation' else None
+            check_bind_function_revocation(client, root, selected=selected)
+        finally:
+            if owned_role:
+                query('RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
 
     checks = {
         'native_query_result_and_plan': check_native_query_result_and_plan,

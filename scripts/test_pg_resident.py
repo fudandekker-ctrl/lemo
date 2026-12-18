@@ -103,12 +103,19 @@ def main():
     parser.add_argument('--shared-native-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--shared-bind-function-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--subcase', help='Run one check from a resident window, relation or value scenario')
     parser.add_argument('--worker-replacement-fixture', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
+    from resident_shared_cases import required_seed_tables
+    seed_tables = required_seed_tables(args.case, args.subcase)
+    if args.shared_bind_function_cases:
+        if not args.shared_native_cases or args.case != 'native-query':
+            parser.error('Bind function fixture requires shared native-query host')
+        seed_tables = frozenset({'orders'})
     if (args.shared_session_gucs or args.shared_chain_oracle) and not args.shared_native_cases:
         parser.error('Private Resident fixture flags require the shared fixture host')
     if args.shared_native_cases:
@@ -406,7 +413,7 @@ def main():
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
         extra_tables=[]
-        if args.case not in FOCUSED_WITHOUT_TPCDS:
+        if seed_tables is None and args.case not in FOCUSED_WITHOUT_TPCDS:
             extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
             for name in extra_tables:
                 fields=pin['schemas'][name]
@@ -597,6 +604,9 @@ def main():
         warehouse=root/'warehouse';warehouse.mkdir()
         metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
+        if (args.worker_replacement_fixture and args.case == 'native-lifecycle'
+                and args.subcase in (None, 'replace_killed_worker_during_query')):
+            master_args += ['--master-worker-lease-ms', '3000']
         if args.case == 'extension-assessment':
             master_args.extend(['--master-frontend-role', 'lemo_lateral_reader'])
         spark_source_files=[]
@@ -662,11 +672,14 @@ def main():
         if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
         for name,path in native_files.items():fixture_sources[name]=[path]
+        if seed_tables is not None:
+            assert seed_tables <= fixture_sources.keys(), ('Missing declared seed', seed_tables)
+            fixture_sources = {name: paths for name, paths in fixture_sources.items() if name in seed_tables}
         # The lifecycle and AQE checks need a Shuffle -> broadcast transition.
         if args.case in (None, 'resident-lifecycle', 'resident-windows', 'resident-aqe'):
             master_args.extend(['--query-join-strategy','shuffle'])
         (root/'fixture-manifest.json').write_text(json.dumps({
-            'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
+            'case':args.case, 'tpcds_fixtures':seed_tables is None and args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident',
             'common_checks_executed':args.case is None and args.subcase in (None, 'two_worker_query_acceptance'),
             'tables':list(fixture_sources),
@@ -743,7 +756,9 @@ def main():
             delayed_branch = (1 if args.case.endswith('-forward') else 0) if sibling_order else None
             completion_gate = LateCompletionGate(endpoint, root, delayed_branch)
             registration_endpoint = completion_gate.proxy.endpoint
-        worker_binary = args.worker_replacement_fixture.resolve() if args.worker_replacement_fixture and args.case == 'resident-lifecycle' and args.subcase in (None, 'worker_replacement') else binary
+        replacement_case = ((args.case == 'resident-lifecycle' and args.subcase in (None, 'worker_replacement'))
+                            or (args.case == 'native-lifecycle' and args.subcase in (None, 'replace_killed_worker_during_query')))
+        worker_binary = args.worker_replacement_fixture.resolve() if args.worker_replacement_fixture and replacement_case else binary
         worker_endpoint=start([worker_binary,'worker',registration_endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
         worker_processes=[worker_process]
         if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):
@@ -825,6 +840,9 @@ def main():
 
             def execute_shared_case(case):
                 nonlocal client, db, active_case_root
+                if args.shared_bind_function_cases:
+                    from resident_shared_cases import BIND_FUNCTION_CASES
+                    assert case in BIND_FUNCTION_CASES, ('Case outside Bind fixture', case)
                 case_root = fixture_root / 'shared-cases' / case
                 case_root.mkdir(parents=True, exist_ok=False)
                 active_case_root = case_root
@@ -1007,19 +1025,24 @@ def main():
             saved.with_suffix('.explain.txt').write_text(physical)
             output = execute_native(active_case_root/(saved.stem+'-execution'), options)
             return observed_native_plan(options, output)
-        run([binary,'frontend','pg','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','orders','--frontend-pg-binding-source','orders'])
+        if 'orders' in fixture_sources:
+            run([binary,'frontend','pg','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','orders','--frontend-pg-binding-source','orders'])
         if recovery:
             from pg_spark_aqe import run_spark_aqe
             run_spark_aqe(client=client, query=query, db=db, source_files=spark_source_files,
                           root=root, literal=literal, endpoint=endpoint, case=args.case, completion_gate=completion_gate)
             return
-        bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
+        if 'items' in fixture_sources:
+            bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
         if args.case == 'distributed-aggregates':
             bind_test_source(sockets/'.s.PGSQL.55439', 'aggregate_single', 'aggregate_single')
         if args.case in ('native-query-ordering', 'native-query-window-values'):
             bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
-        bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
+        if 'money' in fixture_sources:
+            bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
+            if name not in fixture_sources:
+                continue
             bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         for name,path in statistics_tables:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         for name,path in optimizer_tables:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
@@ -1033,7 +1056,9 @@ def main():
             for name in temporal_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         if args.case=='timestamp':bind_test_source(sockets/'.s.PGSQL.55439', 'timestamp_values', 'timestamp_values')
         if args.case=='blob':bind_test_source(sockets/'.s.PGSQL.55439', 'blob_values', 'blob_values')
-        for name in native_files:bind_test_source(sockets/'.s.PGSQL.55439',name,name)
+        for name in native_files:
+            if name in fixture_sources:
+                bind_test_source(sockets/'.s.PGSQL.55439',name,name)
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -2152,7 +2177,7 @@ print(json.dumps(result))
                 print('PASS native PG scenario '+args.case,flush=True)
                 (root/'native-query-scenario.json').write_text(json.dumps({'case':args.case,'subcase':args.subcase,'status':'passed','partitions':5,'workers':2},indent=2)+'\n')
             if args.shared_native_cases:
-                run_shared_resident_cases(run_native_case)
+                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case == 'native-query' else None)
             else:
                 run_native_case(root, db)
             return
@@ -2417,7 +2442,7 @@ print(json.dumps(result))
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
-            def run_shared_oracle_cases(execute):
+            def run_shared_oracle_cases(execute, *, check_state=None):
                 def run_read_case(case_root, duckdb_cursor):
                     nonlocal oracle_client, evidence, error_evidence
                     previous_oracle = oracle_client
@@ -2435,7 +2460,7 @@ print(json.dumps(result))
                             oracle_client = previous_oracle
                 oracle_client.close()
                 clients.remove(oracle_client)
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=check_state)
             if args.case=='domain-adoption':
                 from pg_resident_additional_read_cases import run_domain_adoption
                 def execute_read_case(case_root):
@@ -2513,7 +2538,7 @@ print(json.dumps(result))
                 def execute_read_case(case_root):
                     return run_correlated_slice(args=args, check=check, client=client, evidence=evidence, literal=literal, oracle_client=oracle_client, query=query, root=case_root)
                 if args.shared_native_cases:
-                    run_shared_oracle_cases(execute_read_case)
+                    run_shared_oracle_cases(execute_read_case, check_state=shared_pg_state)
                 else:
                     execute_read_case(root)
                 return

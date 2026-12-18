@@ -360,17 +360,28 @@ def run_correlated_slice(*, args, check, client, evidence, literal, oracle_clien
         failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
     acl=[]
     if args.subcase in (None, 'zero_limit_column_acl', 'zero_limit_function_acl'):
-        query('CREATE ROLE lemo_slice_reader; GRANT USAGE ON SCHEMA business TO lemo_slice_reader; GRANT SELECT(id,amount) ON business.items TO lemo_slice_reader')
-        query('CREATE FUNCTION business.slice_key(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS '+literal('SELECT $1')+'; REVOKE EXECUTE ON FUNCTION business.slice_key(integer) FROM PUBLIC; SET ROLE lemo_slice_reader')
-        for case_id, sql in (
-            ('zero_limit_column_acl', 'SELECT a.k,(SELECT b.amount FROM business.items b WHERE b.id=a.k ORDER BY b.label LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)'),
-            ('zero_limit_function_acl', 'SELECT a.k,(SELECT business.slice_key(b.id) FROM business.items b WHERE b.id=a.k ORDER BY b.id LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)'),
-        ):
-            if args.subcase not in (None, case_id):
-                continue
-            rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='42501',(sql,rows,errors)
-            acl.append({'sql':sql,'error':errors[0]['C']})
-        query('RESET ROLE')
+        owned_role = owned_function = False
+        try:
+            query('CREATE ROLE lemo_slice_reader')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_slice_reader; GRANT SELECT(id,amount) ON business.items TO lemo_slice_reader')
+            query('CREATE FUNCTION business.slice_key(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS '+literal('SELECT $1'))
+            owned_function = True
+            query('REVOKE EXECUTE ON FUNCTION business.slice_key(integer) FROM PUBLIC; SET ROLE lemo_slice_reader')
+            for case_id, sql in (
+                ('zero_limit_column_acl', 'SELECT a.k,(SELECT b.amount FROM business.items b WHERE b.id=a.k ORDER BY b.label LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)'),
+                ('zero_limit_function_acl', 'SELECT a.k,(SELECT business.slice_key(b.id) FROM business.items b WHERE b.id=a.k ORDER BY b.id LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)'),
+            ):
+                if args.subcase not in (None, case_id):
+                    continue
+                rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='42501',(sql,rows,errors)
+                acl.append({'sql':sql,'error':errors[0]['C']})
+        finally:
+            query('RESET ROLE')
+            if owned_function:
+                query('DROP FUNCTION business.slice_key(integer)')
+            if owned_role:
+                query('DROP OWNED BY lemo_slice_reader; DROP ROLE lemo_slice_reader')
     if args.subcase is not None and not (evidence or failures or acl):
         raise ValueError(f'unknown correlated-slice subcase: {args.subcase}')
     (root/'correlated-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'acl':acl},indent=2)+'\n')
@@ -1997,15 +2008,17 @@ def run_native_lifecycle(*, args, binary, children, client, clients, db, endpoin
         cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
         (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
     if args.subcase in (None, 'replace_killed_worker_during_query'):
-        # An actual killed Worker is replaced while the same native PG query waits.
-        os.kill(worker_process.pid,signal.SIGSTOP)
-        client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
-        deadline=time.monotonic()+3
-        while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
-        worker_process.kill();worker_process.wait(timeout=3)
-        start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
-        rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0]
-        assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
+        from pg_worker_replacement import check_worker_replacement
+        def run_replacement_command(command):
+            import subprocess
+            return subprocess.check_output(list(map(str, command)), text=True, timeout=15)
+        worker_process = check_worker_replacement(
+            binary=binary, root=root, endpoint=endpoint, start=start,
+            run=run_replacement_command, children=children, client=client, db=db,
+            worker_process=worker_process, diagnostics=diagnostics,
+            empty_registry=empty_registry,
+            gate_root=root/'worker' if args.worker_replacement_fixture else None,
+            expected_mean=db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])
     # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
     def suspended():
         c=Client(sockets/'.s.PGSQL.55439');clients.append(c)

@@ -11,7 +11,7 @@ from test_pg_custom_scan import packet
 
 def check_worker_replacement(*, binary, root, endpoint, start, run, children,
                              client, db, worker_process, diagnostics,
-                             empty_registry, gate_root):
+                             empty_registry, gate_root, expected_mean=None):
     assert gate_root is not None, 'worker_replacement requires its registered test Worker fixture'
     phases = {}
     last = time.monotonic()
@@ -56,7 +56,8 @@ def check_worker_replacement(*, binary, root, endpoint, start, run, children,
     phase('start_replacement_worker')
     rows, errors, _, _ = client.read_until(b'Z')
     phase('recover_and_return_result')
-    expected_mean = db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
+    if expected_mean is None:
+        expected_mean = db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
     assert not errors and len(rows) == 1 and rows[0][0] == '1000', (rows, errors)
     assert math.isclose(float(rows[0][1]), expected_mean, rel_tol=1e-12), rows
     assert client.key[0] == backend

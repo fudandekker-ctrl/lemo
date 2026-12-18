@@ -2227,7 +2227,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_native_lifecycle_cancel PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_native_lifecycle_recovery --subcases
       replace_killed_worker_during_query disconnect_releases_portal backend_death_releases_portal_and_reconnects master_loss_releases_portal_and_frontend_survives
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-lifecycle)
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-lifecycle --worker-replacement-fixture $<TARGET_FILE:worker_replacement_fixture>)
     set_tests_properties(pg_native_lifecycle_recovery PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_native_analyzer --subcases
       integer_division_output_oid integer_addition_output_oid average_output_oid empty_average_output_oid sum_numeric_output_oid

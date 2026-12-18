@@ -185,6 +185,7 @@ class SharedSelection(unittest.TestCase):
             ('nested-slice-distinct', 'hashagg_on_force_custom_plan_duplicates'),
             ('derived-slice-demand', 'force_custom_plan_depth_1_case'),
             ('cte-slice-demand', 'force_custom_plan_case'),
+            ('native-query', 'bind_function_revocation_generic_business'),
             ('slice-combination-audit', 'inline'),
             ('constant-slice', 'membership_add_subtract'),
             ('parameter-slice', 'exact_numeric38_slice'),
@@ -197,7 +198,6 @@ class SharedSelection(unittest.TestCase):
             ('native-query-join-trees', 'prepared_join_tree_and_permissions'),
             ('native-query-range', 'prepared_range_permissions'),
             ('native-query', 'bind_time_function_revocation'),
-            ('native-query', 'bind_function_revocation_generic_business'),
             ('native-query-scopes', 'relation_alias_binding'),
             ('native-query-aggregates', 'cached_statistical_function_permissions'),
             ('native-query-grouping-sets', 'cached_grouping_permission_revocation'),
@@ -249,6 +249,8 @@ class SharedSelection(unittest.TestCase):
             ('native-lifecycle', 'integer_text_binary_null'),
             ('native-values', 'prepared_numeric_reuse'),
             ('correlated-slice', 'membership_limit_and_offset'),
+            ('correlated-slice', 'zero_limit_function_acl'),
+            ('correlated-slice', 'zero_limit_column_acl'),
             ('extension-assessment', 'prepared_sample'),
         ):
             self.assertTrue(can_share_native_case(family, case))
@@ -259,12 +261,29 @@ class SharedSelection(unittest.TestCase):
             ('native-subqueries', 'unreviewed_permission_case'),
             ('native-relations', 'merged_key_permission_revocation'),
             ('native-with-ties', 'hidden_order_column_permissions'),
-            ('correlated-slice', 'zero_limit_function_acl'),
-            ('correlated-slice', 'zero_limit_column_acl'),
             ('extension-assessment', 'generator_cached_acl_unreviewed'),
             ('resident-decimal-bindings', 'unreviewed_mapping_case'),
         ):
             self.assertFalse(can_share_native_case(family, case))
+
+    def test_bind_function_cases_have_a_separate_orders_only_host(self):
+        from resident_shared_cases import BIND_FUNCTION_CASES
+        for case in BIND_FUNCTION_CASES:
+            selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', case])
+            self.assertIsNotNone(selected)
+            self.assertIn('--shared-bind-function-cases', selected[0])
+        normal = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', 'native_query_result_and_plan'])
+        self.assertIsNotNone(normal)
+        self.assertNotIn('--shared-bind-function-cases', normal[0])
+
+    def test_correlated_slice_seed_dependencies_preserve_unknown_selection_fallback(self):
+        from resident_shared_cases import required_seed_tables
+        for case in (None, 'scalar_limit_and_offset', 'zero_limit_function_acl', 'zero_limit_column_acl', 'limit_cardinality'):
+            self.assertEqual(required_seed_tables('correlated-slice', case), frozenset({'items'}))
+        self.assertIsNone(required_seed_tables('correlated-slice', 'unknown_case'))
+        self.assertIsNone(required_seed_tables('native-query', 'native_query_result_and_plan'))
+        self.assertEqual(required_seed_tables('native-query', 'bind_function_revocation_generic_business'), frozenset({'orders'}))
+        self.assertIsNone(required_seed_tables('native-query', None))
 
     def test_read_family_cases_reuse_only_their_own_fixture(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']

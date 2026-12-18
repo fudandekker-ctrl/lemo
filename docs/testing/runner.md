@@ -102,7 +102,11 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。两个专项入口不再夹带其他 DDL 家族；DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。专项耗时下降属于消除重复覆盖，不表示产品恢复机制加速。完整 DDL 入口的 case、断言与资源预算不变。
 
-`pg_resident_protocol_recovery --case worker_replacement` 使用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；不缩短成员租约或 Task 超时。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
+`pg_resident_protocol_recovery --case worker_replacement` 与 `pg_native_lifecycle_recovery --case replace_killed_worker_during_query` 共用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；原生生命周期的 Worker 替换用例将测试 Master 成员租约设为 3000 ms，Worker 按注册回执自动调整心跳；其他用例及生产默认租约不变，Task 超时不变。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
+
+`pg_correlated_slice_errors` 的两个 LIMIT 0 ACL 用例与同族其他已审核用例复用服务，每次使用新会话，清理本次创建的角色、函数及授权，并核对 PG 目录与权限快照；状态不一致时停止复用。已审核 correlated-slice 选择仅创建、导入和绑定 `items` 受管种子表，不准备 TPC-DS 表；公共本地 oracle 小样本生成保留。未知 case 或其他测试族沿用完整准备，不通过缺失依赖缩小验收。
+
+`pg_native_query` 的四个 `bind_function_revocation_*` 用例复用服务，关闭独立 reader 的事务/Portal、恢复内置函数 PUBLIC 权限并清理自有角色；native-query 共享 case 前后核对 PG 状态快照。四个用例使用独立的共享宿主配置，仅导入和绑定 `orders`；整族其他共享用例仍保留完整种表，其他 revoke 用例仍独立。
 
 ### 手动原生分配诊断
 
