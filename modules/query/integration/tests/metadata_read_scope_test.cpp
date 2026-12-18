@@ -3,6 +3,7 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/cluster/resources.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <map>
@@ -127,6 +129,55 @@ std::shared_ptr<MetadataReadScope> read(MetadataReadManager &manager, const std:
     scope->acquire({"local", "default", name}, 7, "fixed-table");
     scope->bind(name);
     return scope;
+}
+void first_intent_persistence(const fs::path &root) {
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    auto empty = manager.create();
+    auto scope = manager.create();
+    auto failed = manager.create();
+    for (const auto &entry : fs::directory_iterator(root))
+        check(entry.path().extension() != ".read", "creation wrote an empty read journal");
+
+    // Keep the manager's ownership lock open, but make the first save fail
+    // even when the test process can bypass filesystem permissions.
+    const auto parked = root.parent_path() / "parked";
+    fs::rename(root, parked);
+    std::ofstream(root).close();
+    const auto blocked = [&](const auto &target) {
+        try { target->acquire({"local", "default", "first"}, 7, "fixed-table"); }
+        catch (const fs::filesystem_error &error) { return error.path1() == root; }
+        return false;
+    };
+    check(blocked(failed) && blocked(scope), "first intent did not report the blocked journal directory");
+    failed->finish(false);
+    std::weak_ptr<MetadataReadScope> retired = failed;
+    failed.reset();
+    eventually([&] { return retired.expired(); }, "failed first save retained an empty scope while storage was blocked");
+    fs::remove(root);
+    fs::rename(parked, root);
+    {
+        std::lock_guard<std::mutex> guard(peer.mutex);
+        check(peer.begins.empty(), "failed first save sent a read RPC");
+    }
+    auto first = scope->acquire({"local", "default", "first"}, 7, "fixed-table");
+    const auto suffix = first.transaction_id.rfind('-');
+    check(suffix != std::string::npos && first.transaction_id.substr(suffix) == "-0",
+        "failed save consumed the first read identity");
+    scope->bind("retry");
+    empty->bind("empty");
+    check(!manager.query_drained("empty") && !manager.query_drained("retry"),
+        "independent live scopes must both block drain");
+    empty->finish(false);
+    scope->finish(true);
+    eventually([&] { return manager.query_drained("empty") && manager.query_drained("retry"); },
+        "empty or retried scope did not drain");
+    manager.stop();
+    std::lock_guard<std::mutex> guard(peer.mutex);
+    check(peer.states.size() == 1 && peer.states.at(first.transaction_id) == "committed" &&
+        peer.begins.at("first") == 1 && peer.calls.at("first") == 1 && !peer.conflict,
+        "empty scope or failed journal save changed remote transaction lifetime");
 }
 void isolation_and_proofs(const fs::path &root) {
     Peer peer;
@@ -297,6 +348,22 @@ void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
         // On any assertion failure, unblock RPCs before the future joins.
         struct Unblock { Peer &peer; ~Unblock() { peer.open_all(); } } unblock{peer};
         peer.await([&] { return peer.begins["first"] == 1; }, "preparation did not enter BeginReadTransaction");
+        // Inspect the actual recovery record while the first reply is still withheld.
+        {
+            std::lock_guard<std::mutex> guard(peer.mutex);
+            transaction = peer.identities.at("first");
+        }
+        fs::path journal;
+        for (const auto &entry : fs::directory_iterator(root)) {
+            if (entry.path().extension() != ".read") continue;
+            check(journal.empty(), "multiple journals for the first acquisition");
+            journal = entry.path();
+        }
+        check(!journal.empty() && transaction == "read-" + journal.stem().string() + "-0",
+            "first acquisition did not use its journal identity");
+        const auto intent = "\"local\" \"default\" \"first\" \"" + transaction + "\" 7 \"fixed-table\"";
+        check(durable_metadata::read(journal).find(intent) != std::string::npos,
+            "in-flight read has no recoverable table, transaction and version identity");
         cancelled.cancel();
         check(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready && result.get(),
             "parent cancellation waited for the metadata RPC deadline");
@@ -306,7 +373,7 @@ void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
         {
             std::lock_guard<std::mutex> lock(peer.mutex);
             check(peer.begins["first"] == 1 && peer.begins["second"] == 0, "cancellation allowed the next source acquisition");
-            transaction = peer.identities.at("first");
+            check(transaction == peer.identities.at("first"), "cancel changed acquisition identity");
         }
         manager.stop();
         size_t journals = 0;
@@ -398,9 +465,15 @@ void preparation_normal_routes(const fs::path &root) {
 }
 
 }
-int main() {
+int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("lemo-read-scope-" + std::to_string(getpid()));
     try {
+        if (argc == 2 && std::string(argv[1]) == "--first-intent") {
+            first_intent_persistence(root / "first-intent");
+            fs::remove_all(root);
+            return 0;
+        }
+        check(argc == 1, "unknown read scope scenario");
         preparation_cancelled_before_entry(root / "pre-cancel");
         preparation_acquisition_cancel_and_recovery(root / "acquire-cancel");
         shared_preparation(root / "shared", false);

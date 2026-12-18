@@ -403,7 +403,7 @@ lemo_label_tests(it
   native_range_limit_copy
   native_range_region_contract native_range_read_lifecycle
   metadata_planning explicit_release
-  metadata_read_scope
+  metadata_read_scope metadata_read_first_intent
   query_preparation query_write_preparation manifest_cancellation
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
@@ -902,7 +902,7 @@ lemo_label_tests(table
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   catalog_write_abort_restart catalog_write_payload_conflict catalog_write_reservation_rollback
-  metadata_read_scope
+  metadata_read_scope metadata_read_first_intent
   catalog_contracts catalog_client_api
   pg_iceberg_master_scan pg_iceberg_master_scan_typed_partitions pg_iceberg_master_scan_join_pruning
   pg_iceberg_partition_key_operations

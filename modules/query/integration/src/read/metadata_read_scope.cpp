@@ -117,6 +117,7 @@ public:
     }
     fs::path path;
     std::set<std::string> watching;
+    bool journaled=false;
     bool done=false;
     int requested_end=-1;
     bool local_exit_seen=false;
@@ -124,7 +125,11 @@ public:
     bool polling=false;
     std::chrono::steady_clock::time_point poll_after{};
     Scope(ReadState value,fs::path file):state(std::move(value)),path(std::move(file)) {}
-    void save(ReadState next) {durable_metadata::write(path,encode(next));state=std::move(next);}
+    void save(ReadState next) {
+        durable_metadata::write(path, encode(next));
+        journaled = true;
+        state = std::move(next);
+    }
     MetadataRead acquire(const MetadataTable &table,int64_t revision,const std::string &expected_id,
                          std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
                          const CancellationContext &cancelled) override {
@@ -196,6 +201,14 @@ public:
             std::lock_guard<std::mutex> guard(mutex);
             if(state.desired!=-1 || requested_end!=-1)return;
             requested_end=success?1:0;
+            // No successful save means no acquisition RPC or execution handoff.
+            // Retire locally even if the journal directory is still unwritable.
+            // Recovery always saves the restored state before registering it.
+            if (!journaled) {
+                state.desired = requested_end;
+                done = true;
+                return;
+            }
             auto next=state;next.desired=requested_end;save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
     }
@@ -312,9 +325,15 @@ void MetadataReadManager::activate(DrainObserver observe) {
 }
 std::shared_ptr<MetadataReadScope> MetadataReadManager::create() {
     auto &p=*impl_;std::lock_guard<std::mutex> guard(p.mutex);require(p.active && !p.stopping,"read manager not active");
-    ReadState state;do {state.id=token();}while(fs::exists(p.root/(state.id+".read")));
-    state.endpoint=p.endpoint.str();auto scope=std::make_shared<Scope>(state,p.root/(state.id+".read"));
-    scope->save(state);p.scopes.emplace(state.id,scope);p.wake.notify_one();return scope;
+    // Reserve the identity under the manager lock even before a journal exists.
+    // Scope::acquire persists the first intent before contacting the metastore.
+    ReadState state;
+    do { state.id = token(); } while (p.scopes.count(state.id) || fs::exists(p.root/(state.id+".read")));
+    state.endpoint = p.endpoint.str();
+    auto scope = std::make_shared<Scope>(state, p.root/(state.id+".read"));
+    p.scopes.emplace(state.id, scope);
+    p.wake.notify_one();
+    return scope;
 }
 bool MetadataReadManager::query_drained(const std::string &query) const {
     auto &p = *impl_;

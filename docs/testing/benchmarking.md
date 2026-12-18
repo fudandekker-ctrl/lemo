@@ -81,7 +81,7 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 `native_region.layout_prepare` 计时覆盖默认/显式输出值的资格与取值准备，既用于受管 layout 构造，也用于独立 schema 值准备，不等同于 layout 对象分配次数；`native_region.output_layout` 对应显式受管布局准备入口。字段读取和已准备对象传递不会重新进入这两个准备入口。编译复用命中仍核验输入布局与独立声明，不以计数下降证明运行资格或总体加速。
 
 
-规划入口的 `query.read_scope_create` 覆盖原读取作用域创建（包含同步恢复日志保存，未细分锁、编码和 I/O）；`query.prepare_native_read`、`spark_read.owner_setup`、`spark_read.roots_setup` 分别覆盖原查询准备调用、选择/创建原规划 heap 和默认 roots 组装。它们仅在既有 trace 开启时记录，与 `query.compile` 包含的后续准备 Job/等待分开解释；不改变资源创建、配置生效或 owner 入口。
+规划入口的 `query.read_scope_create` 覆盖读取作用域身份预留和内存注册。创建时不再同步保存空日志。普通固定来源的首次读取意图保存计入 `query.fixed_sources`，发生在 `BeginReadTransaction` 之前。比较不同版本时应同时检查这两个阶段。`query.prepare_native_read`、`spark_read.owner_setup`、`spark_read.roots_setup` 分别覆盖原查询准备调用、选择/创建原规划 heap 和默认 roots 组装。它们仅在既有 trace 开启时记录，与 `query.compile` 包含的后续准备 Job/等待分开解释；不改变资源创建、配置生效或 owner 入口。
 
 `native_region.*` 的 `startup_timing` 另覆盖 output layout 构造/校验，以及 Sort、CollectLimit、TopK、Aggregate、Window 绑定证书校验。它们是嵌套的本地墙钟区间，可能互相包含；先按 trace 及查询窗口关联，再核对重叠，不将累计校验耗时直接加到编译时间，也不据校验耗时判定可删除正确性检查。
 
