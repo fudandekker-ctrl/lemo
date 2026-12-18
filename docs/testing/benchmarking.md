@@ -101,6 +101,8 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 启动分项诊断沿用查询采样决定（非 session 入口兼容 `LEMO_QUERY_TRACE_ENABLED=1`）：`startup_timing` 记录本进程单调时钟起点、持续时间、阶段名和成功/异常退出标记；C++记录另有wall-clock锚点和当前RPC父上下文。Master覆盖来源解析、原生绑定/优化、物理构造、分区与区域编译、快照、首次摘要及DAG初始化。PG C层只在成功返回后记录类型准备、作用域分析、分析请求及owned计划组装；该层早期记录没有统一query ID，按同一后端进程及串行查询窗口关联，不能凭窗口证明并发查询归属。nightly trace仅从frontend日志提取这些结构化记录到 `results/frontend-startup.json`，不保留frontend数据目录或其他PG日志。关闭开关不读取这些诊断时钟，不改变PG错误跳转、请求重试、校验和执行策略。嵌套阶段不能相加；父阶段残余包含未打点工作及子阶段日志开销，不自动归为某个组件。新增观测与收益对比分开制品，不能将观测运行当作无观测性能基线。
 
+Master 收尾沿用 `startup_timing`。按同一 `trace_parent` 和最后结果 Stage 的时间窗口定位，准备 Job、异常清理也可能有同名记录。`result.cleanup` 覆盖 Coordinator 清理，内含 `result.close_workers`（选择参与者、等待关闭批次及处理回执）和可能的 `read_scope.save_local_drained`。后者与 `read_scope.save_finish` 仅记录直接尝试写本地退出和结束意图的区间，从调用 save 前到释放作用域锁，包含编码、持久化和状态更新，不含等待锁和后台补写。两者的先后与次数取决于生命周期。读取成功路径在 finish 返回后进入 `result.publish`，包含结果登记、适用时的归档及成功通知，退出时可能与另一线程的 WaitQuery 回复重叠。使用同一 Master 的单调时钟计算区间，嵌套区间不重复求和；`completed` 仅表示计时区间未因异常展开，不能证明远端已关闭、读取事务已提交或客户端已收到结果。
+
 C++ Spark 读规划路径另以 `spark_read.*` 阶段记录初始构造、准备遍历、执行计划、Range 结果安装、RDD 生成、输入分析、计算描述及执行区域组装。相同阶段可因准备 Job 和正式执行重复出现；按实际查询窗口、父上下文及时间区间区分，父子区间不重复求和。准备阶段包含真实采样 Job，不将整个 `query.compile` 当作纯优化器 CPU 时间。
 
 这些是本地只读诊断日志，不是 Task 协议、状态权威或恢复材料。`bind_ns` 与 `append_ns` 嵌套在 `query_ns` 内；有 native sinks 时输出回调可能与其他 DuckDB 工作并行，累计耗时不能直接从墙钟中扣除。无 native sinks 的正常逐批消费路径可核对 query 扣除 bind/append 后的残余，但残余仍含 Submit/Fetch、扫描和本地算子等，不能称纯扫描或纯 CPU 时间。`setup_ns + query_ns + finish_ns` 与片段区间核对；跨 Task、跨 Stage 不相加为 SQL 墙钟。trace 包含计时与日志开销，必须保留原始逐 Attempt 记录并核对成功结果；算子级或 CPU 归因仍需适用的独立 profiler 证据。

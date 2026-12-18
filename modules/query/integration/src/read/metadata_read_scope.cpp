@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -191,13 +192,18 @@ public:
     }
     void local_drained() noexcept override {
         try {
+            // Emit after unlocking, and only for an attempted journal update.
+            std::optional<StartupTrace> timing;
             std::lock_guard<std::mutex> guard(mutex);local_exit_seen=true;
             if (state.local_drained) return;
-            auto next=state;next.local_drained=true;save(std::move(next));
+            auto next=state;next.local_drained=true;
+            timing.emplace("master", "read_scope.save_local_drained");
+            save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
     }
     void finish(bool success) noexcept override {
         try {
+            std::optional<StartupTrace> timing;
             std::lock_guard<std::mutex> guard(mutex);
             if(state.desired!=-1 || requested_end!=-1)return;
             requested_end=success?1:0;
@@ -209,7 +215,9 @@ public:
                 done = true;
                 return;
             }
-            auto next=state;next.desired=requested_end;save(std::move(next));
+            auto next=state;next.desired=requested_end;
+            timing.emplace("master", "read_scope.save_finish");
+            save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
     }
     void poll(const MetadataReadManager::DrainObserver &observe, const CancellationContext &stopped) {

@@ -2017,6 +2017,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }();
 
             if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
+            StartupTrace publish_timing("master", "result.publish");
             auto remote_files = std::move(delivered.remote_files);
             { std::lock_guard<std::mutex> guard(mutex); q->sealed_empty_result=delivered.sealed_empty; }
             auto result = std::move(delivered.artifact);

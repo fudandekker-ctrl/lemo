@@ -1310,6 +1310,7 @@ struct NetworkCoordinator::Impl {
     }
     void cleanup(bool close_domain = false) noexcept {
         if(domain && domain->closed_) return;
+        StartupTrace cleanup_timing("master", "result.cleanup");
         // Resource cleanup cannot change an already published result or query error.
 
         try {
@@ -1349,7 +1350,7 @@ struct NetworkCoordinator::Impl {
                 capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "remote_result_cleanup_unconfirmed")
                     .field("message", error.what()).context(query_context()));});
             }
-            task_scheduler->close_queries(task_scheduler->cleanup_workers(),[&](const auto &node,bool closed,std::exception_ptr error) {
+            const auto observe_close = [&](const auto &node,bool closed,std::exception_ptr error) {
                 try {
                     // Draining/unknown closes retain Registry's original ledger.
                     if(error)std::rethrow_exception(error);
@@ -1373,7 +1374,11 @@ struct NetworkCoordinator::Impl {
                     capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_resource_cleanup_unconfirmed")
                         .field("message", "unknown cleanup handoff failure").context(worker_context(node)));});
                 }
-            });
+            };
+            {
+                StartupTrace timing("master", "result.close_workers");
+                task_scheduler->close_queries(task_scheduler->cleanup_workers(), observe_close);
+            }
             {
                 std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();
