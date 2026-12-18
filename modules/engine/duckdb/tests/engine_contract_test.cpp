@@ -228,6 +228,28 @@ TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSession
         EXPECT_EQ(capture_native_binding_environment(target), environment);
     }
 }
+TEST_F(EngineContract, BindingDefaultsFollowSessionAndGlobalResets) {
+    d::Connection sibling(database);
+    const auto initial = capture_native_binding_environment(connection);
+    ASSERT_NE(initial.find(R"("default_order" 1 "ASC")"), std::string::npos);
+    ASSERT_NE(initial.find(R"("integer_division" 1 "false")"), std::string::npos);
+    sql("SET GLOBAL default_order='DESC'");
+    sql("SET GLOBAL integer_division=true");
+    const auto inherited = capture_native_binding_environment(sibling);
+    EXPECT_NE(inherited.find(R"("default_order" 1 "DESC")"), std::string::npos);
+    EXPECT_NE(inherited.find(R"("integer_division" 1 "true")"), std::string::npos);
+    sql("SET SESSION default_order='ASC'");
+    sql("SET SESSION integer_division=false");
+    EXPECT_EQ(capture_native_binding_environment(connection), initial);
+    EXPECT_EQ(capture_native_binding_environment(sibling), inherited);
+    sql("RESET SESSION default_order");
+    sql("RESET SESSION integer_division");
+    EXPECT_EQ(capture_native_binding_environment(connection), inherited);
+    sql("RESET GLOBAL default_order");
+    sql("RESET GLOBAL integer_division");
+    EXPECT_EQ(capture_native_binding_environment(connection), initial);
+    EXPECT_EQ(capture_native_binding_environment(sibling), initial);
+}
 TEST_F(EngineContract, BindingEnvironmentHonorsLateExtensionOverridesOnlyInTheirDatabase) {
     d::DuckDB other_database(nullptr);
     d::Connection other(other_database);

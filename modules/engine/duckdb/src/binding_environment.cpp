@@ -47,6 +47,7 @@ std::string setting_text(const d::Value &value) {
 struct SettingKey {
     d::Identifier name;
     d::optional_ptr<const d::ConfigurationOption> builtin;
+    std::optional<d::Value> builtin_default;
 
     bool read(d::ClientContext &context, const d::DBConfig &config, d::Value &value) const {
         // DuckDB resolves extension names before its static option table.
@@ -55,18 +56,28 @@ struct SettingKey {
         if (!builtin) return false;
         const auto index = builtin->setting_idx;
         if (index.IsValid() && context.TryGetCurrentUserSetting(index.GetIndex(), value)) return true;
-        // Let DuckDB handle legacy callbacks and default-value conversion.
+        if (builtin_default) {
+            value = *builtin_default;
+            return true;
+        }
+        // Legacy callbacks can depend on the live context.
         return context.TryGetCurrentSetting(name, value);
     }
 };
 Settings read_settings(d::ClientContext &context) {
     // GetOptionByName searches DuckDB's immutable built-in options and aliases.
-    // Never retain a setting value or an extension option across checks.
+    // TryGetDefaultValue converts only the static descriptor, without a
+    // database or session. Never cache a value read from a live connection.
     static const auto keys = [] {
         std::array<SettingKey, setting_names.size()> result;
         for (size_t i = 0; i < result.size(); ++i) {
-            result[i].name = d::Identifier(setting_names[i]);
-            result[i].builtin = d::DBConfig::GetOptionByName(result[i].name);
+            auto &key = result[i];
+            key.name = d::Identifier(setting_names[i]);
+            key.builtin = d::DBConfig::GetOptionByName(key.name);
+            d::Value fallback;
+            if (key.builtin && key.builtin->setting_idx.IsValid() && !key.builtin->get_setting &&
+                d::DBConfig::TryGetDefaultValue(key.builtin, fallback))
+                key.builtin_default = std::move(fallback);
         }
         return result;
     }();
