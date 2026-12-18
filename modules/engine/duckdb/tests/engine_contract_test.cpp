@@ -9,6 +9,7 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/function/table_function.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
@@ -228,6 +229,39 @@ TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSession
         EXPECT_EQ(capture_native_binding_environment(target), environment);
     }
 }
+TEST_F(EngineContract, InstallingBooleanSettingsHonorsRegisteredTextCasts) {
+    const auto env = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    auto reject = [](d::Vector &, d::Vector &, d::idx_t, d::CastParameters &) -> bool {
+        throw std::runtime_error("registered setting cast invoked");
+    };
+    d::CastFunctionSet::Get(*target.context).RegisterCastFunction(d::LogicalType::VARCHAR,
+        d::LogicalType::BOOLEAN, d::BoundCastInfo(reject));
+    try {
+        adopt_native_binding_environment(target, env);
+        FAIL() << "setting installation bypassed the registered cast";
+    } catch (const std::exception &error) {
+        EXPECT_NE(std::string_view(error.what()).find("registered setting cast invoked"), std::string_view::npos);
+    }
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(connection), env);
+}
+TEST_F(EngineContract, InstallingBooleanSettingsRespectsConfigurationLock) {
+    const auto env = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    sql("SET allowed_configs=['dialect_compatibility_mode','default_collation','default_order','default_null_order']");
+    sql("SET lock_configuration=true");
+    try {
+        adopt_native_binding_environment(target, env);
+        FAIL() << "an equal inherited boolean escaped the configuration lock";
+    } catch (const std::exception &error) {
+        const std::string_view message(error.what());
+        EXPECT_NE(message.find("integer_division"), std::string_view::npos);
+        EXPECT_NE(message.find("configuration has been locked"), std::string_view::npos);
+    }
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(connection), env);
+}
 TEST_F(EngineContract, BindingDefaultsFollowSessionAndGlobalResets) {
     d::Connection sibling(database);
     const auto initial = capture_native_binding_environment(connection);
@@ -266,7 +300,17 @@ TEST_F(EngineContract, BindingEnvironmentHonorsLateExtensionOverridesOnlyInTheir
 }
 TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
     const auto env = capture_native_binding_environment(connection);
-    for (const auto &bad : {std::string{},env+" ",env+" trailing",std::string(65537,'x'),std::string("LEMO_BINDING_ENVIRONMENT 99")}) {
+    const std::string field = R"("integer_division" 1 "false")";
+    const auto at = env.find(field);
+    ASSERT_NE(at, std::string::npos);
+    const auto replace = [&](const std::string &replacement) {
+        return std::string(env).replace(at, field.size(), replacement);
+    };
+    for (const auto &bad : {std::string{}, env+" ", env+" trailing", std::string(65537,'x'),
+            std::string("LEMO_BINDING_ENVIRONMENT 99"), env.substr(0, env.size()-1), env.substr(0, at + field.size() - 1) + '\\',
+            replace(R"("integer_division" 1 "fa\lse")"), replace(R"("integer_division" 1 false)"),
+            replace(R"("integer_division" 01 "false")"), replace(R"("integer_division" 0 "")"),
+            replace(R"("default_order" 1 "false")"), replace("\"integer_division\" 1 \"" + std::string(4097,'x') + "\"")}) {
         EXPECT_THROW(validate_native_binding_environment(connection,bad),std::invalid_argument);
         EXPECT_THROW(adopt_native_binding_environment(connection,bad),std::invalid_argument);
         EXPECT_NO_THROW(check_native_binding_environment(connection));

@@ -13,6 +13,8 @@
 
 预期环境只有一份结构化权威，不另存字符串镜像或结果缓存。导出时直接拼接 v1 规范文本，双引号和反斜杠按原 `std::quoted` 规则转义，保留值内的所有字节。首次安装完整解码。重复安装与快照校验共用同一判断。仅当连接已成功安装且其结构化预期设置重新编码后与输入逐字节相等时，才可沿用首次解码的预期值。每次仍读取九项当前设置，并同时核对冻结状态和预期值。输入不同或安装未完成时沿原解码和拒绝路径处理，保留非规范输入、混合环境及失败安装的区别。`LEMO_BINDING_ENVIRONMENT 1` 的编码/解码规则、快照恢复的环境匹配、同环境重复安装、混合环境拒绝和失败安装标记保持。此修改不减少设置读取次数，不跨事务、绑定或扩展回调复用校验结论，也不宣称 getter 无分配或已测得查询延迟收益。
 
+首次解码按 v1 的固定字段顺序、引号、转义、存在标记及分隔符读取，完整消费输入，拒绝多余转义和尾部字节。安装时仅对内置 BOOLEAN 参数的规范布尔文本还原 DuckDB 布尔值。每项仍调用 DuckDB 的 `PhysicalSet::SetVariable`，保留配置锁、会话作用域、回调及最终实际值复核。检测到同名扩展或可能改写 VARCHAR 到 BOOLEAN 的注册转换时，仍向该接口传入原始文本，由 DuckDB 解析目标设置并执行转换。此处参考 DuckDB v2.0.0 的 `Value::TryCastAs`、`CastFunctionSet::CanOverrideDefaultCast` 与 `PhysicalSet`。与 Spark 4.0.1 的 `ReadOnlySQLConf` 一样保持任务的设置来源固定，Lemo 通过独立 DuckDB 连接安装并验证，不跨连接复用安装结果。
+
 依据项目固定 DuckDB v2.0.0 的 `ClientContext::TryGetCurrentSetting`、`PhysicalSet::SetVariable` 与 `RegisteredStateManager::Get/GetOrCreate`：设置由原生配置权威读取/修改，连接局部附加状态通过现有 registry 管理。Lemo 保留 DuckDB 的设置机制。上游 `test/sql/settings/connection_local_settings.test` 与 `test/extension/reset_global_extension_option.test` 的设置作用域用例仅作源码核读，未运行；Lemo 验证由 `engine_contract` 的冻结/篡改/恢复及连接取消用例、`native_semantic` 的环境安装/恢复/失败场景承接，具体结果以正式报告为准。
 
 <a id="joins"></a>

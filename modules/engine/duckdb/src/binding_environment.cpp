@@ -2,13 +2,12 @@
 #include "lemo/common/native_engine_identity.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/execution/operator/helper/physical_set.hpp>
 #include <array>
-#include <iomanip>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -64,7 +63,7 @@ struct SettingKey {
         return context.TryGetCurrentSetting(name, value);
     }
 };
-Settings read_settings(d::ClientContext &context) {
+const auto &setting_keys() {
     // GetOptionByName searches DuckDB's immutable built-in options and aliases.
     // TryGetDefaultValue converts only the static descriptor, without a
     // database or session. Never cache a value read from a live connection.
@@ -81,6 +80,10 @@ Settings read_settings(d::ClientContext &context) {
         }
         return result;
     }();
+    return keys;
+}
+Settings read_settings(d::ClientContext &context) {
+    const auto &keys = setting_keys();
     const auto &config = d::DBConfig::GetConfig(context);
     Settings settings;
     for (size_t i = 0; i < setting_names.size(); ++i) {
@@ -118,26 +121,58 @@ std::string encode(const Settings &settings) {
     }
     return out;
 }
+bool consume(std::string_view &input, std::string_view token) {
+    if (input.substr(0, token.size()) != token) return false;
+    input.remove_prefix(token.size());
+    return true;
+}
+// Inverse of append_quoted. Only the two escapes emitted by v1 are
+// canonical. Do not treat whitespace or NUL inside a field as a separator.
+std::string read_quoted(std::string_view &input) {
+    require(consume(input, "\""), "invalid setting layout");
+    std::string value;
+    while (!input.empty()) {
+        auto c = input.front();
+        input.remove_prefix(1);
+        if (c == '"') return value;
+        if (c == '\\') {
+            require(!input.empty() && (input.front() == '\\' || input.front() == '"'),
+                "noncanonical or trailing metadata");
+            c = input.front();
+            input.remove_prefix(1);
+        }
+        value.push_back(c);
+    }
+    throw std::invalid_argument("native binding environment: unterminated quoted field");
+}
 Settings decode(const std::string &bytes) {
     require(!bytes.empty() && bytes.size() <= 65536, "size limit");
-    std::istringstream in(bytes);
-    std::string tag, engine, build;
-    unsigned version = 0;
-    require(bool(in >> tag >> version >> std::quoted(engine) >> std::quoted(build)) &&
-        tag == "LEMO_BINDING_ENVIRONMENT" && version == 1, "version mismatch");
-    require(engine == d::DuckDB::LibraryVersion() && build == native_engine_build_id, "engine/build mismatch");
+    std::string_view input(bytes);
+    require(consume(input, "LEMO_BINDING_ENVIRONMENT 1 "), "version mismatch or noncanonical or trailing metadata");
+    require(read_quoted(input) == d::DuckDB::LibraryVersion() && consume(input, " ") &&
+        read_quoted(input) == native_engine_build_id, "engine/build mismatch");
     Settings settings;
     for (size_t i = 0; i < setting_names.size(); ++i) {
-        std::string name, value;
-        int present = -1;
-        require(bool(in >> std::quoted(name) >> present >> std::quoted(value)) && name == setting_names[i] &&
-            (present == 0 || present == 1) && value.size() <= 4096, "invalid setting layout");
+        require(consume(input, " \"") && consume(input, setting_names[i]) && consume(input, "\" "),
+            "invalid setting layout");
+        const bool present = consume(input, "1 ");
+        require(present || consume(input, "0 "), "invalid setting layout");
+        auto value = read_quoted(input);
+        require(value.size() <= 4096, "invalid setting layout");
         require(present || (i >= 7 && value.empty()), "missing core setting");
         if (present) settings[i] = std::move(value);
     }
-    in >> std::ws;
-    require(in.eof() && encode(settings) == bytes, "noncanonical or trailing metadata");
+    require(input.empty(), "noncanonical or trailing metadata");
     return settings;
+}
+d::Value setting_input(d::ClientContext &context, const SettingKey &key, const std::string &text) {
+    // Reverse setting_text for built-in booleans. Preserve DuckDB's original
+    // text conversion when an extension or a registered cast can affect it.
+    if (key.builtin && std::string_view(key.builtin->parameter_type) == "BOOLEAN" &&
+        (text == "true" || text == "false") && !d::DBConfig::GetConfig(context).HasExtensionOption(key.name) &&
+        !d::CastFunctionSet::Get(context).CanOverrideDefaultCast(d::LogicalType::VARCHAR, d::LogicalType::BOOLEAN))
+        return d::Value::BOOLEAN(text == "true");
+    return d::Value(text);
 }
 void check_state(d::ClientContext &context, const Settings &actual) {
     const auto state = context.registered_state->Get<EnvironmentState>(state_key);
@@ -196,9 +231,10 @@ void adopt_native_binding_environment(d::ClientContext &context, const std::stri
     const auto apply = [&] {
         // Pin even equal values locally: otherwise a later global SET would
         // change an apparently frozen connection through inherited defaults.
+        const auto &keys = setting_keys();
         for (size_t i = 0; i < settings.size(); ++i) if (settings[i])
-            d::PhysicalSet::SetVariable(context, d::Identifier(setting_names[i]),
-                d::SetScope::SESSION, d::Value(*settings[i]));
+            d::PhysicalSet::SetVariable(context, keys[i].name, d::SetScope::SESSION,
+                setting_input(context, keys[i], *settings[i]));
         require(read_settings(context) == settings, "installed settings mismatch");
     };
     // Native callbacks may access the catalog (collation/extension settings).
