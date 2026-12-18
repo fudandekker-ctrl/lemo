@@ -773,17 +773,32 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
     if subcase in (None, 'expanded_values_offset'):
         generator_check('SELECT user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v LIMIT 2 OFFSET 1',expected=[(0,2),(0,3)])
     if subcase in (None, 'prepared_series_permission_revocation', 'prepared_series_permission_revocation_execute', 'prepared_series_permission_revocation_limit_zero'):
-        query('CREATE ROLE lemo_generator_reader; SET ROLE lemo_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
-        query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE lemo_generator_reader')
+        owned_role = owned_statement = function_revoked = False
         try:
+            query('CREATE ROLE lemo_generator_reader')
+            owned_role = True
+            query('SET ROLE lemo_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
+            owned_statement = True
+            query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC')
+            function_revoked = True
+            query('SET ROLE lemo_generator_reader')
             if subcase in (None, 'prepared_series_permission_revocation', 'prepared_series_permission_revocation_execute'):
                 failed('EXECUTE native_series_acl', '42501')
             if subcase in (None, 'prepared_series_permission_revocation', 'prepared_series_permission_revocation_limit_zero'):
                 failed('SELECT * FROM generate_series(1,3) LIMIT 0', '42501')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC')
+            function_revoked = False
+            query('SET ROLE lemo_generator_reader')
+            generator_check('EXECUTE native_series_acl',expected=[(1,),(2,),(3,)])
         finally:
-            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE lemo_generator_reader')
-        generator_check('EXECUTE native_series_acl',expected=[(1,),(2,),(3,)])
-        query('DEALLOCATE native_series_acl; RESET ROLE; DROP ROLE lemo_generator_reader')
+            query('RESET ROLE')
+            if function_revoked:
+                query('GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC')
+            if owned_statement:
+                query('DEALLOCATE native_series_acl')
+            if owned_role:
+                query('DROP OWNED BY lemo_generator_reader; DROP ROLE lemo_generator_reader')
     if subcase in (None, 'count_requires_project_set_evaluation'):
         rows,errors,_,_=client.query('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0) s')
         assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)

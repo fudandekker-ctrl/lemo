@@ -841,8 +841,37 @@ def main():
                     if not released():
                         raise
 
+            topn_pool_group = None
+            topn_pool_marks = None
+            topn_pool_generation = 0
+
             def execute_shared_case(case):
-                nonlocal client, db, active_case_root
+                nonlocal client, db, active_case_root, topn_pool_group, topn_pool_marks, topn_pool_generation
+                policy_started = time.monotonic()
+                if args.case == 'distributed-topn':
+                    from e2e_shared_environment import retire_case_services
+                    wanted_group = 'error' if case in ('selected_case_error', 'order_case_error') else 'normal'
+                    drain_shared_queries()
+                    if topn_pool_group is not None and topn_pool_group != wanted_group:
+                        retire_case_services(children=children, logs=logs, workers=shared_workers,
+                            marks=topn_pool_marks, queries=shared_cli_queries, policies=policy_masters,
+                            release=release_shared_cli_query, drain=drain_shared_queries)
+                        topn_pool_group = None
+                    if topn_pool_group is None:
+                        topn_pool_marks = (len(children), len(logs), len(shared_workers))
+                        topn_pool_group = wanted_group
+                        topn_pool_generation += 1
+                    active_case_root = fixture_root/('policy-pool-'+str(topn_pool_generation))
+                    active_case_root.mkdir(exist_ok=True)
+                    modes = ('on', 'off', 'sort', 'sort_off') if wanted_group == 'error' or case.startswith(('deferred_', 'hidden_wide_')) else ('on', 'off')
+                    for mode in modes:
+                        policy = [] if wanted_group == 'error' else ['--aqe', 'off']
+                        policy += ['--native-optimizer-rule', 'distributed-topn='+('on' if mode in ('on', 'sort') else 'off')]
+                        if mode in ('sort', 'sort_off'):
+                            policy += ['--native-optimizer-rule', 'top-n=off']
+                        policy_master(policy, execute=True)
+                    assert len(policy_masters) <= 4, 'TopN policy pool exceeded the existing four-policy peak'
+                    active_case_root = fixture_root
                 if args.shared_bind_function_cases:
                     from resident_shared_cases import BIND_FUNCTION_CASES
                     assert case in BIND_FUNCTION_CASES, ('Case outside Bind fixture', case)
@@ -853,8 +882,9 @@ def main():
                 case_root.mkdir(parents=True, exist_ok=False)
                 active_case_root = case_root
                 child_mark, log_mark, worker_mark = len(children), len(logs), len(shared_workers)
-                phases = {}
-                started_case = phase_started = time.monotonic()
+                phases = {'policy_preparation': time.monotonic()-policy_started} if args.case == 'distributed-topn' else {}
+                phase_started = time.monotonic()
+                started_case = policy_started if args.case == 'distributed-topn' else phase_started
                 phase = 'case_preparation'
                 def mark(next_phase):
                     nonlocal phase, phase_started
@@ -890,7 +920,14 @@ def main():
                         marks=(child_mark, log_mark, worker_mark), queries=shared_cli_queries,
                         policies=policy_masters,
                         release=release_shared_cli_query,
-                        drain=drain_shared_queries)
+                        drain=drain_shared_queries, retain_policies=args.case == 'distributed-topn')
+                    if args.case == 'distributed-topn':
+                        assert len(policy_masters) <= 4
+                        (case_root/'policy-pool.json').write_text(json.dumps({
+                            'generation':topn_pool_generation, 'group':topn_pool_group,
+                            'policies':[{'options':list(key[:-1]), 'endpoint':entry[0], 'directory':str(entry[1])}
+                                        for key,entry in policy_masters.items()],
+                            'queries_released':not shared_cli_queries, 'idle_confirmed':True},indent=2)+'\n')
                     if reset_case:
                         reset_case(case_root)
                     if check_state:
@@ -1121,7 +1158,7 @@ def main():
                     finally:
                         close(observer)
             if args.shared_native_cases:
-                from resident_shared_cases import SHARED_SESSION_CASES, SHARED_SCHEMA_OWNER_CASES
+                from resident_shared_cases import SHARED_SESSION_CASES, SHARED_SCHEMA_OWNER_CASES, SHARED_COLUMN_PERMISSION_CASES
                 db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
                 def empty_session_registry(timeout=6):
                     deadline=time.monotonic()+timeout
@@ -1135,12 +1172,28 @@ def main():
                         check_session_behavior(subcase=args.subcase, sockets=sockets, client=client,
                             query=query, failed=failed, literal=literal, empty_registry=empty_session_registry)
                     else:
-                        run_lifecycle(binary=binary,root=case_root,endpoint=endpoint,run=run,start=start,
-                            install=install,sockets=sockets,frontend=frontend,db=db,file=file,typed=typed,
-                            client=client,clients=clients,children=children,worker_process=worker_process,
-                            master_process=master_process,postmaster=postmaster,query=query,failed=failed,
-                            literal=literal,replace_client=replace_client,subcase=args.subcase,
-                            prepare_oracle=False,fixture_root=root,chain_reference=chain_reference)
+                        column_case = args.subcase in SHARED_COLUMN_PERMISSION_CASES
+                        hba = frontend/'data/pg_hba.conf'
+                        original_hba = hba.read_bytes() if column_case else None
+                        if column_case:
+                            assert query("SELECT rolname FROM pg_roles WHERE rolname='lemo_reader'") == [], 'Column fixture requires an unowned role name'
+                        try:
+                            run_lifecycle(binary=binary,root=case_root,endpoint=endpoint,run=run,start=start,
+                                install=install,sockets=sockets,frontend=frontend,db=db,file=file,typed=typed,
+                                client=client,clients=clients,children=children,worker_process=worker_process,
+                                master_process=master_process,postmaster=postmaster,query=query,failed=failed,
+                                literal=literal,replace_client=replace_client,subcase=args.subcase,
+                                prepare_oracle=False,fixture_root=root,chain_reference=chain_reference)
+                        finally:
+                            if column_case:
+                                try:
+                                    query('RESET ROLE; RESET SESSION AUTHORIZATION')
+                                    if query("SELECT rolname FROM pg_roles WHERE rolname='lemo_reader'"):
+                                        query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+                                finally:
+                                    hba.write_bytes(original_hba)
+                                    query('SELECT pg_reload_conf()')
+                                    assert hba.read_bytes() == original_hba
                 def reset_schema_owner_role(case_root):
                     if args.subcase not in SHARED_SCHEMA_OWNER_CASES:
                         return
@@ -1599,7 +1652,7 @@ print(json.dumps(result))
         if args.case=='distributed-topn':
             from pg_resident_special_read_cases import run_distributed_topn
             def execute_special_case(case_root, duckdb_cursor):
-                run_distributed_topn(args=args, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_oracle=native_oracle, observed_native_plan=observed_native_plan, query=query, root=case_root, select_distributed_scenarios=select_distributed_scenarios, typed=typed)
+                run_distributed_topn(args=args, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_oracle=native_oracle, observed_native_plan=observed_native_plan, query=query, root=case_root, select_distributed_scenarios=select_distributed_scenarios, typed=typed, policy_log_roots=tuple({Path(log.name).parent for log in logs if Path(log.name).name.startswith('worker-policy-')}))
             if args.shared_native_cases:
                 run_shared_resident_cases(execute_special_case)
             else:
@@ -2077,7 +2130,7 @@ print(json.dumps(result))
             def run_read_case(case_root, oracle):
                 run_native_generators(subcase=args.subcase, client=client, db=oracle, failed=failed, file=file, literal=literal, query=query, root=case_root)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return
@@ -2183,7 +2236,7 @@ print(json.dumps(result))
                 print('PASS native PG scenario '+args.case,flush=True)
                 (root/'native-query-scenario.json').write_text(json.dumps({'case':args.case,'subcase':args.subcase,'status':'passed','partitions':5,'workers':2},indent=2)+'\n')
             if args.shared_native_cases:
-                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case in ('native-query', 'native-query-windows', 'native-query-range', 'native-query-window-values', 'native-query-aggregates') else None)
+                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case in ('native-query', 'native-query-windows', 'native-query-range', 'native-query-window-values', 'native-query-aggregates', 'native-query-counts', 'native-query-grouping-sets') else None)
             else:
                 run_native_case(root, db)
             return

@@ -219,20 +219,45 @@ def run_counts(*, assert_composition, client, literal, native_advanced_check, qu
         client.socket.sendall(packet(b'C',b'P'+native_count_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
 
     def check_cached_count_function_permissions():
-        query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
-        # Multi-COUNT is a PG compatibility signature. Its DuckDB oracle
-        # uses explicit NULL exclusion plus an internal tuple for DISTINCT.
-        native_count_from=' FROM business.native_values'
-        for native_count_kind,native_count_signature,native_count_acl in [('multi','count("any",VARIADIC "any")','SELECT count(user_id,amount)'+native_count_from),('regr','regr_count(double precision,double precision)','SELECT regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION)'+native_count_from)]:
-            if subcase not in (None, 'cached_count_function_permissions', 'cached_'+native_count_kind+'_count_permissions'):
-                continue
-            native_count_acl_name='native_count_acl_'+native_count_kind
-            query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE '+native_count_acl_name+' AS '+native_count_acl)
-            assert query('EXECUTE '+native_count_acl_name)
-            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' FROM PUBLIC; SET ROLE native_window_reader')
-            _,native_count_permission,_,_=client.query('EXECUTE '+native_count_acl_name)
-            assert native_count_permission and native_count_permission[0]['C']=='42501',native_count_permission
-            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+        owned_role = False
+        try:
+            query('CREATE ROLE native_window_reader')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO native_window_reader')
+            # Multi-COUNT excludes rows with any NULL argument. Its independent
+            # DuckDB reference expresses that predicate without the PG signature.
+            native_count_from=' FROM business.native_values'
+            for native_count_kind,native_count_signature,native_count_acl in [('multi','count("any",VARIADIC "any")','SELECT count(user_id,amount)'+native_count_from),('regr','regr_count(double precision,double precision)','SELECT regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION)'+native_count_from)]:
+                if subcase not in (None, 'cached_count_function_permissions', 'cached_'+native_count_kind+'_count_permissions'):
+                    continue
+                owned_statement = function_revoked = False
+                native_count_acl_name='native_count_acl_'+native_count_kind
+                try:
+                    query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE '+native_count_acl_name+' AS '+native_count_acl)
+                    owned_statement = True
+                    assert query('EXECUTE '+native_count_acl_name)
+                    query('RESET ROLE')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' FROM PUBLIC')
+                    function_revoked = True
+                    query('SET ROLE native_window_reader')
+                    _,native_count_permission,_,_=client.query('EXECUTE '+native_count_acl_name)
+                    assert native_count_permission and native_count_permission[0]['C']=='42501',native_count_permission
+                    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' TO PUBLIC')
+                    function_revoked = False
+                    query('SET ROLE native_window_reader')
+                    reference = ('SELECT count(*)'+native_count_from+' WHERE user_id IS NOT NULL AND amount IS NOT NULL'
+                                 if native_count_kind == 'multi' else native_count_acl)
+                    native_advanced_check(reference, actual=query('EXECUTE '+native_count_acl_name))
+                finally:
+                    query('RESET ROLE')
+                    if function_revoked:
+                        query('GRANT EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' TO PUBLIC')
+                    if owned_statement:
+                        query('DEALLOCATE '+native_count_acl_name)
+        finally:
+            query('RESET ROLE')
+            if owned_role:
+                query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     checks = {
         'public_count_arities': check_public_count_arities,

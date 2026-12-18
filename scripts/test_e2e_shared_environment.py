@@ -161,7 +161,7 @@ class SharedSelection(unittest.TestCase):
         for family, case in (
             ('native-query-set-operations', 'ordered_except_all'),
             ('native-query-windows', 'typed_frame_rows'),
-            ('native-query-counts', 'typed_count_description'),
+            ('native-query-counts', 'extended_protocol_bigint_description'),
             ('native-query-join-trees', 'prepared_join_tree_true_slice'),
             ('native-query-protocol', 'portal_suspension_and_resume'),
             ('native-query-ordering', 'range_sort'),
@@ -193,14 +193,10 @@ class SharedSelection(unittest.TestCase):
         ):
             self.assertIsNotNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
         for family, case in (
-            ('native-query-counts', 'cached_multi_count_permissions'),
             ('native-query-join-trees', 'prepared_join_tree_and_permissions'),
             ('native-query', 'bind_time_function_revocation'),
             ('native-query-scopes', 'relation_alias_binding'),
-            ('native-query-grouping-sets', 'cached_grouping_permission_revocation'),
             ('native-generators', 'prepared_series_permission_revocation'),
-            ('native-generators', 'prepared_series_permission_revocation_execute'),
-            ('native-generators', 'prepared_series_permission_revocation_limit_zero'),
             ('parameter-slice', 'cached_column_revoke'),
         ):
             self.assertIsNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
@@ -284,6 +280,33 @@ class SharedSelection(unittest.TestCase):
         unknown = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', 'unknown_revoke'])
         self.assertNotIn('--shared-read-revocation-cases', unknown[0])
         self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
+
+    def test_minimal_native_seeds_and_column_permission_sharing(self):
+        from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
+        for family, cases in REVIEWED_SEED_CASES.items():
+            wanted = frozenset({'orders'} if family == 'native-generators' else {'native_values', 'native_empty'})
+            for case in (None, *cases):
+                self.assertEqual(required_seed_tables(family, case), wanted)
+            self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+        for case in SHARED_COLUMN_PERMISSION_CASES:
+            selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case])
+            self.assertIsNotNone(selected)
+            self.assertEqual(selected[1], case)
+
+    def test_count_grouping_and_series_acl_cases_reuse_family_hosts(self):
+        from resident_shared_cases import can_share_native_case
+        for family, case, sibling in (
+            ('native-query-counts', 'cached_multi_count_permissions', 'prepared_count_generic'),
+            ('native-query-counts', 'cached_regr_count_permissions', 'prepared_count_custom'),
+            ('native-query-grouping-sets', 'cached_grouping_permission_revocation', 'grouping_sets_rollup_cube'),
+            ('native-generators', 'prepared_series_permission_revocation_execute', 'prepared_series_custom_integer_2_arguments'),
+            ('native-generators', 'prepared_series_permission_revocation_limit_zero', 'prepared_series_custom_integer_2_arguments'),
+        ):
+            self.assertTrue(can_share_native_case(family, case))
+            base = [sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', family, '--subcase']
+            self.assertEqual(shared.shared_command([*base, case])[0], shared.shared_command([*base, sibling])[0])
+        self.assertFalse(can_share_native_case('native-query-counts', 'cached_count_function_permissions'))
+        self.assertFalse(can_share_native_case('native-generators', 'prepared_series_permission_revocation'))
 
     def test_native_window_and_statistical_acl_cases_reuse_family_hosts(self):
         from resident_shared_cases import can_share_native_case, required_seed_tables
@@ -661,6 +684,22 @@ class CasePolicyServices(unittest.TestCase):
         policy_log.close.assert_called_once()
         self.assertEqual((children, logs, workers), ([base], [base_log], ['base']))
         self.assertEqual((queries, policies), ([], {}))
+
+    def test_reused_policy_services_still_release_and_drain_each_case(self):
+        child, log = Mock(), Mock()
+        children, logs, workers = [child], [log], ['worker']
+        queries, policies = [('endpoint', 'query')], {'policy': 'entry'}
+        events = []
+        shared.retire_case_services(children=children, logs=logs, workers=workers, marks=(1, 1, 1),
+            queries=queries, policies=policies,
+            release=lambda address, identity: events.append(('release', identity)),
+            drain=lambda: events.append('drain'), retain_policies=True)
+        self.assertEqual(events, [('release', 'query'), 'drain', 'drain'])
+        self.assertEqual(queries, [])
+        self.assertEqual(policies, {'policy': 'entry'})
+        self.assertEqual((children, logs, workers), ([child], [log], ['worker']))
+        child.terminate.assert_not_called()
+        log.close.assert_not_called()
 
     def test_unknown_release_retains_ownership_for_full_fixture_teardown(self):
         child, log, drain = Mock(), Mock(), Mock()

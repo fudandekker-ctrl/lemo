@@ -110,6 +110,12 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`；沿用完整种表与原有超时。
 
+多参数 COUNT、regr_count、GROUPING SETS 的具名缓存撤权用例及 generate_series 的 execute/LIMIT 0 两个撤权用例复用各自同族宿主，前后检查 PG 状态。角色、prepared statement 及 PUBLIC 函数授权按自有对象和恢复责任在异常退出时清理；保留 `42501`，恢复后用独立 DuckDB 数值/行袋 oracle 或既有显式序列结果验收。多参数 COUNT 的参考查询显式排除任一参数为 NULL 的行。函数状态快照包含 `count`、`regr_count`、`generate_series`；两个权限组别名仍独立执行，超时不变；受管种表准备采用下文的最小集合。
+
+已审核 COUNT 与 GROUPING SETS 的共享选择仅准备 `native_values`、`native_empty`；生成器仅准备 `orders`。按场景处理器及已注册用例维护种表白名单，未知选择完整准备，原独立权限组别名不进入共享。十二个 `column_*` 权限用例复用 Resident 服务，每例保留原 libpq 结果/错误码/命令标签断言，退出关闭 reader、清理本例角色授权并恢复 `pg_hba.conf` 字节与重新加载配置；PG 状态围栏仍逐例检查。
+
+`distributed-topn` 已审核共享用例在宿主内复用同策略测试 Master/Worker；每例仍释放 CLI 查询、确认查询与 Worker 空闲，失败丢弃宿主。同一池最多四种策略，AQE 配置改变前先回收旧池，不扩大原四策略峰值；服务在宿主退出时统一清理。`policy_preparation` 单独计时，`policy-pool.json` 记录池代次和端点供核查复用。
+
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。
 
 `pg_native_query` 的四个 `bind_function_revocation_*` 用例复用服务，关闭独立 reader 的事务/Portal、恢复内置函数 PUBLIC 权限并清理自有角色；native-query 共享 case 前后核对 PG 状态快照。四个用例使用独立的共享宿主配置，仅导入和绑定 `orders`；五个 `revoked_join_*`、`revoked_scan_*`、`revoked_function_execute` 用例使用另一个仅含 `orders` 的共享宿主配置，逐例恢复权限、清理自有 prepared statement 和角色，并验证恢复后可以继续执行。整族其他共享用例仍保留完整种表；两个权限组别名保持独立执行。

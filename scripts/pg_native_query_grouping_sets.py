@@ -314,18 +314,26 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             client.socket.sendall(packet(b'C',b'P'+native_grouping_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
 
     def check_cached_grouping_permission_revocation():
-        query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
-        # Preserve grouping-set multiplicity and distinguish actual NULL
-        # keys from synthetic subtotal NULLs by the public int4 bitmap.
-        native_grouping_from=' FROM business.native_values'
-        native_grouping_projection='user_id,GROUPING(user_id) AS mask,count(*) AS n'
-        native_grouping_sql='SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)'
-        query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_grouping_acl AS '+native_grouping_sql)
-        assert query('EXECUTE native_grouping_acl')
-        query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
-        _,native_grouping_permission,_,_=client.query('EXECUTE native_grouping_acl')
-        assert native_grouping_permission and native_grouping_permission[0]['C']=='42501',native_grouping_permission
-        query('RESET ROLE')
+        owned_role = owned_statement = False
+        try:
+            query('CREATE ROLE native_window_reader')
+            owned_role = True
+            # Keep real NULL keys distinct from subtotal NULLs via GROUPING.
+            native_grouping_sql='SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n FROM business.native_values GROUP BY ROLLUP(user_id)'
+            query('GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_grouping_acl AS '+native_grouping_sql)
+            owned_statement = True
+            assert query('EXECUTE native_grouping_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,native_grouping_permission,_,_=client.query('EXECUTE native_grouping_acl')
+            assert native_grouping_permission and native_grouping_permission[0]['C']=='42501',native_grouping_permission
+            query('RESET ROLE; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader')
+            native_advanced_check(native_grouping_sql, actual=query('EXECUTE native_grouping_acl'))
+        finally:
+            query('RESET ROLE')
+            if owned_statement:
+                query('DEALLOCATE native_grouping_acl')
+            if owned_role:
+                query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     checks = {
         'grouping_sets_rollup_cube': check_grouping_sets_rollup_cube,

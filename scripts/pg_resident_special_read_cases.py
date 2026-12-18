@@ -635,7 +635,7 @@ def run_distributed_order(*, args, db, execute_native, explain_native, literal, 
     (root/'distributed-order-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'workers':2},indent=2)+'\n')
     return
 
-def run_distributed_topn(*, args, client, db, execute_native, explain_native, literal, native_oracle, observed_native_plan, query, root, select_distributed_scenarios, typed):
+def run_distributed_topn(*, args, client, db, execute_native, explain_native, literal, native_oracle, observed_native_plan, query, root, select_distributed_scenarios, typed, policy_log_roots=()):
     scenarios=[
         ('basic','SELECT id,amount FROM business.items ORDER BY amount DESC,id LIMIT 4 OFFSET 3',None),
         ('hidden_key','SELECT label FROM business.items ORDER BY amount DESC,id LIMIT 5 OFFSET 2',None),
@@ -729,7 +729,7 @@ def run_distributed_topn(*, args, client, db, execute_native, explain_native, li
         deadline=time.monotonic()+5
         seen_stage_ids=set()
         while len(workers)<2:
-            for log in root.glob('worker-policy-*.log'):
+            for log in (path for directory in {root, *policy_log_roots} for path in directory.glob('worker-policy-*.log')):
                 for line in log.read_text().splitlines():
                     if not line.startswith('{'):continue
                     try:event=json.loads(line)

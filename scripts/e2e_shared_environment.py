@@ -262,7 +262,7 @@ class SharedEnvironmentPool:
         self.environments.clear()
 
 
-def retire_case_services(*, children, logs, workers, marks, queries, policies, release, drain):
+def retire_case_services(*, children, logs, workers, marks, queries, policies, release, drain, retain_policies=False):
     """Retire case-owned policy services without touching the shared base.
 
     On failure ownership lists stay available to the workflow's full teardown;
@@ -286,7 +286,8 @@ def retire_case_services(*, children, logs, workers, marks, queries, policies, r
     del children[child_mark:]
     del logs[log_mark:]
     del workers[worker_mark:]
-    policies.clear()
+    if not retain_policies:
+        policies.clear()
     drain()
 
 
