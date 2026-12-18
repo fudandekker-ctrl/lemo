@@ -282,7 +282,13 @@ class SharedSelection(unittest.TestCase):
     def test_minimal_native_seeds_and_column_permission_sharing(self):
         from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
         for family, cases in REVIEWED_SEED_CASES.items():
-            wanted = (frozenset({'orders'}) if family == 'native-generators' else frozenset({'orders', 'native_values', 'native_empty'}) if family in ('native-query-joins', 'native-query-join-trees') else frozenset({'orders', 'native_values', 'native_empty', 'native_hot'}) if family == 'native-query-scopes' else frozenset({'native_values', 'native_empty'}))
+            if family == 'expression-exists':
+                wanted = frozenset({'items'})
+            elif family == 'lag-lead':
+                wanted = frozenset({'items', 'money', 'small_numbers', 'real_numbers', 'floating'} |
+                                   {'lag_'+kind for kind in ('uuid', 'blob', 'timestamp', 'time', 'timestamptz', 'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')})
+            else:
+                wanted = (frozenset({'orders'}) if family == 'native-generators' else frozenset({'orders', 'native_values', 'native_empty'}) if family in ('native-query-joins', 'native-query-join-trees') else frozenset({'orders', 'native_values', 'native_empty', 'native_hot'}) if family == 'native-query-scopes' else frozenset({'native_values', 'native_empty'}))
             for case in (None, *cases):
                 self.assertEqual(required_seed_tables(family, case), wanted)
             self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
@@ -300,12 +306,19 @@ class SharedSelection(unittest.TestCase):
             for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
                 self.assertEqual(required_seed_tables(family, case), expected)
             self.assertIsNone(required_seed_tables(family, 'unreviewed_case'))
-        self.assertIsNone(required_seed_tables('resident-values', None))
+        self.assertEqual(required_seed_tables('resident-values', None), frozenset({'orders', 'items', 'money', 'floating', 'date_values', 'web_sales', 'catalog_sales', 'store_sales', 'date_dim', 'time_dim', 'item'}))
         alias = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query-scopes', '--subcase', 'relation_alias_binding'])
         sibling = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query-scopes', '--subcase', 'nonrecursive_with'])
         self.assertIsNotNone(alias)
         self.assertEqual(alias[0], sibling[0])
         self.assertIsNone(required_seed_tables('native-query-scopes', 'unreviewed_case'))
+
+    def test_value_seeds_preserve_all_fixed_q71_sources(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        expected = frozenset({'orders', 'items', 'money', 'floating', 'date_values', 'web_sales', 'catalog_sales', 'store_sales', 'date_dim', 'time_dim', 'item'})
+        for case in (None, *SHARED_RESIDENT_READ_CASES['resident-values']):
+            self.assertEqual(required_seed_tables('resident-values', case), expected)
+        self.assertIsNone(required_seed_tables('resident-values', 'unreviewed_case'))
 
     def test_protocol_permission_cases_use_a_bounded_orders_only_host(self):
         from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES, required_seed_tables
@@ -377,7 +390,9 @@ class SharedSelection(unittest.TestCase):
             selected = shared.shared_command([*base, case])
             self.assertIsNotNone(selected)
             self.assertEqual(selected[0], shared.shared_command([*base, sibling])[0])
-            expected_seeds = frozenset({'items'}) if family == 'parameter-acl' else None
+            expected_seeds = (frozenset({'items', 'money', 'small_numbers', 'real_numbers', 'floating'} |
+                                        {'lag_'+kind for kind in ('uuid', 'blob', 'timestamp', 'time', 'timestamptz', 'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')})
+                              if family == 'lag-lead' else frozenset({'items'}))
             self.assertEqual(required_seed_tables(family, case), expected_seeds)
             self.assertEqual(required_seed_tables(family, None), expected_seeds)
         self.assertIsNone(required_seed_tables('parameter-acl', 'unknown_case'))

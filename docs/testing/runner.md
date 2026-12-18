@@ -106,7 +106,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `pg_correlated_slice_errors` 的两个 LIMIT 0 ACL 用例与同族其他已审核用例复用服务，每次使用新会话，清理本次创建的角色、函数及授权，并核对 PG 目录与权限快照；状态不一致时停止复用。已审核 correlated-slice 选择仅创建、导入和绑定 `items` 受管种子表，不准备 TPC-DS 表；公共本地 oracle 小样本生成保留。未知 case 或其他测试族沿用完整准备，不通过缺失依赖缩小验收。
 
-`parameter-acl/cached_column_revoke`、`expression-exists/zero_limit_still_checks_column_permissions`、`lag-lead/cached_function_permission_revocation` 与各自同族用例复用服务。三者保留列或函数权限拒绝断言，恢复授权后通过既有独立结果 oracle 验证继续执行，并清理自有角色、prepared statement 及参考会话设置；LAG 的 PUBLIC 函数授权在失败退出时也恢复。三个测试族的共享 case 前后核对 PG 目录与权限快照，内置函数范围包含 `lag`。`parameter-acl` 两个已审核 case 仅导入和绑定 `items`，未知选择仍完整准备；`expression-exists` 与 `lag-lead` 保留原有完整种表准备，不调整样本数据规模或超时。
+`parameter-acl/cached_column_revoke`、`expression-exists/zero_limit_still_checks_column_permissions`、`lag-lead/cached_function_permission_revocation` 与各自同族用例复用服务。三者保留列或函数权限拒绝断言，恢复授权后通过既有独立结果 oracle 验证继续执行，并清理自有角色、prepared statement 及参考会话设置；LAG 的 PUBLIC 函数授权在失败退出时也恢复。三个测试族的共享 case 前后核对 PG 目录与权限快照，内置函数范围包含 `lag`。`parameter-acl` 两个已审核 case 仅导入和绑定 `items`，未知选择仍完整准备；`expression-exists` 与 `lag-lead` 的种表按下文依赖集合准备，不调整样本数据规模或超时。
 
 原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`；沿用完整种表与原有超时。
 
@@ -118,7 +118,9 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_join_tree_revoke_*` 和 scope 的 `prepared_scope_and_permissions` 在每次真实 reader 执行成功后撤销 `orders` SELECT，保留原 EXECUTE/EXPLAIN `42501`，恢复授权后用独立 DuckDB 有序参考校验原 prepared statement；退出回收自有角色、授权和 statement。Join reader 同时保有 `native_values` 权限，避免由其他表缺权掩盖目标撤权；四例复用各自同族宿主并逐例核对 PG 状态，Join tree 权限组别名仍独立。已审核 joins/join-trees 仅准备 `orders`、`native_values`、`native_empty` 三张种表，scope 的审核选择仅准备 `orders`、`native_values`、`native_empty`、`native_hot`；未知选择完整回退，数据与超时不变。
 
-`native-query-scopes/relation_alias_binding` 沿原 DDL 流程检查类型不匹配 `0A000`，恢复类型后核对行袋，退出删除自有临时外表；现与同族用例复用服务，PG 状态围栏确认临时关系与授权已恢复。已审核 `resident-relations` 仅准备 `orders`、`items`、`money`、`floating`；`resident-windows` 在这四张基础表之外保留固定 Q12/Q49/Q51/Q63 依赖的九张 TPC-DS 表。声明含 TPC-DS 表时仍沿原样本构造准备完整本地参考，只裁剪受管创建、导入和绑定。保留原样本、结果/类型/NULL/顺序/边界断言及双 Worker 检查和退出 drain。未知选择保持完整准备，含固定 TPC-DS 查询的 resident-values 未裁剪。
+`native-query-scopes/relation_alias_binding` 沿原 DDL 流程检查类型不匹配 `0A000`，恢复类型后核对行袋，退出删除自有临时外表；现与同族用例复用服务，PG 状态围栏确认临时关系与授权已恢复。已审核 `resident-relations` 仅准备 `orders`、`items`、`money`、`floating`；`resident-windows` 在这四张基础表之外保留固定 Q12/Q49/Q51/Q63 依赖的九张 TPC-DS 表。声明含 TPC-DS 表时仍沿原样本构造准备完整本地参考，只裁剪受管创建、导入和绑定。保留原样本、结果/类型/NULL/顺序/边界断言及双 Worker 检查和退出 drain。未知选择保持完整准备。
+
+已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。
 
