@@ -21,6 +21,10 @@ def run_catalog_extra_case(case, *, client, query, proxy, empty_registry):
     elif case == 'lost_fetch_reply':
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
         batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
+        with proxy.lock:
+            cleanup = [kind for kind, _, _ in proxy.requests[mark:] if kind in ('cancel', 'close_result', 'release')]
+        assert cleanup == ['close_result', 'release'], cleanup
+        empty_registry()
     elif case == 'cancel_during_submit':
         accepted=threading.Event();release=threading.Event()
         def hold_response():accepted.set();assert release.wait(3)

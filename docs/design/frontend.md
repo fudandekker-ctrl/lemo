@@ -79,6 +79,10 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 ### 来源描述与执行读取的生命周期
 
+普通 SELECT 在分析根作用域时将本次使用的来源描述暂存在原始查询树上。PostgreSQL 17.4 的 [Query 补丁](../../patches/postgresql/0001-portal-engine.patch)用 `copy_as(NIL)` 在 `copyObject` 时清空 `externalSourceBindings`，该字段也不参与结构比较、查询指纹及读写序列化。即使同一条 Simple Query 消息中的 PREPARE 和 EXECUTE 共享命令编号与语句时间，复制出的查询树也会重新获取规划描述。持久化视图不保存这些描述。PG 服务与前端模块须使用同一补丁构建。
+
+规划时，[adapter](../../modules/frontend/postgres/src/pg/plan_adapter.c) 核对本地事务、命令编号、语句开始时间、角色 OID 和名称、Master 端点及按出现顺序排列的关系 OID 和来源名称。匹配时复用分析描述，省去规划时的 `ReadContext`。缺失或上下文不符时仍走原有来源读取。权限、逐个关系的映射、表身份和 Schema 检查始终执行，校验失败直接拒绝。INSERT 输入不走此复用路径。构建 Portal 缓存时仅保留原有绑定和查询树，去掉根上的分析描述。首次 Execute 仍刷新来源，不能用分析描述代替执行快照。
+
 绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema 与稳定表身份，master 再校验固定身份。具有固定来源身份的 PG 映射保存 table_id；同名重建须显式刷新映射并重新准备，不能仅凭 Schema 相同自动接管新表。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
 
 PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`lemo_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、resident 的持久作用域及退出确认统一见[读取生命周期](metadata.md#描述版本与读取持有)。
@@ -134,7 +138,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 每次 Execute 不超过限行，保留未消费批次，明确 EOF；重复 Execute 不重新提交。描述类型在 Parse/Describe 前固定，执行时核对全部来源 Schema/字段身份。权限在执行准备及首次提交前显式复核。
 
-等待循环处理 CHECK_FOR_INTERRUPTS，不在信号处理器中 RPC。PortalFailed、Close、事务/子事务回滚、断线及退出均执行远端清理；失败不能照搬 PG Executor 的“靠本地事务回收”假设。先摘除句柄，再幂等取消/关闭/释放，错误不覆盖原错误。backend SIGKILL 由 master 租约兜底。
+等待循环处理 CHECK_FOR_INTERRUPTS，不在信号处理器中 RPC。PortalFailed、Close、事务/子事务回滚、断线及退出均执行远端清理；失败不能照搬 PG Executor 的“靠本地事务回收”假设。先摘除句柄，再按下表清理，错误不覆盖原错误。backend SIGKILL 由 master 租约兜底。
 
 ### Portal、辅助线程与错误出口
 
@@ -144,13 +148,15 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 | Portal → 首次执行 | 实际正向取数或写执行前检查权限与允许的事务模式，再创建 Session；取数次数为零不等于 SQL 的 LIMIT 0，两者不能用同一副作用假设替代 |
 | PG backend → 网络辅助线程 | 窄 C ABI 转自有值并捕获异常；辅助线程不调用 PG API、继承屏蔽信号，完成通知只唤醒 backend，不携带 RPC 成功权威 |
 | 执行错误 → PG | 结构化 SQLSTATE 在原边界保持；未知错误不按文本猜类型，计算、提交未知和消费失败分别报告 |
-| Portal 结束/失败 → 清理 | 先摘除本地句柄，再等待辅助工作退出并幂等取消/关闭/释放；清理错误不替换原错误，来源 pin 另按元信息合同处理 |
+| Portal 结束/失败 → 清理 | 先摘除本地句柄，等待辅助线程完成清理。SELECT 已确认成功、打开游标并发布校验通过的 EOF 批次且辅助线程无错误时，省去只会返回 terminal 的 CancelQuery。其余有查询身份的路径仍先请求取消。已打开的游标均先 CloseResult，再 ReleaseQuery。来源 pin 另按元信息合同处理 |
 
 结果批次重放只覆盖当前游标最近序号，不提供客户端事务级 exactly-once 或跨断线恢复。SELECT 消费错误不重跑已成功执行；内部 INSERT 中断可能处于原生提交结果未知，须保留 operation 核对，不能由 PG ROLLBACK 宣称业务回滚。
 
 现有关系/函数 ACL 检查和 PG 缓存依赖分别承担权限与失效，不构成任意 UDF/远程身份系统已完成的证明。参数、两种 Describe、缓存失效与来源刷新须保持同一类型签名；尚未闭合的会话语义、函数替换/撤权组合仍由[类型语义差异](../reference/type-semantics-differences.md#semantic-baseline-migration)及[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)界定。
 
 ### 完成通知、消费背压与取消
+
+EOF 表示远端已交付最后一批，PG 可能仍在逐行消费。即使最后一批非空，也只在 Session 退出时关闭和释放，Portal 挂起期间继续续租。关闭失败仍尝试释放原查询，最多三次。未收到提交回复时没有可清理的查询身份，不重提。
 
 SQL 完成复用 Master 的 WaitQuery：终态变化立即回复，到达等待期限返回当前状态以继续观察/续租。CLI cluster-sql 同样使用 WaitQuery，成功后只获取一次 artifact 描述，不再每100ms查询状态。通信失败的50→100→200→250ms退避、连续10秒失败预算及独立RPC deadline保留，等待到期不等于SQL失败。
 

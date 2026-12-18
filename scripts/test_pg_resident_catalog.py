@@ -239,7 +239,41 @@ def main():
             run_catalog_read_case(case, client, query, first_uri, root)
 
         if case in (None, 'prepared_snapshot_advance'):
-            query('PREPARE fixed AS SELECT SUM(amount) AS total FROM business.lake');assert query('EXECUTE fixed')==[['30']]
+            def binding_calls(start):
+                with proxy.lock:
+                    return [kind for kind, _, _ in proxy.requests[start:]
+                            if kind in ('read_context', 'describe_native', 'submit_cursor_plan')]
+
+            # A fresh SELECT reuses analysis at planning, but execution still
+            # refreshes the source before submitting the query exactly once.
+            sql = 'SELECT SUM(amount) AS total FROM business.lake'
+            with proxy.lock:
+                mark = len(proxy.requests)
+            assert query(sql) == [['30']]
+            calls = binding_calls(mark)
+            assert calls == ['read_context', 'describe_native', 'read_context', 'submit_cursor_plan'], calls
+
+            # Read-only commands within one Simple Query message can have
+            # identical command IDs and timestamps. PREPARE still owns a copy.
+            query('BEGIN READ ONLY')
+            try:
+                with proxy.lock:
+                    mark = len(proxy.requests)
+                assert query('PREPARE same_message AS ' + sql + '; EXECUTE same_message') == [['30']]
+                calls = binding_calls(mark)
+                assert calls == ['read_context', 'describe_native', 'read_context', 'read_context',
+                                 'submit_cursor_plan'], calls
+            finally:
+                query('ROLLBACK')
+            query('DEALLOCATE same_message')
+
+            # A later command planning a saved Query must obtain its own seed.
+            query('PREPARE fixed AS ' + sql)
+            with proxy.lock:
+                mark = len(proxy.requests)
+            assert query('EXECUTE fixed') == [['30']]
+            calls = binding_calls(mark)
+            assert calls == ['read_context', 'read_context', 'submit_cursor_plan'], calls
             table.overwrite(pa.Table.from_pylist([{'amount':99,'key':9,'label':'new'}],schema=arrow));second_uri=table.metadata_location
             # Freeze v1 in the actual Execute's ReadContext response, commit head v2
             # before forwarding that response, then verify Submit still executes v1.

@@ -196,7 +196,12 @@ template<class Client> struct BasicSession {
         // A lost Submit response leaves no known query handle. Its consumer
         // lease owns cleanup; never submit again or invent a cancellation ID.
         if(id.empty())return;
-        try{client.cancel_query(id);}catch(...){}
+        // Open requires authoritative success. After publishing validated EOF
+        // the Master can only answer "terminal" to CancelQuery. The Portal may
+        // still own rows, so keep close and release here at Session teardown.
+        if (!opened || failed || !batch.end) {
+            try { client.cancel_query(id); } catch (...) {}
+        }
         if(opened)try{client.close_result(id,cursor);}catch(...){}
         for(int i=0;i<3;++i)try{client.release_query(id);break;}catch(...){}
     }

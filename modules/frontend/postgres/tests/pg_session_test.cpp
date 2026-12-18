@@ -181,6 +181,7 @@ TEST(PgSession, StatusRejectsForeignIdentityAndPreservesAuthoritativeFailure) {
 
 TEST(PgSession, FetchRetryReusesSequenceAndCursorThenWaitsForDemand) {
     TransportScope scope;const auto wire=prepare(scope);scope.state->open_failures=1;
+    scope.state->release_failures=1;
     auto session=std::make_unique<Session>("127.0.0.1:1",wire,"reader",1,ResultLimits{1,256});
     scope.state->fetch()->fail(std::make_exception_ptr(NetworkError("fetch reply lost")));
     scope.state->fetch()->finish(batch(0,1,false));
@@ -195,8 +196,9 @@ TEST(PgSession, FetchRetryReusesSequenceAndCursorThenWaitsForDemand) {
     ASSERT_FALSE(scope.state->cursors.empty());
     for(const auto &cursor:scope.state->cursors)EXPECT_EQ(cursor,scope.state->cursors.front());
     EXPECT_EQ(scope.state->count("submit"),1u);
+    EXPECT_EQ(scope.state->count("cancel:query-1"),0u);
     EXPECT_EQ(scope.state->count("close:query-1"),1u);
-    EXPECT_EQ(scope.state->count("release:query-1"),1u);
+    EXPECT_EQ(scope.state->count("release:query-1"),2u);
 }
 
 TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
@@ -303,6 +305,12 @@ TEST(PgSession, CellValuesDistinguishNullEmptyAndEmbeddedNul) {
     EXPECT_EQ(session->cell(0,1,&value,&bytes),-1);
     EXPECT_EQ(session->cell(0,0,nullptr,&bytes),-1);
     EXPECT_EQ(session->cell(0,0,&value,nullptr),-1);
+    EXPECT_EQ(scope.state->count("close:query-1"),0u);
+    EXPECT_EQ(scope.state->count("release:query-1"),0u);
+    session.reset();
+    EXPECT_EQ(scope.state->count("cancel:query-1"),0u);
+    EXPECT_EQ(scope.state->count("close:query-1"),1u);
+    EXPECT_EQ(scope.state->count("release:query-1"),1u);
 }
 
 enum class WriteMode { Append, PartitionOverwrite, TypedOverwrite, Delete, Update, Rewrite, PartitionRewrite };
@@ -478,6 +486,9 @@ TEST(PgSession, SecondFetchTransportFailureStopsWithoutAdvancingSequence) {
     EXPECT_EQ(session->sequence,0u);session.reset();
     EXPECT_EQ(scope.state->sequences,std::vector<uint64_t>({0,0}));
     EXPECT_EQ(scope.state->count("submit"),1u);
+    EXPECT_EQ(scope.state->count("cancel:query-1"),1u);
+    EXPECT_EQ(scope.state->count("close:query-1"),1u);
+    EXPECT_EQ(scope.state->count("release:query-1"),1u);
 }
 
 TEST(PgSession, DescriptorMismatchPreventsFetchAndDoesNotInventOpenedCursor) {

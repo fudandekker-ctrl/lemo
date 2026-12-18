@@ -320,10 +320,12 @@
  			query = linitial_node(Query, stmt_list);
 --- a/src/include/nodes/parsenodes.h
 +++ b/src/include/nodes/parsenodes.h
-@@ -240,0 +241,3 @@
+@@ -240,0 +241,5 @@
 +	/* Original function ACL identities, owned by the external frontend. */
 +	List	   *externalFunctionChecks pg_node_attr(query_jumble_ignore);
 +	bool		externalFunctionChecksSet pg_node_attr(query_jumble_ignore);
++	/* Transient analysis hint. Copies and stored rules must plan afresh. */
++	List	   *externalSourceBindings pg_node_attr(copy_as(NIL), equal_ignore, query_jumble_ignore, read_write_ignore, read_as(NIL));
 --- a/src/backend/optimizer/util/clauses.c
 +++ b/src/backend/optimizer/util/clauses.c
 @@ -143,7 +143,7 @@

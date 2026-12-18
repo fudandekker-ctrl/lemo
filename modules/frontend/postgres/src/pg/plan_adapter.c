@@ -28,6 +28,7 @@
 #endif
 #include <optimizer/cost.h>
 #include <rewrite/rewriteManip.h>
+#include <storage/proc.h>
 
 /* Stable frontend capability refusals are planning errors, never a signal to
  * retry business execution through another engine. Permissions retain PG codes. */
@@ -816,6 +817,49 @@ static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
 
     }PG_FINALLY();{lemo_pg_context_free(sources);}PG_END_TRY();
 }
+
+/* copyObject clears the hint even when PREPARE and EXECUTE share a command
+ * ID and timestamp. Also check the context of an uncopied Query. The hint
+ * is not an execution snapshot or an authorization decision. */
+static List *analysis_binding_context(void) {
+    return list_make4(makeString(psprintf("%u/%u/" INT64_FORMAT, MyProc->vxid.lxid,
+                                          GetCurrentCommandId(false), GetCurrentStatementStartTimestamp())),
+                      makeString(pstrdup(lemo_master_endpoint)),
+                      list_make1_oid(GetUserId()),
+                      makeString(GetUserNameFromId(GetUserId(), false)));
+}
+
+static List *analysis_relation_keys(List *relations) {
+    List *keys = NIL;
+    ListCell *cell;
+    foreach(cell, relations) {
+        RangeTblEntry *r = lfirst_node(RangeTblEntry, cell);
+        if (r->rtekind != RTE_RELATION || !lemo_pg_mapped(r->relid)) return NIL;
+        keys = lappend(keys, list_make2(list_make1_oid(r->relid),
+                                        makeString(pstrdup(lemo_pg_mapped_source(r->relid)))));
+    }
+    return keys;
+}
+
+static void remember_analysis_bindings(Query *query, List *relations, const PlanContext *context) {
+    List *bindings = NIL;
+    query->externalSourceBindings = NIL;
+    if (!context->sources || context->sources != list_length(relations)) return;
+    List *keys = analysis_relation_keys(relations);
+    if (!keys) return;
+    for (int i = 0; i < context->sources; ++i)
+        bindings = lappend(bindings, makeString(pstrdup(context->bindings[i])));
+    query->externalSourceBindings = list_make3(analysis_binding_context(), keys, bindings);
+}
+
+static List *planning_bindings(const Query *query, List *relations) {
+    List *hint = query->externalSourceBindings;
+    if (!hint || !lemo_master_endpoint || !*lemo_master_endpoint ||
+        !equal(linitial(hint), analysis_binding_context()) ||
+        !equal(lsecond(hint), analysis_relation_keys(relations))) return NIL;
+    return lthird(hint);
+}
+
 /* Fixed source descriptions are shared only while preparing one Query tree.
  * Keep occurrence-specific PG mapping verification and all permission checks. */
 typedef struct NativeSourceBinding {const char *name;const char *wire;} NativeSourceBinding;
@@ -1926,7 +1970,9 @@ static void native_scope_parents(QueryScope *scope,NativeComposeBuild *build,Lis
 }
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
-    seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
+    seen=NIL;scope_relations(scope,&relations,&seen);
+    if (context->validating && !seeds) seeds = planning_bindings(query, relations);
+    get_bindings(relations,seeds,context);
     NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
     uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     LemoPgError error;void *result=lemo_pg_adapt_native_query(&out,&error);if(!result)lemo_pg_abi_error(&error);return result;
@@ -2147,6 +2193,8 @@ static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool o
     context->validating=true;context->analysis.native_analysis=true;context->analysis.observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
     uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    if (observe && observed_scope == lexical_root)
+        remember_analysis_bindings(lexical_root->query, relations, context);
     void *result=lemo_pg_describe_native(&query);
     lemo_pg_startup_phase("frontend.describe_scope",startup_begin,query.sources,query.native_blocks);return result;
 }
