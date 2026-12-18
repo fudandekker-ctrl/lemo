@@ -1,4 +1,5 @@
 #include "service_algorithms.hpp"
+#include "file_plan_cache.hpp"
 #include "lemo/common/rpc_trace.hpp"
 namespace lemo::metadata {
 namespace fs = std::filesystem;
@@ -113,6 +114,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::shared_ptr<SqliteStore> store;
     };
     IdleReadStore acquisition, completion;
+    FilePlanCache file_plans;
     std::shared_ptr<Warehouse> warehouse, maintenance_warehouse;
     std::unique_ptr<InternalIcebergProvider> provider;
     std::unique_ptr<CatalogRouter> router;
@@ -222,8 +224,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
             std::move(io), std::move(s)));
     }
     std::shared_ptr<ice::Table> fixed(const MetadataTable &t, const std::string &location,
-                                      std::shared_ptr<SqliteStore> s,std::shared_ptr<Warehouse> storage = {}) {
-        auto io = std::make_shared<OwnedIO>(root, storage?std::move(storage):warehouse->independent_reader(), s);
+                                      std::shared_ptr<SqliteStore> s,std::shared_ptr<Warehouse> storage = {},
+                                      std::shared_ptr<PlanInputs> *capture = nullptr) {
+        std::shared_ptr<ice::FileIO> io = std::make_shared<OwnedIO>(root, storage?std::move(storage):warehouse->independent_reader(), s);
+        if (capture) {
+            *capture = std::make_shared<PlanInputs>(std::move(io));
+            io = *capture;
+        }
         auto md = take(ice::TableMetadataUtil::Read(*io, location));
         return take(ice::Table::Make(table_identifier(t), std::move(md), location, io, catalog(t, s, io)));
     }
@@ -277,8 +284,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
                           std::shared_ptr<SqliteStore> s, std::shared_ptr<ice::Table> table = {},
                           std::shared_ptr<Warehouse> storage = {},
                           std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false) {
+        std::shared_ptr<PlanInputs> inputs;
         if(table)require(table->metadata_file_location()==location,"commit result differs from receipt");
-        else table = fixed(t, location, s, std::move(storage));
+        else {
+            const auto reuse = lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
+            const bool track = !transaction_id.empty() && !snapshot_only && (!reuse || std::string_view(reuse) != "0");
+            table = fixed(t, location, s, std::move(storage), track ? &inputs : nullptr);
+        }
         auto md = table->metadata();
         require(md->format_version == 2 && md->partition_specs.size() == 1,
                 "managed reads require Iceberg v2 with one partition specification");
@@ -303,6 +315,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if (!transaction_id.empty() && r.snapshot != 0) {
             MetadataPhase phase("plan_files",transaction_id);
+            if (inputs && file_plans.reuse(*inputs, r, equality)) {
+                phase.mark_reused();
+                return r;
+            }
             auto builder = take(table->NewScan());
             builder->UseSnapshot(r.snapshot).Project(take(table->schema()));
             if (equality) {
@@ -327,6 +343,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         "only Parquet data supported");
                 r.files.push_back(task->data_file()->file_path);
             }
+            if (inputs) file_plans.remember(*inputs, r, equality);
         }
         return r;
     }

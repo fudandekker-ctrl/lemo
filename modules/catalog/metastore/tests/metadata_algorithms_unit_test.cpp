@@ -1,4 +1,6 @@
 #include "catalog_sqlite_fixture.hpp"
+#include "iceberg_memory_io.hpp"
+#include "../../transaction/src/iceberg/file_plan_cache.hpp"
 #include "../../transaction/src/iceberg/service_algorithms.hpp"
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -7,6 +9,139 @@ namespace {
 using namespace lemo;
 namespace algorithm = lemo::metadata::service_algorithms;
 namespace fs = std::filesystem;
+class IcebergFilePlanTest : public ::testing::Test {
+protected:
+    std::shared_ptr<test::IcebergMemoryIO> io = std::make_shared<test::IcebergMemoryIO>();
+    algorithm::FilePlanCache cache;
+    MetadataRead read;
+    const MetadataIntegerEquality filter{7, -1};
+
+    void SetUp() override {
+        io->state->files = {{"meta", "metadata"}, {"list", "avro list"}, {"manifest", "entries"}};
+        read.table_id = "table";
+        read.revision = 2;
+        read.snapshot = 17;
+        read.metadata = "meta";
+        read.files = {"part2", "part1"};
+    }
+    void plan() {
+        algorithm::PlanInputs inputs(io);
+        for (auto name : {"meta", "list", "manifest"}) algorithm::take(inputs.ReadFile(name, {}));
+        cache.remember(inputs, read, filter);
+    }
+    bool reuse(MetadataRead &request, std::optional<MetadataIntegerEquality> predicate) {
+        algorithm::PlanInputs inputs(io);
+        algorithm::take(inputs.ReadFile(request.metadata, {}));
+        return cache.reuse(inputs, request, predicate);
+    }
+};
+
+TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate) {
+    plan();
+    auto current = read;
+    current.transaction_id = "another-reader";
+    current.files.clear();
+    EXPECT_FALSE(reuse(current, {}));
+    EXPECT_FALSE(reuse(current, MetadataIntegerEquality{8, -1}));
+    EXPECT_FALSE(reuse(current, MetadataIntegerEquality{7, 1}));
+    for (auto change : {0, 1, 2}) {
+        auto other = current;
+        if (change == 0) other.table_id = "replacement";
+        if (change == 1) ++other.revision;
+        if (change == 2) ++other.snapshot;
+        EXPECT_FALSE(reuse(other, filter));
+        EXPECT_TRUE(other.files.empty());
+    }
+    ASSERT_TRUE(reuse(current, filter));
+    EXPECT_EQ(current.transaction_id, "another-reader");
+    EXPECT_EQ(current.files, read.files);
+    read.files.clear();
+    plan();
+    ASSERT_TRUE(reuse(current, filter));
+    EXPECT_TRUE(current.files.empty());
+}
+
+TEST_F(IcebergFilePlanTest, RechecksEveryInputEvenAfterHitAndRejectsReadFailures) {
+    plan();
+    auto current = read;
+    for (auto path : {"meta", "list", "manifest"}) {
+        ASSERT_TRUE(reuse(current, filter));
+        io->state->files.at(path).front() ^= 1;
+        current.files.clear();
+        EXPECT_FALSE(reuse(current, filter));
+        EXPECT_TRUE(current.files.empty());
+        io->state->files.at(path).front() ^= 1;
+    }
+    for (auto step : {"size", "open", "read", "input-close"}) {
+        algorithm::PlanInputs inputs(io);
+        algorithm::take(inputs.ReadFile("meta", {}));
+        io->state->failures.insert(step);
+        EXPECT_FALSE(cache.reuse(inputs, current, filter));
+        io->state->failures.clear();
+    }
+    io->state->files.erase("manifest");
+    EXPECT_FALSE(reuse(current, filter));
+    EXPECT_TRUE(current.files.empty());
+}
+
+TEST_F(IcebergFilePlanTest, ColdReadPropagatesFirstSizeErrorAndBypassUsesOneSizeQuery) {
+    algorithm::PlanInputs inputs(io);
+    io->state->fail_once.insert("size");
+    auto failed = inputs.ReadFile("meta", {});
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().kind, iceberg::ErrorKind::kIOError);
+    EXPECT_EQ(failed.error().message, "size");
+    EXPECT_EQ(io->state->events, (std::vector<std::string>{"input", "size"}));
+    EXPECT_EQ(algorithm::take(inputs.ReadFile("meta", {})), "metadata");
+    io->state->events.clear();
+    io->state->files["manifest"].resize(512 * 1024);
+    EXPECT_EQ(algorithm::take(inputs.ReadFile("manifest", {})), io->state->files.at("manifest"));
+    EXPECT_EQ(std::count(io->state->events.begin(), io->state->events.end(), "size"), 1);
+    cache.remember(inputs, read, filter);
+    EXPECT_FALSE(reuse(read, filter));
+}
+
+TEST_F(IcebergFilePlanTest, OnlyAdmitsCompleteSequentialInputsWithinBudget) {
+    for (int mode = 0; mode < 4; ++mode) {
+        algorithm::PlanInputs inputs(io);
+        algorithm::take(inputs.ReadFile("meta", {}));
+        auto manifest = algorithm::take(inputs.NewInputFile("manifest"));
+        auto stream = algorithm::take(manifest->Open());
+        std::array<std::byte, 7> data;
+        auto first = std::span(data).first(3);
+        ASSERT_EQ(algorithm::take(stream->Read(first)), 3);
+        if (mode != 0) ASSERT_EQ(algorithm::take(stream->Read(std::span(data).subspan(3))), 4);
+        if (mode == 1) algorithm::take(stream->Seek(0));
+        if (mode == 2) algorithm::take(manifest->Open());
+        algorithm::take(stream->Close());
+        cache.remember(inputs, read, filter);
+        EXPECT_EQ(reuse(read, filter), mode == 3);
+    }
+    ++read.snapshot;
+    io->state->files["manifest"].resize(512 * 1024);
+    plan();
+    EXPECT_FALSE(reuse(read, filter));
+    io->state->files["manifest"] = "entries";
+    read.files = {std::string(512 * 1024, 'a')};
+    plan();
+    EXPECT_FALSE(reuse(read, filter));
+}
+
+TEST_F(IcebergFilePlanTest, EvictionKeepsRecentlyUsedPlansAndDoesNotRetainReaders) {
+    for (read.snapshot = 1; read.snapshot <= 16; ++read.snapshot) plan();
+    read.snapshot = 1;
+    ASSERT_TRUE(reuse(read, filter));
+    read.snapshot = 17;
+    plan();
+    read.snapshot = 2;
+    EXPECT_FALSE(reuse(read, filter));
+    read.snapshot = 1;
+    EXPECT_TRUE(reuse(read, filter));
+    std::weak_ptr<iceberg::FileIO> reader = io;
+    io.reset();
+    EXPECT_TRUE(reader.expired());
+}
+
 TEST(MetadataAlgorithmsUnit, ErrorMappingPreservesUnknownConflictIoNotFoundAndMessages) {
     const std::vector<std::pair<iceberg::ErrorKind, MetadataErrorCode>> cases{
         {iceberg::ErrorKind::kCommitStateUnknown, MetadataErrorCode::Unknown}, {iceberg::ErrorKind::kCommitFailed, MetadataErrorCode::Conflict},

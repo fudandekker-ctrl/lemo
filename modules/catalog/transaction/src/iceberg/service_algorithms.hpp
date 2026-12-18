@@ -260,10 +260,12 @@ class MetadataPhase {
 public:
     MetadataPhase(const char *phase,const std::string &operation = {}, const std::string &object_uri = {})
         : phase_(phase),operation_(operation),object_uri_(object_uri),started_(std::chrono::steady_clock::now()) {}
+    void mark_reused() noexcept { reused_ = true; }
     ~MetadataPhase() {
         if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
         try {
             LogRecord record("metadata","iceberg","INFO","metadata_phase");
+            if (reused_) record.field("reused", uint64_t(1));
             record.field("phase",phase_).field("operation_id",operation_).field("object_uri",object_uri_).field("duration_ns",static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started_).count()));
             emit_log(std::cout,std::move(record));
@@ -271,6 +273,7 @@ public:
     }
 private:
     const char *phase_;std::string operation_,object_uri_;std::chrono::steady_clock::time_point started_;
+    bool reused_ = false;
 };
 inline int manifest_rewrite_threshold() {
     const auto *setting = lemo::get_environment("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT");
