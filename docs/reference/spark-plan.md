@@ -568,6 +568,8 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 [专属测试](../../modules/query/execution/tests/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批专属组合及相邻规则/Planner/QueryExecution/模块共七项已通过集中检查，该报告另有历史证据缺失导致的documentation失败。独立审查发现的streaming Range防线漏检已补实际字段门禁及正反例；不把本批结果外推为生产接线完成。
 
+原生 AQE 在 Stage 创建后和来源重规划时，先由 `validate_native_batch_preparation_output` 完整校验归一化的 Task 计划。紧接着要校验的来源或执行计划若是同一对象，此次后检已覆盖它。若归一化展开了 Stage、读取或复用边界，导致两个根对象不同，则仍独立检查原树，即使两树结构相等。这个判断只在同一次调用内有效，不跨阶段、改写或失败重试保存结果。
+
 ## SparkStrategy、PlanLater 与 SparkPlanner 公共路径
 
 固定 SparkStrategies.scala 的 SparkStrategy、PlanLater 与 SparkStrategies.plan 入口，以及 SparkPlanner.scala 全文已核读；对应 [spark_strategies.hpp](../../modules/query/execution/include/lemo/execution/spark_strategies.hpp)、[实现](../../modules/query/execution/src/spark_strategies.cpp)、[spark_planner.hpp](../../modules/query/execution/include/lemo/execution/spark_planner.hpp)及 [公共钩子实现](../../modules/query/execution/src/spark_planner.cpp)，归 lemo_spark_execution。它们直接消费永久 GenericStrategy/QueryPlanner、LogicalPlan 与 SparkPlan，使用已有单次候选 Iterator，没有增加第二个规划器或旧 DuckDB 全局规划 fallback。

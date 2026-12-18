@@ -41,14 +41,15 @@ bool ValidateRequirements::validate_internal(const SparkPlan &plan) {
     }
     // Source only checks co-partitioning when ALL children are Clustered, not
     // merely the clustered subset of a mixed requirement list.
-    bool all_clustered = true;
-    for (const auto &distribution : distributions)
-        all_clustered = all_clustered && bool(c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distribution));
-    if (children.size() > 1 && all_clustered) {
+    if (children.size() > 1) {
+        auto access = c::CurrentAccess::get();
+        for (const auto &distribution : distributions)
+            if (!access.cast<const c::ClusteredDistribution>(distribution)) return true;
         std::vector<c::ShuffleSpecPtr> specs;
+        specs.reserve(children.size());
         for (size_t i = 0; i < children.size(); ++i)
             specs.push_back(children[i]->output_partitioning()->create_shuffle_spec(
-                *c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i])));
+                *access.cast<const c::ClusteredDistribution>(distributions[i])));
         for (size_t i = 1; i < specs.size(); ++i) if (!specs[i]->is_compatible_with(*specs[0])) return false;
     }
     return true;

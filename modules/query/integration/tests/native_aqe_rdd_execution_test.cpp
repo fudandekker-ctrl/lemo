@@ -2474,6 +2474,11 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             check(final_node && hash_input,"row service fixture requires its actual grouped Hash Final input");
             auto broken=final_node->make_copy({hash_input->child()});
             rejects([&] { (void)plan_services->post_stage_creation(broken,false); });
+            auto restored = broken->make_copy({hash_input});
+            check(restored != final_node && restored->fast_equals(*final_node) &&
+                plan_services->post_stage_creation(restored, false) == restored,
+                "post-stage validation must preserve the restored plan instance after a rejected rewrite");
+            rejects([&] { (void)plan_services->post_stage_creation(broken, false); });
             auto foreign=session->execute_plan(qe->logical());
             auto wrong_context=make<e::adaptive::AdaptiveExecutionContext>(session,foreign);
             rejects([&] { (void)plan_services->preprocessing_rules(wrong_context); });

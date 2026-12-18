@@ -169,7 +169,7 @@ public:
         require(bool(options),"native AQE preparation profile disappeared");
         const auto native = native_adaptive_task_plan(access,plan);
         e::validate_native_batch_preparation_output(native,*options);
-        require(e::exchange::ValidateRequirements::validate(*plan),
+        require(native == plan || e::exchange::ValidateRequirements::validate(*plan),
             "source AQE post-stage plan violates distribution or ordering");
         // No local JVM wrapper is inserted. Source PP identity and exact
         // Exchange/Stage edges survive; fixed Task computations are separately

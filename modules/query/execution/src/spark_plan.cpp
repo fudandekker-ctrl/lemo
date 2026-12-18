@@ -170,8 +170,10 @@ c::PartitioningPtr SparkPlan::output_partitioning() const {
 }
 std::vector<PlanningBorrow<const c::Distribution>> SparkPlan::required_child_distribution() const {
     auto access = c::CurrentAccess::get();
+    const auto count = children().size();
+    if (count == 0) return {};
     auto value = c::NodeFactory<c::UnspecifiedDistribution>::make(access);
-    return std::vector<PlanningBorrow<const c::Distribution>>(children().size(), value);
+    return std::vector<PlanningBorrow<const c::Distribution>>(count, value);
 }
 std::vector<c::SortOrder::Ordering> SparkPlan::required_child_ordering() const { return std::vector<c::SortOrder::Ordering>(children().size()); }
 void SparkPlan::reject_canonicalized_execution() const {

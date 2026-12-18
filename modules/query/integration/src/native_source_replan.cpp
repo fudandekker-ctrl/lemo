@@ -238,9 +238,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     // This compiler does not perform global planning or choose new read specs.
     // Recheck normalized native capability; the source PP and exact specs stay
     // rooted separately for subsequent graph assembly and source receipts.
+    // Native output validation already checks the entire Task tree. Only a
+    // distinct execution tree can have additional physical requirements here.
     e::validate_native_batch_preparation_output(task_plan,*options);
-    if (!e::exchange::ValidateRequirements::validate(*task_plan) ||
-            !e::exchange::ValidateRequirements::validate(*execution_plan))
+    if (execution_plan != task_plan && !e::exchange::ValidateRequirements::validate(*execution_plan))
         throw e::UnsupportedQueryExecutionPath("selected source read layout needs native input-domain lowering");
     const auto normalized_output=task_plan->output();
     const auto expected_output=candidate->output();

@@ -632,6 +632,9 @@ bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan)
     return supported;
 }
 void NativeReadPreparedServices::validate_prepared_candidate(e::SparkPlan::Ptr plan) const {
+    (void)validated_task_plan(plan);
+}
+e::SparkPlan::Ptr NativeReadPreparedServices::validated_task_plan(e::SparkPlan::Ptr plan) const {
     auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
     require_prepared(bool(plan), "prepared AQE candidate is null");
     if (!supports_prepared_reads(plan)) throw a::InvalidAQEPlanException("native prepared read arrangement is unsupported", plan);
@@ -658,15 +661,18 @@ void NativeReadPreparedServices::validate_prepared_candidate(e::SparkPlan::Ptr p
     try {
         const auto options = state->session()->native_batch_preparation_options();
         require_prepared(bool(options), "prepared AQE lost its native preparation profile");
-        e::validate_native_batch_preparation_output(native_adaptive_task_plan(access, plan), *options);
+        const auto task = native_adaptive_task_plan(access, plan);
+        e::validate_native_batch_preparation_output(task, *options);
+        return task;
     } catch (const e::UnsupportedNativePreparation &error) {
         throw a::InvalidAQEPlanException(error.what(), plan);
     }
 }
 e::SparkPlan::Ptr NativeReadPreparedServices::post_stage_creation(e::SparkPlan::Ptr plan, bool columnar) const {
     require_prepared(!columnar, "prepared AQE uses the native row-mode source contract");
-    validate_prepared_candidate(plan);
-    require_prepared(e::exchange::ValidateRequirements::validate(*plan), "prepared source violates distribution or ordering");
+    const auto task = validated_task_plan(plan);
+    require_prepared(task == plan || e::exchange::ValidateRequirements::validate(*plan),
+        "prepared source violates distribution or ordering");
     return plan;
 }
 NativeAdaptivePlanServices::ShuffleRuntime NativeReadPreparedServices::shuffle_runtime(

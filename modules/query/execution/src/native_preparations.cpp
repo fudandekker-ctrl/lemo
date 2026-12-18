@@ -497,13 +497,14 @@ void validate_expression(const c::Expression &node) {
         if (!is_bounded_scalar_subquery(scalar->plan()))
             throw UnsupportedNativePreparation("scalar subquery requires its actual bounded ordinary SubqueryExec");
     }
-    if (node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
-        node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
+    const auto &patterns = node.tree_pattern_bits();
+    if (patterns.contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
+        patterns.contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
         throw UnsupportedNativePreparation("dynamic pruning preparation is not installed");
     for (auto pattern : {c::TreePattern::PYTHON_UDF, c::TreePattern::SCALA_UDF,
             c::TreePattern::INVOKE, c::TreePattern::MAP_OBJECTS,
             c::TreePattern::SERIALIZE_FROM_OBJECT, c::TreePattern::DESERIALIZE_TO_OBJECT}) {
-        if (node.tree_pattern_bits().contains_pattern(pattern))
+        if (patterns.contains_pattern(pattern))
             throw UnsupportedNativePreparation("JVM/Python object expression preparation is not installed");
     }
 }
@@ -522,8 +523,8 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
         if (!visited.insert(&*tree).second) return;
         if (const auto expression = access.cast<const c::Expression>(tree))
             validate_expression(*expression);
-        if (const auto logical = access.cast<const c::LogicalPlan>(tree);
-                logical && logical->is_streaming())
+        const auto logical = access.cast<const c::LogicalPlan>(tree);
+        if (logical && logical->is_streaming())
             throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
         std::unordered_set<const c::AnyTreeNode *> prepared_scan_subqueries;
         if (auto node = access.cast<const SparkPlan>(tree)) {
@@ -551,10 +552,12 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
             if (const auto sample = access.cast<const SampleExec>(node))
                 sample->validate_native_parameters(0);
-            if (!access.cast<const LeafExecNode>(node) && !supported_internal_node(*node))
+            if (access.cast<const LeafExecNode>(node)) {
+                if (!node->output_partitioning())
+                    throw std::invalid_argument("native preparation input has no output partitioning contract");
+            } else if (!supported_internal_node(*node)) {
                 throw UnsupportedNativePreparation("physical node " + node->node_name() + " has no installed preparation contract");
-            if (access.cast<const LeafExecNode>(node) && !node->output_partitioning())
-                throw std::invalid_argument("native preparation input has no output partitioning contract");
+            }
             for (const auto &attribute : node->output())
                 if (!attribute) throw std::invalid_argument("native preparation input has a null output attribute");
             const auto scan = access.cast<const datasources::v2::BatchScanExec>(node);
@@ -598,7 +601,7 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 return;
             }
         }
-        if (const auto logical = access.cast<const c::LogicalPlan>(tree))
+        if (logical)
             for (const auto &expression : logical->expressions()) visit(expression);
         // Ordinary foreach does not visit inner children (including expression
         // subplans). Preflight must not hide unsupported work in those fields.
