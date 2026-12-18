@@ -418,9 +418,11 @@ def main():
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
+        tpcds_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
+        prepare_tpcds = (seed_tables is None or bool(seed_tables.intersection(tpcds_tables))) and args.case not in FOCUSED_WITHOUT_TPCDS
         extra_tables=[]
-        if seed_tables is None and args.case not in FOCUSED_WITHOUT_TPCDS:
-            extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
+        if prepare_tpcds:
+            extra_tables=list(tpcds_tables)
             for name in extra_tables:
                 fields=pin['schemas'][name]
                 db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
@@ -687,7 +689,7 @@ def main():
         if args.case in (None, 'resident-lifecycle', 'resident-windows', 'resident-aqe'):
             master_args.extend(['--query-join-strategy','shuffle'])
         (root/'fixture-manifest.json').write_text(json.dumps({
-            'case':args.case, 'tpcds_fixtures':seed_tables is None and args.case not in FOCUSED_WITHOUT_TPCDS,
+            'case':args.case, 'tpcds_fixtures':prepare_tpcds,
             'common_checks_owner':'pg_resident',
             'common_checks_executed':args.case is None and args.subcase in (None, 'two_worker_query_acceptance'),
             'tables':list(fixture_sources),

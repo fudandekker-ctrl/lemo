@@ -43,7 +43,6 @@ INDEPENDENT_NATIVE_CASES = {
     'native-query': frozenset({
         'read_and_function_permission_revocation', 'bind_time_function_revocation',
     }),
-    'native-query-scopes': frozenset({'relation_alias_binding'}),
     'native-query-counts': frozenset({'cached_count_function_permissions'}),
     'native-query-join-trees': frozenset({'prepared_join_tree_and_permissions'}),
     'native-query-protocol': frozenset({'cancel_hot_join_and_recover_connection'}),
@@ -2496,12 +2495,32 @@ REVIEWED_SEED_CASES = {
         'grouped_false_outer_join_condition',
         'empty_outer_where',
     }),
+    'native-query-scopes': frozenset({
+        'composition_and_ordering',
+        'correlated_count_subquery',
+        'distributed_sets_and_union',
+        'fallible_shared_cte_demand',
+        'materialized_shared_scope',
+        'nonrecursive_with',
+        'nullable_in_markers',
+        'prepared_scope_and_permissions',
+        'pruned_shared_cte_expression',
+        'recursive_cte_boundaries',
+        'relation_alias_binding',
+    }),
 }
 SHARED_RESIDENT_READ_CASES.update({family: cases - INDEPENDENT_NATIVE_CASES.get(family, frozenset())
                                    for family, cases in REVIEWED_SEED_CASES.items()})
 
 def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
+    if family == 'resident-relations' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+        return frozenset({'orders', 'items', 'money', 'floating'})
+    if family == 'resident-windows' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+        return frozenset({'orders', 'items', 'money', 'floating', 'store_sales', 'store_returns',
+                          'web_sales', 'web_returns', 'catalog_sales', 'catalog_returns', 'date_dim', 'item', 'store'})
+    if family == 'native-query-scopes' and (case is None or case in REVIEWED_SEED_CASES[family]):
+        return frozenset({'orders', 'native_values', 'native_empty', 'native_hot'})
     if family == 'resident-lifecycle' and case in SHARED_PERMISSION_PROTOCOL_CASES:
         return frozenset({'orders'})
     if family in ('native-query-joins', 'native-query-join-trees') and (case is None or case in REVIEWED_SEED_CASES[family]):

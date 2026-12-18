@@ -194,7 +194,6 @@ class SharedSelection(unittest.TestCase):
         for family, case in (
             ('native-query-join-trees', 'prepared_join_tree_and_permissions'),
             ('native-query', 'bind_time_function_revocation'),
-            ('native-query-scopes', 'relation_alias_binding'),
             ('native-generators', 'prepared_series_permission_revocation'),
             ('parameter-slice', 'cached_column_revoke'),
         ):
@@ -283,7 +282,7 @@ class SharedSelection(unittest.TestCase):
     def test_minimal_native_seeds_and_column_permission_sharing(self):
         from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
         for family, cases in REVIEWED_SEED_CASES.items():
-            wanted = (frozenset({'orders'}) if family == 'native-generators' else frozenset({'orders', 'native_values', 'native_empty'}) if family in ('native-query-joins', 'native-query-join-trees') else frozenset({'native_values', 'native_empty'}))
+            wanted = (frozenset({'orders'}) if family == 'native-generators' else frozenset({'orders', 'native_values', 'native_empty'}) if family in ('native-query-joins', 'native-query-join-trees') else frozenset({'orders', 'native_values', 'native_empty', 'native_hot'}) if family == 'native-query-scopes' else frozenset({'native_values', 'native_empty'}))
             for case in (None, *cases):
                 self.assertEqual(required_seed_tables(family, case), wanted)
             self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
@@ -291,6 +290,22 @@ class SharedSelection(unittest.TestCase):
             selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case])
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
+
+    def test_read_family_seed_boundaries_and_restored_alias_sharing(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for family in ('resident-relations', 'resident-windows'):
+            expected = frozenset({'orders', 'items', 'money', 'floating'})
+            if family == 'resident-windows':
+                expected |= frozenset({'store_sales', 'store_returns', 'web_sales', 'web_returns', 'catalog_sales', 'catalog_returns', 'date_dim', 'item', 'store'})
+            for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
+                self.assertEqual(required_seed_tables(family, case), expected)
+            self.assertIsNone(required_seed_tables(family, 'unreviewed_case'))
+        self.assertIsNone(required_seed_tables('resident-values', None))
+        alias = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query-scopes', '--subcase', 'relation_alias_binding'])
+        sibling = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query-scopes', '--subcase', 'nonrecursive_with'])
+        self.assertIsNotNone(alias)
+        self.assertEqual(alias[0], sibling[0])
+        self.assertIsNone(required_seed_tables('native-query-scopes', 'unreviewed_case'))
 
     def test_protocol_permission_cases_use_a_bounded_orders_only_host(self):
         from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES, required_seed_tables
