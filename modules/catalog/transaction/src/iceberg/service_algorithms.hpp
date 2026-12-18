@@ -258,8 +258,9 @@ inline std::shared_ptr<ice::Schema> ice_schema(const Schema &schema, bool extend
 // denied; explicit reclaim below requires a durable abort and matching receipt.
 class MetadataPhase {
 public:
-    MetadataPhase(const char *phase,const std::string &operation = {}, const std::string &object_uri = {})
-        : phase_(phase),operation_(operation),object_uri_(object_uri),started_(std::chrono::steady_clock::now()) {}
+    MetadataPhase(const char *phase,const std::string &operation = {})
+        : phase_(phase),operation_(operation),started_(std::chrono::steady_clock::now()) {}
+    void set_checked_uri(const std::string &uri) { object_uri_ = uri; }
     void mark_reused() noexcept { reused_ = true; }
     ~MetadataPhase() {
         if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
@@ -410,14 +411,22 @@ class OwnedIO final : public ice::FileIO {
     };
     ice::Result<std::unique_ptr<ice::InputFile>> NewInputFile(std::string name) override {
         try {
-            checked(name);
-            MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{},name);
+            MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{});
             std::lock_guard lock(inputs_mutex_);
             const auto reuse=lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
             const bool enabled=!reuse || std::string_view(reuse)!="0";
-            auto found=inputs_.find(name);
-            const auto path=enabled && found!=inputs_.end()?found->second:warehouse_->read(name);
-            if(enabled)inputs_.insert_or_assign(name,path);
+            const auto found = enabled ? inputs_.find(name) : inputs_.end();
+            fs::path path;
+            if (found != inputs_.end()) {
+                // A cached location does not grant access to the URI on a later open.
+                checked(name);
+                path = found->second;
+            } else {
+                // Warehouse::read validates the URI before resolving or staging it.
+                path = warehouse_->read(name);
+                if (enabled) inputs_.emplace(name, path);
+            }
+            phase.set_checked_uri(name);
             auto local = take(base_->NewInputFile(path.string()));
             return std::unique_ptr<ice::InputFile>(new Input(std::move(name), std::move(local)));
         } catch (const std::exception &e) {

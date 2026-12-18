@@ -285,6 +285,45 @@ protected:
         const auto digest = fingerprint_local_file(path); file.path = path.string(); file.rows = 2; file.bytes = digest.bytes; file.sha256 = digest.sha256;
     }
 };
+TEST_F(MetadataAlgorithmsFiles, OwnedInputChecksTheWarehouseOnFreshReusedAndBypassedReads) {
+    struct SavedEnvironment {
+        const char *key;
+        std::optional<std::string> previous;
+        explicit SavedEnvironment(const char *name) : key(name) {
+            if (auto value = std::getenv(name)) previous = value;
+        }
+        ~SavedEnvironment() {
+            if (previous) setenv(key, previous->c_str(), 1);
+            else unsetenv(key);
+        }
+    } location("LEMO_METADATA_WAREHOUSE_URI"), reuse("LEMO_METADATA_IO_REUSE_ENABLED");
+    ASSERT_EQ(unsetenv(location.key), 0);
+    ASSERT_EQ(setenv(reuse.key, "1", 1), 0);
+    auto warehouse = std::make_shared<metadata::Warehouse>(root, false);
+    algorithm::OwnedIO io(root, warehouse, nullptr);
+    const auto name = (root / "metadata.json").string();
+    const auto staged = root / "staged.json";
+    publish_local_bytes("original", name);
+    publish_local_bytes("staged", staged);
+    EXPECT_EQ(algorithm::take(io.ReadFile(name, {})), "original");
+    io.reuse_verified_input(name, staged);
+    EXPECT_EQ(algorithm::take(io.ReadFile(name, {})), "staged");
+    fs::remove(name);
+    fs::create_symlink(staged, name);
+    auto reject = [](auto result) {
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().kind, iceberg::ErrorKind::kIOError);
+        EXPECT_NE(result.error().message.find("invalid local warehouse object"), std::string::npos);
+    };
+    reject(io.NewInputFile(name));
+    algorithm::OwnedIO fresh(root, warehouse, nullptr);
+    reject(fresh.NewInputFile(name));
+    ASSERT_EQ(setenv(reuse.key, "0", 1), 0);
+    reject(io.NewInputFile(name, 6));
+    fs::remove(name);
+    publish_local_bytes("restored", name);
+    EXPECT_EQ(algorithm::take(io.ReadFile(name, {})), "restored");
+}
 TEST_F(MetadataAlgorithmsFiles, LocalParquetValidationBindsFingerprintRowsStableFieldIdsAndNativeStatistics) {
     parquet(); const auto result = algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned());
     ASSERT_TRUE(result);
