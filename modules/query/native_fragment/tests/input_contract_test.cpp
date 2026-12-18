@@ -21,6 +21,7 @@
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/function/aggregate_function.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
@@ -469,6 +470,41 @@ lemo::NativeRangeContract range_contract(lemo::NativeRangeRole role) {
 }
 lemo::NativeTaskSource range_bounds_source() {
     return {7, "range-bounds", {{71, "lo", {lemo::TypeKind::BigInt}, true}, {72, "hi", {lemo::TypeKind::BigInt}, true}}};
+}
+
+TEST_F(NativeFragmentInputs, SharedFunctionKeepsBindingsAndStatisticsLocalToEachConnection) {
+    d::Connection sibling(database_);
+    const lemo::NativeFragmentSource other{source_.port, "orders@3", {"label"}, {d::LogicalType::VARCHAR}};
+    lemo::register_native_fragment_source(connection_, source_, 8);
+    lemo::register_native_fragment_source(sibling, other, 19);
+    auto bound = bind_contract(sibling, "SELECT label FROM lemo_fragment_input_1()");
+    ASSERT_EQ(bound.types.size(), 1u);
+    EXPECT_EQ(bound.types.front(), d::LogicalType::VARCHAR);
+    rejects([&] { lemo::register_native_fragment_source(sibling, source_); }, "source identity mismatch");
+    rejects([&] { lemo::register_native_fragment_source(sibling, other, 8); }, "row estimate changed");
+    EXPECT_NO_THROW(lemo::register_native_fragment_source(sibling, other, 19));
+    EXPECT_NO_THROW(lemo::register_native_fragment_source(connection_, source_, 8));
+    const auto original = plan();
+    ASSERT_EQ(original.types.size(), 1u);
+    EXPECT_EQ(original.types.front(), d::LogicalType::BIGINT);
+}
+
+TEST_F(NativeFragmentInputs, ExistingForeignSourceFunctionIsRejectedOnEveryRegistration) {
+    auto foreign = source_;
+    foreign.port = 2;
+    connection_.context->RunFunctionInTransaction([&] {
+        auto &context = *connection_.context;
+        auto &builtin = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(
+            context, d::QualifiedName("system", "main", "duckdb_settings"));
+        auto function = *builtin.functions.GetFunctionByArguments(context, {});
+        function.SetQualifiedName(d::QualifiedName(d::Identifier(lemo::native_source_function(foreign.port))));
+        d::CreateTableFunctionInfo info(function);
+        d::Catalog::GetSystemCatalog(context).CreateTableFunction(context, info);
+    });
+    for (int i = 0; i < 2; ++i)
+        rejects([&] { lemo::register_native_fragment_source(connection_, foreign); },
+                "native source function registration conflict");
+    EXPECT_NO_THROW(lemo::register_native_fragment_source(connection_, source_));
 }
 
 TEST_F(NativeFragmentInputs, MinMaxRangeBoundsRolesKeepTypedDomainsAndRejectDifferentAggregates) {
