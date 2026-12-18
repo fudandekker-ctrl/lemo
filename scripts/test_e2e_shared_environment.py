@@ -291,6 +291,17 @@ class SharedSelection(unittest.TestCase):
         self.assertNotIn('--shared-read-revocation-cases', unknown[0])
         self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
 
+    def test_distinct_on_permissions_share_reviewed_three_table_fixture(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for case in (None, *SHARED_RESIDENT_READ_CASES['distinct-on']):
+            self.assertEqual(required_seed_tables('distinct-on', case), frozenset({'items', 'using_left', 'using_right'}))
+        selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'distinct-on', '--subcase', 'hidden_order_permission_and_cached_revoke'])
+        normal = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'distinct-on', '--subcase', 'describe_hidden_key'])
+        self.assertIsNotNone(selected)
+        self.assertEqual(selected[0], normal[0])
+        self.assertIsNone(required_seed_tables('distinct-on', 'unknown_case'))
+        self.assertIsNone(shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'distinct-on', '--subcase', 'unknown_case']))
+
     def test_correlated_slice_seed_dependencies_preserve_unknown_selection_fallback(self):
         from resident_shared_cases import required_seed_tables
         for case in (None, 'scalar_limit_and_offset', 'zero_limit_function_acl', 'zero_limit_column_acl', 'limit_cardinality'):

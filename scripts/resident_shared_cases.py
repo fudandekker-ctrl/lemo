@@ -386,6 +386,7 @@ SHARED_RESIDENT_READ_CASES = {
         'throwing_projection_gate',
     }),
     'distinct-on': frozenset({
+        'hidden_order_permission_and_cached_revoke',
         'boolean_key_slice',
         'compound_keys',
         'constant_key',
@@ -2140,6 +2141,8 @@ def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
     if family == 'native-query' and case in BIND_FUNCTION_CASES | READ_REVOCATION_CASES:
         return frozenset({'orders'})
+    if family == 'distinct-on' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+        return frozenset({'items', 'using_left', 'using_right'})
     if family == 'correlated-slice' and (case in (None, 'scalar_limit_and_offset')
                                        or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'items'})

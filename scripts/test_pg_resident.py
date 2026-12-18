@@ -2909,7 +2909,7 @@ print(json.dumps(result))
                     query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 return run_distinct_on(args=args, client=client, db=db, failed=failed, literal=literal, peer_endpoint=peer_endpoint, query=query, root=case_root, typed=typed, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(execute_read_case)
+                run_shared_resident_cases(execute_read_case, check_state=shared_pg_state)
             else:
                 execute_read_case(root, db)
             return

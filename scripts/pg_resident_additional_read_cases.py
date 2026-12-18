@@ -547,13 +547,26 @@ def run_distinct_on(*, args, client, db, failed, literal, peer_endpoint, query, 
     if args.subcase in (None, 'order_prefix_rejection'):
         failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY r,k','42P10')
     if args.subcase in (None, 'hidden_order_permission_and_cached_revoke'):
-        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(k,r) ON business.using_right TO lemo_reader; SET ROLE lemo_reader')
-        distinct_check('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
-        failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,tag','42501')
-        query('PREPARE distinct_acl AS SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
-        query('RESET ROLE; REVOKE SELECT(r) ON business.using_right FROM lemo_reader; SET ROLE lemo_reader')
-        failed('EXECUTE distinct_acl','42501')
-        query('DEALLOCATE distinct_acl; RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+        owned_role = owned_statement = False
+        try:
+            query('CREATE ROLE lemo_reader LOGIN')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(k,r) ON business.using_right TO lemo_reader; SET ROLE lemo_reader')
+            allowed = 'SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC'
+            distinct_check(allowed)
+            failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,tag','42501')
+            query('PREPARE distinct_acl AS '+allowed)
+            owned_statement = True
+            query('RESET ROLE; REVOKE SELECT(r) ON business.using_right FROM lemo_reader; SET ROLE lemo_reader')
+            failed('EXECUTE distinct_acl','42501')
+            query('RESET ROLE; GRANT SELECT(r) ON business.using_right TO lemo_reader; SET ROLE lemo_reader')
+            distinct_check('EXECUTE distinct_acl', allowed)
+        finally:
+            query('RESET ROLE')
+            if owned_statement:
+                query('DEALLOCATE distinct_acl')
+            if owned_role:
+                query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
     (root/'distinct-on-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schemas,'column_acl_and_cached_revoke':args.subcase in (None, 'hidden_order_permission_and_cached_revoke'),'unordered_and_tied_row_membership_checked':args.subcase in (None, 'unordered_member_per_key', 'tied_winner_is_input_row'),'independent_winners_checked':args.subcase in (None, 'explicit_whole_row_winners'),'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
     print('PASS resident DISTINCT ON: '+str(len(evidence))+' ordered SQL comparisons, NULLs/duplicates, hidden keys, whole-row winners and nesting',flush=True)
     return
