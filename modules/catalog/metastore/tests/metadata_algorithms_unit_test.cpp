@@ -82,7 +82,13 @@ TEST(MetadataAlgorithmsUnit, PublicTypesMapToNamedIcebergTypesAndRetainSchemaCoo
     }
     const auto decimal = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::Decimal, 18, 3}));
     ASSERT_TRUE(decimal); EXPECT_EQ(decimal->precision(), 18); EXPECT_EQ(decimal->scale(), 3);
-    for (auto kind : {TypeKind::TinyInt, TypeKind::UTinyInt, TypeKind::SmallInt, TypeKind::USmallInt, TypeKind::UInteger, TypeKind::UBigInt}) EXPECT_THROW(algorithm::ice_type({kind}), MetadataError);
+    for (auto kind : {TypeKind::TinyInt, TypeKind::UTinyInt, TypeKind::SmallInt, TypeKind::USmallInt})
+        EXPECT_EQ(algorithm::ice_type({kind})->type_id(), iceberg::TypeId::kInt);
+    EXPECT_EQ(algorithm::ice_type({TypeKind::UInteger})->type_id(), iceberg::TypeId::kLong);
+    const auto unsigned_wide = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::UBigInt}));
+    ASSERT_TRUE(unsigned_wide); EXPECT_EQ(unsigned_wide->precision(), 20); EXPECT_EQ(unsigned_wide->scale(), 0);
+    EXPECT_THROW(algorithm::ice_type({TypeKind::InternalList}), MetadataError);
+    EXPECT_THROW(algorithm::ice_type({TypeKind::InternalStruct}), MetadataError);
     const auto schema = algorithm::ice_schema({{9, "id", {TypeKind::BigInt}, false}, {2, "name", {TypeKind::Varchar}, true}});
     ASSERT_TRUE(schema); ASSERT_EQ(schema->fields().size(), 2u); EXPECT_EQ(schema->fields()[0].field_id(), 9); EXPECT_EQ(schema->fields()[0].name(), "id"); EXPECT_FALSE(schema->fields()[0].optional()); EXPECT_EQ(schema->fields()[1].field_id(), 2); EXPECT_TRUE(schema->fields()[1].optional());
 }

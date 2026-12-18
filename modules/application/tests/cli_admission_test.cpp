@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "../src/admin_commands.hpp"
 #include "../src/cluster.hpp"
+#include "../src/query_observation.hpp"
 #include <filesystem>
 #include <vector>
 #include <string>
@@ -10,6 +11,29 @@
 #include <cstdlib>
 #include <stdexcept>
 namespace {
+TEST(ApplicationCli, QueryObservationRetriesOnlyBusyAndKeepsTheAcceptedQuery) {
+    int observations = 0;
+    const std::string accepted = "already-accepted";
+    const auto result = lemo::application_detail::observe_query([&] {
+        ++observations;
+        if (observations < 3) throw lemo::WorkerBusy("registry busy");
+        return accepted;
+    });
+    EXPECT_EQ(result, accepted);
+    EXPECT_EQ(observations, 3);
+    observations = 0;
+    EXPECT_THROW(lemo::application_detail::observe_query([&]() -> int {
+        ++observations;
+        throw std::invalid_argument("unknown query");
+    }), std::invalid_argument);
+    EXPECT_EQ(observations, 1);
+    observations = 0;
+    EXPECT_THROW(lemo::application_detail::observe_query([&]() -> int {
+        ++observations;
+        throw lemo::WorkerBusy("still busy");
+    }, std::chrono::seconds(0)), lemo::WorkerBusy);
+    EXPECT_EQ(observations, 1);
+}
 using Entry = bool (*)(int, char **);
 bool invoke(Entry entry, std::vector<std::string> arguments) {
     std::vector<char *> argv; for (auto &arg : arguments) argv.push_back(arg.data());

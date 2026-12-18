@@ -190,7 +190,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
                      'pg_hdfs_iceberg_master_scan_join_pruning_real',
                      'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real',
                      'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'transport_channel_reuse_scale',
-                     'cluster_membership_gc'):
+                     'cluster_membership_gc', 'deployment_standalone'):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier or (suite == 'tooling' and name in TOOLING_AUXILIARY)}
@@ -701,6 +701,8 @@ class Runner:
             if not names:
                 raise EnvironmentError('No failed tests in the supplied report')
         selection = select_tests(commands, tiers, self.args.suite, names, metadata_names)
+        if 'deployment_standalone' in selection['main'] and not self.args.standalone_host:
+            raise EnvironmentError('deployment_standalone requires --standalone-host')
         for name in selection['auxiliary']:
             if not (self.root / 'scripts' / AUXILIARY[name][1]).is_file():
                 raise EnvironmentError('Missing auxiliary test module: ' + name)

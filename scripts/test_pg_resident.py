@@ -592,6 +592,8 @@ def main():
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
         fixture_sources={'orders':[file], 'items':[typed], 'money':[money], 'money_overflow':[money_overflow]}
+        if args.case == 'distributed-aggregates':
+            fixture_sources['aggregate_single'] = [typed]
         warehouse=root/'warehouse';warehouse.mkdir()
         metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
@@ -673,7 +675,7 @@ def main():
         for name in fixture_sources:
             master_args.extend(['--master-internal-table',name+'=local.resident.'+name])
         def initialize_tables(master_endpoint):
-            nonlocal statistics_tables,unsigned_rejection_path
+            nonlocal statistics_tables,optimizer_tables,unsigned_rejection_path
             from managed_table_fixture import initialize_parquet_table
             run([binary,'metadata-namespace',metadata_endpoint,'create','local','resident','create-resident'])
             owned_statistics={};statistics_table_ids={}
@@ -683,7 +685,7 @@ def main():
                 initialize_parquet_table(binary,metadata_endpoint,master_endpoint,getpass.getuser(),name,
                     'local.resident.'+name,'seed-'+name,paths,columns,root,partitions=max(1,len(paths)),
                     preserve=name in dict(statistics_tables))
-                if name in dict(statistics_tables):
+                if name in dict(statistics_tables) or name in dict(optimizer_tables):
                     from managed_table_fixture import owned_parquet_files,describe_table_head
                     from urllib.parse import urlsplit,unquote
                     owned=owned_parquet_files(binary,metadata_endpoint,'local.resident.'+name)
@@ -692,6 +694,7 @@ def main():
                     fixture_sources[name]=[owned_statistics[name]]
                     statistics_table_ids[name]=describe_table_head(binary,metadata_endpoint,'local.resident.'+name)[0]
             statistics_tables=[(name,owned_statistics[name]) for name,_ in statistics_tables]
+            optimizer_tables=[(name,owned_statistics[name]) for name,_ in optimizer_tables]
             if args.case=='uint64-boundary':
                 from managed_table_fixture import owned_parquet_files
                 from urllib.parse import urlsplit,unquote
@@ -1011,6 +1014,8 @@ def main():
                           root=root, literal=literal, endpoint=endpoint, case=args.case, completion_gate=completion_gate)
             return
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
+        if args.case == 'distributed-aggregates':
+            bind_test_source(sockets/'.s.PGSQL.55439', 'aggregate_single', 'aggregate_single')
         if args.case in ('native-query-ordering', 'native-query-window-values'):
             bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
         bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')

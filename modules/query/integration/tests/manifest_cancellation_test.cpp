@@ -105,6 +105,33 @@ private:
 };
 void local_boundaries(const fs::path &extensions, const fs::path &root) {
     IcebergTableFormat format(extensions);
+    // Empty fixed metadata exercises logical annotations independently of
+    // Parquet data, partition pruning and the Catalog's physical type guess.
+    const auto typed_metadata = root / "logical-types.json";
+    const auto write_type = [&](const std::string &storage, const std::string &doc) {
+        std::ofstream(typed_metadata) << "{\"format-version\":2,\"table-uuid\":\"" << uuid
+            << "\",\"current-schema-id\":0,\"snapshots\":[],\"schemas\":[{\"schema-id\":0,\"fields\":["
+            << "{\"id\":1,\"name\":\"clock\",\"required\":false,\"type\":\"" << storage
+            << "\",\"doc\":\"" << doc << "\"}]}]}";
+    };
+    CatalogSnapshot typed{uuid, "logical", 1, "file://" + typed_metadata.string(),
+        {{1, "clock", {TypeKind::Time}, true}}};
+    for (const auto &storage : {std::string("long"), std::string("time")}) {
+        write_type(storage, storage == "long" ? "lemo.logical-type.v1:TIME" : "");
+        const auto empty = format.plan(typed, LocalFileIO{});
+        check(empty.table.empty_source && empty.table.schema == typed.schema &&
+            empty.table.parquet_read_schema.size() == 1 &&
+            empty.table.parquet_read_schema[0].type.kind == (storage == "long" ? TypeKind::BigInt : TypeKind::Time),
+            "fixed metadata must preserve its logical TIME and exact physical storage");
+    }
+    for (const auto &invalid : {std::make_pair("int", "lemo.logical-type.v1:TIME"),
+                               std::make_pair("long", "lemo.logical-type.v1:UNKNOWN")}) {
+        write_type(invalid.first, invalid.second);
+        bool refused = false;
+        try { (void)format.plan(typed, LocalFileIO{}); }
+        catch (const std::invalid_argument &) { refused = true; }
+        check(refused, "invalid managed field annotation must be rejected");
+    }
     const CatalogSnapshot snapshot{uuid, "local", 7, "file://" + (root / "table/metadata/v1.json").string(), schema};
     for (unsigned phase = 0; phase != 4; ++phase) {
         CancellationSource source;

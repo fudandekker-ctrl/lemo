@@ -1,4 +1,5 @@
 """Original Resident specialized assertions shared with their isolated callers."""
+from urllib.parse import unquote, urlsplit
 from collections import Counter
 from pathlib import Path
 from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
@@ -982,9 +983,13 @@ def run_distributed_aggregates(*, args, db, execute_native, explain_native, lite
             if mode == 'off' and name in rejected_off:
                 explain_native(options, expected_error=rejected_off[name])
                 if name == 'global':
-                    single = options.copy()
-                    single[single.index('--partitions')+1] = '1'
-                    explain_native(single)
+                    single_sql = sql.replace('business.items', 'business.aggregate_single')
+                    single_saved = root / 'global-single.bound'
+                    single_saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(single_sql)+')')[0][0])
+                    single = ['--native-query', single_saved, '--partitions', '1', '--aqe', 'off', '--state-aggregates', 'off']
+                    single_plan = explain_native(single)
+                    single_counts = explain_task_counts(single_plan)
+                    assert source_stages(single_plan) and all(single_counts[stage] == 1 for stage in source_stages(single_plan)), single_plan
                     output = execute_native(root/'global-off-single',single)
                     result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                     assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall() == db.execute(oracle).fetchall()
@@ -1393,7 +1398,14 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                 stage = int(task.split()[0])
                 for line in task.splitlines():
                     if line.startswith('source '):
-                        sources.setdefault(stage, set()).add(Path(shlex.split(line)[1]).name)
+                        uri = shlex.split(line)[1]
+                        if '[field_truncated]' in line:
+                            candidates = [path.resolve() for _, path in optimizer_tables if path.resolve().as_uri().startswith(uri)]
+                            assert len(candidates) == 1, (uri, candidates)
+                            path = candidates[0]
+                        else:
+                            path = Path(unquote(urlsplit(uri).path)).resolve()
+                        sources.setdefault(stage, set()).add(str(path))
             stages = explain_stage_sections(topology)
             if name == 'non-equi-join-cost':
                 assert 'scope=12' not in plan and ' scope 12' not in plan, plan
@@ -1410,7 +1422,7 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                         producers = {int(port['producer_stage_id']) for port in ports}
                         if len(producers) == 2 and producers <= sources.keys():
                             leaf_pairs.append(set.union(*(sources[producer] for producer in producers)))
-                assert leaf_pairs == [{'cost_fact.parquet', 'cost_dim.parquet'}], plan
+                assert leaf_pairs == [{str(dict(optimizer_tables)[key].resolve()) for key in ('cost_fact', 'cost_dim')}], plan
             else:
                 # With CBO disabled, the first connected pair in SQL order
                 # is the non-equi dimension pair. Both later equi keys survive.
@@ -1421,8 +1433,8 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                 assert len(dim_inputs) == 2 and all(port['kind'] == '9' for port in dim_inputs), plan
                 dim_producers = {int(port['producer_stage_id']) for port in dim_inputs}
                 assert len(dim_producers) == 2 and all(
-                    sources.get(producer) == {'cost_wide_dim.parquet'} for producer in dim_producers), plan
-                fact_stages = {stage for stage, paths in sources.items() if paths == {'cost_fact.parquet'}}
+                    sources.get(producer) == {str(dict(optimizer_tables)['cost_wide_dim'].resolve())} for producer in dim_producers), plan
+                fact_stages = {stage for stage, paths in sources.items() if paths == {str(dict(optimizer_tables)['cost_fact'].resolve())}}
                 assert len(fact_stages) == 1, plan
                 expected_producers = {nested_stage, *fact_stages}
                 keyed_outputs = {(int(section.split()[0]), int(exchange))

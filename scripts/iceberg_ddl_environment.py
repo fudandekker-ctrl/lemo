@@ -142,7 +142,8 @@ def serve_ddl_cases(*, root, store, binary, endpoint, schema, frontend, run, que
                     + db.execute("SELECT count(*) FROM ice_drops WHERE state!='done'").fetchone()[0]
                     + db.execute("SELECT count(*) FROM ice_operations WHERE state NOT IN ('committed','aborted')").fetchone()[0]
                     + db.execute('SELECT count(*) FROM ice_reads WHERE released=0').fetchone()[0]
-                    + db.execute('SELECT count(*) FROM ice_aborted_gc WHERE done=0').fetchone()[0])
+                    + db.execute('SELECT count(*) FROM ice_aborted_gc WHERE done=0').fetchone()[0]
+                    + db.execute('SELECT count(*) FROM ice_rewrite_probes').fetchone()[0])
             if (not pending and 'LEMO_QUERIES 1 0' in diagnostics.splitlines()
                     and all(running == queued == 0 for _, running, queued in capacities)):
                 return

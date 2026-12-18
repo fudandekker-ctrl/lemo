@@ -97,7 +97,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             (root / (label + '-observed-plan.txt')).write_text(plan)
             sections = stage_sections(plan)
             producers = [match[1] for section in sections if task_count(section) > 1
-                         and sum(int(row['source_records']) for row in input_summaries(section)) >= 2
+                         and sum(int(row['source_records']) + int(row['empty_records']) for row in input_summaries(section)) >= 2
                          for match in re.finditer(r'(?m)^exchange (\d+) output_port \d+ kind 4 buckets 2\b', section)]
             assert len(producers) == 1, plan
             readers = [section for section in sections if any(row['exchange'] == producers[0] and int(row['shared_reads']) > 0

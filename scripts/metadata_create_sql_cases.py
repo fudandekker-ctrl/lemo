@@ -1,6 +1,6 @@
 """CREATE and discovery through the regular PG, Master and Iceberg endpoints."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, time as clock_time, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
 import sqlite3
@@ -14,7 +14,7 @@ from grpc_transport import call, channel, message_class, method_descriptor
 from rpc_fixture import Tokens, schema as parse_schema
 from pyiceberg.types import (
     BinaryType, BooleanType, DateType, DecimalType, DoubleType, FloatType, IntegerType, LongType,
-    StringType, TimeType, TimestampType, TimestamptzType, UUIDType,
+    StringType, TimestampType, TimestamptzType, UUIDType,
 )
 
 
@@ -142,7 +142,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('real_value', 'real', FloatType(), 700),
         ('double_value', 'double precision', DoubleType(), 701),
         ('binary_value', 'bytea', BinaryType(), 17),
-        ('time_value', 'time', TimeType(), 1083),
+        ('time_value', 'time', LongType(), 1083),
         ('timestamp_value', 'timestamp', TimestampType(), 1114),
         ('zoned_value', 'timestamptz', TimestamptzType(), 1184),
         ('uuid_value', 'uuid', UUIDType(), 2950),
@@ -349,6 +349,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
             assert [(field.name, field.field_type, field.required) for field in fields] == [
                 (name, field_type, False) for name, _, field_type, _ in additional_types
             ], fields
+            assert next(field for field in fields if field.name == 'time_value').doc == 'lemo.logical-type.v1:TIME'
             for name, _, _, oid in additional_types:
                 sql = f'SELECT {name} FROM created.additional_column_types'
                 result, errors, description, _ = client.query(sql)
@@ -383,7 +384,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 value_row['uuid_value'] = UUID(bytes=value_row['uuid_value'])
             assert value_row == {
                 'small_alias': 32767, 'real_value': 1.25, 'double_value': -2.5, 'binary_value': b'\x00\xff',
-                'time_value': clock_time(12, 34, 56, 1), 'timestamp_value': instant.replace(tzinfo=None),
+                'time_value': ((12 * 60 + 34) * 60 + 56) * 1000000 + 1, 'timestamp_value': instant.replace(tzinfo=None),
                 'zoned_value': instant, 'uuid_value': uuid,
             }, value_row
             query('DROP TABLE created.additional_column_types')
@@ -506,6 +507,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 _, head = table('lifecycle')[0]
                 field = StaticTable.from_metadata(head).metadata.schema().find_field(column)
                 assert field.field_type == field_type and not field.required, field
+                if sql_type == 'time':
+                    assert field.doc == 'lemo.logical-type.v1:TIME', field
                 sql = f'SELECT {column_sql} FROM created.lifecycle'
                 result, errors, description, _ = client.query(sql)
                 assert not errors and result == [[None], [None], [None]], (sql, result, errors)

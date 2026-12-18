@@ -1407,13 +1407,24 @@ class Contracts(unittest.TestCase):
                 patch.object(environment, 'available_memory_bytes', side_effect=AssertionError('explicit RAM bypasses probe')):
             self.assertEqual(environment.default_jobs(8, 8 * 1024**3), (3, 2))
 
+    def test_standalone_selection_requires_host_mode(self):
+        args = runner.parser().parse_args(['--tests', 'deployment_standalone'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with self.assertRaisesRegex(runner.EnvironmentError, 'requires --standalone-host'):
+            runtime.selection()
+        args.standalone_host = True
+        _, selection = runtime.selection()
+        self.assertEqual(selection['main'], ['deployment_standalone'])
+
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
         explicit_it = {'cluster_membership_gc', 'transport_channel_reuse_scale'}
+        self.assertNotIn('deployment_standalone', selected['main'])
+        self.assertEqual(runner.select_tests(commands, tiers, 'e2e', ['deployment_standalone'])['main'], ['deployment_standalone'])
         for name in sorted(explicit_it):
             self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
-        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'deployment_standalone', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -2511,7 +2522,10 @@ emit('start');time.sleep(.3);emit('end')
             'cmake_minimum_required(VERSION 3.20)\nproject(manifest NONE)\nenable_testing()\n'
             + ''.join('add_test(NAME %s COMMAND "%s" -c "pass")\n' % (n, sys.executable) for n in names)
             + 'include(cmake/TestLabels.cmake)\n')
-        _, instance = self.invoke('--suite', 'all', '--tests', *names, '--prepare-only')
+        # This registration-only fixture substitutes every runtime artifact.
+        (self.root / 'metadata').mkdir()
+        (self.root / 'metadata' / 'lemo-metadata').write_text('metadata artifact fixture')
+        _, instance = self.invoke('--suite', 'all', '--tests', *names, '--prepare-only', '--standalone-host')
         registered = {test['name']: {p['name']: p['value'] for p in test['properties']}
                       for test in instance.report['main_registration']}
         self.assertEqual(set(registered), set(names))

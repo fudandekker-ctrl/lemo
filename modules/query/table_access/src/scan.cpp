@@ -182,9 +182,10 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     });
     require(!pinned_snapshot || result.table_snapshot_id == *pinned_snapshot,
             "Iceberg snapshot differs from pinned read");
-    Schema schema;
+    Schema schema, storage_schema;
     executor.query("SELECT json_extract_string(f.value,'$.id'), json_extract_string(f.value,'$.name'), "
-        "json_extract_string(f.value,'$.type'), json_extract_string(f.value,'$.required') "
+        "json_extract_string(f.value,'$.type'), json_extract_string(f.value,'$.required'), "
+        "COALESCE(json_extract_string(f.value,'$.doc'),'') "
         "FROM metadata, json_each(doc,'$.schemas') s, json_each(s.value,'$.fields') f "
         "WHERE json_extract(s.value,'$.\"schema-id\"') = json_extract(doc,'$.\"current-schema-id\"') ORDER BY CAST(f.key AS BIGINT)",
         [&](duckdb_data_chunk chunk) {
@@ -192,7 +193,10 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 check_cancelled();
                 const auto id = integer(text(chunk, 0, row)); require(id > 0 && id <= UINT32_MAX, "invalid Iceberg field ID");
                 const auto required = text(chunk, 3, row); require(required == "true" || required == "false", "invalid required flag");
-                schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row), iceberg_type(text(chunk, 2, row)), required == "false"});
+                const auto storage_type = iceberg_type(text(chunk, 2, row));
+                storage_schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row), storage_type, required == "false"});
+                schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row),
+                    managed_logical_type(storage_type, text(chunk, 4, row)), required == "false"});
             }
             return true;
         });
@@ -495,6 +499,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     }
     result.table.empty_source = identities.empty();
     result.table.schema = schema;
+    result.table.parquet_read_schema = storage_schema;
     result.table.snapshot = SourceSnapshot{snapshot.table_id, snapshot.revision, snapshot.metadata_uri, result.table_snapshot_id};
     if (pinned_snapshot) {
         log_planning_decision("planning", "iceberg_partition_pruning", [&](LogRecord &record) {
@@ -505,7 +510,6 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 .field("manifest_count", uint64_t(manifest_seen.size())).field("manifests_read", uint64_t(manifests.size()))
                 .field("files_selected", uint64_t(identities.size()));
         });
-        result.table.parquet_read_schema = managed_storage_schema(schema);
         check_cancelled();
         return result;
     }
@@ -528,7 +532,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                 check_cancelled();
                 require(column < schema.size() && text(chunk, 0, row) == schema[column].name &&
-                        text(chunk, 1, row) == type_sql(schema[column].type), "schema evolution requires field mapping");
+                        text(chunk, 1, row) == type_sql(storage_schema[column].type), "schema evolution requires field mapping");
                 ++column;
             }
             return true;

@@ -1064,12 +1064,14 @@ def main():
         proxy = ProxyServer(endpoint, handle)
         proxy.start()
         coordinator_args = [binary, 'master', '127.0.0.1:0', root / 'master',
-                            '--master-metadata-endpoint', proxy.endpoint, '--master-internal-table', 'orders=local.default.orders',
-                            '--master-internal-table', 'gc_orders=local.default.gc_orders',
-                            '--master-internal-table', 'cancel_orders=local.default.cancel_orders',
-                            '--master-internal-table', 'concurrent_orders=local.default.concurrent_orders',
-                            '--master-internal-table', 'schema_orders=local.default.schema_orders',
+                            '--master-metadata-endpoint', proxy.endpoint,
                             '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
+        # Automatic-rewrite layouts create orders and managed dates tables, not
+        # the GC/cancellation/schema fixtures used by other scenario families.
+        registered_tables = ['orders'] if local_auto_rewrite else [
+            'orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders']
+        for name in registered_tables:
+            coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
         use_default_auto_budget = (auto_rewrite_case and not
                                    (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
         if use_default_auto_budget:

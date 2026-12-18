@@ -1,4 +1,5 @@
 #include "parameter_spellings.hpp"
+#include "query_observation.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/common/environment.hpp"
@@ -644,7 +645,8 @@ bool run_cluster_cli(int argc,char **argv) {
         std::cout << "accepted query_id=" << id << std::endl;
         try {
             while (true) {
-                const auto current = client.wait_query(id,1000);
+                const auto current = lemo::application_detail::observe_query(
+                    [&] { return client.wait_query(id,1000); });
                 if (current.state == "succeeded") break;
                 if (current.state == "failed" || current.state == "cancelled")
                     throw std::runtime_error(current.sqlstate+": "+current.message);
@@ -685,7 +687,8 @@ bool run_cluster_cli(int argc,char **argv) {
         std::cout << "accepted query_id=" << id << std::endl;
         try {
             while (true) {
-                const auto status = client.wait_query(id, 1000);
+                const auto status = lemo::application_detail::observe_query(
+                    [&] { return client.wait_query(id,1000); });
                 if (status.state == "succeeded") break;
                 if (status.state == "failed" || status.state == "cancelled")
                     throw std::runtime_error(status.sqlstate + ": " + status.message);

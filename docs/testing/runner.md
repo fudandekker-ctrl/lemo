@@ -230,7 +230,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--suite it` | 真实交接，CTest `it` 标签；包含独立 metadata 测试 |
 | `--suite e2e` | 正式入口产品行为，CTest `e2e` 标签 |
 | `--suite tooling` | 工程保障：CTest `engineering` 标签及部署/runner/文档等 Python 辅助检查；所选 helper 按需准备自己的依赖 |
-| `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；远端专项、`transport_channel_reuse_scale`、`cluster_membership_gc` 按名称显式选择，手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
+| `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；远端专项、`transport_channel_reuse_scale`、`cluster_membership_gc`、`deployment_standalone` 按名称显式选择（后者还需 `--standalone-host`），手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
 | `--case NAME` | 支持 `pg_resident`、具名 PG 和存储专项、已拆分的 Console 场景和原生 pytest 的 Spark SQL 入口。用 `--tests` 选择一个入口，再按 HTML 中的 ID 选跑单个用例。报告记录本次实际所选用例 |
 | `--spark-sql-regression-manifest PATH` | 与 `--tests spark_sql_grouping` 配合，可用 `--case upstream_sql_replay` 单选回放。使用 `scripts/spark_sql_inventory.py --file-index` 生成的清单，逐条对照 Spark 4.0.1 的结果值和输出列类型。有状态文件通过 CLI 的 `-f` 在同一会话中按原顺序执行。已确认无会话依赖的 `ceil-floor-with-scale-param.sql`、`inline-table.sql`、`cte-nested.sql`、`try_arithmetic.sql`、`try_cast.sql` 与 `try_aggregates.sql` 逐条启动会话，以核对中间的预期错误。逐条报告保存在本次夹具目录，回放失败时保留生成的 SQL 文件 |
@@ -505,7 +505,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## standalone 同进程宿主准备
 
-使用 prepare_dev.py --standalone-host 或对具名测试使用 run_tests.py --standalone-host。入口选择与元信息服务相同的 C++ 编译器，原生依赖仍经过正常来源、工具链和文件校验；默认使用独立 build/standalone-host，不借用 common 构建对象。--metadata-compiler 可显式指定。编译标准保持计算库 C++17、元信息适配 C++23；runtime.cmake 复用当前图的基础目标，只编译一套实现。不会将独立服务构建的 metadata_foundations 加入宿主。
+`deployment_standalone` 为具名专项，不进入默认 `--suite all`；执行时须同时传入 `--tests deployment_standalone --standalone-host`，未启用该模式时在选择阶段拒绝。使用 prepare_dev.py --standalone-host 或对具名测试使用 run_tests.py --standalone-host。入口选择与元信息服务相同的 C++ 编译器，原生依赖仍经过正常来源、工具链和文件校验；默认使用独立 build/standalone-host，不借用 common 构建对象。--metadata-compiler 可显式指定。编译标准保持计算库 C++17、元信息适配 C++23；runtime.cmake 复用当前图的基础目标，只编译一套实现。不会将独立服务构建的 metadata_foundations 加入宿主。
 
 部署验收入口 deployment_standalone 检查同进程角色、单实例拒绝、普通内表初始化和同一仓库跨两种部署模式的身份/快照/查询一致性；该用例已在本地统一工具链制品上通过，不表示远端 Linux 部署或 HA 已验收。默认 SQL 测试和安装仍采用 common。
 
