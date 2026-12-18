@@ -58,6 +58,8 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = off` / `RESET trace` 关闭，默认关闭；`SET LOCAL trace = on` 遵循 PostgreSQL 的事务提交/回滚恢复规则。不需要重启服务。Frontend 在提交业务 Query/Portal 时捕获采集决定，后续改变 session 设置不追改该查询。异步 helper、Master Query、Worker Task 和后续 RPC 持有各自上下文，并在作用域退出、失败或取消后恢复线程原上下文。不同 session 可并发选择开/关，不使用进程环境变量实现动态配置。`LEMO_QUERY_TRACE_ENABLED=1` 仅保留为非 session 入口及启动诊断的兼容默认值；请求上下文有优先权，服务端不凭环境默认值为未采样请求开启追踪。AQE 策略开关与追踪独立。
 
+原生 AQE Result action 在每次执行时捕获当前 RPC 父上下文。规划线程处理准入、阶段完成、重规划和清理时在回调范围内恢复该上下文，空父上下文明确关闭采集，避免每个计时点重新读取进程默认值。非会话入口已启用追踪但没有父上下文时，由本次执行创建追踪根。工厂重放重新捕获，不将追踪身份写入执行图。会话追踪中的 `spark_read.lower_source_replan` 属于 `stage.prepare` 内的重规划工作，不与外层耗时相加。跨版本对照时应单独报告新增采样产生的开销。
+
 统一 gRPC 拦截器为每次调用记录 CLIENT / SERVER span，包括方法、trace ID、span ID、parent span ID、进程实例身份、墙钟/单调时钟开始时间、单调时钟持续时间及 gRPC 终态。上下文使用 W3C `traceparent` 的 `00`、采集标志 `01` 子集，通过 metadata 传递；客户端仅在当前上下文决定采集时新建或派生 trace；服务端只接受合法且带 `01` 采集位的父上下文，无 metadata 或非法值按关闭处理。它不读取 SQL 或业务正文，也不改变业务消息、deadline、重试或错误分类。
 
 同步调用和 callback 调用在最终状态接收时结束客户端 span；流式 Download 记录整条流，不逐 chunk 记录。服务端从接收 metadata 到调用生命周期释放，包含已有派发队列等待；发送状态与客户端观测可能不同，服务端结束不证明客户端收到响应。调用销毁但没有观察到最终状态时记录 UNKNOWN 和 `status_observed=0`，不猜测成功或取消；同步流异常退出未调用 Finish 也会关闭本地 span。RPC span 只量到调用边界。要区分进程内规划、AQE、输入准备、Task 执行与发布，使用下文各阶段的附加事件。

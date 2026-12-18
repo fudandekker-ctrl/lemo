@@ -2,6 +2,8 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/cli/native_result_action.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <mutex>
 #include <climits>
@@ -124,10 +126,16 @@ struct Inputs {
 };
 struct State {
     explicit State(std::shared_ptr<const Inputs> input, NetworkCoordinator &runtime)
-        : input(std::move(input)), dispatch(ResultDispatch::create()), runtime(runtime) {}
+        : input(std::move(input)), dispatch(ResultDispatch::create()), runtime(runtime) {
+        // A factory can be replayed under a different request. Capture only
+        // this execution's parent, including an explicit off decision.
+        trace_parent = current_rpc_trace_parent();
+        if (trace_parent.empty()) capture_log([&] { trace_parent = new_rpc_trace_parent(); });
+    }
     const std::shared_ptr<const Inputs> input;
     const std::shared_ptr<ResultDispatch> dispatch;
     NetworkCoordinator &runtime; // Observer callbacks are closed before execute returns.
+    std::string trace_parent;
     e::PlanningRoot<const DriverServices> services;
     e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller;
     e::PlanningRoot<const a::StageMaterializationSubmission> result_submission;
@@ -192,6 +200,11 @@ struct State {
     }
     template<class F> void owner_turn(F &&f) {
         input->owner.invoke([&](e::PlanningOwnerAccess &access) {
+            // Failure to copy diagnostic metadata must not prevent abort or
+            // cleanup. An empty parent suppresses the process default.
+            std::string parent;
+            capture_log([&] { parent = trace_parent; });
+            RpcTraceContext trace(std::move(parent));
             auto captured = input->request.activate_captured();
             auto session = access.borrow(input->qe)->session()->activate_query();
             if (controller) access.borrow(controller)->with_source_plan_scope([&] { f(access); });
