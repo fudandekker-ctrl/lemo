@@ -322,7 +322,18 @@ void metadata_observation_before_io_contract(const fs::path &root) {
     check(retry.metadata == replacement.metadata && scalar(root, "SELECT count(*) FROM ice_reads") == 3,
           "failed acquisition affected a later read");
     client.commit_read_transaction(table, "pin-local");
+    client.commit_read_transaction(table, "pin-local");
+    // Both catalogs use the same namespace and table name. A cached store
+    // for the wrong catalog would silently replay the other table's commit.
+    rejects(MetadataErrorCode::NotFound, [&] { client.commit_read_transaction(peer, "pin-local"); });
     client.abort_read_transaction(peer, "pin-other");
+    rejects(MetadataErrorCode::Validation, [&] { client.commit_read_transaction(peer, "pin-other"); });
+    check(scalar(root, "SELECT count(*) FROM ice_reads") == 1, "failed completion released another pin");
+    client.cancel_read_acquisition(table, "pin-late");
+    client.cancel_read_acquisition(table, "pin-late");
+    rejects(MetadataErrorCode::Validation, [&] {
+        client.begin_read_transaction(table, "pin-late", 0, replacement.table_id);
+    });
     client.commit_read_transaction(table, "pin-retry");
     check(scalar(root, "SELECT count(*) FROM ice_reads") == 0, "read acquisition retained finished pins");
     server.stop();server.join();
