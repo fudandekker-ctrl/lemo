@@ -84,7 +84,7 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 | 编译交接 | `CompiledQuery` 携带不编码的生命周期附件；`PreparedClusterWrite` 保留完整编译结果，避免 INSERT…SELECT 丢失读取作用域。EXPLAIN/规划失败没有派发参与者，仍记录结束意图。 |
 | 派发前 | 先绑定实际 execution query ID，再在统一 Worker 校验回调中持久登记精确 endpoint/incarnation，之后才允许发送远端请求；重试和 AQE 沿同一作用域。日志失败则拒绝派发。 |
 | 正常结束与取消 | Coordinator 停止派发并关闭本地执行器后报告本地退出。Registry 按精确身份通过现有 close-query 接口确认远端关闭；draining、RPC 失败、成员 lease 到期和 Worker 身份替换都不算确认。该观察独立于成员记录保留。 |
-| 结束读取 | 先持久记录希望的 committed/aborted 终态，只有本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
+| 结束读取 | 本地先退出时，在内存中记录退出，等 committed/aborted 意图到达后一起持久化；后台轮询不提前写入，再次开始执行会清除上次退出标记。结束意图先到时立即持久化，本地退出后再补记。只有已持久记录终态和本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
 | Master 重启 | 独占原 root 后加载日志，保留已有结束意图；尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
 
 `CancelReadAcquisition(table, transaction_id)` 解决获取响应丢失及迟到 Begin 的顺序问题：对尚不存在的获取持久写入 aborted 身份围栏，对已登记获取原子结束；同取消幂等，表不匹配或与 committed 冲突则拒绝。原 `AbortReadTransaction` 对未知身份仍返回 NotFound。适配层仅在没有派发读取或所有读取退出后调用取消，迟到 Begin 由 TM 终态围栏拒绝。

@@ -131,6 +131,17 @@ public:
         journaled = true;
         state = std::move(next);
     }
+    // A restart already proves local exit. Until finish chooses an outcome,
+    // keep the durable state conservative, even across a background poll.
+    bool end_update_pending() const {
+        return requested_end >= 0 && (state.desired < 0 || (local_exit_seen && !state.local_drained));
+    }
+    ReadState end_state() const {
+        auto next = state;
+        next.desired = requested_end;
+        if (local_exit_seen) next.local_drained = true;
+        return next;
+    }
     MetadataRead acquire(const MetadataTable &table,int64_t revision,const std::string &expected_id,
                          std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
                          const CancellationContext &cancelled) override {
@@ -195,8 +206,8 @@ public:
             // Emit after unlocking, and only for an attempted journal update.
             std::optional<StartupTrace> timing;
             std::lock_guard<std::mutex> guard(mutex);local_exit_seen=true;
-            if (state.local_drained) return;
-            auto next=state;next.local_drained=true;
+            if (!end_update_pending()) return;
+            auto next = end_state();
             timing.emplace("master", "read_scope.save_local_drained");
             save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
@@ -215,7 +226,7 @@ public:
                 done = true;
                 return;
             }
-            auto next=state;next.desired=requested_end;
+            auto next = end_state();
             timing.emplace("master", "read_scope.save_finish");
             save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
@@ -224,12 +235,7 @@ public:
         stopped();
         std::vector<std::pair<std::string,SchedulingWorker>> targets;ReadState snapshot;
         {std::lock_guard<std::mutex> guard(mutex);if(done)return;
-            if((state.desired<0 && requested_end>=0) || (!state.local_drained && local_exit_seen)) {
-                auto next=state;
-                if(next.desired<0 && requested_end>=0)next.desired=requested_end;
-                if(local_exit_seen)next.local_drained=true;
-                save(std::move(next));
-            }
+            if (end_update_pending()) save(end_state());
             if(state.desired<0 || !state.local_drained)return;
             snapshot=state;
             for(const auto &p:state.workers)if(!p.second.closed && !watching.count(p.first))targets.emplace_back(p.first,p.second.worker);}

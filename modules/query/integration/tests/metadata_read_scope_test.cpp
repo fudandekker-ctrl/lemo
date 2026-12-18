@@ -13,10 +13,12 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <unistd.h>
 
@@ -129,6 +131,105 @@ std::shared_ptr<MetadataReadScope> read(MetadataReadManager &manager, const std:
     scope->acquire({"local", "default", name}, 7, "fixed-table");
     scope->bind(name);
     return scope;
+}
+fs::path only_journal(const fs::path &root) {
+    fs::path path;
+    for (const auto &entry : fs::directory_iterator(root)) {
+        if (entry.path().extension() != ".read") continue;
+        check(path.empty(), "unexpected second read journal");
+        path = entry.path();
+    }
+    check(!path.empty(), "missing read journal");
+    return path;
+}
+void check_end(const fs::path &path, int expected, bool drained) {
+    std::istringstream input(durable_metadata::read(path));
+    std::string tag, id, endpoint, query;
+    int version, desired;
+    bool local;
+    check(bool(input >> tag >> version >> std::quoted(id) >> std::quoted(endpoint) >> std::quoted(query)
+        >> desired >> local) && tag == "LEMO_READ_SCOPE" && version == 4 && query == "end" &&
+        desired == expected && local == drained, "unexpected durable read outcome or local drain");
+}
+void end_recovery(const fs::path &root, bool finished) {
+    Peer peer;
+    SchedulingWorker worker;
+    worker.endpoint = {"127.0.0.1", 1};
+    worker.incarnation = "original";
+    {
+        MetadataReadManager manager(peer.endpoint, root);
+        manager.activate([](const auto &, const auto &, auto) {}); // No remote proof before restart.
+        auto scope = read(manager, "end");
+        scope->execution_started();
+        scope->before_dispatch(worker);
+        const auto path = only_journal(root);
+        const auto running = durable_metadata::read(path);
+        scope->local_drained();
+        check(durable_metadata::read(path) == running, "local exit wrote a separate journal update");
+        if (finished) scope->finish(true);
+        manager.stop();
+        check_end(path, finished ? 1 : -1, finished);
+        check(peer.count("end") == 0, "read released before restart without Worker proof");
+    }
+    std::promise<std::function<void()>> proof;
+    auto ready = proof.get_future();
+    MetadataReadManager recovered(peer.endpoint, root);
+    recovered.activate([&](const auto &target, const auto &query, auto confirm) {
+        check(query == "end" && target.endpoint.str() == worker.endpoint.str() &&
+            target.incarnation == worker.incarnation, "recovery changed the participant");
+        proof.set_value(std::move(confirm));
+    });
+    check(ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+        "recovery did not request the original Worker proof");
+    check(!recovered.query_drained("end") && peer.count("end") == 0, "recovery bypassed Worker proof");
+    ready.get()();
+    eventually([&] { return recovered.query_drained("end"); }, "recovered read did not drain");
+    recovered.stop();
+    std::lock_guard<std::mutex> guard(peer.mutex);
+    check(!peer.conflict && peer.calls.at("end") == 1 &&
+        peer.states.at(peer.identities.at("end")) == (finished ? "committed" : "aborted"),
+        "recovery changed the original read identity or outcome");
+}
+void end_retry(const fs::path &root) {
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    auto scope = read(manager, "end");
+    scope->execution_started();
+    const auto path = only_journal(root);
+    scope->local_drained();
+    // Block the atomic replacement without disturbing the previous journal or its owner lock.
+    auto blocked = path;
+    blocked += ".tmp";
+    fs::create_directory(blocked);
+    scope->finish(false);
+    scope->finish(true);
+    check_end(path, -1, false);
+    check(!manager.query_drained("end") && peer.count("end") == 0, "failed save released the read");
+    fs::remove(blocked);
+    eventually([&] { return manager.query_drained("end"); }, "combined save did not retry");
+    manager.stop();
+    std::lock_guard<std::mutex> guard(peer.mutex);
+    check(!fs::exists(path) && !peer.conflict && peer.calls.at("end") == 1 &&
+        peer.states.at(peer.identities.at("end")) == "aborted", "retry lost the first cancellation");
+}
+void end_reentry(const fs::path &root) {
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    auto scope = read(manager, "end");
+    scope->execution_started();
+    scope->local_drained();
+    scope->execution_started();
+    scope->finish(true);
+    check_end(only_journal(root), 1, false);
+    check(!manager.query_drained("end") && peer.count("end") == 0, "previous execution proved a new exit");
+    scope->local_drained();
+    eventually([&] { return manager.query_drained("end"); }, "new local exit did not release the read");
+    manager.stop();
+    std::lock_guard<std::mutex> guard(peer.mutex);
+    check(!peer.conflict && peer.calls.at("end") == 1 &&
+        peer.states.at(peer.identities.at("end")) == "committed", "new execution lost the commit");
 }
 void first_intent_persistence(const fs::path &root) {
     Peer peer;
@@ -468,8 +569,14 @@ void preparation_normal_routes(const fs::path &root) {
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("lemo-read-scope-" + std::to_string(getpid()));
     try {
-        if (argc == 2 && std::string(argv[1]) == "--first-intent") {
-            first_intent_persistence(root / "first-intent");
+        if (argc == 2) {
+            const std::string scenario = argv[1];
+            if (scenario == "--first-intent") first_intent_persistence(root / "first-intent");
+            else if (scenario == "--end_before") end_recovery(root / "before", false);
+            else if (scenario == "--end_after") end_recovery(root / "after", true);
+            else if (scenario == "--end_retry") end_retry(root / "retry");
+            else if (scenario == "--end_reentry") end_reentry(root / "reentry");
+            else throw std::runtime_error("unknown read scope scenario");
             fs::remove_all(root);
             return 0;
         }

@@ -13,7 +13,7 @@
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
-Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内核对活动作用域和磁盘日志，预留唯一身份。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。从未成功保存的作用域在结束时直接从内存回收，即使日志目录持续不可写也不反复尝试写空日志。执行身份绑定、参与 Worker 登记和退出确认仍分别保存。重启时继续处理已有日志，包括旧版空日志。
+Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内核对活动作用域和磁盘日志，预留唯一身份。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。从未成功保存的作用域在结束时直接从内存回收，即使日志目录持续不可写也不反复尝试写空日志。执行身份绑定、参与 Worker 登记和远端退出确认仍分别保存。本地退出和结束意图按[读取作用域的收尾顺序](../design/managed-tables.md)保存。重启时继续处理已有日志，包括旧版空日志。
 
 Master 可通过 `--query-iceberg-scan-planner master --master-extension-directory <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS/S3 模式要求 Master 能通过配置的对应 FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
 
