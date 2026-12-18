@@ -21,7 +21,7 @@ public:
     }
     duckdb::Connection &connection() override {
         cancellation_.check();
-        (void)capture_native_binding_environment(session_->connection());
+        check_native_binding_environment(session_->connection());
         return session_->connection();
     }
 private:

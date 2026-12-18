@@ -150,6 +150,8 @@ void actual_native_owner_provenance() {
     check(observed && !observed->HasError(), "compile services must use the original Runtime database");
     auto configured=original.Query("SET SESSION dialect_compatibility_mode='SPARK'");
     check(configured && !configured->HasError(),"compile environment fixture configuration failed");
+    configured = original.Query("SET SESSION default_order='ASC'");
+    check(configured && !configured->HasError(), "compile environment fixture order setup failed");
     const auto expected_environment=capture_native_binding_environment(original);
     const auto bound_services=services.with_environment(original);
     auto inherited=bound_services.get()->open_compile_session();
@@ -159,6 +161,15 @@ void actual_native_owner_provenance() {
         "later RDD/AQE compile sessions changed the query environment");
     check(capture_native_binding_environment(compile_session->connection())!=expected_environment,
         "query-scoped compile services changed an unrelated session");
+    auto &held = inherited->connection();
+    auto changed = held.Query("SET SESSION default_order='DESC'");
+    check(changed && !changed->HasError(), "compile session order change failed");
+    rejects<std::invalid_argument>([&] { (void)inherited->connection(); });
+    check(capture_native_binding_environment(later->connection()) == expected_environment,
+        "a changed compile session affected an independent session");
+    auto restored = held.Query("SET SESSION default_order='ASC'");
+    check(restored && !restored->HasError() && &inherited->connection() == &held,
+        "restored compile session lost its original connection");
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(wrong_runtime, context); });
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(runtime, wrong_context); });
     auto ordinary_context = std::make_shared<NativeSparkContext>(&native_provenance_call_site);

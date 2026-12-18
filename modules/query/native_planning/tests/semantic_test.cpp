@@ -156,6 +156,7 @@ void binding_environment() {
     rejects([&] { (void)restore_native_expression(producer, snapshot); }, "connection settings mismatch");
     query(consumer, "SET SESSION integer_division=false");
     rejects([&] { adopt_native_binding_environment(consumer, environment); }, "frozen connection changed");
+    rejects([&] { (void)restore_native_expression(consumer, snapshot); }, "frozen connection changed");
     auto connection = std::make_unique<d::Connection>(database);
     auto *alias = connection.get();
     const auto lease = NativePlanningConnection::create(std::move(connection));
@@ -169,6 +170,7 @@ void binding_environment() {
     try { adopt_native_binding_environment(invalid, wrong); }
     catch (const std::exception &) {
         rejects([&] { check_native_binding_environment(invalid); }, "frozen connection changed or installation failed");
+        rejects([&] { validate_native_binding_environment(invalid, wrong); }, "frozen connection changed or installation failed");
         rejects([&] { (void)capture_native_binding_environment(invalid); }, "frozen connection changed or installation failed");
         rejects([&] { adopt_native_binding_environment(invalid, baseline); }, "mixed execution environments");
         return;

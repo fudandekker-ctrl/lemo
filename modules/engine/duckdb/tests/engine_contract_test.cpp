@@ -147,6 +147,12 @@ TEST_F(EngineContract, ReplayedEnvironmentChecksCanonicalBytesAndLiveSettings) {
     const auto bytes = capture_native_binding_environment(connection);
     d::Connection target(database);
     adopt_native_binding_environment(target, bytes);
+    EXPECT_NO_THROW(validate_native_binding_environment(target, bytes));
+    d::Connection other(database);
+    ASSERT_FALSE(other.Query("SET SESSION integer_division=true")->HasError());
+    const auto different = capture_native_binding_environment(other);
+    ASSERT_NE(different, bytes);
+    EXPECT_THROW(validate_native_binding_environment(target, different), std::invalid_argument);
     auto noncanonical = bytes;
     noncanonical.insert(noncanonical.find(' '), " ");
     for (const auto &invalid : {noncanonical, bytes + '\0'}) {
@@ -162,6 +168,21 @@ TEST_F(EngineContract, ReplayedEnvironmentChecksCanonicalBytesAndLiveSettings) {
     auto changed = target.Query("SET SESSION integer_division=true");
     ASSERT_FALSE(changed->HasError());
     EXPECT_THROW(adopt_native_binding_environment(target, bytes), std::invalid_argument);
+    EXPECT_THROW(validate_native_binding_environment(target, bytes), std::invalid_argument);
+    // Matching the mutated live connection cannot override its frozen settings.
+    EXPECT_THROW(validate_native_binding_environment(target, different), std::invalid_argument);
+    // A bad descriptor must still fail decoding before checking live settings.
+    for (const auto &invalid : {noncanonical, bytes + '\0'}) {
+        try {
+            validate_native_binding_environment(target, invalid);
+            FAIL() << "accepted a malformed binding environment during validation";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string_view(error.what()).find("noncanonical or trailing metadata"),
+                      std::string_view::npos);
+        }
+    }
+    ASSERT_FALSE(target.Query("SET SESSION integer_division=false")->HasError());
+    EXPECT_NO_THROW(validate_native_binding_environment(target, bytes));
     EXPECT_EQ(capture_native_binding_environment(connection), bytes);
 }
 TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV1ForEscapedValues) {

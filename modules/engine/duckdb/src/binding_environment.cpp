@@ -132,6 +132,16 @@ void check_state(d::ClientContext &context, const Settings &actual) {
     const auto state = context.registered_state->Get<EnvironmentState>(state_key);
     if (state) require(state->ready && state->settings == actual, "frozen connection changed or installation failed");
 }
+void check_expected(d::ClientContext &context, const Settings &expected) {
+    const auto actual = read_settings(context);
+    check_state(context, actual);
+    require(actual == expected, "connection settings mismatch");
+}
+bool matches_installed(const EnvironmentState &state, const std::string &environment) {
+    // Installation decoded this exact canonical record. Only reuse the
+    // expected settings, never a previous check of the live connection.
+    return state.ready && encode(state.settings) == environment;
+}
 } // namespace
 std::string capture_native_binding_environment(d::Connection &connection) {
     const auto settings = read_settings(*connection.context);
@@ -146,10 +156,13 @@ void freeze_native_binding_environment(d::Connection &connection) {
     adopt_native_binding_environment(connection, environment);
 }
 void validate_native_binding_environment(d::Connection &connection, const std::string &environment) {
-    const auto expected = decode(environment);
-    const auto actual = read_settings(*connection.context);
-    check_state(*connection.context, actual);
-    require(actual == expected, "connection settings mismatch");
+    auto &context = *connection.context;
+    const auto state = context.registered_state->Get<EnvironmentState>(state_key);
+    if (state && matches_installed(*state, environment)) {
+        check_expected(context, state->settings);
+        return;
+    }
+    check_expected(context, decode(environment));
 }
 void adopt_native_binding_environment(d::Connection &connection, const std::string &environment) {
     adopt_native_binding_environment(*connection.context, environment);
@@ -157,15 +170,11 @@ void adopt_native_binding_environment(d::Connection &connection, const std::stri
 void adopt_native_binding_environment(d::ClientContext &context, const std::string &environment) {
     const auto previous = context.registered_state->Get<EnvironmentState>(state_key);
     if (previous) {
-        // Only a successfully installed, byte-identical canonical record needs
-        // no parsing. A session SET can still change the live configuration.
-        if (!previous->ready || encode(previous->settings) != environment) {
+        if (!matches_installed(*previous, environment)) {
             const auto settings = decode(environment);
             require(previous->ready && previous->settings == settings, "mixed execution environments");
         }
-        const auto actual = read_settings(context);
-        check_state(context, actual);
-        require(actual == previous->settings, "connection settings mismatch");
+        check_expected(context, previous->settings);
         return;
     }
     const auto settings = decode(environment);
