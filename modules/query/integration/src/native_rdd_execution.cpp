@@ -44,6 +44,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
+    if (storage_output_schema && purpose == NativeRDDResultPurpose::Public)
+        compilation_reuse.request_direct_output(*root);
     const bool scalar_hugeint = purpose == NativeRDDResultPurpose::BoundedScalarHugeint;
     if (scalar_hugeint) {
         const auto limit = access.cast<const e::CollectLimitExec>(root->region());

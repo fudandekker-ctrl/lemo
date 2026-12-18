@@ -554,11 +554,13 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 ### 固定源编译交接的断言范围
 
-`native_rdd_execution` 的 `actual_ep` 夹具使用现有 Session/真实 RDD backend、生产 `with_environment` 包装及编译服务计数，覆盖 Scan、Project、Filter 及 Project/Filter 链各自的默认/不同显式输出布局。默认契约预期 EP 与封存共一次编译；不同显式布局预期两次独立编译，重复 export 不新增编译。冻结包装仅供规划，夹具不据此声明包装提供 TaskServices 或直接执行 core；结果仍由原 Worker EP 路径独立验收。
+公开结果的实际 RDD 根在本次 EP 编译作用域中登记直接执行所需的默认布局。仅对固定环境下的单个非缓存文件源及其投影（`ProjectExec` 或 `NativeScalarEvalExec`）、Filter 链，输入为真实边界且未另行声明输入存储时，允许一次原生编译准备两份输出。字段 ID、顺序和类型必须相同，显式布局可以改列名或放宽可空性。两份布局均以原生根、实际属性和行域证明独立校验，分别签发带各自输出 Schema 的 Task 计算。完全相同的布局沿用原精确复用，字段 ID 不同仍独立编译。封存仍按完整输入身份和默认 Schema 精确查找；未命中走原路径。不同作用域不共享结果。
+
+核读 DuckDB 2.0.0 的 `LogicalOperator::Serialize`、`PhysicalPlanGenerator::ResolveAndPlan` 和 `test/api/test_plan_serialization.cpp`。Lemo 的 `serialize_fragment` 保存原生算子树、环境、来源及输出类型，输出列名在树外。复用仅限此次编译的算子序列化结果，保留 DuckDB 的类型与列绑定检查，沿用 `finalize_native_task_fragment` 的逐份签名校验。未复用 Connection 或改变 Worker 协议。
+
+`native_rdd_execution` 的 `actual_ep` 夹具使用现有 Session、真实 RDD backend、生产 `with_environment` 包装及编译服务计数，覆盖 Scan、Project、Filter 及 Project/Filter 链的默认布局、前端列名和不同字段 ID。预期编译会话数依次为 1、1、2，另核对公开结果 Schema、重复 export、两份独立签名和相同的算子载荷。该夹具未覆盖 `NativeScalarEvalExec` 变体。冻结包装仅供规划，夹具不据此声明包装提供 TaskServices 或直接执行 core；结果仍由原 Worker EP 路径独立验收。
 
 编译阶段检查无 executor、租约、URI 定位和重复 split；逐个核对固定分区的原始 slice/来源 occurrence 与 EP 输入、直接输入描述中的 URI/range/端口。实际编译产物另在新词法作用域核对精确命中，改变输入角色或独立存储声明必须未命中；未命中不代表该改写后的 selection 是可执行域。NULL/重复文件出现次数和完整 Worker 行袋以固定输入生成规则独立核对。既有非冻结 provider 与不同布局用例保留，不放宽生产复用准入。
-
-本项仅增加测试夹具可选装配和断言源码，生产复用机制未修改；未编译、未运行，不表示真实命中率、租约退出或总体性能已经验证。
 
 ### 无外部输入的编译产物交接
 

@@ -1627,8 +1627,11 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         auto thread_context=util::ThreadContext::bind_root();
         test::initialize_planner_conf();
 
-    for (int shape = 0; shape < 4; ++shape) for (const bool custom_storage : {false, true}) {
-        const auto name = "fixed-handoff-" + std::to_string(shape) + (custom_storage ? "-custom" : "-default");
+    enum class FixedOutput { Default, Frontend, DifferentId };
+    for (int shape = 0; shape < 4; ++shape) for (const auto layout :
+            {FixedOutput::Default, FixedOutput::Frontend, FixedOutput::DifferentId}) {
+        const auto name = "fixed-handoff-" + std::to_string(shape) +
+            (layout == FixedOutput::Default ? "-default" : layout == FixedOutput::Frontend ? "-frontend" : "-different-id");
         auto fixed_session = make<Session>(directory.path/name, std::optional<int32_t>{},
             std::shared_ptr<d::DuckDB>{}, true);
         auto active = fixed_session->activate_query();
@@ -1651,11 +1654,20 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         auto wrapper = make<e::SQLPlanningRDD>(view, *fixed_session->conf());
         check(has_native_fixed_binding_environment(*root->services()), "fixed handoff did not install frozen production services");
         auto storage = prepare_native_rdd_output_schema(*root);
-        if (custom_storage) storage[0].name = "explicit_fixed_output";
+        if (layout != FixedOutput::Default) {
+            for (auto &field : storage) {
+                field.name = "__pg_col_" + std::to_string(field.id);
+                field.nullable = true;
+            }
+        }
+        if (layout == FixedOutput::DifferentId) storage[0].id = 101;
         check(fixed_session->trace()->compilations == 0, "fixed planning compiled before EP lowering");
-        auto lowered = lower_native_rdd_execution(wrapper, {p::PlanId(200 + uint32_t(shape)*2 + custom_storage),0},
-            p::SessionId(210 + uint32_t(shape)*2 + custom_storage), storage);
-        const auto count = custom_storage ? 2 : 1;
+        const auto index = uint32_t(shape)*3 + uint32_t(layout);
+        auto lowered = lower_native_rdd_execution(wrapper, {p::PlanId(200 + index),0},
+            p::SessionId(210 + index), storage);
+        const auto count = layout == FixedOutput::DifferentId ? 2 : 1;
+        check(stage_output_schema(lowered.query.stages.front(), lowered.query.result_port) == storage,
+            "fixed direct handoff changed the public output schema");
         check(fixed_session->trace()->compilations == count && fixed_session->splits()->value == 1 &&
             fixed_session->trace()->executors == 0 && fixed_session->trace()->leases == 0 &&
             fixed_session->trace()->resolutions == 0,
@@ -1683,7 +1695,8 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         }
         {
             NativeRDDCompilationReuseScope scope;
-            const auto compiled = compile_native_rdd_region(*root);
+            scope.request_direct_output(*root);
+            const auto compiled = compile_native_rdd_region(*root, storage);
             NativeRDDRegionSelection selection{root,{}};
             for (const auto &input : root->task_inputs()) selection.inputs.push_back({input.boundary,input.owner});
             check(selection.inputs.size() == 1, "fixed reuse fixture lost its single actual source cutoff");
@@ -1696,6 +1709,21 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
             changed = selection; changed.inputs[0].storage_schema = prepare_native_rdd_output_schema(*source);
             check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
                 "fixed reuse ignored an independent storage declaration");
+            Schema direct;
+            for (const auto &attribute : root->region()->output()) {
+                const auto id = uint32_t(direct.size() + 1);
+                direct.push_back({id, "__native_rdd_slot_" + std::to_string(id),
+                    storage.at(id - 1).type, attribute->nullable()});
+            }
+            const bool hit = NativeRDDCompilationReuseScope::find_compilation(selection, direct, found);
+            check(hit == (layout != FixedOutput::DifferentId), "direct signature ignored the fixed field IDs");
+            if (layout == FixedOutput::Frontend) {
+                check(found.output_layout->is_default_storage() && found.output_layout->storage_schema() == direct &&
+                    found.computation != compiled.computation && found.computation->fragment().output_schema == direct &&
+                    compiled.computation->fragment().output_schema == storage &&
+                    found.computation->fragment().payload == compiled.computation->fragment().payload,
+                    "fixed handoff failed to issue independent signatures for the same operator tree");
+            }
         }
         Rows expected;
         for (unsigned file : {0U,1U,0U}) for (unsigned i = 0; i < 5000; ++i) {

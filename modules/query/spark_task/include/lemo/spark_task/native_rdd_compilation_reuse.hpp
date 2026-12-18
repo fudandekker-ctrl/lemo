@@ -18,6 +18,9 @@ public:
     ~NativeRDDCompilationReuseScope();
     NativeRDDCompilationReuseScope(const NativeRDDCompilationReuseScope &) = delete;
     NativeRDDCompilationReuseScope &operator=(const NativeRDDCompilationReuseScope &) = delete;
+    // Only the actual export root will need a separate direct-compute layout.
+    void request_direct_output(const NativeBatchPlanningRDD &);
+    static bool wants_direct_output(const NativeBatchPlanningRDD &);
     // Fixed-source compilation only; identity and complete selected inputs must
     // match. Values are retained only in this lexical compilation scope.
     static bool find_compilation(const NativeRDDRegionSelection &, const Schema &, NativeRDDCompiledRegion &);

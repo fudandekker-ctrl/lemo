@@ -86,7 +86,8 @@ bool inherited_aggregate_hash_input(const NativeAggregatePlanningRDD &aggregate)
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort) {
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort,
+        bool prepare_direct_output) {
     for (const auto &input : selection.inputs)
         if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
 
@@ -767,6 +768,24 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     auto checked=finalize_native_task_fragment(fragment,sources,std::move(output));
     std::vector<NativeRDDTaskPortBinding> ports;
     for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
+    if (prepare_direct_output && sources.size() == 1) {
+        // Output labels live outside the serialized DuckDB operator tree. Issue
+        // two checked signatures from the same bound plan, keeping the public
+        // result untouched and proving the direct layout against the native root.
+        const auto direct = prepare_native_rdd_output_layout(rdd.self());
+        const auto &schema = direct->storage_schema();
+        const auto &declared = output_layout->storage_schema();
+        if (schema != declared && std::equal(schema.begin(), schema.end(), declared.begin(), declared.end(),
+                [](const auto &a, const auto &b) {
+                    return a.id == b.id && a.type == b.type && (!a.nullable || b.nullable);
+                })) {
+            direct->validate_native(rdd, *plan.root, row_domain);
+            for (size_t i = 0; i < schema.size(); ++i) fragment.names.at(i) = schema[i].name;
+            auto computation = finalize_native_task_fragment(fragment, sources, schema);
+            NativeRDDCompilationReuseScope::publish_compilation(selection, schema,
+                {std::move(computation), sources.front().port, ports, direct});
+        }
+    }
     return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports),std::move(output_layout)};
 }
 } // namespace native_rdd_compile_detail
@@ -803,12 +822,17 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())) break;
         source = narrow->parent();
     }
-    if (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(source) &&
-        has_native_fixed_binding_environment(*selection.root->planning_services())) {
+    const auto fixed_source = e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(source);
+    if (fixed_source && has_native_fixed_binding_environment(*selection.root->planning_services())) {
         const auto schema = prepare_native_rdd_output_schema(*selection.root, storage_schema);
         NativeRDDCompiledRegion result;
         if (NativeRDDCompilationReuseScope::find_compilation(selection, schema, result)) return result;
-        result = compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None);
+        const bool direct = storage_schema && selection.inputs.size() == 1 &&
+            selection.inputs.front().owner == source && !selection.inputs.front().storage_schema &&
+            selection.inputs.front().role == NativeRDDRegionInputRole::Boundary &&
+            !fixed_source->cache_generation() &&
+            NativeRDDCompilationReuseScope::wants_direct_output(*selection.root);
+        result = compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None,false,direct);
         NativeRDDCompilationReuseScope::publish_compilation(selection, schema, result);
         return result;
     }

@@ -427,9 +427,17 @@ struct NativeRDDCompilationReuseScope::Impl {
         execution::PlanningRoot<const NativeRDDOutputLayout> layout;
     };
     std::vector<Compilation> compilations;
+    std::optional<execution::PlanningObjectIdentity> direct_root;
 
 };
 thread_local NativeRDDCompilationReuseScope *NativeRDDCompilationReuseScope::active_ = nullptr;
+void NativeRDDCompilationReuseScope::request_direct_output(const NativeBatchPlanningRDD &root) {
+    impl_->direct_root = e::CurrentAccess::get().identity_key(root.self());
+}
+bool NativeRDDCompilationReuseScope::wants_direct_output(const NativeBatchPlanningRDD &root) {
+    return active_ && active_->impl_->direct_root &&
+        e::CurrentAccess::get().matches_identity(*active_->impl_->direct_root, root.self());
+}
 bool NativeRDDCompilationReuseScope::find_compilation(const NativeRDDRegionSelection &selection,
         const Schema &schema, NativeRDDCompiledRegion &result) {
     for (const auto &input : selection.inputs)
