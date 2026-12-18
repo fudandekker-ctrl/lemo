@@ -1,3 +1,4 @@
+#include "lemo/protocol/task_analysis.hpp"
 #include "task_replay.hpp"
 #include "task_snapshot.hpp"
 #include "lemo/protocol/detail/task_binding_validation.hpp"
@@ -165,15 +166,36 @@ Schema schema(std::istream &in, const char *name, bool allow_empty = false) {
     return columns;
 }
 
-std::string unhex_payload(const std::string &payload, uint32_t format) {
-    require(!payload.empty() && payload.size() <= 2 * native_fragment_payload_limit(format) && payload.size() % 2 == 0, "native payload hex size");
+// Fragment payloads can contain megabytes of escaped child definitions.
+// Match std::quoted's escape-next-byte semantics without a formatted extraction
+// for each byte. Binary Range bounds use their own NUL-preserving reader.
+std::string quoted_fragment_bytes(std::istream &in, size_t limit = 11 * 1024 * 1024) {
+    in >> std::ws;
+    require(in.get() == '"', "expected quoted string");
+    auto *buffer = in.rdbuf();
+    std::string value;
+    for (;;) {
+        auto c = buffer->sbumpc();
+        if (c == '"') return value;
+        if (c == '\\') c = buffer->sbumpc();
+        if (c == std::char_traits<char>::eof() || c == 0) require(false, "invalid string");
+        if (value.size() == limit) require(false, "native envelope limit/NUL");
+        value.push_back(std::char_traits<char>::to_char_type(c));
+    }
+}
+
+std::string read_hex_payload(std::istream &in, uint32_t format) {
+    auto payload = quoted_fragment_bytes(in, 2 * native_fragment_payload_limit(format));
+    require(!payload.empty() && payload.size() % 2 == 0, "native payload hex size");
     const auto digit = [](char c) -> unsigned {
-        require((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'), "invalid native payload hex");
-        return c <= '9' ? c - '0' : c - 'a' + 10;
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        throw std::runtime_error("task protocol: invalid native payload hex");
     };
-    std::string result; result.reserve(payload.size()/2);
-    for (size_t i = 0; i < payload.size(); i += 2) result += char((digit(payload[i]) << 4) | digit(payload[i+1]));
-    return result;
+    for (size_t i = 0; i < payload.size(); i += 2)
+        payload[i / 2] = char((digit(payload[i]) << 4) | digit(payload[i + 1]));
+    payload.resize(payload.size() / 2);
+    return payload;
 }
 template<class Writer> void native_fragment(Writer &out, const NativeTaskFragment &fragment) {
     out << "native_fragment " << fragment.format_version << ' ' << wire_quoted(fragment.engine_version) << ' '
@@ -260,7 +282,7 @@ NativeTaskFragment native_fragment(std::istream &in, CheckedChildren *children =
     NativeTaskFragment result;
     field(in, "native_fragment"); result.format_version = number(in, UINT32_MAX);
     require(result.format_version != 18, "retired native skew fragment format18");
-    result.engine_version = quoted(in); result.build_id = quoted(in); result.payload = unhex_payload(quoted(in),result.format_version);
+    result.engine_version = quoted(in); result.build_id = quoted(in); result.payload = read_hex_payload(in, result.format_version);
     field(in, "native_sources"); const auto count = number(in, 128);
     for (uint64_t i = 0; i < count; ++i) {
         field(in, "native_source"); NativeTaskSource source; source.port = number(in, UINT32_MAX);
@@ -1097,7 +1119,7 @@ static NativeTaskRegion read_region(const NativeTaskFragment &fragment, CheckedC
             if (bound) node.partition_id = partition; else require(!partition, "unbound region recipe has a Partition");
             node.computation_identity = number(in,UINT32_MAX);
         }
-        const auto encoded=quoted(in);
+        const auto encoded=quoted_fragment_bytes(in);
         std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,ordered_right_join_lineage_format);
         validate_region_child_format(version, format);
         node.fragment = read_fragment(encoded, children);
@@ -1256,7 +1278,7 @@ NativeSampleProgram decode_native_sample(const NativeTaskFragment &fragment) {
     require(is_native_sample(fragment) && fragment.payload.size() <= native_fragment_payload_limit(98), "invalid Sample envelope");
     std::istringstream in(fragment.payload); field(in, "bernoulli_sample_v1"); NativeSampleSpec spec;
     require(bool(in >> spec.fraction >> spec.seed), "invalid Sample controls"); spec.partitions = number(in, 10000);
-    auto input = decode_native_task_fragment(quoted(in)); std::string extra; require(!(in >> extra), "trailing Sample payload");
+    auto input = decode_native_task_fragment(quoted_fragment_bytes(in)); std::string extra; require(!(in >> extra), "trailing Sample payload");
     return {spec, std::move(input)};
 }
 bool is_native_range_sample(const NativeTaskFragment &fragment) { return fragment.format_version==84 || fragment.format_version==86 || fragment.format_version==90; }
@@ -1322,7 +1344,7 @@ static NativeRangeSampleProgram read_range_sample(const NativeTaskFragment &frag
         const auto column=number(in,UINT32_MAX);const bool descending=number(in,1),nulls_first=number(in,1);
         sample.keys.push_back({uint32_t(column),descending,nulls_first});
     }
-    const auto encoded=quoted(in);end(in);
+    const auto encoded=quoted_fragment_bytes(in);end(in);
     // Reject nested envelopes before recursively decoding any payload.
     std::istringstream header(encoded);field(header,"native_fragment");const auto version=number(header,UINT32_MAX);
     require(version!=84 && version!=85 && version!=86 && version!=87 && version!=90 && version!=91 &&
@@ -1334,21 +1356,33 @@ NativeRangeSampleProgram decode_native_range_sample(const NativeTaskFragment &fr
     return read_range_sample(fragment, nullptr);
 }
 bool is_native_tail(const NativeTaskFragment &fragment) { return fragment.format_version == 88; }
-bool native_fragment_requires_input_order(const NativeTaskFragment &fragment) {
+static bool requires_order(const NativeTaskFragment &fragment, const TaskComputationBase *checked) {
     if(is_native_sample(fragment))return true;
     if (is_native_tail(fragment)) return true;
     if (is_native_range_general(fragment)) {
+        if (checked) return native_fragment_requires_input_order(*checked->children().at(0));
         const auto input=is_native_range_sample(fragment)?decode_native_range_sample(fragment).input:
             decode_native_range_map(fragment).input;
         return native_fragment_requires_input_order(input);
     }
     if (is_native_region(fragment)) {
-        for (const auto &node : decode_native_region(fragment).nodes) {
-            for (const auto &input : node.inputs) if (!input.nodes.empty()) return true;
-            if (native_fragment_requires_input_order(node.fragment)) return true;
-        }
+        const auto inspect = [&](const NativeTaskRegion &region) {
+            for (size_t i = 0; i < region.nodes.size(); ++i) {
+                const auto &node = region.nodes[i];
+                for (const auto &input : node.inputs) if (!input.nodes.empty()) return true;
+                if (requires_order(node.fragment, checked ? checked->children().at(i).get() : nullptr)) return true;
+            }
+            return false;
+        };
+        return checked ? inspect(*checked->region()) : inspect(decode_native_region(fragment));
     }
     return false;
+}
+bool native_fragment_requires_input_order(const TaskComputationBase &computation) {
+    return requires_order(computation.fragment(), &computation);
+}
+bool native_fragment_requires_input_order(const NativeTaskFragment &fragment) {
+    return requires_order(fragment, nullptr);
 }
 NativeTaskFragment make_native_tail(const NativeTaskFragment &input, uint64_t limit, bool final) {
     require(!is_native_tail(input) && !is_native_region(input) && !is_native_range_map(input) &&
@@ -1372,7 +1406,7 @@ NativeTailProgram decode_native_tail(const NativeTaskFragment &fragment) {
     require(is_native_tail(fragment) && fragment.payload.size() <= native_fragment_payload_limit(88), "invalid Tail envelope");
     std::istringstream in(fragment.payload); field(in, "spark_tail_v1");
     NativeTailProgram result; result.limit = number(in, INT32_MAX); result.final = number(in, 1);
-    const auto encoded = quoted(in); end(in);
+    const auto encoded = quoted_fragment_bytes(in); end(in);
     std::istringstream header(encoded); field(header, "native_fragment"); const auto version = number(header, UINT32_MAX);
     require(version != 88 && version != 84 && version != 85 && version != 86 && version != 87 && version != 26, "nested Tail transform is not supported");
     result.input = decode_native_task_fragment(encoded); return result;
@@ -1421,7 +1455,7 @@ static NativeRangeMapProgram read_range_map(const NativeTaskFragment &fragment, 
         std::string bound;require(bool(in>>std::quoted(bound)),"missing Range boundary bytes");
         map.bounds.push_back(std::move(bound));
     }
-    const auto encoded=quoted(in);end(in);
+    const auto encoded=quoted_fragment_bytes(in);end(in);
     std::istringstream header(encoded);field(header,"native_fragment");const auto version=number(header,UINT32_MAX);
     require(version!=84 && version!=85 && version!=86 && version!=87 && version!=90 && version!=91 &&
         (is_native_range_general(fragment) || (version!=88 && version!=26)),"nested Range map input is not supported");

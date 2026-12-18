@@ -1,3 +1,4 @@
+#include "lemo/protocol/task_analysis.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/protocol/execution_capacity.hpp"
@@ -989,6 +990,8 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         input.output_schema = input.sources.front().schema;
         auto tail = make_native_tail(input, 3, false);
         check_fragment_size(tail);
+        require(native_fragment_requires_input_order(*make_task_computation_base(tail)),
+            "checked Tail lost its input ordering requirement");
         require(tail.format_version==88 && native_task_validation_class(tail) == 98 && native_fragment_requires_input_order(tail) &&
             !is_native_range_external(tail) && !is_native_range_sample(tail) && !is_native_range_map(tail),
             "Tail protocol/order capability overlaps a Range transformation");
@@ -2108,6 +2111,29 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     explicit_graph.outputs={{0,static_cast<uint32_t>(graph.nodes.size())}};
     const auto explicit_region=make_native_region_base(explicit_graph,{})->fragment();
     {
+        const auto encoded = encode_native_task_fragment(explicit_region);
+        std::ostringstream payload;
+        payload << wire_quoted_hex(explicit_region.payload);
+        const auto start = encoded.find(payload.str());
+        require(start != std::string::npos, "Region payload absent from encoded fragment");
+        auto escaped = encoded;
+        escaped.insert(start + 1, 1, '\\');
+        require(encode_native_task_fragment(decode_native_task_fragment(escaped)) == encoded,
+            "escaped hex digit changed the canonical fragment");
+        for (const char invalid : {'A', 'g', '\0'}) {
+            auto bad = encoded;
+            bad[start + 1] = invalid;
+            rejects([&] { (void)decode_native_task_fragment(bad); });
+        }
+        auto odd = encoded;
+        odd.erase(start + 1, 1);
+        rejects([&] { (void)decode_native_task_fragment(odd); });
+        auto truncated = explicit_region;
+        truncated.payload.resize(truncated.payload.find('"') + 1);
+        truncated.payload.push_back('\\');
+        rejects([&] { (void)decode_native_region(truncated); });
+    }
+    {
         const auto with_metrics = add_transport_metrics(explicit_region);
         auto wire = protobuf::definition_to_wire(*make_task_computation_base(with_metrics));
         require(protobuf::definition_from_wire(wire)->metrics() == task_metrics_bindings(with_metrics),
@@ -2136,6 +2162,8 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             require(checked->encoded_fragment() == encode_native_task_fragment(outer) &&
                 checked->validation_class() == native_task_validation_class(outer) &&
                 checked->children().size() == 1, "Range definition changed canonical bytes or child count");
+            require(native_fragment_requires_input_order(*checked) == native_fragment_requires_input_order(outer) &&
+                checked->metrics() == task_metrics_bindings(outer), "checked Range analysis differs from the wire tree");
             const auto &child = *checked->children().front();
             require(child.region() && child.children().size() == 2 &&
                 child.encoded_fragment() == encode_native_task_fragment(explicit_region) &&

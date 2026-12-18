@@ -1,3 +1,4 @@
+#include "lemo/protocol/task_analysis.hpp"
 #include "preserved_table_input.hpp"
 #include "lemo/catalog/managed_types.hpp"
 #include <duckdb/common/vector_operations/vector_operations.hpp>
@@ -801,7 +802,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition,spec.input_partition);
-        install_native_metrics(connection, root, fragment);
+        if (computation) install_native_metrics(connection, root, computation->metrics());
+        else install_native_metrics(connection, root, task_metrics_bindings(fragment));
         if(sample_spec)range_sample=std::make_unique<NativeRangeSampleState>(*connection.context,*sample_spec,*spec.input_partition);
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
@@ -835,7 +837,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         return root;
 
     }};
-    plan.preserve_input_order = bool(partition_writer) || round_robin || native_fragment_requires_input_order(*task_native_fragment(spec));
+    plan.preserve_input_order = bool(partition_writer) || round_robin ||
+        (computation ? native_fragment_requires_input_order(*computation) : native_fragment_requires_input_order(fragment));
     if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
         const auto &schema = leaves.at(port.port).output_schema;
         const auto expected = decode_duckdb_schema(schema);

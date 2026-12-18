@@ -286,20 +286,14 @@ private:
     d::vector<d::ColumnBinding> columns_;
     size_t input_columns_;
 };
-void collect_bindings(const NativeTaskFragment &fragment, std::map<std::string, TaskMetricsBinding> &bindings) {
-    for (const auto &marker : fragment.metrics) {
-        auto key = marker_alias(marker.binding);
-        auto [found, inserted] = bindings.emplace(key, marker.binding);
-        require(inserted || found->second == marker.binding, "conflicting native metric marker binding");
+}
+void install_native_metrics(d::Connection &, d::unique_ptr<d::LogicalOperator> &root,
+        const std::vector<TaskMetricsBinding> &metrics) {
+    std::map<std::string, TaskMetricsBinding> bindings;
+    for (const auto &binding : metrics) {
+        const auto [found, inserted] = bindings.emplace(marker_alias(binding), binding);
+        require(inserted || found->second == binding, "conflicting native metric marker binding");
     }
-    if (is_native_region(fragment)) for (const auto &node : decode_native_region(fragment).nodes) collect_bindings(node.fragment, bindings);
-    else if (is_native_tail(fragment)) collect_bindings(decode_native_tail(fragment).input, bindings);
-    else if (is_native_range_sample(fragment)) collect_bindings(decode_native_range_sample(fragment).input, bindings);
-    else if (is_native_range_map(fragment)) collect_bindings(decode_native_range_map(fragment).input, bindings);
-}
-}
-void install_native_metrics(d::Connection &, d::unique_ptr<d::LogicalOperator> &root, const NativeTaskFragment &fragment) {
-    std::map<std::string, TaskMetricsBinding> bindings; collect_bindings(fragment, bindings);
     if (bindings.empty()) return;
     auto *active = TaskContext::get(); require(active, "CollectMetrics requires its actual TaskContext");
     std::weak_ptr<TaskContext> task = active->shared_from_this();

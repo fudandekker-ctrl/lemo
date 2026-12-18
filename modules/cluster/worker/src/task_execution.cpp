@@ -181,7 +181,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 size_t remaining = 0;
                 const MetricsAggregationDefinition *definition = nullptr;
             };
-            const auto bindings = task_metrics_bindings(*task_native_fragment(spec));
+            std::vector<TaskMetricsBinding> owned_bindings;
+            if (!spec.computation_base) owned_bindings = task_metrics_bindings(*task_native_fragment(spec));
+            const auto &bindings = spec.computation_base ? spec.computation_base->metrics() : owned_bindings;
             std::map<std::pair<int64_t, std::string>, ExpectedMetric> expected;
             for (const auto &binding : bindings) {
                 auto &entry = expected[{binding.accumulator, binding.definition.identity}];

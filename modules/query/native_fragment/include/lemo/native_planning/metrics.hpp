@@ -17,8 +17,8 @@ std::vector<NativeMetricsMarker> native_metrics_markers(duckdb::LogicalOperator 
 void validate_native_metrics_markers(duckdb::LogicalOperator &, const std::vector<NativeMetricsMarker> &);
 // Before local optimization, restore the marked filters as native batch
 // operators. They retain all metric inputs and preserve the business stream.
-struct NativeTaskFragment;
-void install_native_metrics(duckdb::Connection &, duckdb::unique_ptr<duckdb::LogicalOperator> &, const NativeTaskFragment &);
+void install_native_metrics(duckdb::Connection &, duckdb::unique_ptr<duckdb::LogicalOperator> &,
+    const std::vector<TaskMetricsBinding> &);
 class NativeMetricsState final {
     friend class NativeMetricsAggregation;
     struct Impl;

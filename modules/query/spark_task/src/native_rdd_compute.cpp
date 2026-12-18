@@ -1,3 +1,4 @@
+#include "lemo/protocol/task_analysis.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/spark_task/native_rdd_compute.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
@@ -186,14 +187,14 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     auto sample_lifetime=sample?std::make_shared<RangeSampleLifetime>(executor):std::shared_ptr<RangeSampleLifetime>{};
     DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,recipe,sample_lifetime,sample,sample_partition](duckdb::Connection &worker) {
         auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition,recipe,sample_partition);
-        install_native_metrics(worker, root, checked->fragment());
+        install_native_metrics(worker, root, checked->metrics());
         if(sample)sample_lifetime->initialize(*worker.context,*sample,*input_partition);
         return root;
     }};
     // Register before the stream listener. Original LIFO completion closes the
     // stream before lease release, including interruption while opening it.
     context->add_task_completion_listener([lifetime](TaskContext &) {});
-    native.preserve_input_order = native_fragment_requires_input_order(checked->fragment());
+    native.preserve_input_order = native_fragment_requires_input_order(*checked);
     auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, context);
     auto result=std::make_shared<NativeIterator>(std::move(lifetime),std::move(inner));
     if(sample) {
