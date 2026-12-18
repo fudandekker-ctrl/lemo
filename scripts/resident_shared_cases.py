@@ -31,6 +31,10 @@ def is_named_case(case):
 # Alias/group selectors reaching those checks must remain excluded too.
 BIND_FUNCTION_CASES = frozenset(['bind_function_revocation_generic_local', 'bind_function_revocation_generic_business', 'bind_function_revocation_custom_local', 'bind_function_revocation_custom_business'])
 
+READ_REVOCATION_CASES = frozenset({'revoked_join_execute', 'revoked_join_explain',
+                                   'revoked_scan_execute', 'revoked_scan_explain',
+                                   'revoked_function_execute'})
+
 INDEPENDENT_NATIVE_CASES = {
     'parameter-slice': frozenset({'cached_column_revoke'}),
     'timestamp': frozenset({'text_binary_parameter_roundtrip'}),
@@ -41,10 +45,6 @@ INDEPENDENT_NATIVE_CASES = {
     'expression-exists': frozenset({'zero_limit_still_checks_column_permissions'}),
     'native-query': frozenset({
         'read_and_function_permission_revocation', 'bind_time_function_revocation',
-        'revoked_join_execute', 'revoked_join_explain', 'revoked_scan_execute',
-        'revoked_scan_explain', 'revoked_function_execute',
-
-
     }),
     'native-query-scopes': frozenset({'relation_alias_binding', 'prepared_scope_and_permissions'}),
     'native-query-aggregates': frozenset({'cached_statistical_function_permissions'}),
@@ -2138,7 +2138,7 @@ SHARED_SPARK_SUCCESSES = frozenset({
 
 def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
-    if family == 'native-query' and case in BIND_FUNCTION_CASES:
+    if family == 'native-query' and case in BIND_FUNCTION_CASES | READ_REVOCATION_CASES:
         return frozenset({'orders'})
     if family == 'correlated-slice' and (case in (None, 'scalar_limit_and_offset')
                                        or case in SHARED_RESIDENT_READ_CASES[family]):

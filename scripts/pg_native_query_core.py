@@ -203,36 +203,59 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
         distributed_explain(native_distinct_count)
 
     def check_read_and_function_permission_revocation():
-        if subcase is not None:
-            query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
-        if subcase is not None:
-            query('SET plan_cache_mode=auto')
-        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-        query('SET ROLE lemo_reader; PREPARE native_acl AS '+sql)
-        assert query('EXECUTE native_acl')
-        read_cases = (
-            ('revoked_join_execute', 'EXECUTE native_acl'),
-            ('revoked_join_explain', 'EXPLAIN EXECUTE native_acl'),
-            ('revoked_scan_execute', 'EXECUTE native_single(998)'),
-            ('revoked_scan_explain', 'EXPLAIN EXECUTE native_single(998)'),
-        )
-        if subcase in (None, 'read_and_function_permission_revocation', *(case for case, _ in read_cases)):
-            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
-            try:
+        owned_role = owned_single = owned_acl = False
+        try:
+            if subcase is not None:
+                query('SET plan_cache_mode=force_generic_plan')
+                try:
+                    query('PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
+                    owned_single = True
+                finally:
+                    query('SET plan_cache_mode=auto')
+            query('CREATE ROLE lemo_reader LOGIN')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+            query('SET ROLE lemo_reader; PREPARE native_acl AS '+sql)
+            owned_acl = True
+            assert query('EXECUTE native_acl')
+            read_cases = (
+                ('revoked_join_execute', 'EXECUTE native_acl'),
+                ('revoked_join_explain', 'EXPLAIN EXECUTE native_acl'),
+                ('revoked_scan_execute', 'EXECUTE native_single(998)'),
+                ('revoked_scan_explain', 'EXPLAIN EXECUTE native_single(998)'),
+            )
+            if subcase in (None, 'read_and_function_permission_revocation', *(case for case, _ in read_cases)):
+                query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+                try:
+                    for case, statement in read_cases:
+                        if subcase in (None, 'read_and_function_permission_revocation', case):
+                            failed(statement, '42501')
+                finally:
+                    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+                assert query('EXECUTE native_acl')
                 for case, statement in read_cases:
                     if subcase in (None, 'read_and_function_permission_revocation', case):
-                        failed(statement, '42501')
-            finally:
-                query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+                        assert query(statement)
+            if subcase in (None, 'read_and_function_permission_revocation', 'revoked_function_execute'):
+                query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE lemo_reader')
+                try:
+                    failed('EXECUTE native_acl', '42501')
+                finally:
+                    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
+            else:
+                query('RESET ROLE')
+            query('SET ROLE lemo_reader')
             assert query('EXECUTE native_acl')
-        if subcase in (None, 'read_and_function_permission_revocation', 'revoked_function_execute'):
-            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE lemo_reader')
-            try:
-                failed('EXECUTE native_acl', '42501')
-            finally:
-                query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
-        else:
             query('RESET ROLE')
+        finally:
+            if subcase is not None:
+                query('RESET ROLE')
+                if owned_acl:
+                    query('DEALLOCATE native_acl')
+                if owned_single:
+                    query('DEALLOCATE native_single')
+                if owned_role:
+                    query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
 
     def check_bind_time_function_revocation():
         owned_role = False

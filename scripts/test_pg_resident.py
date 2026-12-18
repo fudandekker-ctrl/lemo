@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--shared-native-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--shared-read-revocation-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-bind-function-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--subcase', help='Run one check from a resident window, relation or value scenario')
     parser.add_argument('--worker-replacement-fixture', type=Path, help=argparse.SUPPRESS)
@@ -112,9 +113,9 @@ def main():
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     from resident_shared_cases import required_seed_tables
     seed_tables = required_seed_tables(args.case, args.subcase)
-    if args.shared_bind_function_cases:
+    if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
-            parser.error('Bind function fixture requires shared native-query host')
+            parser.error('Permission fixture requires shared native-query host')
         seed_tables = frozenset({'orders'})
     if (args.shared_session_gucs or args.shared_chain_oracle) and not args.shared_native_cases:
         parser.error('Private Resident fixture flags require the shared fixture host')
@@ -843,6 +844,9 @@ def main():
                 if args.shared_bind_function_cases:
                     from resident_shared_cases import BIND_FUNCTION_CASES
                     assert case in BIND_FUNCTION_CASES, ('Case outside Bind fixture', case)
+                if args.shared_read_revocation_cases:
+                    from resident_shared_cases import READ_REVOCATION_CASES
+                    assert case in READ_REVOCATION_CASES, ('Case outside read revocation fixture', case)
                 case_root = fixture_root / 'shared-cases' / case
                 case_root.mkdir(parents=True, exist_ok=False)
                 active_case_root = case_root

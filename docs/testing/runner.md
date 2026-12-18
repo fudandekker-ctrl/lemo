@@ -106,7 +106,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `pg_correlated_slice_errors` 的两个 LIMIT 0 ACL 用例与同族其他已审核用例复用服务，每次使用新会话，清理本次创建的角色、函数及授权，并核对 PG 目录与权限快照；状态不一致时停止复用。已审核 correlated-slice 选择仅创建、导入和绑定 `items` 受管种子表，不准备 TPC-DS 表；公共本地 oracle 小样本生成保留。未知 case 或其他测试族沿用完整准备，不通过缺失依赖缩小验收。
 
-`pg_native_query` 的四个 `bind_function_revocation_*` 用例复用服务，关闭独立 reader 的事务/Portal、恢复内置函数 PUBLIC 权限并清理自有角色；native-query 共享 case 前后核对 PG 状态快照。四个用例使用独立的共享宿主配置，仅导入和绑定 `orders`；整族其他共享用例仍保留完整种表，其他 revoke 用例仍独立。
+`pg_native_query` 的四个 `bind_function_revocation_*` 用例复用服务，关闭独立 reader 的事务/Portal、恢复内置函数 PUBLIC 权限并清理自有角色；native-query 共享 case 前后核对 PG 状态快照。四个用例使用独立的共享宿主配置，仅导入和绑定 `orders`；五个 `revoked_join_*`、`revoked_scan_*`、`revoked_function_execute` 用例使用另一个仅含 `orders` 的共享宿主配置，逐例恢复权限、清理自有 prepared statement 和角色，并验证恢复后可以继续执行。整族其他共享用例仍保留完整种表；两个权限组别名保持独立执行。
 
 ### 手动原生分配诊断
 

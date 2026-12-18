@@ -276,6 +276,21 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNotNone(normal)
         self.assertNotIn('--shared-bind-function-cases', normal[0])
 
+    def test_read_revocation_cases_have_a_separate_orders_only_host(self):
+        from resident_shared_cases import READ_REVOCATION_CASES, required_seed_tables
+        for case in READ_REVOCATION_CASES:
+            selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', case])
+            self.assertIsNotNone(selected)
+            self.assertIn('--shared-read-revocation-cases', selected[0])
+            self.assertNotIn('--shared-bind-function-cases', selected[0])
+            self.assertEqual(required_seed_tables('native-query', case), frozenset({'orders'}))
+        for case in ('read_and_function_permission_revocation', 'bind_time_function_revocation'):
+            self.assertIsNone(shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', case]))
+
+        unknown = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', 'unknown_revoke'])
+        self.assertNotIn('--shared-read-revocation-cases', unknown[0])
+        self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
+
     def test_correlated_slice_seed_dependencies_preserve_unknown_selection_fallback(self):
         from resident_shared_cases import required_seed_tables
         for case in (None, 'scalar_limit_and_offset', 'zero_limit_function_acl', 'zero_limit_column_acl', 'limit_cardinality'):
