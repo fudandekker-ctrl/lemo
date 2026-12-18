@@ -62,6 +62,8 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 文件绑定阶段保留完整物理 Schema 预检：后续文件的列名、顺序或类型错误必须在交付结果前失败。单文件复用已绑定的逻辑扫描，多文件保留一个原生集合扫描，避免关系构造时隐式绑定和输入替换时重复绑定。私有状态扫描缓存已验证的原生绑定模板，每次执行复制绑定数据，不能共享 Reader 游标；元数据校验不改为逐行预检。因此多文件仍需完成 Schema 预检，不承诺消除所有首批等待。依据固定 DuckDB v2.0.0 的 `TableFunctionRelation`、`MultiFileBindData::Copy` 和 Parquet 绑定 Schema 测试；保留 lemo 更严格的完整 Schema 契约，未执行上游测试。
 
+Worker 在片段恢复事务内用 DuckDB v2.0.0 的 `LogicalPlanStatement` 初始化表索引分配器，再用同一分配器绑定本次独占的普通文件输入。最后一次引用直接接收计划，先前各次引用仍用 `LogicalOperatorDeepCopy` 独立复制并重映射索引。共享计划、跨连接计划和私有状态输入不适用所有权转移。保留来源校验、列映射和计划验证，遵循 Spark 4.0.1 的 `FileSourceScanExec` / `FileScanRDD` 各次读取独立的语义，读取和绑定仍由 DuckDB 完成。
+
 私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
 
 

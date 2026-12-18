@@ -1,4 +1,6 @@
 #include <spawn.h>
+#include <set>
+#include <utility>
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
@@ -304,6 +306,29 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
         require(rows>0 && metrics->binds==1 && metrics->schema_reads==2,
             "ordinary collection rebound files or skipped full-schema checks");
         std::cout<<"MEASURE ordinary_prepare logical_files=2 binds="<<metrics->binds<<" schema_reads="<<metrics->schema_reads<<'\n';
+    }
+    {
+        const auto ordered = root / "repeated-port.parquet";
+        oracle.query("COPY (SELECT i AS k, i * 3 AS v, 'row-' || i::VARCHAR AS unused "
+            "FROM range(5) t(i) ORDER BY i) TO " + sql_string(ordered.string()) + " (FORMAT PARQUET)");
+        auto repeated = compile("SELECT a.k AS ak, b.k AS bk FROM lemo_fragment_input_1() a "
+            "CROSS JOIN lemo_fragment_input_1() b", {source()}, {{1,"ak",{},true},{2,"bk",{},true}});
+        NativeFileInput input{1, {ordered.string()}, false, {ParquetReadRange{1,4}}};
+        input.preparation = std::make_shared<NativeFilePreparation>();
+        std::multiset<std::pair<int64_t, int64_t>> actual, expected;
+        for (int64_t left_key = 1; left_key <= 3; ++left_key)
+            for (int64_t right_key = 1; right_key <= 3; ++right_key)
+                expected.emplace(left_key, right_key);
+        oracle.query(DuckDBPlan{[&](duckdb::Connection &connection) {
+            return restore_native_task(connection, repeated, {input});
+        }}, [&](duckdb_data_chunk batch) {
+            auto &chunk = *reinterpret_cast<duckdb::DataChunk *>(batch);
+            for (idx_t row = 0; row < chunk.size(); ++row)
+                actual.emplace(chunk.GetValue(0, row).GetValue<int64_t>(), chunk.GetValue(1, row).GetValue<int64_t>());
+            return true;
+        });
+        require(actual == expected && input.preparation->binds == 1,
+            "repeated file port lost independent range scans or rebound the input");
     }
     auto produce=task(root,"native-network",0,producer,{{{},0,"file://"+a.string()},{ {},0,"file://"+b.string()}},{{},{}});
     if (!native_hdfs_writer_available()) {

@@ -1,5 +1,6 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
+#include "task_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -101,6 +102,12 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
     std::map<d::TableIndex,uint32_t> *shared_references) {
+    return native_task_detail::restore_task_fragment(connection, fragment, inputs, shared_references, {});
+}
+
+d::unique_ptr<d::LogicalOperator> native_task_detail::restore_task_fragment(d::Connection &connection,
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
+    std::map<d::TableIndex,uint32_t> *shared_references, const FileInputs &files) {
     check_version();
     if(fragment.offset || fragment.rank)register_native_offset_functions(connection);
     require(!fragment.general_window_candidates || fragment.ordered_window_candidates,
@@ -390,7 +397,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage,fragment.composite_aggregate_lineage,fragment.dedup_lineage),
                 "native output lineage differs from actual computation");
         }
-        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);
+        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references, files);
     });
     return root;
 }

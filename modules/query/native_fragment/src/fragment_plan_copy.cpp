@@ -1,4 +1,5 @@
 #include "fragment_internal.hpp"
+#include "task_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -72,32 +73,60 @@ namespace lemo {
 namespace d = duckdb;
 using namespace native_fragment_detail;
 namespace native_fragment_detail {
+namespace {
+struct BoundFile {
+    std::shared_ptr<NativeLogicalPlan> plan;
+    size_t remaining = 0;
+};
+using BoundFiles = std::map<uint32_t, BoundFile>;
+
+void count_file_uses(d::LogicalOperator &op, BoundFiles &files) {
+    if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+        auto &get = op.Cast<d::LogicalGet>();
+        if (get.function.bind == bind_source && get.bind_data) {
+            auto file = files.find(get.bind_data->Cast<SourceData>().source.port);
+            if (file != files.end()) ++file->second.remaining;
+        }
+    }
+    for (auto &child : op.children) count_file_uses(*child, files);
+}
+
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
-    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references) {
+    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references,
+    BoundFiles &files) {
     if (op->type != d::LogicalOperatorType::LOGICAL_GET) {
-        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references);
+        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references, files);
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
-    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
+    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references,files);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
     require(found != inputs.end(), "missing native fragment input");
     const auto &input = *found->second;
     check_source(input.source, source);
-    require(bool(input.query) != bool(input.logical), "native input requires one query or owned plan");
-    auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
+    auto file = files.find(source.port);
+    auto *logical = file == files.end() ? input.logical.get() : file->second.plan.get();
+    require(bool(input.query) != bool(logical), "native input requires one query or owned plan");
     d::BoundStatement bound;
-    if (input.logical) {
-        auto copied = copy_native_logical_plan(*child_binder, *input.logical);
+    // Only fresh file bindings use this fragment's index allocator. Keep the
+    // original intact for independent copies until the final read occurrence.
+    if (file != files.end() && --file->second.remaining == 0) {
+        bound.plan = std::move(logical->root);
+        bound.types = std::move(logical->types);
+        bound.names = std::move(logical->names);
+    } else if (logical) {
+        auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
+        auto copied = copy_native_logical_plan(*child_binder, *logical);
         require(shared_references || copied.shared_references.empty(), "shared input outside execution region");
         if (shared_references) shared_references->insert(copied.shared_references.begin(), copied.shared_references.end());
         bound.plan = std::move(copied.root);
-        bound.types = input.logical->types;
-        bound.names = input.logical->names;
+        bound.types = logical->types;
+        bound.names = logical->names;
     } else {
+        auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
         auto query = input.query->Copy();
         bound = child_binder->Bind(*query);
     }
@@ -144,19 +173,25 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     used.insert(source.port);
     op = std::move(projection);
 }
-}
+} // namespace
 
-namespace native_fragment_detail {
 void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
     const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
-    std::map<d::TableIndex,uint32_t> *shared_references) {
+    std::map<d::TableIndex,uint32_t> *shared_references, const native_task_detail::FileInputs &files) {
     auto binder = d::Binder::CreateBinder(*connection.context);
     d::LogicalPlanStatement statement(std::move(root));
     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
     root = std::move(bound.plan);
     d::ColumnBindingReplacer replacer;
     std::set<uint32_t> used;
-    replace_sources(root, *binder, by_port, used, replacer, shared_references);
+    BoundFiles bound_files;
+    for (const auto &[port, file] : files) {
+        const auto &input = *by_port.at(port);
+        require(file && file->port == port && !input.logical && !input.query, "invalid native file input");
+        bound_files[port].plan = native_task_detail::bind_file_plan(connection, *binder, input.source, *file, {});
+    }
+    if (!bound_files.empty()) count_file_uses(*root, bound_files);
+    replace_sources(root, *binder, by_port, used, replacer, shared_references, bound_files);
     require(used.size() == by_port.size(), "unused native fragment input");
     replacer.VisitOperator(*root);
     root->ResolveOperatorTypes();

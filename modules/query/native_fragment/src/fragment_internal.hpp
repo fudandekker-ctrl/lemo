@@ -8,6 +8,7 @@ class Serializer; class Deserializer; class BoundFunctionExpression;
 class BoundColumnRefExpression; class LogicalGet;
 class BoundWindowExpression; class ColumnBindingReplacer;
 }
+namespace lemo { struct NativeFileInput; }
 namespace lemo::native_fragment_detail {
 namespace d = duckdb;
 inline constexpr size_t max_payload = 8 * 1024 * 1024;
@@ -59,12 +60,10 @@ bool generators_graph(d::LogicalOperator &root);
 bool state_window_graph(const d::LogicalOperator &op);
 void prove_state_windows(d::ClientContext &context,d::LogicalOperator &op);
 void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true, bool state_window=false, bool sampled_range=false, bool expand=false);
-void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
-    const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
-    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references);
 void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
     const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
-    std::map<d::TableIndex,uint32_t> *shared_references = nullptr);
+    std::map<d::TableIndex,uint32_t> *shared_references = nullptr,
+    const std::map<uint32_t, const NativeFileInput *> &files = {});
 void require_engine_version();
 void validate_planned_fragment(duckdb::LogicalOperator &root);
 bool row_local(d::LogicalOperator &op, std::vector<uint32_t> &ports, bool ordered_source=false);

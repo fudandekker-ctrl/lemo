@@ -153,6 +153,7 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         return restore_execution_region(connection, fragment, inputs, metadata);
     }
     std::vector<NativeFragmentInput> bindings;
+    FileInputs files;
     for (auto definition : task_sources(connection,fragment)) {
         const auto port=definition.port;
         register_native_fragment_source(connection, definition);
@@ -181,11 +182,16 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         else if (std::any_of(definition.types.begin(), definition.types.end(), native_value_codec_type)) {
             if (input->native_catalogs.empty()) binding.query = private_file_query(connection, definition, *input);
             else binding.logical = mixed_private_file_plan(connection, definition, *input);
-        } else binding.logical = file_plan(connection, definition, *input, {});
+        } else {
+            // Registration may acquire the connection lock. Bind the scan in
+            // the restore transaction only after the fragment owns its indexes.
+            prepare_file_functions(connection, definition, *input);
+            files.emplace(port, input);
+        }
         bindings.push_back(std::move(binding));
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
-    auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
+    auto root = restore_task_fragment(connection, native_fragment(connection,fragment), bindings, shared_references, files);
     if (freeze_joins && fragment.format_version == 22) *freeze_joins = true;
     return root;
 }
