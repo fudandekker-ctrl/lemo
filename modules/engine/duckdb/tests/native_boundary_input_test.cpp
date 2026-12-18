@@ -15,6 +15,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/parallel/async_result.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <algorithm>
 #include <iostream>
 
@@ -252,7 +254,20 @@ void mappings() {
     conflict.identity="valid-after-rejections";
     check(bool(bind(connection,{key,buffer},conflict)),"failed validation published a partial source registration");
     NativeTaskSource ordinary{9,"ordinary",{{1,"unused",{TypeKind::Varchar},true},{2,"key",{TypeKind::Integer},true}}};
-    check(bool(bind(connection,{key,key},ordinary,{1,1})),"ordinary partial duplicate Scan mapping regressed");
+    auto duplicate = bind(connection, {key, key}, ordinary, {1, 1});
+    check(duplicate->type == d::LogicalOperatorType::LOGICAL_PROJECTION && duplicate->children.size() == 1 &&
+        duplicate->children.front()->type == d::LogicalOperatorType::LOGICAL_GET,
+        "ordinary mapping needs one positional projection directly over the registered source");
+    auto &scan = duplicate->children.front()->Cast<d::LogicalGet>();
+    const auto &ids = scan.GetColumnIds();
+    const auto bindings = scan.GetColumnBindings();
+    check(ids.size() == 2 && ids[0].GetPrimaryIndex() == 0 && ids[1].GetPrimaryIndex() == 1 &&
+        bindings.size() == 2 && duplicate->expressions.size() == 2,
+        "partial mapping must preserve all physical source slots in order");
+    for (const auto &expression : duplicate->expressions)
+        check(expression->Cast<d::BoundColumnRefExpression>().Binding() == bindings[1] &&
+            expression->GetAlias().GetIdentifierName() == key->name(),
+            "duplicate output occurrences must address the selected source slot and keep their alias");
 }
 } // namespace
 

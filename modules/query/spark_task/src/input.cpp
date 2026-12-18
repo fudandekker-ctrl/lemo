@@ -23,6 +23,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <numeric>
 #include <algorithm>
@@ -78,20 +79,31 @@ d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &c
         // Worker fixed-input rebinding. There is no business-query optimizer.
         d::TableFunctionRelation relation(connection.context, native_source_function(source.port),
             d::vector<d::Value>{}, d::named_parameter_map_t{}, nullptr, false);
-        auto query = relation.GetQueryNode();
+        auto table = relation.GetTableRef();
         auto binder = d::Binder::CreateBinder(*connection.context, &task_index_owner);
-        auto bound = binder->Bind(*query);
+        auto bound = binder->Bind(*table);
         if (!bound.plan || bound.types.size() != definition.types.size())
             throw std::invalid_argument("native input proxy binding width differs");
+        // Bind the registered table function directly. Request every source
+        // column in storage order before DuckDB resolves an empty GET to a
+        // single column. Only the projection below maps business occurrences.
+        if (bound.plan->type != d::LogicalOperatorType::LOGICAL_GET)
+            throw std::invalid_argument("native input proxy requires a table function scan");
+        auto &scan = bound.plan->Cast<d::LogicalGet>();
+        if (!scan.GetColumnIds().empty() || !scan.projection_ids.empty())
+            throw std::invalid_argument("native input proxy already has a projection");
+        for (size_t i = 0; i < bound.types.size(); ++i) scan.AddColumnId(i);
         bound.plan->ResolveOperatorTypes();
         const auto bindings = bound.plan->GetColumnBindings();
-        if (bindings.size() != definition.types.size())
+        if (bindings.size() != definition.types.size() || scan.types.size() != definition.types.size())
             throw std::invalid_argument("native input proxy binding layout differs");
+        for (size_t i = 0; i < definition.types.size(); ++i)
+            if (!scan.types[i].EqualsIncludingCollation(definition.types[i]))
+                throw std::invalid_argument("native input proxy binding type differs");
         d::vector<d::unique_ptr<d::Expression>> expressions;
+        expressions.reserve(mapping.size());
         for (size_t i = 0; i < mapping.size(); ++i) {
             const auto position = mapping[i];
-            if (!bound.types[position].EqualsIncludingCollation(definition.types[position]))
-                throw std::invalid_argument("native input proxy binding type differs");
             auto expression = d::make_uniq<d::BoundColumnRefExpression>(definition.types[position], bindings[position]);
             expression->SetAlias(d::Identifier(output[i]->name()));
             expressions.push_back(std::move(expression));

@@ -719,6 +719,8 @@ SortAggregate 输出排序有明确后端差异：固定 Spark 4.0.1 `SortBasedA
 <a id="native-state-boundary-input"></a>
 ### Task 输入代理的原生状态身份
 
+Task 输入沿用 DuckDB 2.0.0 的 `TableFunctionRelation::GetTableRef` 和 `Binder::Bind(TableRef &)`，在 Task 的索引域内直接绑定已注册的元数据表函数。按存储顺序把所有来源列加入 `LogicalGet`，再解析和核对完整类型。DuckDB 对没有列号的扫描会自行选一列，因此即使业务投影为空，也要显式保留来源布局。上方只构造一次位置投影，按已有映射保留裁列、重排、重复引用和输出别名。这里沿用 Spark `BindReferences` 按输入位置绑定的原则，实际列引用由 DuckDB 提供。Worker 仍按各自输入重新绑定，旧片段的恢复入口不变。
+
 [compile_native_boundary_input](../../modules/query/spark_task/src/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../modules/query/native_fragment/src/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
 
 含private/state列时mapping须覆盖完整source布局，允许重排/重复；缺列明确拒绝，storage schema不能推测未映射state的身份。普通Scan的局部/重复映射仍沿原入口。所有资格检查在register前完成，失败不发布半个source定义。公共API、Task协议和既有payload格式未变；原payload携带完整native types，finalize/task_sources按carrier复验，Worker仍由原NativeBoundaryDecoder校验完整metadata并交DuckDB combine/finalize，没有新row/value serde、计算器或IO权威。
