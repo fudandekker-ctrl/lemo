@@ -679,7 +679,7 @@ Sum 的 nullable=true/defaultResult=None；结果类型由 DuckDB 实际绑定�
 
 参数 datatype/collation、嵌套 annotations、参数数量或 resolved 状态变化会使 binding 失效；取 buffer Schema 或恢复时明确要求重绑。兼容的列名/外层 nullability 改写不改变类型绑定。NativeAggregateFunction 的规划结构相等包含冻结定义与普通 children，不把每次绑定的新 ExprId 当作函数语义；相同定义和输入可供 EquivalentExpressions 去重。类型不符不回退旧 Planner 或 Gather。
 
-恢复前在消费上下文重新绑定 typed slot，检查实际 facts、完整 payload、固定 build 和 dialect；再通过原生恢复得到完整聚合树。默认 collation 等造成可见绑定变化时拒绝陈旧计划。复用内部 NativeExpressionSnapshot v3，环境合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)；不增加聚合值 codec，也不等于完整 BindingEnvironment/扩展/UDF 身份已闭合。恢复接口返回的是 slot-based 函数定义，Task backend 仍须投影/固定参数并按布局重定位 slots；AggregateMode 的 PartialMerge/Final、DISTINCT/顺序域及分布资格不能仅从函数名或 stateExport 成功推断。
+恢复前在消费上下文重新绑定 typed slot，检查实际 facts、完整 payload、固定 build 和 dialect；再通过原生恢复得到完整聚合树。检查聚合定义或签发状态资格时，同一次调用内的函数和状态共享一次重绑定检查，两份快照仍分别反序列化并校验环境、属性和聚合根节点。原始输入类型已固定的 raw Sum 仍分别重建函数和导出状态。不同检查之间不复用验证结果。默认 collation 等造成可见绑定变化时拒绝陈旧计划。复用内部 NativeExpressionSnapshot v3，环境合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)；不增加聚合值 codec，也不等于完整 BindingEnvironment/扩展/UDF 身份已闭合。恢复接口返回的是 slot-based 函数定义，Task backend 仍须投影/固定参数并按布局重定位 slots；AggregateMode 的 PartialMerge/Final、DISTINCT/顺序域及分布资格不能仅从函数名或 stateExport 成功推断。
 
 [catalyst_native_aggregate](../../modules/engine/duckdb/tests/native_aggregate_function_test.cpp) 在生产实例销毁后，由新实例恢复定义，放入真实 LogicalAggregate，经 LogicalPlanStatement 正常优化/执行，并由原生投影执行 finalize、原生 combine_aggr 执行状态合并。SQL 仅用于夹具输入和 oracle；输入在 ColumnBindingResolver 之前取得，根先 ResolveOperatorTypes，避免将 ExtractPlan 已解析的位置引用拼回逻辑树。覆盖 Max、First 两种 NULL 模式、空/全 NULL、BOOLEAN、DECIMAL、长字符串、LIST、NULL struct 与含 NULL 字段 struct、collated Max 派生 key 与状态 roundtrip、partial/merge/finalize、定义去重/复制、类型/annotations 失效及默认 collation 变化拒绝。取首值验证固定 threads=1，合并例中各分区首值相同，不扩大顺序保证。
 

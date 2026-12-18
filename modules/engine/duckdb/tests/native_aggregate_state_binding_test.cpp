@@ -74,6 +74,13 @@ void identity_contracts() {
     const auto inspected = lemo::aggregate_detail::inspect_definition(connection, *count);
     check(inspected.identity == identity && !inspected.intrinsic_filter,
         "plain Count inspection must preserve identity without an intrinsic filter");
+    const auto pair = lemo::aggregate_detail::restore_for_qualification(connection, *count);
+    const auto call = lemo::restore_native_aggregate_function(connection, *count, false);
+    const auto state = lemo::restore_native_aggregate_function(connection, *count, true);
+    check(pair.identity == identity && pair.call->Equals(*call) && pair.state->Equals(*state) &&
+        !pair.call->GetReturnType().IsAggregateState() &&
+        pair.state->GetReturnType().EqualsIncludingCollation(a->state_type()),
+        "paired Count restoration changed the call or exported state");
     check(identity == lemo::native_aggregate_definition_identity(connection, *count) &&
         s->function_identity() == lemo::native_aggregate_definition_identity(connection, *star),
         "qualification and independent identity issuance disagree");

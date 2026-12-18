@@ -430,12 +430,23 @@ public:
                 throw std::invalid_argument("Native raw Sum state definition changed; rebind");
             return expression;
         }
-        auto expression = restore_native_expression(connection, state ? fields_.get<7>().get() : fields_.get<6>().get());
+        return restore_snapshot(connection, state ? state_snapshot() : function_snapshot());
+    }
+    auto restore_pair(d::Connection &connection) const {
+        // The call authenticates this immutable definition for this pair only.
+        // Raw Sum consumes a freshly bound intrinsic to export its state.
+        auto call = restore(connection, false);
+        auto state = raw_sum_type() ? restore(connection, true) : restore_snapshot(connection, state_snapshot());
+        return std::make_pair(std::move(call), std::move(state));
+    }
+private:
+    static d::unique_ptr<d::BoundAggregateExpression> restore_snapshot(
+            d::Connection &connection, const NativeExpressionSnapshot &snapshot) {
+        auto expression = restore_native_expression(connection, snapshot);
         if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
             throw std::invalid_argument("Restored native aggregate definition is not an aggregate root");
         return d::unique_ptr_cast<d::Expression, d::BoundAggregateExpression>(std::move(expression));
     }
-private:
     const Fields fields_;
 };
 // Exact compiler metadata identity. Length-prefixes and hex preserve binary
@@ -584,8 +595,7 @@ aggregate_detail::RestoredAggregate aggregate_detail::restore_for_qualification(
     const auto definition = access.cast<const Definition>(function.definition());
     if (!definition) throw std::invalid_argument("Unported native aggregate definition provider");
     // Issue identity from the same private provider only after both snapshots pass.
-    auto call = definition->restore(connection, false);
-    auto state = definition->restore(connection, true);
+    auto [call, state] = definition->restore_pair(connection);
     return {std::move(call), std::move(state), definition_identity(*definition)};
 }
 aggregate_detail::AggregateInspection aggregate_detail::inspect_definition(
@@ -596,9 +606,8 @@ aggregate_detail::AggregateInspection aggregate_detail::inspect_definition(
     if(!definition)throw std::invalid_argument("Unported native aggregate state definition provider");
     // The private semantic owner authenticates both snapshots and environment.
     // A caller-supplied virtual metadata interface cannot mint this identity.
-    auto call = definition->restore(connection, false);
-    (void)definition->restore(connection, true);
-    return {definition_identity(*definition), bool(call->GetFilter())};
+    auto restored = definition->restore_pair(connection);
+    return {definition_identity(*definition), bool(restored.first->GetFilter())};
 }
 std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
     return aggregate_detail::inspect_definition(connection, function).identity;
