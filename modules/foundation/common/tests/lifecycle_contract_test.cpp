@@ -101,6 +101,28 @@ TEST(FoundationEnvironment, CanonicalAndLegacyNormalizationConflictsAndPassthrou
     environment.set("FOUNDATION_UT_VALUE", "raw");
     EXPECT_STREQ(lemo::get_environment("FOUNDATION_UT_VALUE"), "raw");
 }
+TEST(FoundationEnvironment, RetiredNamesAreCheckedInOrderOnEveryLookup) {
+    lemo::test::FoundationEnvironment environment;
+    environment.set("LEMO_QUERY_TRACE", nullptr);
+    environment.set("LEMO_WORKER_THREADS", nullptr);
+    environment.set("LEMO_WORKER_SLOTS", "3");
+    EXPECT_STREQ(lemo::get_environment("LEMO_WORKER_SLOTS"), "3");
+    const auto direct = lemo_environment_lookup("LEMO_QUERY_TRACE");
+    EXPECT_STREQ(direct.error, "retired environment setting");
+    EXPECT_STREQ(direct.retired_suffix, "QUERY_TRACE");
+    EXPECT_STREQ(direct.replacement_suffix, "QUERY_TRACE_ENABLED");
+
+    environment.set("LEMO_QUERY_TRACE", "");
+    environment.set("LEMO_WORKER_THREADS", "2");
+    const auto conflict = lemo_environment_lookup("LEMO_WORKER_SLOTS");
+    EXPECT_STREQ(conflict.error, "retired environment setting");
+    EXPECT_STREQ(conflict.retired_suffix, "WORKER_THREADS");
+    EXPECT_STREQ(conflict.replacement_suffix, "WORKER_ENGINE_THREADS");
+    environment.set("LEMO_WORKER_THREADS", nullptr);
+    EXPECT_STREQ(lemo_environment_lookup("LEMO_WORKER_SLOTS").retired_suffix, "QUERY_TRACE");
+    environment.set("LEMO_QUERY_TRACE", nullptr);
+    EXPECT_STREQ(lemo::get_environment("LEMO_WORKER_SLOTS"), "3");
+}
 TEST(FoundationTrace, NestedRpcContextsRestoreThreadDecisionAndParent) {
     lemo::test::FoundationEnvironment environment; environment.set("LEMO_QUERY_TRACE_ENABLED", "0"); environment.set("LEMO_QUERY_TRACE_ENABLED", nullptr);
     const auto previous = lemo_query_trace_exchange(-1);
