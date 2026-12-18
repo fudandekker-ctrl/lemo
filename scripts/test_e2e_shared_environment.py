@@ -1454,6 +1454,58 @@ class LocalDdlHistoryContracts(unittest.TestCase):
 
 
 class ArchitectureTimingContracts(unittest.TestCase):
+    def test_trace_execution_coverage_uses_selected_attempts_and_one_clock(self):
+        from architecture_query_timing import _request_window
+        stage = dict(event='stage_state', query_id='q', stage_id=1, stage_round=1, state='completed',
+                     failed_attempts=0, retried_attempts=0, round_selected_tasks=2)
+        first = dict(event='attempt_state', query_id='q', stage_id=1, stage_round=1, task_id=0,
+                     attempt_id=0, worker_id='w', incarnation='a', state='selected')
+        second = dict(first, task_id=1)
+        fragments = {('q', 1, i, 0): [dict(trace_parent=str(i), query_begin_steady_ns=100 + i * 20,
+                                             query_end_steady_ns=160 + i * 20, query_ns=60)] for i in (0, 1)}
+        submits = {str(i): [dict(begin_steady_ns=110 + i * 20, duration_ns=2, completed=1)] for i in (0, 1)}
+        running = dict(stage, state='running')
+        def measure(rows, timings=fragments, tasks=(first, second)):
+            return _request_window({'elapsed_ns': 100}, [running, *rows], tasks, timings, submits)
+        # Coverage [110, 160) U [130, 180) excludes pre-submit setup and counts overlap once.
+        rows = [stage, first, second]
+        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2))
+        foreign = dict(second, incarnation='b')
+        with self.assertRaisesRegex(ValueError, 'multiple Worker clocks'):
+            measure([stage, first, foreign], tasks=[first, foreign])
+        for history in ([stage, first], [stage, first, first],
+                        [*rows, dict(running, stage_id=2)], [*rows, dict(stage, state='waiting')],
+                        [*rows, dict(first, state='invalidated')], [dict(stage, round_selected_tasks=1), first],
+                        [dict(stage, retried_attempts=1), first, second]):
+            with self.subTest(history=history), self.assertRaises(ValueError):
+                measure(history)
+        for records in ([], fragments[('q', 1, 0, 0)] * 2, [dict(fragments[('q', 1, 0, 0)][0], query_ns=5)]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                measure(rows, {**fragments, ('q', 1, 0, 0): records})
+
+    def test_trace_summary_reports_missing_ids_and_damaged_logs(self):
+        from architecture_query_timing import summarize_execution
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = root / 'master/logs'
+            logs.mkdir(parents=True)
+            history = logs / 'query-history.log'
+            history.write_text('')
+            timing = root / 'architecture-timing.json'
+            output = root / 'architecture-execution.json'
+            samples = [dict(case='scan', round=i, elapsed_ns=10, warmup=False, request_id=q)
+                       for i, q in enumerate((None, 'q1', 'q1', 'q2'))]
+            timing.write_text(json.dumps({'samples': samples}))
+            summarize_execution(root, timing)
+            rows = json.loads(output.read_text())['samples']
+            self.assertTrue(all('request ID' in r['unavailable'] for r in rows[:3]))
+            self.assertIn('selection', rows[3]['unavailable'])
+            history.write_text('{"event":')
+            summarize_execution(root, timing)
+            rows = json.loads(output.read_text())['samples']
+            self.assertTrue(all('incomplete trace logs' in r['unavailable'] and 'outside_execution_ns' not in r
+                                for r in rows))
+
     def run_measurement(self, query, *, report_error=False, missing_source=False):
         from architecture_query_timing import measure
         with tempfile.TemporaryDirectory() as folder:
@@ -1491,6 +1543,8 @@ class ArchitectureTimingContracts(unittest.TestCase):
             calls.append(sql)
             if sql == 'SHOW trace':
                 return [['on']]
+            if sql == 'SHOW lemo.session_last_query_id':
+                return [['q-' + str(len(calls))]]
             if sql.startswith('SET trace = '):
                 return []
             return [['1', '10'], ['2', '20'], ['3', '30']]

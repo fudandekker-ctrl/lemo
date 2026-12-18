@@ -1,4 +1,5 @@
 """Opt-in PG request timing inside the existing resident optimizer fixture."""
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -90,6 +91,10 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
                     sample['status'] = 'result-mismatch'
                     raise AssertionError((name, rows, expected))
                 sample['status'] = 'passed'
+                if traced:
+                    # Read only after full consumption, outside the request timer.
+                    identity = query('SHOW lemo.session_last_query_id')
+                    sample['request_id'] = identity[0][0] if identity and identity[0] else None
                 if reference_query is not None and round_index % 2:
                     _reference_sample(reference_query, report, name, sql, expected, round_index)
     except BaseException:
@@ -137,3 +142,128 @@ def _reference_sample(query, report, name, sql, expected, round_index):
         sample['status'] = 'result-mismatch'
         raise AssertionError((name, sample['rows'], expected))
     sample['status'] = 'passed'
+
+
+def _execution_window(elapsed_ns, intervals):
+    """Measure wall coverage on one steady clock, including overlapping tasks."""
+    covered = end = 0
+    for start, stop in sorted(intervals):
+        if not 0 < start < stop:
+            raise ValueError('invalid execution interval')
+        covered += max(0, stop - max(start, end))
+        end = max(end, stop)
+    if not 0 < covered <= elapsed_ns:
+        raise ValueError('missing execution or inconsistent request duration')
+    return {'execution_window_ns': covered, 'outside_execution_ns': elapsed_ns - covered}
+
+
+def _records(path, events):
+    with path.open(errors='replace') as log:
+        for line in log:
+            if line.startswith('{'):
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError('invalid trace record')
+                if record.get('event') in events:
+                    yield record
+
+
+def _attempt(row):
+    return tuple(row[key] for key in ('query_id', 'stage_id', 'task_id', 'attempt_id'))
+
+
+def _round(row):
+    return row['query_id'], row['stage_id'], row['stage_round']
+
+
+def _execution_id(row):
+    return _attempt(row), row['stage_round'], row['worker_id'], row['incarnation']
+
+
+def _request_window(sample, history, tasks, fragments, submits):
+    selected = [r for r in history if r['event'] == 'attempt_state']
+    stages = [r for r in history if r['event'] == 'stage_state']
+    if (any(r['state'] != 'selected' for r in selected)
+            or any(r['state'] not in ('running', 'completed') for r in stages)):
+        raise ValueError('failed, invalidated or rescheduled work')
+    running = Counter(_round(r) for r in stages if r['state'] == 'running')
+    completed = [r for r in stages if r['state'] == 'completed']
+    if running != Counter(map(_round, completed)) or any(n != 1 for n in running.values()):
+        raise ValueError('incomplete or duplicated stage rounds')
+    expected = Counter()
+    for stage in completed:
+        if stage['failed_attempts'] or stage['retried_attempts']:
+            raise ValueError('failed or retried attempts')
+        if stage['round_selected_tasks']:
+            expected[_round(stage)] = stage['round_selected_tasks']
+    if not selected or expected != Counter(map(_round, selected)) or len(set(map(_attempt, selected))) != len(selected):
+        raise ValueError('incomplete or ambiguous selection')
+    if Counter(map(_execution_id, tasks)) != Counter(map(_execution_id, selected)):
+        raise ValueError('Worker tasks differ from selected attempts')
+    if len({(r['worker_id'], r['incarnation']) for r in selected}) != 1:
+        raise ValueError('multiple Worker clocks')
+    queries = {r['query_id'] for r in stages}
+    if {key for key in fragments if key[0] in queries} != set(map(_attempt, selected)):
+        raise ValueError('fragment set differs from selected attempts')
+    intervals = []
+    parents = set()
+    for task in selected:
+        fragment, = fragments[_attempt(task)]
+        parent = fragment['trace_parent']
+        if not parent or parent in parents:
+            raise ValueError('ambiguous submission trace')
+        parents.add(parent)
+        submit, = submits[parent]
+        begin, end = fragment['query_begin_steady_ns'], fragment['query_end_steady_ns']
+        start = submit['begin_steady_ns']
+        if not (submit['completed'] and begin <= start <= start + submit['duration_ns'] <= end
+                and abs(end - begin - fragment['query_ns']) <= 1):
+            raise ValueError('inconsistent Submit and fragment intervals')
+        intervals.append((start, end))
+    return dict(_execution_window(sample['elapsed_ns'], intervals), attempts=len(intervals))
+
+
+def _trace_index(root):
+    history, tasks = defaultdict(list), defaultdict(list)
+    for r in _records(root / 'master/logs/query-history.log', {'attempt_state', 'stage_state'}):
+        history[r['request_id']].append(r)
+    fragments, submits = defaultdict(list), defaultdict(list)
+    for path in root.glob('worker*.log'):
+        for r in _records(path, {'fragment_execution_timing', 'task_execution_timing', 'startup_timing'}):
+            if r['event'] == 'task_execution_timing':
+                tasks[r['request_id']].append(r)
+            elif r['event'] == 'fragment_execution_timing':
+                fragments[_attempt(r)].append(r)
+            elif r['phase'] == 'native_plan.submit':
+                submits[r['trace_parent']].append(r)
+    return history, tasks, fragments, submits
+
+
+def summarize_execution(root, timing):
+    """Join flushed trace records by identity. Never infer a task from wall time."""
+    samples = json.loads(timing.read_text())['samples']
+    counts = Counter(s.get('request_id') for s in samples)
+    failure = None
+    try:
+        history, tasks, fragments, submits = _trace_index(root)
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        # Damage without a reliable request ID can affect any window.
+        failure = f'incomplete trace logs: {error}'
+    results = []
+    for sample in samples:
+        request = sample.get('request_id')
+        row = {k: sample[k] for k in ('case', 'round', 'warmup', 'elapsed_ns')}
+        row['request_id'] = request
+        if failure:
+            row['unavailable'] = failure
+        elif not request or counts[request] != 1:
+            row['unavailable'] = 'missing or duplicated trace request ID'
+        else:
+            try:
+                row.update(_request_window(sample, history[request], tasks[request], fragments, submits))
+            except (KeyError, TypeError, ValueError) as error:
+                row['unavailable'] = str(error)
+        results.append(row)
+    timing.with_name('architecture-execution.json').write_text(json.dumps({
+        'version': 1, 'scope': 'Single Worker, union of Submit through fragment query end; includes fetch and output callbacks',
+        'samples': results}, indent=2) + '\n')

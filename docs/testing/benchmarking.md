@@ -36,6 +36,8 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 开启 trace 后，Master 的 `query_execution.analysis`、`query_execution.optimizer` 和 `query_execution.physical_plan` 分别记录按依赖顺序读取惰性计划的区间，含缓存命中。`query_execution.optimize` 包含分析和优化，`query_execution.prepare` 记录随后读取准备计划的区间。Worker 的 `native_region.restore` 包含逐节点的 `native_region.connection`，`native_plan.submit` 只覆盖 DuckDB Submit 调用，后续 Fetch 仍可能执行计算。嵌套区间不可相加，多任务累计时间不代表关键路径。macOS 详细 trace 会额外解析调用栈符号，延迟基线使用关闭 trace 的独立样本。
 
+在上述 PG 夹具开启 trace 时，每次完整消费结果后在计时外读取 `SHOW lemo.session_last_query_id`。服务日志关闭后，`architecture-execution.json` 按请求关联 Master 选中的 Attempt、Worker 的 `fragment_execution_timing` 和同一 `trace_parent` 的 `native_plan.submit`。在同一 Worker 实例的单调时钟上，对各次 Submit 开始到 `query_end_steady_ns` 的区间取并集，得到 `execution_window_ns`。请求耗时减去该并集得到 `outside_execution_ns`。每个任务自身的绑定早于 Submit，只有与其他任务执行区间重叠的部分会被扣除。区间包含 DuckDB 内部准备、Fetch 以及区间内的输出回调，差值含 trace 成本，不能当作纯计算或无追踪框架耗时。按轮次核对 Stage 起止与选中数量，再核对 Worker 任务身份和片段集合。跨实例、重试、缺失或歧义记录标记为 `unavailable`，不填估算值。无法确定受影响请求的日志损坏会使该批分解不可用，原始计时仍保留。
+
 排序 Join 的 Range 采样可按同一请求的 trace ID 核对。`spark_read.range_partitioning` 从构造 RangePartitioner 到生成分区边界，含采样 Job 和可能的重采样。`spark_read.range_sample_read` 从 Job 返回并检查交付物后开始，到该次本地读取器释放为止。其中 `preparation_reader.acquire` 覆盖[借用实例](../reference/rdd-core.md#preparation-job-artifact-lifetime)，未命中才嵌套 `preparation_reader.database`（实例构造）。`preparation_reader.connect`、`preparation_reader.parquet_query`、`preparation_reader.close` 分别测连接创建、同步 Parquet 查询和关闭连接、撤销授权及归池检查。未归池实例在成员析构时销毁，该销毁只计入外层回读。`spark_read.range_sample_consume` 覆盖类型核对、Fetch 和样本收集。配置、路径授权、查询结果对象析构及计时记录等开销未单列。子查询也使用同一读取器，统计 Range 时只取回读区间内的事件。
 
 ## HDFS SELECT 结果写出对比

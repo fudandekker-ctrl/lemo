@@ -5059,6 +5059,12 @@ print(json.dumps(result))
             cleanup_action(f'stop child {process.pid}', lambda process=process: stop_child(process))
         for index, log in enumerate(logs):
             cleanup_action(f'close log {index}', log.close)
+        if (body_ok and args.case == 'optimizer' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1'
+                and os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1'):
+            from architecture_query_timing import summarize_execution
+            for timing in [root / 'architecture-timing.json', *root.glob('shared-cases/*/architecture-timing.json')]:
+                if timing.is_file():
+                    cleanup_action('summarize Worker execution', lambda: summarize_execution(root, timing))
         if body_ok and args.case=='trace-contract':
             cleanup_action('trace assertions', check_trace)
         # Failed teardown retains the frontend for diagnosis, as does a failed body.

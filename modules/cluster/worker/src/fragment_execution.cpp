@@ -10,6 +10,7 @@
 #include <duckdb/common/types/timestamp.hpp>
 #include "task_computation.hpp"
 #include "lemo/common/query_trace.h"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/protocol/log_context.hpp"
@@ -921,6 +922,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         }
         LogRecord record("worker", "task_execution", "DEBUG", "fragment_execution_timing");
         record.context(task_log_context(spec.identity)).field("message", "")
+            .field("trace_parent", current_rpc_trace_parent())
+            .field("query_begin_steady_ns", ns(query_begin, Clock::time_point{}))
+            .field("query_end_steady_ns", ns(query_end, Clock::time_point{}))
             .field("setup_ns", ns(query_begin, fragment_begin))
             .field("bind_ns", bind_ns.load()).field("query_ns", ns(query_end, query_begin))
             .field("append_ns", append_ns.load()).field("append_calls", append_calls.load())
