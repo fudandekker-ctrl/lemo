@@ -804,6 +804,21 @@ TEST(Rules, RuleIdErrorsAndLaziness) {
     host.close();
 }
 
+TEST(Rules, RuleIdIndexPreservesRegistrationOrderAndTestBoundary) {
+    const RuleIdCollection production, testing(true);
+    const std::string last = "org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison";
+    const std::string first_test = "org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$PromoteStringLiterals";
+    const std::string last_test = "org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$WindowFrameCoercion";
+    EXPECT_EQ(testing.get_rule_id(first_test).value(), 134);
+    EXPECT_EQ(testing.get_rule_id(last_test).value(), 153);
+    EXPECT_EQ(testing.get_rule_id(last).value(), 133);
+    EXPECT_EQ(production.get_rule_id(last).value(), 133);
+    EXPECT_THROW(production.get_rule_id(first_test), RuleIdNotFoundError);
+    EXPECT_THROW(production.get_rule_id(last_test), RuleIdNotFoundError);
+    EXPECT_THROW(testing.get_rule_id(last + '\0'), RuleIdNotFoundError);
+    EXPECT_THROW(production.get_rule_id(last.substr(0, last.size() - 1)), RuleIdNotFoundError);
+}
+
 TEST(Rules, TrackingAndLoggingContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {

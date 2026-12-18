@@ -17,7 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/rules/rule_id.hpp"
 #include "lemo/catalyst/rules/rule_id_error.hpp"
-#include <array>
+#include <string_view>
+#include <unordered_map>
 
 namespace lemo::catalyst {
 namespace {
@@ -183,7 +184,16 @@ static_assert(all_count <= RuleId::capacity, "fixed upstream rule registry excee
 }
 size_t RuleIdCollection::size() const noexcept { return include_test_rules_ ? all_count : production_count; }
 RuleId RuleIdCollection::get_rule_id(const std::string &name) const {
-    for (size_t index = 0; index < size(); ++index) if (name == names[index]) return RuleId(static_cast<int>(index));
+    // As in Spark's ruleToId, IDs follow registration order. Both modes
+    // share the immutable index; the production view excludes the test tail.
+    static const auto rule_to_id = [] {
+        std::unordered_map<std::string_view, size_t> index;
+        index.reserve(all_count);
+        for (size_t i = 0; i < all_count; ++i) index.emplace(names[i], i);
+        return index;
+    }();
+    const auto found = rule_to_id.find(name);
+    if (found != rule_to_id.end() && found->second < size()) return RuleId(static_cast<int>(found->second));
     throw RuleIdNotFoundError(name);
 }
 } // namespace lemo::catalyst
