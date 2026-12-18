@@ -319,6 +319,22 @@ void indexed_mixin_lookup_and_collection() {
             check(dynamic_cast<MixinView *>(base) == view.Get(), "indexed offset view resolves its exact allocation");
         }
         check(lookup_probes == views.size(), "view lookup needs one trusted RTTI probe independent of heap size");
+        const auto frame = heap_detail::current_access_frame();
+        std::vector<std::shared_ptr<heap_detail::BorrowPin>> pins;
+        lookup_probes = 0;
+        for (const auto &view : views)
+            pins.push_back(heap_detail::pin_view(frame, view.Get(), match_mixin));
+        check(lookup_probes == views.size(), "each distinct offset view must be authenticated");
+        for (size_t i = views.size(); i > 0; --i) {
+            const auto &view = views[i - 1];
+            auto pin = heap_detail::pin_view(frame, view.Get(), match_mixin);
+            check(pin == pins[i - 1] && heap_detail::pin_object(frame, pin) ==
+                dynamic_cast<MixinNode *>(view.Get()), "growth must preserve each canonical object and pin");
+        }
+        const auto reject_view = +[](PlanningHeapObject *, const void *) { return false; };
+        rejects([&] { heap_detail::pin_view(frame, views.front().Get(), reject_view); });
+        check(heap_detail::pin_view(frame, views.front().Get(), match_mixin) == pins.front() &&
+              lookup_probes == views.size(), "failed matcher must not replace an authenticated view");
         retired_view = views.front().Get();
         int foreign = 0;
         rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), &foreign, match_mixin); });

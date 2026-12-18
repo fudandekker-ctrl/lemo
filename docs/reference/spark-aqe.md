@@ -417,6 +417,8 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 
 受管图内部访问：同一AccessFrame以canonical地址复用一个native BorrowPin及Borrow根，typed view仅首次通过completed对象索引和matcher认证，之后复用相同pin。对象始终由原根表中的Persistent保活，pin及缓存不持frame/Control/managed对象的强引用。BorrowPin记录frame内只追加的pin槽索引与原opaque token，每次使用保留活帧、owner线程、当前scope和mutator检查，再以槽位/token作常数时间核验；Borrow根仅在frame先失效后统一撤销。当前frame的TLS原生地址只是scope guard寿命内的派生身份提示，退出时在撤根前清空，不新增状态权威。foreign/incomplete视图仍须首次认证，过期或跨frame访问仍拒绝；同pin复制/比较合并重复认证，公开Borrow接口不变。
 
+同一帧的类型视图索引只追加，随帧销毁。索引按候选地址和类型匹配函数共同查找，哈希仅选择起始槽，冲突必须继续核对完整键。连续槽位和递增步长探测参考 Spark 4.0.1 的 [AppendOnlyMap](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/collection/AppendOnlyMap.scala) 与 [AppendOnlyMapSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/collection/AppendOnlyMapSuite.scala)，地址混合参考 DuckDB 2.0.0 的 `common/types/hash.hpp`。本地以空 pin 表示空槽，按需分配，装载率上限为 3/4。扩容先分配新表再迁移引用，不移动真实根。首次认证失败不发布视图，原有有效项不受影响。帧内保留峰值容量，扩容期间短暂同时持有新旧槽数组。
+
 
 [PlanningHeap](../../modules/foundation/planning_memory/heap/include/lemo/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 

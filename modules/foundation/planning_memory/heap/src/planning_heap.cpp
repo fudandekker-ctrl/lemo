@@ -146,11 +146,60 @@ struct ViewKey {
         return candidate == other.candidate && matches == other.matches;
     }
 };
-struct ViewKeyHash {
-    size_t operator()(const ViewKey &key) const noexcept {
-        const auto left = std::hash<const void *>{}(key.candidate);
-        const auto right = std::hash<decltype(key.matches)>{}(key.matches);
-        return left ^ (right + size_t{0x9e3779b9} + (left << 6) + (left >> 2));
+// Spark 4.0.1 AppendOnlyMap: typed views live for the whole frame, so
+// probing never needs tombstones. A hit still requires the exact address
+// and matcher, and the caller checks the pin against the live frame.
+class ViewIndex {
+    struct Slot {
+        ViewKey key{};
+        std::shared_ptr<BorrowPin> pin;
+    };
+    std::vector<Slot> slots_;
+    size_t count_ = 0;
+
+    static size_t hash(const ViewKey &key) noexcept {
+        // Mix the aligned addresses before masking (DuckDB 2.0 MurmurHash64).
+        uint64_t value = reinterpret_cast<uintptr_t>(key.candidate) ^
+            reinterpret_cast<uintptr_t>(key.matches);
+        value ^= value >> 32;
+        value *= 0xd6e8feb86659fd93ULL;
+        value ^= value >> 32;
+        value *= 0xd6e8feb86659fd93ULL;
+        return static_cast<size_t>(value ^ (value >> 32));
+    }
+    static Slot &locate(std::vector<Slot> &slots, const ViewKey &key) noexcept {
+        // Triangular offsets visit every slot for a power-of-two capacity.
+        const size_t mask = slots.size() - 1;
+        size_t index = hash(key) & mask;
+        for (size_t step = 1; ; ++step) {
+            auto &slot = slots[index];
+            if (!slot.pin || slot.key == key) return slot;
+            index = (index + step) & mask;
+        }
+    }
+    void grow() {
+        if (slots_.size() > slots_.max_size() / 2)
+            throw std::length_error("planning view index capacity exhausted");
+        // Allocate first. Relocating shared pins cannot throw or move a root.
+        std::vector<Slot> next(slots_.empty() ? 8 : slots_.size() * 2);
+        for (auto &slot : slots_) {
+            if (slot.pin) locate(next, slot.key) = std::move(slot);
+        }
+        slots_.swap(next);
+    }
+public:
+    std::shared_ptr<BorrowPin> find(const ViewKey &key) {
+        return slots_.empty() ? nullptr : locate(slots_, key).pin;
+    }
+    void insert(const ViewKey &key, const std::shared_ptr<BorrowPin> &pin) {
+        // Leave at least a quarter empty. Re-probe after authentication:
+        // no slot reference survives a matcher call or a resize.
+        if (count_ >= slots_.size() - slots_.size() / 4) grow();
+        auto &slot = locate(slots_, key);
+        if (slot.pin) return;
+        slot.key = key;
+        slot.pin = pin;
+        ++count_;
     }
 };
 struct AccessFrame {
@@ -162,7 +211,7 @@ struct AccessFrame {
     std::vector<uint64_t> pins;
     // Non-owning lookup hints into this frame's existing root registry. No
     // managed pointer/Persistent is cached and no root outlives frame cleanup.
-    std::unordered_map<ViewKey, std::shared_ptr<BorrowPin>, ViewKeyHash> views;
+    ViewIndex views;
     std::unordered_map<const void *, std::shared_ptr<BorrowPin>> object_pins;
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
@@ -482,16 +531,15 @@ std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, c
         bool (*matches)(PlanningHeapObject *, const void *)) {
     check_frame(frame);
     const ViewKey key{candidate, matches};
-    const auto cached = frame->views.find(key);
-    if (cached != frame->views.end()) {
-        check_frame_slot(*frame, *cached->second);
+    if (auto cached = frame->views.find(key)) {
+        check_frame_slot(*frame, *cached);
         // First use authenticated this exact typed address. Its canonical
         // object stays pinned until frame exit, so neither type nor address
         // can be recycled while this native cache hint remains usable.
-        return cached->second;
+        return cached;
     }
     auto pin = pin_local(frame, canonical(frame, candidate, matches));
-    frame->views.emplace(key, pin);
+    frame->views.insert(key, pin);
     return pin;
 }
 void check_pin(const std::shared_ptr<BorrowPin> &pin) { (void)checked_pin_frame(pin); }
