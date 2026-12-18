@@ -3,12 +3,14 @@
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_context_state.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/execution/operator/helper/physical_set.hpp>
 #include <array>
 #include <iomanip>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace lemo {
 namespace d = duckdb;
@@ -18,8 +20,8 @@ constexpr std::array<const char *, 9> setting_names{{
     "dialect_compatibility_mode", "default_collation", "default_order", "default_null_order",
     "integer_division", "ieee_floating_point_ops", "old_implicit_casting", "TimeZone", "Calendar"}};
 using Settings = std::array<std::optional<std::string>, setting_names.size()>;
-void require(bool condition, const std::string &message) {
-    if (!condition) throw std::invalid_argument("native binding environment: " + message);
+void require(bool condition, std::string_view message, std::string_view name = {}) {
+    if (!condition) throw std::invalid_argument(std::string("native binding environment: ").append(message).append(name));
 }
 struct EnvironmentState : d::ClientContextState {
     explicit EnvironmentState(Settings value, bool ready_p) : settings(std::move(value)), ready(ready_p) {}
@@ -35,15 +37,48 @@ std::string canonical(size_t index, std::string value) {
     }
     return value;
 }
+std::string setting_text(const d::Value &value) {
+    // Value::ToString builds a cast pipeline even for primitive settings.
+    // Match DuckDB's canonical text and leave other native types to its cast.
+    if (value.type() == d::LogicalType::VARCHAR) return d::StringValue::Get(value);
+    if (value.type() == d::LogicalType::BOOLEAN) return d::BooleanValue::Get(value) ? "true" : "false";
+    return value.ToString();
+}
+struct SettingKey {
+    d::Identifier name;
+    d::optional_ptr<const d::ConfigurationOption> builtin;
+
+    bool read(d::ClientContext &context, const d::DBConfig &config, d::Value &value) const {
+        // DuckDB resolves extension names before its static option table.
+        // Extension registration and indices belong to the current database.
+        if (config.HasExtensionOption(name)) return context.TryGetCurrentSetting(name, value);
+        if (!builtin) return false;
+        const auto index = builtin->setting_idx;
+        if (index.IsValid() && context.TryGetCurrentUserSetting(index.GetIndex(), value)) return true;
+        // Let DuckDB handle legacy callbacks and default-value conversion.
+        return context.TryGetCurrentSetting(name, value);
+    }
+};
 Settings read_settings(d::ClientContext &context) {
+    // GetOptionByName searches DuckDB's immutable built-in options and aliases.
+    // Never retain a setting value or an extension option across checks.
+    static const auto keys = [] {
+        std::array<SettingKey, setting_names.size()> result;
+        for (size_t i = 0; i < result.size(); ++i) {
+            result[i].name = d::Identifier(setting_names[i]);
+            result[i].builtin = d::DBConfig::GetOptionByName(result[i].name);
+        }
+        return result;
+    }();
+    const auto &config = d::DBConfig::GetConfig(context);
     Settings settings;
     for (size_t i = 0; i < setting_names.size(); ++i) {
         d::Value value;
-        if (context.TryGetCurrentSetting(d::Identifier(setting_names[i]), value)) {
-            require(!value.IsNull(), std::string("NULL setting ") + setting_names[i]);
-            settings[i] = canonical(i, value.ToString());
+        if (keys[i].read(context, config, value)) {
+            require(!value.IsNull(), "NULL setting ", setting_names[i]);
+            settings[i] = canonical(i, setting_text(value));
             require(settings[i]->size() <= 4096, "setting size limit");
-        } else require(i >= 7, std::string("missing core setting ") + setting_names[i]);
+        } else require(i >= 7, "missing core setting ", setting_names[i]);
     }
     return settings;
 }
@@ -115,7 +150,7 @@ void adopt_native_binding_environment(d::ClientContext &context, const std::stri
     }
     const auto available = read_settings(context);
     for (size_t i = 0; i < settings.size(); ++i)
-        require(bool(settings[i]) == bool(available[i]), std::string("setting capability mismatch: ") + setting_names[i]);
+        require(bool(settings[i]) == bool(available[i]), "setting capability mismatch: ", setting_names[i]);
     auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, settings, false);
     const auto apply = [&] {
         // Pin even equal values locally: otherwise a later global SET would

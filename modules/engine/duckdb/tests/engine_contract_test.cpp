@@ -13,6 +13,9 @@
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/main/config.hpp>
+#include <iomanip>
+#include <sstream>
 
 namespace {
 namespace d = duckdb;
@@ -138,6 +141,43 @@ TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
     EXPECT_THROW(adopt_native_binding_environment(target,original),std::invalid_argument);
     EXPECT_EQ(capture_native_binding_environment(target),env);
     EXPECT_THROW(validate_native_binding_environment(sibling,env),std::invalid_argument);
+}
+TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSessionChanges) {
+    sql("SET SESSION default_order='DESCENDING'");
+    sql("SET SESSION default_null_order='postgres'");
+    sql("SET SESSION default_collation='nocase'");
+    for (bool enabled : {true, false}) {
+        sql(enabled ? "SET SESSION integer_division=true" : "SET SESSION integer_division=false");
+        sql(enabled ? "SET SESSION ieee_floating_point_ops=false" : "SET SESSION ieee_floating_point_ops=true");
+        const auto environment = capture_native_binding_environment(connection);
+        // Use the engine's generic conversion as an independent wire-text oracle.
+        for (const auto *name : {"default_order", "default_null_order", "default_collation",
+                                 "integer_division", "ieee_floating_point_ops", "old_implicit_casting"}) {
+            d::Value actual;
+            const bool found = connection.context->TryGetCurrentSetting(d::Identifier(name), actual);
+            ASSERT_TRUE(found) << name;
+            std::ostringstream expected;
+            expected << ' ' << std::quoted(name) << " 1 " << std::quoted(actual.ToString());
+            EXPECT_NE(environment.find(expected.str()), std::string::npos) << name;
+        }
+        d::Connection target(database);
+        adopt_native_binding_environment(target, environment);
+        EXPECT_EQ(capture_native_binding_environment(target), environment);
+    }
+}
+TEST_F(EngineContract, BindingEnvironmentHonorsLateExtensionOverridesOnlyInTheirDatabase) {
+    d::DuckDB other_database(nullptr);
+    d::Connection other(other_database);
+    const auto original = capture_native_binding_environment(other);
+    freeze_native_binding_environment(connection);
+    auto &config = d::DBConfig::GetConfig(*connection.context);
+    config.AddExtensionOption("integer_division", "Override in this database",
+                              d::LogicalType::BIGINT, d::Value::BIGINT(17));
+    EXPECT_THROW(check_native_binding_environment(connection), std::invalid_argument);
+    d::Connection fresh(database);
+    const auto overridden = capture_native_binding_environment(fresh);
+    EXPECT_NE(overridden.find(R"("integer_division" 1 "17")"), std::string::npos);
+    EXPECT_EQ(capture_native_binding_environment(other), original);
 }
 TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
     const auto env = capture_native_binding_environment(connection);

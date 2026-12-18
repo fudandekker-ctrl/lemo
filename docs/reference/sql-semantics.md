@@ -9,9 +9,11 @@
 
 [环境接口](../../modules/engine/duckdb/include/lemo/duckdb/binding_environment.hpp)区分检查与导出：`check_native_binding_environment` 读取实际九项设置并与已安装的冻结环境比较，不生成环境字节；未冻结连接沿用原 capture 语义，仅检查设置本身的有效性。`capture_native_binding_environment` 完成同一检查后编码环境描述；`validate_native_binding_environment` 先校验输入字节的格式、引擎/构建及规范编码，再检查实际设置与输入环境是否一致。`NativePlanningConnection::get()` 保留原连接/取消/环境检查的调用位置，使用只检查接口，不再生成随后被丢弃的描述字符串。
 
+读取时按 DuckDB v2.0.0 的 `DBConfig::GetOptionByName` 解析固定的内置配置表和别名，复用名称与内置选项描述。每次先用当前数据库的 `HasExtensionOption` 检查扩展覆盖，扩展仍走 `ClientContext::TryGetCurrentSetting`。内置设置通过 `TryGetCurrentUserSetting` 按索引读取实际会话值或全局值，无索引或未设置时回到原生按名查询，由 DuckDB 处理回调及默认值。按 DuckDB v2.0.0 的 `Settings::Get`、`StringValue::Get` 和 `BooleanValue::Get` 提取原生字符串和布尔值，布尔文本遵循 `StringCast::Operation` 的小写格式。其他类型仍用 `Value::ToString`。空值、缺失设置、枚举规范化及长度检查保持原样。`engine_contract` 使用 DuckDB 通用转换对照设置文本，并检查切换会话值后导出及重新安装的环境、后注册的同名扩展覆盖及数据库隔离。
+
 预期环境只有一份结构化权威，不另存字符串镜像或结果缓存。`LEMO_BINDING_ENVIRONMENT 1` 的编码/解码规则、快照恢复的环境匹配、同环境重复安装、混合环境拒绝和失败安装标记保持。此修改不减少设置读取次数，不跨事务、绑定或扩展回调复用校验结论，也不宣称 getter 无分配或已测得查询延迟收益。
 
-依据项目固定 DuckDB v2.0.0 的 `ClientContext::TryGetCurrentSetting`、`PhysicalSet::SetVariable` 与 `RegisteredStateManager::Get/GetOrCreate`：设置由原生配置权威读取/修改，连接局部附加状态通过现有 registry 管理。这里只改变 Lemo 预期环境的内部表示及检查/导出接口，不迁移或重写 DuckDB 设置机制。上游 `test/sql/settings/connection_local_settings.test` 与 `test/extension/reset_global_extension_option.test` 的设置作用域用例仅作源码核读，未运行；Lemo 验证由 `engine_contract` 的冻结/篡改/恢复及连接取消用例、`native_semantic` 的环境安装/恢复/失败场景承接，具体结果以正式报告为准。
+依据项目固定 DuckDB v2.0.0 的 `ClientContext::TryGetCurrentSetting`、`PhysicalSet::SetVariable` 与 `RegisteredStateManager::Get/GetOrCreate`：设置由原生配置权威读取/修改，连接局部附加状态通过现有 registry 管理。Lemo 保留 DuckDB 的设置机制。上游 `test/sql/settings/connection_local_settings.test` 与 `test/extension/reset_global_extension_option.test` 的设置作用域用例仅作源码核读，未运行；Lemo 验证由 `engine_contract` 的冻结/篡改/恢复及连接取消用例、`native_semantic` 的环境安装/恢复/失败场景承接，具体结果以正式报告为准。
 
 <a id="joins"></a>
 <a id="set-operations-slice"></a>
