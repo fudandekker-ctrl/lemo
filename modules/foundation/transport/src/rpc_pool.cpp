@@ -48,10 +48,6 @@ size_t configured_capacity() {
     return value;
 }
 const std::array<const char *, 3> domains{{"/control", "/lifecycle", "/data"}};
-struct ChannelSlot {
-    std::mutex mutex;
-    std::shared_ptr<grpc::Channel> channel;
-};
 struct Entry {
     std::shared_ptr<ChannelSlot> slot;
     std::list<std::string>::iterator position;
@@ -144,7 +140,7 @@ std::shared_ptr<void> admit_rpc_until(const Endpoint &endpoint,RpcClass kind,
     }catch(...) {if(!lock.owns_lock())lock.lock();--state.waiting;throw;}
 }
 void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
+std::shared_ptr<ChannelSlot> channel_slot_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     const auto state = channel_cache();
     const auto peer = endpoint.str();
     const auto key = peer + (data ? domains[2] : lifecycle ? domains[1] : domains[0]);
@@ -157,7 +153,7 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
             if (!found->second.retained)
                 state->idle.splice(state->idle.end(), state->idle, found->second.position);
         } else {
-            slot = std::make_shared<ChannelSlot>();
+            slot = std::make_shared<ChannelSlot>(peer);
             const bool retained = state->peers.count(peer);
             auto &list = retained ? state->owned : state->idle;
             auto position = list.insert(list.end(), key);
@@ -166,11 +162,19 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
             if (state->idle.size() > state->capacity) retired = state->evict_one();
         }
     }
-    retired.reset();
+    return slot;
+}
+std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
+    return channel_slot_for(endpoint, data, lifecycle)->channel();
+}
+std::shared_ptr<grpc::Channel> ChannelSlot::channel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return channel_locked();
+}
+std::shared_ptr<grpc::Channel> ChannelSlot::channel_locked() {
     // Spark TransportClientFactory serializes creation per peer/pool slot,
     // never across all peers. gRPC reconnects through this persistent handle.
-    std::lock_guard<std::mutex> lock(slot->mutex);
-    if (slot->channel) return slot->channel;
+    if (channel_) return channel_;
     grpc::ChannelArguments arguments;
     arguments.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
     arguments.SetInt(GRPC_ARG_MAX_RECEIVE_MESSAGE_LENGTH, static_cast<int>(metadata_limit + 1024));
@@ -179,14 +183,14 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
     arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
-    slot->channel = traced_channel(peer, grpc::InsecureChannelCredentials(), arguments);
-    return slot->channel;
+    channel_ = traced_channel(peer_, grpc::InsecureChannelCredentials(), arguments);
+    return channel_;
 }
 std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data) {
-    return wire::Transport::NewStub(channel_for(endpoint, data, false));
+    return channel_slot_for(endpoint, data)->stub<wire::Transport::Stub>();
 }
 void unary(const Endpoint &endpoint, int timeout_ms,
-    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind,
+    const std::function<grpc::Status(ChannelSlot &, grpc::ClientContext &)> &call, RpcClass kind,
     const CancellationContext &cancelled,bool wait_admission) {
     const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms);
     cancelled();
@@ -197,7 +201,7 @@ void unary(const Endpoint &endpoint, int timeout_ms,
     auto permit = wait_admission?admit_rpc_until(endpoint,kind,until,cancelled):admit_rpc(endpoint, kind);
     cancelled();
     if(wait_admission && std::chrono::steady_clock::now()>=until)throw NetworkError("RPC deadline expired before send");
-    const auto status=call(channel_for(endpoint, false, kind == RpcClass::Lifecycle), context);
+    const auto status=call(*channel_slot_for(endpoint, false, kind == RpcClass::Lifecycle), context);
     cancelled();
     check_status(status, true);
 }

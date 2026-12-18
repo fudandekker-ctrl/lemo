@@ -10,9 +10,9 @@ struct WorkerClientRpc {
         transport_detail::RpcClass kind = transport_detail::RpcClass::Control,
         const CancellationContext &cancelled = {}, bool wait_admission = false) {
         Response response;
-        transport_detail::unary(endpoint, timeout, [&](auto channel, auto &context) {
-            Stub stub(channel);
-            return (stub.*method)(&context, request, &response);
+        transport_detail::unary(endpoint, timeout, [&](transport_detail::ChannelSlot &slot, auto &context) {
+            const auto stub = slot.stub<Stub>();
+            return ((*stub).*method)(&context, request, &response);
         }, kind, cancelled, wait_admission);
         return response;
     }

@@ -22,13 +22,13 @@ RpcClient::RpcClient(Endpoint endpoint, int timeout_ms) : endpoint_(std::move(en
     require(timeout_ms > 0, "timeout must be positive");
 }
 std::string RpcClient::health() {
-    wire::HealthResponse response;
-    unary(endpoint_,timeout_ms_,[&](auto channel,auto &context){return wire::Transport::NewStub(channel)->Health(&context,wire::Empty{},&response);});
+    const auto response = invoke_rpc<wire::HealthResponse, wire::Transport::Stub>(
+        endpoint_, timeout_ms_, wire::Empty{}, &wire::Transport::Stub::Health);
     return response.incarnation();
 }
 NetworkStats RpcClient::stats() {
-    wire::TransportStats response;
-    unary(endpoint_,timeout_ms_,[&](auto channel,auto &context){return wire::Transport::NewStub(channel)->Stats(&context,wire::Empty{},&response);});
+    const auto response = invoke_rpc<wire::TransportStats, wire::Transport::Stub>(
+        endpoint_, timeout_ms_, wire::Empty{}, &wire::Transport::Stub::Stats);
     return {response.files_sent(),response.bytes_sent(),response.executions()};
 }
 void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
