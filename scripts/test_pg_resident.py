@@ -605,8 +605,10 @@ def main():
         warehouse=root/'warehouse';warehouse.mkdir()
         metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
-        if (args.worker_replacement_fixture and args.case == 'native-lifecycle'
-                and args.subcase in (None, 'replace_killed_worker_during_query')):
+        if (args.worker_replacement_fixture
+                and ((args.case == 'native-lifecycle'
+                      and args.subcase in (None, 'replace_killed_worker_during_query'))
+                     or (args.case == 'resident-lifecycle' and args.subcase == 'worker_replacement'))):
             master_args += ['--master-worker-lease-ms', '3000']
         if args.case == 'extension-assessment':
             master_args.extend(['--master-frontend-role', 'lemo_lateral_reader'])
