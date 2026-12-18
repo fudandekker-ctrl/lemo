@@ -5,6 +5,7 @@
 #include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/common/task_metrics_state.hpp"
+#include "lemo/common/native_engine_identity.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/function/table_function.hpp>
@@ -141,6 +142,47 @@ TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
     EXPECT_THROW(adopt_native_binding_environment(target,original),std::invalid_argument);
     EXPECT_EQ(capture_native_binding_environment(target),env);
     EXPECT_THROW(validate_native_binding_environment(sibling,env),std::invalid_argument);
+}
+TEST_F(EngineContract, ReplayedEnvironmentChecksCanonicalBytesAndLiveSettings) {
+    const auto bytes = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    adopt_native_binding_environment(target, bytes);
+    auto noncanonical = bytes;
+    noncanonical.insert(noncanonical.find(' '), " ");
+    for (const auto &invalid : {noncanonical, bytes + '\0'}) {
+        try {
+            adopt_native_binding_environment(target, invalid);
+            FAIL() << "accepted a noncanonical environment on replay";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string_view(error.what()).find("noncanonical or trailing metadata"),
+                      std::string_view::npos);
+        }
+    }
+    EXPECT_NO_THROW(adopt_native_binding_environment(target, bytes));
+    auto changed = target.Query("SET SESSION integer_division=true");
+    ASSERT_FALSE(changed->HasError());
+    EXPECT_THROW(adopt_native_binding_environment(target, bytes), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(connection), bytes);
+}
+TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV1ForEscapedValues) {
+    const std::string text = std::string("quote\" space\\ newline\n") + '\0' + "tail";
+    auto &config = d::DBConfig::GetConfig(*connection.context);
+    config.AddExtensionOption("integer_division", "Override for wire check", d::LogicalType::VARCHAR, d::Value(text));
+    std::ostringstream expected;
+    expected << "LEMO_BINDING_ENVIRONMENT 1 " << std::quoted(d::DuckDB::LibraryVersion())
+             << ' ' << std::quoted(native_engine_build_id);
+    for (const auto *name : {"dialect_compatibility_mode", "default_collation", "default_order",
+                             "default_null_order", "integer_division", "ieee_floating_point_ops",
+                             "old_implicit_casting", "TimeZone", "Calendar"}) {
+        d::Value value;
+        const bool present = connection.context->TryGetCurrentSetting(d::Identifier(name), value);
+        auto setting = present ? value.ToString() : std::string{};
+        if (std::string_view(name) == "integer_division") ASSERT_EQ(setting, text);
+        if (std::string_view(name) == "default_order" && setting == "ASCENDING") setting = "ASC";
+        expected << ' ' << std::quoted(name) << ' ' << present << ' ' << std::quoted(setting);
+    }
+    EXPECT_EQ(capture_native_binding_environment(connection), expected.str());
+    EXPECT_NO_THROW(validate_native_binding_environment(connection, expected.str()));
 }
 TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSessionChanges) {
     sql("SET SESSION default_order='DESCENDING'");

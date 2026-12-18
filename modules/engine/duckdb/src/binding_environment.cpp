@@ -82,14 +82,30 @@ Settings read_settings(d::ClientContext &context) {
     }
     return settings;
 }
+// Match std::quoted's default delimiter and escape byte, including embedded
+// NULs. Build the canonical v1 record without a formatting stream per field.
+void append_quoted(std::string &out, std::string_view value) {
+    out.push_back('"');
+    for (char c : value) {
+        if (c == '"' || c == '\\') out.push_back('\\');
+        out.push_back(c);
+    }
+    out.push_back('"');
+}
 std::string encode(const Settings &settings) {
-    std::ostringstream out;
-    out << "LEMO_BINDING_ENVIRONMENT 1 " << std::quoted(d::DuckDB::LibraryVersion()) << ' '
-        << std::quoted(native_engine_build_id);
-    for (size_t i = 0; i < setting_names.size(); ++i)
-        out << ' ' << std::quoted(setting_names[i]) << ' ' << bool(settings[i]) << ' '
-            << std::quoted(settings[i].value_or(""));
-    return out.str();
+    std::string out;
+    out.reserve(512);
+    out.append("LEMO_BINDING_ENVIRONMENT 1 ");
+    append_quoted(out, d::DuckDB::LibraryVersion());
+    out.push_back(' ');
+    append_quoted(out, native_engine_build_id);
+    for (size_t i = 0; i < settings.size(); ++i) {
+        out.push_back(' ');
+        append_quoted(out, setting_names[i]);
+        out.append(settings[i] ? " 1 " : " 0 ");
+        append_quoted(out, settings[i] ? std::string_view(*settings[i]) : std::string_view{});
+    }
+    return out;
 }
 Settings decode(const std::string &bytes) {
     require(!bytes.empty() && bytes.size() <= 65536, "size limit");
@@ -139,15 +155,20 @@ void adopt_native_binding_environment(d::Connection &connection, const std::stri
     adopt_native_binding_environment(*connection.context, environment);
 }
 void adopt_native_binding_environment(d::ClientContext &context, const std::string &environment) {
-    const auto settings = decode(environment);
     const auto previous = context.registered_state->Get<EnvironmentState>(state_key);
     if (previous) {
-        require(previous->ready && previous->settings == settings, "mixed execution environments");
+        // Only a successfully installed, byte-identical canonical record needs
+        // no parsing. A session SET can still change the live configuration.
+        if (!previous->ready || encode(previous->settings) != environment) {
+            const auto settings = decode(environment);
+            require(previous->ready && previous->settings == settings, "mixed execution environments");
+        }
         const auto actual = read_settings(context);
         check_state(context, actual);
-        require(actual == settings, "connection settings mismatch");
+        require(actual == previous->settings, "connection settings mismatch");
         return;
     }
+    const auto settings = decode(environment);
     const auto available = read_settings(context);
     for (size_t i = 0; i < settings.size(); ++i)
         require(bool(settings[i]) == bool(available[i]), "setting capability mismatch: ", setting_names[i]);
