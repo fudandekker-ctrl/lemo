@@ -332,11 +332,14 @@ void indexed_mixin_lookup_and_collection() {
 }
 void shared_frame_pins_and_slot_growth() {
     PlanningHeapHost host;
+    PlanningHeapHost other;
     auto facts = std::make_shared<Facts>();
     std::shared_ptr<heap_detail::BorrowPin> escaped_pin;
+    std::weak_ptr<heap_detail::AccessFrame> observed_frame;
     host.invoke([&](PlanningOwnerAccess &access) {
         auto node = access.make_local<MixinNode>(facts, 77);
         auto frame = heap_detail::current_access_frame();
+        observed_frame = frame;
         auto concrete_match = +[](PlanningHeapObject *base, const void *candidate) {
             return dynamic_cast<MixinNode *>(base) == candidate;
         };
@@ -351,16 +354,32 @@ void shared_frame_pins_and_slot_growth() {
         check(offset == escaped_pin && offset_again == offset,
               "distinct authenticated view types share one canonical frame pin");
         check(lookup_probes == 1, "a rooted cached typed view is authenticated once per frame");
+        // Both heaps have their first local root in slot zero. A live frame
+        // with matching slot and token must not authorize a foreign borrow.
+        std::async(std::launch::async, [&] {
+            other.invoke([&](PlanningOwnerAccess &other_access) {
+                auto local = other_access.make_local<MixinNode>(std::make_shared<Facts>(), 78);
+                rejects([&] { (void)node->value(); });
+                rejects([&] { (void)other_access.member(node); });
+                rejects([&] { (void)(node == local); });
+                rejects([&] { (void)(local == node); });
+                rejects([&] { local = node; });
+                check(local->value() == 78, "failed assignment leaves the local pin intact");
+            });
+        }).get();
         for (int i = 0; i < 512; ++i) (void)access.make_local<MixinNode>(facts, i);
         heap_detail::check_pin(escaped_pin);
         check(node->value() == 77, "numeric pin slots survive frame vector growth");
     });
+    other.close();
+    check(observed_frame.expired(), "owner thread releases its callback frame on return");
     rejects([&] { heap_detail::check_pin(escaped_pin); });
     host.collect();
     check(facts->created == facts->destroyed,
           "escaped shared pin cells do not retain the frame or its managed roots");
     host.invoke([&](PlanningOwnerAccess &access) {
         (void)access.make_local<MixinNode>(facts, 88);
+        rejects([&] { heap_detail::check_pin_in(heap_detail::current_access_frame(), escaped_pin); });
         rejects([&] { heap_detail::check_pin(escaped_pin); });
     });
     host.close();
