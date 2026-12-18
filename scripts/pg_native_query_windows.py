@@ -170,12 +170,24 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
 
     def check_prepared_window_read_permissions():
         window_acl='SELECT user_id,row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_values'
-        query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_acl AS '+window_acl)
-        assert query('EXECUTE native_window_acl')
-        query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
-        _,window_permission,_,_=client.query('EXECUTE native_window_acl')
-        assert window_permission and window_permission[0]['C']=='42501',window_permission
-        query('RESET ROLE')
+        owned_role = owned_statement = False
+        try:
+            query('CREATE ROLE native_window_reader')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_acl AS '+window_acl)
+            owned_statement = True
+            assert query('EXECUTE native_window_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,window_permission,_,_=client.query('EXECUTE native_window_acl')
+            assert window_permission and window_permission[0]['C']=='42501',window_permission
+            query('RESET ROLE; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader')
+            assert numeric_bag(query('EXECUTE native_window_acl'))==numeric_bag(native_expected(window_acl).elements())
+        finally:
+            query('RESET ROLE')
+            if owned_statement:
+                query('DEALLOCATE native_window_acl')
+            if owned_role:
+                query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     checks = {
         'window_frame_boundary_units': check_window_frame_boundary_units,

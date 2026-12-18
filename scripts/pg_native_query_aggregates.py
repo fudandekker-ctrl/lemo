@@ -373,16 +373,32 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             query('SET plan_cache_mode=auto')
 
     def check_cached_statistical_function_permissions():
-        query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
-        # Public aggregate descriptors retain DISTINCT/FILTER separately;
-        # compare numerical kernels with tolerance, never rounded strings.
-        native_advanced_from=' FROM business.native_values'
-        query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values')
-        assert query('EXECUTE native_advanced_acl')
-        query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) FROM PUBLIC; SET ROLE native_window_reader')
-        _,native_advanced_permission,_,_=client.query('EXECUTE native_advanced_acl')
-        assert native_advanced_permission and native_advanced_permission[0]['C']=='42501',native_advanced_permission
-        query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+        owned_role = owned_statement = function_revoked = False
+        try:
+            query('CREATE ROLE native_window_reader')
+            owned_role = True
+            acl_sql='SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values'
+            query('GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS '+acl_sql)
+            owned_statement = True
+            assert query('EXECUTE native_advanced_acl')
+            query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) FROM PUBLIC')
+            function_revoked = True
+            query('SET ROLE native_window_reader')
+            _,native_advanced_permission,_,_=client.query('EXECUTE native_advanced_acl')
+            assert native_advanced_permission and native_advanced_permission[0]['C']=='42501',native_advanced_permission
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC')
+            function_revoked = False
+            query('SET ROLE native_window_reader')
+            native_advanced_check(acl_sql, actual=query('EXECUTE native_advanced_acl'))
+        finally:
+            query('RESET ROLE')
+            if function_revoked:
+                query('GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC')
+            if owned_statement:
+                query('DEALLOCATE native_advanced_acl')
+            if owned_role:
+                query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     checks = {
         'global_count_state_plans': check_global_count_state_plans,

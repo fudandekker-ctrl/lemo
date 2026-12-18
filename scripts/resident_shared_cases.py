@@ -17,7 +17,7 @@ SHARED_NATIVE_FAMILIES = frozenset({
     'native-query-grouping-sets', 'native-query-window-values',
     'conditional-decimal-avg', 'quantified-subquery', 'window-frames',
     'native-generators', 'lag-lead', 'expression-exists',
-    'lazy-offset', 'window-values', 'fractional-ranking',
+    'lazy-offset', 'window-values', 'fractional-ranking', 'parameter-acl',
     'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand',
     'slice-combination-audit', 'constant-slice', 'parameter-slice', 'global-aggregate-slice',
     'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'resident-lifecycle',
@@ -41,17 +41,11 @@ INDEPENDENT_NATIVE_CASES = {
     'blob': frozenset({'binary_roundtrip_size_bound_and_recovery'}),
     'native-generators': frozenset({'prepared_series_permission_revocation',
         'prepared_series_permission_revocation_execute', 'prepared_series_permission_revocation_limit_zero'}),
-    'lag-lead': frozenset({'cached_function_permission_revocation'}),
-    'expression-exists': frozenset({'zero_limit_still_checks_column_permissions'}),
     'native-query': frozenset({
         'read_and_function_permission_revocation', 'bind_time_function_revocation',
     }),
     'native-query-scopes': frozenset({'relation_alias_binding', 'prepared_scope_and_permissions'}),
-    'native-query-aggregates': frozenset({'cached_statistical_function_permissions'}),
     'native-query-grouping-sets': frozenset({'cached_grouping_permission_revocation'}),
-    'native-query-window-values': frozenset({'prepared_window_function_permissions'}),
-    'native-query-windows': frozenset({'prepared_window_read_permissions'}),
-    'native-query-range': frozenset({'prepared_range_permissions'}),
     'native-query-counts': frozenset({'cached_count_function_permissions',
                                     'cached_multi_count_permissions', 'cached_regr_count_permissions'}),
     'native-query-joins': frozenset({'prepared_outer_join_and_permissions'}),
@@ -112,6 +106,7 @@ SHARED_SPARK_REJECTIONS = frozenset({
 
 # Additional reviewed execution IDs; populated from the registered case inventory.
 SHARED_RESIDENT_READ_CASES = {
+    'parameter-acl': frozenset({'cached_column_revoke', 'exact_numeric38_slice'}),
     'aggregate-demand': frozenset({
         'aggregated_input_before_window',
         'calendar_range_empty_exclusion_date',
@@ -2141,6 +2136,8 @@ def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
     if family == 'native-query' and case in BIND_FUNCTION_CASES | READ_REVOCATION_CASES:
         return frozenset({'orders'})
+    if family == 'parameter-acl' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+        return frozenset({'items'})
     if family == 'distinct-on' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'items', 'using_left', 'using_right'})
     if family == 'correlated-slice' and (case in (None, 'scalar_limit_and_offset')

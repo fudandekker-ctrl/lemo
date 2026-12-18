@@ -2183,7 +2183,7 @@ print(json.dumps(result))
                 print('PASS native PG scenario '+args.case,flush=True)
                 (root/'native-query-scenario.json').write_text(json.dumps({'case':args.case,'subcase':args.subcase,'status':'passed','partitions':5,'workers':2},indent=2)+'\n')
             if args.shared_native_cases:
-                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case == 'native-query' else None)
+                run_shared_resident_cases(run_native_case, check_state=shared_pg_state if args.case in ('native-query', 'native-query-windows', 'native-query-range', 'native-query-window-values', 'native-query-aggregates') else None)
             else:
                 run_native_case(root, db)
             return
@@ -2526,7 +2526,7 @@ print(json.dumps(result))
                 def execute_oracle_case(case_root):
                     run_parameter_slice(case=args.case, subcase=args.subcase, check=check, client=client, evidence=evidence, literal=literal, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                 if args.shared_native_cases:
-                    run_shared_oracle_cases(execute_oracle_case)
+                    run_shared_oracle_cases(execute_oracle_case, check_state=shared_pg_state if args.case == 'parameter-acl' else None)
                 else:
                     execute_oracle_case(root)
                 return
@@ -2780,7 +2780,7 @@ print(json.dumps(result))
                 if args.shared_native_cases:
                     oracle_client.close()
                     clients.remove(oracle_client)
-                    run_shared_resident_cases(run_read_case)
+                    run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
                 else:
                     case_root=root
                     run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
@@ -2898,7 +2898,7 @@ print(json.dumps(result))
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_lag_lead(subcase=args.subcase, client=client, db=oracle, failed=failed, floating_file=floating_file, lag_types=lag_types, literal=literal, money=money, native_baseline=native_baseline, native_oracle=native_oracle, peer_endpoint=peer_endpoint, query=query, real_file=real_file, root=case_root, small_file=small_file, typed=typed, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return

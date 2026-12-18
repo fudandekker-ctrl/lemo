@@ -161,14 +161,25 @@ def run_range(*, assert_composition, client, literal, native_advanced_check, nat
 
     def check_prepared_range_permissions():
         if selected('prepared_range_permissions'):
-            query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
-            native_range_from=' FROM business.native_range_values'
-            query('GRANT SELECT ON business.native_range_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_range_acl AS SELECT count(*) OVER (ORDER BY n RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW) FROM business.native_range_values')
-            assert query('EXECUTE native_range_acl')
-            query('RESET ROLE; REVOKE SELECT ON business.native_range_values FROM native_window_reader; SET ROLE native_window_reader')
-            _,native_range_permission,_,_=client.query('EXECUTE native_range_acl')
-            assert native_range_permission and native_range_permission[0]['C']=='42501',native_range_permission
-            query('RESET ROLE')
+            owned_role = owned_statement = False
+            try:
+                query('CREATE ROLE native_window_reader')
+                owned_role = True
+                native_range_acl='SELECT count(*) OVER (ORDER BY n RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW) FROM business.native_range_values'
+                query('GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_range_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_range_acl AS '+native_range_acl)
+                owned_statement = True
+                assert query('EXECUTE native_range_acl')
+                query('RESET ROLE; REVOKE SELECT ON business.native_range_values FROM native_window_reader; SET ROLE native_window_reader')
+                _,native_range_permission,_,_=client.query('EXECUTE native_range_acl')
+                assert native_range_permission and native_range_permission[0]['C']=='42501',native_range_permission
+                query('RESET ROLE; GRANT SELECT ON business.native_range_values TO native_window_reader; SET ROLE native_window_reader')
+                native_advanced_check(native_range_acl, actual=query('EXECUTE native_range_acl'))
+            finally:
+                query('RESET ROLE')
+                if owned_statement:
+                    query('DEALLOCATE native_range_acl')
+                if owned_role:
+                    query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     checks = {
         'unconstrained_numeric_cast': check_unconstrained_numeric_cast,

@@ -542,14 +542,32 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
             client.socket.sendall(packet(b'C',b'P'+native_values_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
 
     def check_prepared_window_function_permissions():
-        query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
-        native_values_acl='SELECT lag(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) FROM business.native_values'
-        query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_values_acl AS '+native_values_acl)
-        assert query('EXECUTE native_window_values_acl')
-        query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE native_window_reader')
-        _,native_values_permission,_,_=client.query('EXECUTE native_window_values_acl')
-        assert native_values_permission and native_values_permission[0]['C']=='42501',native_values_permission
-        query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+        owned_role = owned_statement = function_revoked = False
+        try:
+            query('CREATE ROLE native_window_reader')
+            owned_role = True
+            acl_sql='SELECT lag(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) FROM business.native_values'
+            query('GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_values_acl AS '+acl_sql)
+            owned_statement = True
+            assert query('EXECUTE native_window_values_acl')
+            query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC')
+            function_revoked = True
+            query('SET ROLE native_window_reader')
+            _,native_values_permission,_,_=client.query('EXECUTE native_window_values_acl')
+            assert native_values_permission and native_values_permission[0]['C']=='42501',native_values_permission
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC')
+            function_revoked = False
+            query('SET ROLE native_window_reader')
+            native_advanced_check(acl_sql, actual=query('EXECUTE native_window_values_acl'))
+        finally:
+            query('RESET ROLE')
+            if function_revoked:
+                query('GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC')
+            if owned_statement:
+                query('DEALLOCATE native_window_values_acl')
+            if owned_role:
+                query('DROP OWNED BY native_window_reader; DROP ROLE native_window_reader')
 
     initial_partitions = query('SHOW lemo.query_partitions')[0][0]
     checks = {

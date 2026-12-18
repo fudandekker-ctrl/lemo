@@ -1000,10 +1000,32 @@ def run_lag_lead(*, subcase, client, db, failed, floating_file, lag_types, liter
         wanted=[(None if i==0 else str(i-1),str(sum(range(max(0,i-1),i+1)))) for i in range(23)]
         assert Counter(map(tuple,query(sql)))==Counter(wanted),sql
     if subcase in (None, 'cached_function_permission_revocation'):
-        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader; SET ROLE lemo_reader')
-        query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
-        query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE lemo_reader')
-        failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+        owned_role = owned_statement = function_revoked = False
+        try:
+            query('CREATE ROLE lemo_reader LOGIN')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader; SET ROLE lemo_reader')
+            body = 'SELECT LAG(id) OVER(ORDER BY id) AS value FROM business.items'
+            lag_check(body, ordered=False)
+            query('PREPARE lag_acl AS '+body)
+            owned_statement = True
+            query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC')
+            function_revoked = True
+            query('SET ROLE lemo_reader')
+            failed('EXECUTE lag_acl','42501')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC')
+            function_revoked = False
+            query('SET ROLE lemo_reader')
+            lag_check('EXECUTE lag_acl', body, ordered=False)
+        finally:
+            query('RESET ROLE')
+            if function_revoked:
+                query('GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC')
+            if owned_statement:
+                query('DEALLOCATE lag_acl')
+            if owned_role:
+                query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
     (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':subcase in (None, 'peer_order_shared_by_row_number_and_offsets'),'describe_checks':schemas,'fallible_argument_errors':subcase in (None, 'throwing_lag_value', 'throwing_lead_default', 'throwing_lag_offset'),'function_acl_cached_revoke':subcase in (None, 'cached_function_permission_revocation'),'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
 
     print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
@@ -1363,11 +1385,20 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
             continue
         pending.append(native_baseline(sql,ordered=False))
     if subcase in (None, 'zero_limit_still_checks_column_permissions'):
-        query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id) ON business.items TO lemo_reader; SET ROLE lemo_reader')
-        sql='SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.amount<a.id LIMIT 0) FROM business.items a'
-        rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
-        pending.append({'sql':sql,'reason':'retained inner relation column permission 42501'})
-        query('RESET ROLE')
+        owned_role = False
+        try:
+            query('CREATE ROLE lemo_reader')
+            owned_role = True
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id) ON business.items TO lemo_reader; SET ROLE lemo_reader')
+            sql='SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.amount<a.id LIMIT 0) FROM business.items a'
+            rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
+            pending.append({'sql':sql,'reason':'retained inner relation column permission 42501'})
+            query('RESET ROLE; GRANT SELECT(amount) ON business.items TO lemo_reader; SET ROLE lemo_reader')
+            check(sql, ordered=False)
+        finally:
+            query('RESET ROLE')
+            if owned_role:
+                query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
     if subcase in (None, 'division_by_zero_in_values'):
         sql='SELECT EXISTS(SELECT 1 FROM (VALUES (MOD(1,0))) b(id) WHERE b.id<a.id) FROM business.items a'
         pending.append(native_baseline(sql,ordered=False))
@@ -2704,15 +2735,32 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
             for arguments in ['1,0','1,1','0,1']:check('EXECUTE exact_slice('+arguments+')')
             query('DEALLOCATE exact_slice');oracle('DEALLOCATE exact_slice')
         if subcase in (None, 'cached_column_revoke'):
-            oracle('SET plan_cache_mode=force_generic_plan')
-            body='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id ORDER BY b.amount LIMIT $1 OFFSET $2) FROM business.items a WHERE a.id<2 ORDER BY a.id'
-            oracle('PREPARE reader_slice(bigint,bigint) AS '+body.replace('business.items','items'))
-            query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id,amount) ON business.items TO lemo_reader; SET ROLE lemo_reader; SET plan_cache_mode=force_generic_plan')
-            query('PREPARE reader_slice(bigint,bigint) AS '+body);check('EXECUTE reader_slice(1,0)')
-            query('RESET ROLE; REVOKE SELECT(amount) ON business.items FROM lemo_reader; SET ROLE lemo_reader')
-            rows,errors,_,_=client.query('EXECUTE reader_slice(0,1)');assert errors and errors[0]['C']=='42501',(rows,errors)
-            errors_checked.append({'sql':'EXECUTE reader_slice(0,1)','cpp':'42501','kind':'cached source column revoke'})
-            query('RESET ROLE; SET plan_cache_mode=auto')
+            owned_role = owned_statement = owned_reference = False
+            try:
+                oracle('SET plan_cache_mode=force_generic_plan')
+                body='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id ORDER BY b.amount LIMIT $1 OFFSET $2) FROM business.items a WHERE a.id<2 ORDER BY a.id'
+                oracle('PREPARE reader_slice(bigint,bigint) AS '+body.replace('business.items','items'))
+                owned_reference = True
+                query('CREATE ROLE lemo_reader')
+                owned_role = True
+                query('GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id,amount) ON business.items TO lemo_reader; SET ROLE lemo_reader; SET plan_cache_mode=force_generic_plan')
+                query('PREPARE reader_slice(bigint,bigint) AS '+body)
+                owned_statement = True
+                check('EXECUTE reader_slice(1,0)')
+                query('RESET ROLE; REVOKE SELECT(amount) ON business.items FROM lemo_reader; SET ROLE lemo_reader')
+                rows,errors,_,_=client.query('EXECUTE reader_slice(0,1)');assert errors and errors[0]['C']=='42501',(rows,errors)
+                errors_checked.append({'sql':'EXECUTE reader_slice(0,1)','cpp':'42501','kind':'cached source column revoke'})
+                query('RESET ROLE; GRANT SELECT(amount) ON business.items TO lemo_reader; SET ROLE lemo_reader')
+                check('EXECUTE reader_slice(1,0)')
+            finally:
+                query('RESET ROLE; SET plan_cache_mode=auto')
+                if owned_statement:
+                    query('DEALLOCATE reader_slice')
+                if owned_role:
+                    query('DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+                if owned_reference:
+                    oracle('DEALLOCATE reader_slice')
+                oracle('SET plan_cache_mode=auto')
     if subcase is not None and not (evidence or errors_checked):
         raise ValueError(f'unknown {case} subcase: {subcase}')
     (root/'parameter-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked},indent=2)+'\n')

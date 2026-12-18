@@ -194,19 +194,13 @@ class SharedSelection(unittest.TestCase):
             self.assertIsNotNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
         for family, case in (
             ('native-query-counts', 'cached_multi_count_permissions'),
-            ('native-query-windows', 'prepared_window_read_permissions'),
             ('native-query-join-trees', 'prepared_join_tree_and_permissions'),
-            ('native-query-range', 'prepared_range_permissions'),
             ('native-query', 'bind_time_function_revocation'),
             ('native-query-scopes', 'relation_alias_binding'),
-            ('native-query-aggregates', 'cached_statistical_function_permissions'),
             ('native-query-grouping-sets', 'cached_grouping_permission_revocation'),
-            ('native-query-window-values', 'prepared_window_function_permissions'),
             ('native-generators', 'prepared_series_permission_revocation'),
             ('native-generators', 'prepared_series_permission_revocation_execute'),
             ('native-generators', 'prepared_series_permission_revocation_limit_zero'),
-            ('lag-lead', 'cached_function_permission_revocation'),
-            ('expression-exists', 'zero_limit_still_checks_column_permissions'),
             ('parameter-slice', 'cached_column_revoke'),
         ):
             self.assertIsNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
@@ -290,6 +284,39 @@ class SharedSelection(unittest.TestCase):
         unknown = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'native-query', '--subcase', 'unknown_revoke'])
         self.assertNotIn('--shared-read-revocation-cases', unknown[0])
         self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
+
+    def test_native_window_and_statistical_acl_cases_reuse_family_hosts(self):
+        from resident_shared_cases import can_share_native_case, required_seed_tables
+        for family, case, sibling in (
+            ('native-query-windows', 'prepared_window_read_permissions', 'prepared_groups_frame'),
+            ('native-query-range', 'prepared_range_permissions', 'typed_describe_and_execute'),
+            ('native-query-window-values', 'prepared_window_function_permissions', 'prepared_window_values_generic'),
+            ('native-query-aggregates', 'cached_statistical_function_permissions', 'global_count_state_plans'),
+        ):
+            self.assertTrue(can_share_native_case(family, case))
+            base = [sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', family, '--subcase']
+            selected = shared.shared_command([*base, case])
+            self.assertIsNotNone(selected)
+            self.assertEqual(selected[0], shared.shared_command([*base, sibling])[0])
+            self.assertIsNone(required_seed_tables(family, case))
+
+    def test_restored_acl_cases_reuse_existing_family_hosts(self):
+        from resident_shared_cases import can_share_native_case, required_seed_tables
+        for family, case, sibling in (
+            ('parameter-acl', 'cached_column_revoke', 'exact_numeric38_slice'),
+            ('expression-exists', 'zero_limit_still_checks_column_permissions', 'mixed_scope_arithmetic'),
+            ('lag-lead', 'cached_function_permission_revocation', 'prepared_offsets_and_defaults'),
+        ):
+            self.assertTrue(can_share_native_case(family, case))
+            base = [sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', family, '--subcase']
+            selected = shared.shared_command([*base, case])
+            self.assertIsNotNone(selected)
+            self.assertEqual(selected[0], shared.shared_command([*base, sibling])[0])
+            expected_seeds = frozenset({'items'}) if family == 'parameter-acl' else None
+            self.assertEqual(required_seed_tables(family, case), expected_seeds)
+            self.assertEqual(required_seed_tables(family, None), expected_seeds)
+        self.assertIsNone(required_seed_tables('parameter-acl', 'unknown_case'))
+        self.assertIsNone(shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'parameter-acl', '--subcase', 'unknown_case']))
 
     def test_distinct_on_permissions_share_reviewed_three_table_fixture(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
