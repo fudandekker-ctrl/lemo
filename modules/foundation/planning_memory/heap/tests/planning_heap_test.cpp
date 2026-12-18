@@ -356,6 +356,9 @@ void shared_frame_pins_and_slot_growth() {
         auto node = access.make_local<MixinNode>(facts, 77);
         auto frame = heap_detail::current_access_frame();
         observed_frame = frame;
+        // A matching address alone cannot authorize another control block.
+        const std::shared_ptr<heap_detail::AccessFrame> alias(facts, frame.get());
+        rejects([&] { heap_detail::check_frame(alias); });
         auto concrete_match = +[](PlanningHeapObject *base, const void *candidate) {
             return dynamic_cast<MixinNode *>(base) == candidate;
         };
@@ -1023,6 +1026,18 @@ void dispatcher_lease_lifetimes() {
         auto borrowed = access.borrow(root);
         check(borrowed->value() == 81, "host and dispatcher borrow on one owner");
         check(copy.invoke([](PlanningOwnerAccess &) { return 82; }) == 82, "same-owner dispatcher inline reentry");
+        // The frame and its pins stay live across inline native cleanup, but
+        // neither may be used until the heap admits mutator work again.
+        const auto stamp = access.frame_stamp();
+        bool denied_current = false, denied_borrow = false, denied_member = false;
+        copy.release_native([&] {
+            try { (void)CurrentAccess::get(); } catch (const std::logic_error &) { denied_current = true; }
+            try { (void)borrowed->value(); } catch (const std::logic_error &) { denied_borrow = true; }
+            try { (void)access.member(borrowed); } catch (const std::logic_error &) { denied_member = true; }
+        });
+        check(denied_current && denied_borrow && denied_member, "native cleanup forbids access through an active frame");
+        CurrentAccess::get().check_frame(stamp);
+        check(borrowed->value() == 81, "inline cleanup returns to the original live frame");
     });
     rejects([&] { dispatcher.assert_owner_thread(); });
     root.reset();
