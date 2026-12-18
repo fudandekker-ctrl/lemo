@@ -232,9 +232,13 @@ Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前
 <a id="metadata-read-initialization"></a>
 #### 数据库初始化与普通观察请求
 
-服务取得原 root 独占锁后，通过 `SqliteStore::InitializeSchema` 完成 WAL 设置、建表、Schema 升级和旧读取身份回填，失败则不接纳请求。每个操作仍拥有独立连接和不可变 `CommitContext`；`Initialize` 仅配置连接并校验数据库已就绪，不启动写事务、不重新迁移数据库。普通表描述、历史版本、布局、存在性和列表查询不因初始化申请 SQLite 写事务；内部 provider 的观察连接额外启用 `query_only`。同表 Schema 发布等操作的原有互斥和不可变元信息文件保护仍保持，不能据此宣称同表读写完全不等待。
+服务取得原 root 独占锁后，通过 `SqliteStore::InitializeSchema` 完成 WAL 设置、建表、Schema 升级和旧读取身份回填，失败则不接纳请求。提交操作仍拥有独立连接和不可变 `CommitContext`；`Initialize` 仅配置连接并校验数据库已就绪，不启动写事务、不重新迁移数据库。普通表描述、历史版本、布局、存在性和列表查询不因初始化申请 SQLite 写事务；内部 provider 的观察连接额外启用 `query_only`，顺序描述请求可[复用空闲连接](../reference/metadata-service.md#模块边界)，并发请求各自持有连接。同表 Schema 发布等操作的原有互斥和不可变元信息文件保护仍保持，不能据此宣称同表读写完全不等待。
 
-建立或结束读取 pin、提交操作和回收状态仍使用原写事务。旧活跃读取缺少身份记录时，在原获取事务内按 catalog/transaction ID 定点恢复，只接受原不可变元信息能唯一证明的身份；无法证明或已有身份冲突时继续拒绝，不用普通描述请求触发全库回填。服务重启仍在接纳请求前执行迁移，不使用跨 root 的进程全局“已初始化”标志。
+目录路由按名称查询 `external_catalogs` 的唯一索引，只有列举目录时才读取全部挂接记录。每个路由器最多保留一个空闲的 `query_only` 连接。查询独占连接，并发未命中时在锁外建连。语句结束后才归还连接，失败时丢弃并传递错误。挂接结果和未命中结果都不缓存，卸载后同名重挂以新查询读到的身份为准，已准备的描述仍持有原挂接信息。
+
+建立或结束读取 pin、提交操作和回收状态仍使用原写事务。每个服务实例为 `BeginReadTransaction` 单独保留至多一条空闲 SQLite 连接。按当前目录 ID 独占取出，未命中时在槽锁外建连。只有获取事务成功、固定版本描述完成且连接没有其他持有者时才归还。错误、取消退出或提交结果未知时丢弃借出的连接；已持久化的 pin 仍按原事务身份处理。每次请求都执行原身份、版本与重放校验。结束读取、发布写入和普通描述均不借用此连接。
+
+旧活跃读取缺少身份记录时，在原获取事务内按 catalog/transaction ID 定点恢复，只接受原不可变元信息能唯一证明的身份；无法证明或已有身份冲突时继续拒绝，不用普通描述请求触发全库回填。服务重启仍在接纳请求前执行迁移，不使用跨 root 的进程全局“已初始化”标志。
 
 固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [SqlCatalog::Make](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc) 会调用 store 的 `Initialize`；[SqlCatalogTest.SetUp](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc) 创建并持有 Catalog/Store。Lemo 保留就绪检查和原生加载、提交合同，将持久 Schema 的初始化放到已有服务生命周期。SQLite 的 [事务合同](https://www.sqlite.org/lang_transaction.html#read_transactions_versus_write_transactions) 允许多个读事务，但 `BEGIN IMMEDIATE` 会申请唯一写事务；启用 WAL 不会把这个写事务变成并发读。
 

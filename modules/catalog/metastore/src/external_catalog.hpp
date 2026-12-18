@@ -2,6 +2,9 @@
 #include "lemo/catalog/provider.hpp"
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 namespace lemo::metadata {
 // Routes object access without copying external Schema or table heads into SQLite.
 class CatalogRouter final : public CatalogProvider {
@@ -18,6 +21,7 @@ class CatalogRouter final : public CatalogProvider {
     DescriptionRead prepare_description(const MetadataTable &, const std::string &) const;
     MetadataTableDescription read_description(DescriptionRead, const std::function<void()> & = {}) const;
     CatalogRouter(CatalogProvider &, std::filesystem::path service_root, std::string hudi_bridge);
+    ~CatalogRouter() override;
     std::vector<MetadataCatalog> catalogs() const override;
     MetadataCatalogDescription catalog(const std::string &) const override;
     std::vector<MetadataNamespace> namespaces(const std::string &) const override;
@@ -36,6 +40,10 @@ class CatalogRouter final : public CatalogProvider {
     CatalogProvider &internal_;
     std::filesystem::path root_;
     std::string hudi_bridge_;
+    struct RegistryReader;
+    mutable std::mutex reader_mutex_;
+    mutable std::unique_ptr<RegistryReader> idle_reader_;
+    std::optional<Mount> lookup_mount(const std::string &) const;
     std::vector<Mount> mounts() const;
     Mount mount(const std::string &) const;
     void change(const std::string &, const std::string &, const std::string &, const std::string &, const std::string &);

@@ -38,22 +38,39 @@ MetadataNamespace InternalIcebergProvider::database(const std::string &name, con
     auto value = manager_.describe_namespace(name, ns);
     return {name, ns, value.properties};
 }
-std::shared_ptr<SqliteStore> InternalIcebergProvider::store(const MetadataTable &t) const {
-    auto value = std::make_shared<SqliteStore>(root_ / "catalog.db", manager_.get(t.catalog).id);
+std::shared_ptr<SqliteStore> InternalIcebergProvider::store(const std::string &catalog_id) const {
+    auto value = std::make_shared<SqliteStore>(root_ / "catalog.db", catalog_id);
     auto status = value->Initialize();
     if (status) status = value->enable_query_only();
     if (!status) throw MetadataError(MetadataErrorCode::IO, status.error().message);
     return value;
 }
+std::shared_ptr<SqliteStore> InternalIcebergProvider::description_reader(const std::string &catalog_id) const {
+    {
+        std::lock_guard lock(reader_mutex_);
+        // A captured FileIO can still own the reader. Prefer a separate connection
+        // under contention; SqliteStore itself synchronizes each read.
+        if (reader_catalog_ == catalog_id && reader_.use_count() == 1) return reader_;
+    }
+    auto fresh = store(catalog_id);
+    std::shared_ptr<SqliteStore> previous;
+    {
+        std::lock_guard lock(reader_mutex_);
+        reader_catalog_ = catalog_id;
+        previous = std::move(reader_);
+        reader_ = fresh;
+    }
+    return fresh; // Open and close SQLite connections outside the slot lock.
+}
 std::vector<MetadataTable> InternalIcebergProvider::tables(const std::string &name, const std::string &ns) const {
     (void)database(name, ns);
-    auto source = store({name, ns, "_"});
+    auto source = store(manager_.get(name).id);
     std::vector<MetadataTable> result;
     for (const auto &table : take(source->ListTableNames(ns))) result.push_back({name, ns, table});
     return result;
 }
 bool InternalIcebergProvider::exists(const MetadataTable &t) const {
-    return take(store(t)->GetTableMetadataLocation(t.ns, t.name)).has_value();
+    return take(store(manager_.get(t.catalog).id)->GetTableMetadataLocation(t.ns, t.name)).has_value();
 }
 MetadataTableDescription InternalIcebergProvider::table(const MetadataTable &t, const std::string &version) const {
     return load(t, version, true);
@@ -75,18 +92,18 @@ MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, c
 }
 InternalIcebergProvider::DescriptionRead InternalIcebergProvider::prepare_description(
         const MetadataTable &t, const std::string &version, bool schema) const {
-    auto source = store(t);
+    const auto catalog = manager_.get(t.catalog);
+    auto source = description_reader(catalog.id);
     auto location = version.empty() ? take(source->GetTableMetadataLocation(t.ns, t.name)) : std::optional<std::string>(version);
     if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
     if(!version.empty() && !take(source->version_readable(version)))throw MetadataError(MetadataErrorCode::NotFound,"table version expired");
-    const auto catalog = manager_.get(t.catalog);
     DescriptionRead prepared{catalog.id, {}, io_(source), schema};
     auto &result = prepared.description;
     auto &info = result.table;
     info.table = t; info.table_id = take(source->table_identity(t.ns, t.name));
     info.format = "iceberg"; info.ownership = catalog.managed ? "managed" : "external";
     info.metadata = *location;
-    info.revision = take(source->revision_of(t.ns, t.name, *location));
+    info.revision = take(source->revision_by_id(info.table_id, *location));
     if (!version.empty() && !info.revision) {
         const auto head=take(source->GetTableMetadataLocation(t.ns,t.name));
         if (!head || *head!=version)

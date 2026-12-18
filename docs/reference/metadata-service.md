@@ -71,8 +71,8 @@ CLI：
 - `catalog/provider.hpp`：来源无关的目录、Database/Table 访问接口，不包含事务 API。
 - `catalog/metadata_rpc_client.cpp` / `metadata_wire.cpp`：类型化调用与 owned 值转换；服务方法在既有 Service 中分派至来源无关 provider 或原事务路径。
 - `catalog/catalog_manager.*`：从 iceberg 子目录移出的原目录管理实现；保留 SQLite 管理回执和恢复行为。
-- `catalog/iceberg/provider.*`：内部 Iceberg 对象访问、详细定义加载及 Schema/布局映射；复用现有 SqliteStore。
-- 现有 Iceberg Service 继续承担进程组装、共享锁、原生文件 IO 和已有读取/事务请求；将管理/描述委托给 dispatcher/provider。IO 由组装层注入，不让公共目录层依赖事务实现。
+- [内部 Iceberg provider](../../modules/catalog/metastore/src/iceberg/provider.cpp) 负责对象访问、详细定义加载及 Schema/布局映射。每个实例为表描述和布局保留至多一条启用 `query_only` 的 SQLite 连接。目录 ID 相同且连接空闲时复用，仍有调用方持有或目录切换时另开连接。每次请求仍按名称解析当前目录和表身份，核对指定版本或读取当前表头，重新读取对应的元信息文件。写入、读事务和描述期间的文件保护沿用各自原有路径。
+- [Iceberg Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 负责进程组装、共享锁、原生文件 IO 和读取/事务请求，将管理及描述委托给 dispatcher/provider。`BeginReadTransaction` 可[复用专用的空闲连接](../design/metadata.md#metadata-read-initialization)，每次仍按原协议独立获取或重放持久读取保护。IO 由组装层注入，不让公共目录层依赖事务实现。
 
 目录管理、dispatcher 和内部提供者在独立 C++23 服务中分别构建；客户端/公共描述保持 C++17 可用。未重构旧 CatalogStore/ScanPlanner 路径，避免以本段对象整理替代其独立兼容工作。
 

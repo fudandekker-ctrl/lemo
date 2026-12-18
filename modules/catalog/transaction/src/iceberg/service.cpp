@@ -107,6 +107,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::thread maintenance_thread;
     std::unique_ptr<CatalogManager> manager;
     std::shared_ptr<SqliteStore> receipt_reader;
+    std::mutex acquisition_mutex;
+    std::string idle_acquisition_catalog;
+    std::shared_ptr<SqliteStore> idle_acquisition;
     std::shared_ptr<Warehouse> warehouse, maintenance_warehouse;
     std::unique_ptr<InternalIcebergProvider> provider;
     std::unique_ptr<CatalogRouter> router;
@@ -183,11 +186,31 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     std::shared_ptr<SqliteStore> store(const MetadataTable &t, std::optional<CommitContext> ctx = {}) {
         table_identifier(t);
-        const auto catalog_id = manager->get(t.catalog).id;
+        return open_store(manager->get(t.catalog).id, std::move(ctx));
+    }
+    std::shared_ptr<SqliteStore> open_store(const std::string &catalog_id, std::optional<CommitContext> ctx) {
         auto s = std::make_shared<SqliteStore>(database, catalog_id, std::move(ctx));
         take(s->Initialize());
         s->publication_observer = publication_observer;
         return s;
+    }
+    // BeginRead writes its own durable pin. Never borrow a query-only reader
+    // or a connection carrying a publication context. Check out exclusively.
+    std::shared_ptr<SqliteStore> acquire_read_store(const std::string &catalog_id) {
+        {
+            std::lock_guard guard(acquisition_mutex);
+            if (idle_acquisition && idle_acquisition_catalog == catalog_id)
+                return std::move(idle_acquisition);
+        }
+        return open_store(catalog_id, {});
+    }
+    void return_read_store(std::string catalog_id, std::shared_ptr<SqliteStore> s) {
+        // Only a successful acquisition and description can return a store.
+        // Drop any displaced connection after unlocking.
+        if (s.use_count() != 1) return;
+        std::lock_guard guard(acquisition_mutex);
+        idle_acquisition_catalog.swap(catalog_id);
+        idle_acquisition.swap(s);
     }
     std::shared_ptr<ice::sql::SqlCatalog> catalog(const MetadataTable &t, std::shared_ptr<SqliteStore> s,
                                                   std::shared_ptr<ice::FileIO> io) {
@@ -956,16 +979,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto &t=call.table;const auto &id=call.transaction_id;
             require(!id.empty() && id.size()<=16384 && id.find('\0')==std::string::npos,"invalid transaction identity");
             const auto revision=call.revision;require(revision>=0,"invalid revision");
-            auto s = store(t);
             if (verb != "begin-read") {
+                auto s = store(t);
                 take(s->finish_read_transaction(id, t.ns, t.name, verb == "commit-read", verb == "cancel-read"));
                 return response;
             }
+            auto catalog_id = manager->get(t.catalog).id;
+            auto s = acquire_read_store(catalog_id);
             require(!call.expected_id.empty(),"read acquisition requires expected table identity; update client");
             require(!call.snapshot_only || !call.equality, "snapshot-only read cannot carry a file predicate");
             check(); // Last cancellation point before the persistent acquisition.
             const auto location = take(s->begin_read_transaction(id, t.ns, t.name, revision, call.expected_id));
-            response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);return response;
+            response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);
+            return_read_store(std::move(catalog_id), std::move(s));
+            return response;
         }
         auto w=call.write;validate_schema(w.schema);
         if (w.row_delta || std::any_of(call.files.begin(), call.files.end(),

@@ -85,6 +85,23 @@ TEST_F(CatalogRouterUnit, MountAndDetachAreDurableIdempotentAndPayloadBound) {
     CatalogRouter reopened(internal, root, ""); EXPECT_TRUE(reopened.external("external")); EXPECT_EQ(reopened.catalog("external").catalog.id, id);
     reopened.detach("detach", "external"); reopened.detach("detach", "external"); EXPECT_FALSE(reopened.external("external")); EXPECT_EQ(reopened.catalogs().size(), 1u);
 }
+TEST_F(CatalogRouterUnit, PointLookupSeesOtherRouterChangesAndPropagatesRegistryErrors) {
+    CatalogRouter writer(internal, root, "");
+    EXPECT_FALSE(router->external("external"));
+    writer.attach("first", "external", "iceberg-hadoop-local", warehouse.string());
+    ASSERT_TRUE(router->external("external"));
+    EXPECT_FALSE(router->external(std::string("external\0suffix", 15)));
+    const auto first = router->catalog("external").catalog.id;
+    writer.detach("remove", "external");
+    EXPECT_FALSE(router->external("external"));
+    writer.attach("second", "external", "iceberg-hadoop-local", warehouse.string());
+    ASSERT_TRUE(router->external("external"));
+    EXPECT_NE(router->catalog("external").catalog.id, first);
+    sql("ALTER TABLE external_catalogs RENAME TO unavailable");
+    error_code(MetadataErrorCode::IO, [&] { router->external("external"); });
+    sql("ALTER TABLE unavailable RENAME TO external_catalogs");
+    EXPECT_TRUE(router->external("external"));
+}
 TEST_F(CatalogRouterUnit, AttachRejectsInternalCollisionUnsupportedConnectorAndRelativeWarehouse) {
     error_code(MetadataErrorCode::Conflict, [&] { router->attach("op1", "local", "iceberg-hadoop-local", warehouse.string()); });
     error_code(MetadataErrorCode::Unsupported, [&] { router->attach("op2", "external", "rest", warehouse.string()); });

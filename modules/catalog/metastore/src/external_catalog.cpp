@@ -104,6 +104,11 @@ void hudi(const std::string &bridge, const fs::path &table, const fs::path &resu
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail(MetadataErrorCode::IO, "native Hudi metadata bridge failed");
 }
 }
+struct CatalogRouter::RegistryReader {
+    DB db;
+    explicit RegistryReader(const fs::path &path) : db(path) { db.exec("PRAGMA query_only=ON"); }
+};
+CatalogRouter::~CatalogRouter() = default;
 CatalogRouter::CatalogRouter(CatalogProvider &internal, fs::path root, std::string bridge)
     : internal_(internal), root_(std::move(root)), hudi_bridge_(std::move(bridge)) {
     DB db(root_ / "catalog.db");
@@ -113,11 +118,35 @@ std::vector<CatalogRouter::Mount> CatalogRouter::mounts() const {
     DB db(root_ / "catalog.db"); Row row(db, "SELECT id,name,connector,warehouse FROM external_catalogs ORDER BY name");
     std::vector<Mount> result; while (row.next()) result.push_back({row.text(0),row.text(1),row.text(2),row.text(3)}); return result;
 }
+std::optional<CatalogRouter::Mount> CatalogRouter::lookup_mount(const std::string &name) const {
+    // Reuse only the connection. Each lookup must see the current registration,
+    // including a detach and reattach under the same name.
+    std::unique_ptr<RegistryReader> reader;
+    {
+        std::lock_guard guard(reader_mutex_);
+        reader.swap(idle_reader_);
+    }
+    if (!reader) reader = std::make_unique<RegistryReader>(root_ / "catalog.db");
+    std::optional<Mount> result;
+    {
+        Row row(reader->db, "SELECT id,name,connector,warehouse FROM external_catalogs WHERE name=?");
+        row.bind(1, name);
+        // Registry bindings use C strings. Preserve exact matching for embedded NULs.
+        if (row.next() && row.text(1) == name)
+            result = Mount{row.text(0), name, row.text(2), row.text(3)};
+    }
+    // Finalize the statement before returning the reader. Errors discard it.
+    {
+        std::lock_guard guard(reader_mutex_);
+        reader.swap(idle_reader_);
+    }
+    return result;
+}
 bool CatalogRouter::external(const std::string &name) const {
-    for (const auto &value : mounts()) if (value.name == name) return true; return false;
+    return lookup_mount(name).has_value();
 }
 CatalogRouter::Mount CatalogRouter::mount(const std::string &name) const {
-    for (const auto &value : mounts()) if (value.name == name) return value;
+    if (auto value = lookup_mount(name)) return std::move(*value);
     fail(MetadataErrorCode::NotFound, "external catalog not found");
 }
 fs::path CatalogRouter::directory(const Mount &m, const std::string &ns, const std::string &table) const {

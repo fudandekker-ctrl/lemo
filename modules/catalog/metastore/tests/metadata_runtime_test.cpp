@@ -260,11 +260,21 @@ void metadata_observation_before_io_contract(const fs::path &root) {
     MetadataClient client(server.endpoint());
     const MetadataTable table{"local","default","before_io"};
     const auto created=client.create(table,"before-io-create",{{1,"x",{TypeKind::BigInt},true}});
+    client.create_catalog("other", "reader-catalog");
+    client.create_namespace("other", "default", "reader-namespace");
+    const MetadataTable peer{"other", table.ns, table.name};
+    const auto other = client.create(peer, "reader-peer", created.schema);
     metadata::CatalogManager manager(root/"catalog.db");
     auto io=std::make_shared<CountIO>();
     bool pending=false;
-    metadata::InternalIcebergProvider provider(manager,root,[&](auto) {pending=true;return io;});
+    std::weak_ptr<metadata::SqliteStore> observed;
+    metadata::InternalIcebergProvider provider(manager,root,[&](auto store) {
+        observed = store;
+        pending = true;
+        return io;
+    });
     const auto cancelled=[&] {if(pending) throw ObservationCancelled{};};
+    std::weak_ptr<metadata::SqliteStore> first;
     for (int kind=0;kind<3;++kind) {
         pending=false;bool rejected=false;
         try {
@@ -272,8 +282,49 @@ void metadata_observation_before_io_contract(const fs::path &root) {
             else (void)provider.table(table,kind==1?created.metadata:"",cancelled);
         } catch(const ObservationCancelled &) {rejected=true;}
         check(rejected && io->reads==0,"cancelled description entered metadata file IO");
+        if (kind == 0) first = observed;
+        check(!first.expired() && first.lock() == observed.lock(), "idle description reader was not reused");
     }
     check(client.describe_table(table).table_id==created.table_id,"before-IO cancellation affected ordinary reads");
+    auto busy = first.lock();
+    check(!busy->InsertNamespaceProperty("forbidden", "key", "value"), "description reader allowed writes");
+    const auto captured = provider.prepare_description(table, "", true);
+    check(captured.description.table.table_id == created.table_id && observed.lock() != busy,
+          "description reused an occupied reader");
+    const auto idle = observed;
+    client.drop_table(table, "reader-drop", created.table_id, created.metadata, "retain");
+    const auto replacement = client.create(table, "reader-replace", created.schema);
+    const auto current = provider.prepare_description(table, "", true);
+    check(!idle.expired() && idle.lock() == observed.lock() && replacement.table_id != created.table_id &&
+          current.description.table.table_id == replacement.table_id &&
+          current.description.table.metadata == replacement.metadata &&
+          current.description.table.revision == replacement.revision, "reused reader returned a stale head");
+    rejects(MetadataErrorCode::NotFound, [&] { provider.prepare_description(table, created.metadata, true); });
+    const auto switched = provider.prepare_description(peer, "", true);
+    check(idle.expired() && switched.description.table.table_id == other.table_id &&
+          switched.description.table.metadata == other.metadata, "description reader crossed catalog identities");
+
+    // The writable BeginRead connection has a separate lifetime from the
+    // observation reader. Keep two pins alive while alternating catalogs.
+    const auto read = client.begin_read_transaction(table, "pin-local", 0, replacement.table_id);
+    const auto replay = client.begin_read_transaction(table, "pin-local", replacement.revision,
+                                                      replacement.table_id, {}, true);
+    check(read.metadata == replacement.metadata && replay.metadata == read.metadata &&
+          scalar(root, "SELECT count(*) FROM ice_reads") == 1, "read replay changed its pin");
+    const auto parallel = client.begin_read_transaction(peer, "pin-other", 0, other.table_id);
+    check(parallel.metadata == other.metadata && scalar(root, "SELECT count(*) FROM ice_reads") == 2,
+          "read acquisition crossed catalog identities");
+    rejects(MetadataErrorCode::Conflict, [&] {
+        client.begin_read_transaction(peer, "pin-retry", 0, replacement.table_id);
+    });
+    check(scalar(root, "SELECT count(*) FROM ice_reads") == 2, "failed acquisition left a pin");
+    const auto retry = client.begin_read_transaction(table, "pin-retry", 0, replacement.table_id);
+    check(retry.metadata == replacement.metadata && scalar(root, "SELECT count(*) FROM ice_reads") == 3,
+          "failed acquisition affected a later read");
+    client.commit_read_transaction(table, "pin-local");
+    client.abort_read_transaction(peer, "pin-other");
+    client.commit_read_transaction(table, "pin-retry");
+    check(scalar(root, "SELECT count(*) FROM ice_reads") == 0, "read acquisition retained finished pins");
     server.stop();server.join();
 }
 

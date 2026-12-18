@@ -3,6 +3,7 @@
 #include "../catalog_manager.hpp"
 #include "sqlite_store.hpp"
 #include <functional>
+#include <mutex>
 #include <iceberg/file_io.h>
 #include <iceberg/schema.h>
 namespace lemo::metadata {
@@ -41,7 +42,11 @@ class InternalIcebergProvider final : public CatalogProvider {
     IOFactory io_;
     std::string warehouse_;
     MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema, const std::function<void()> &cancelled = {}) const;
-    std::shared_ptr<SqliteStore> store(const MetadataTable &) const;
+    std::shared_ptr<SqliteStore> store(const std::string &catalog_id) const;
+    std::shared_ptr<SqliteStore> description_reader(const std::string &catalog_id) const;
+    mutable std::mutex reader_mutex_;
+    mutable std::string reader_catalog_;
+    mutable std::shared_ptr<SqliteStore> reader_;
     MetadataCatalog info(const CatalogObject &) const;
 };
 Schema iceberg_public_schema(const iceberg::Schema &, bool logical = true);
