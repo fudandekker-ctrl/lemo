@@ -43,6 +43,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
@@ -283,6 +284,45 @@ void detached_range_region_contract() {
             check(propagated, "cache miss masked a compilation failure");
             exchange.clear();
             check(exchange.empty() && !exchange.hits(), "reset retained prepared definitions");
+
+            CancellationSource cancelled;
+            NativePlanningCancellationScope scope(CancellationContext{}.with(cancelled.token()));
+            d::Connection connection(runtime->database());
+            const auto frozen = attachment.with_environment(connection, scope.cancellation());
+            const auto source = make<NativeRangePlanningRDD>(leaf, frozen);
+            const auto another = make<NativeRangePlanningRDD>(leaf, frozen);
+            Reuse replan(Reuse::Scope::SourceReplan);
+            const auto compile = [&](NativeBatchPlanningRDD::Ptr root) {
+                return replan.compile(root, {}, schema, [&] {
+                    ++builds;
+                    return compile_native_rdd_region(*root, schema);
+                });
+            };
+            builds = 0;
+            compile(parent);
+            check(replan.empty(), "unbound services entered the source replan index");
+            const auto first = compile(source);
+            compile(source);
+            check(builds == 3 && !replan.hits(), "initial compilation consumed its own entries");
+            replan.finish_preparation();
+            const auto hit = compile(source);
+            check(builds == 3 && replan.hits() == 1 && first.computation == hit.computation &&
+                first.output_layout == hit.output_layout, "source replan lost its exact compiled input");
+            compile(another);
+            compile(another);
+            check(builds == 5 && replan.hits() == 1, "replan reused a different RDD or extended the index");
+            const auto miss = []() -> NativeRDDCompiledRegion { throw FixtureFailure("expected miss"); };
+            auto different = schema;
+            different.front().nullable = !different.front().nullable;
+            size_t misses = 0;
+            try { replan.compile(source, {}, different, miss); } catch (const FixtureFailure &) { ++misses; }
+            try { replan.compile(source, NativeRDDRegionSelection{source, {}}, schema, miss); }
+            catch (const FixtureFailure &) { ++misses; }
+            check(misses == 2, "replan skipped compilation across a layout or input boundary change");
+            cancelled.cancel();
+            bool stopped = false;
+            try { compile(source); } catch (const Cancelled &) { stopped = true; }
+            check(stopped && builds == 5 && replan.hits() == 1, "source replan hit bypassed cancellation");
         }
         constexpr size_t depth = 64;
         NativeBatchPlanningRDD::Ptr nested = copied;

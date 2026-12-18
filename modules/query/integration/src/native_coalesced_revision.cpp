@@ -24,6 +24,7 @@
 namespace lemo {
 namespace {
 namespace e = execution;
+using CompilationReuse = native_rdd_execution_detail::RangeCompilationReuse;
 namespace a = execution::adaptive;
 void require(bool value, const char *message) { if (!value) throw std::logic_error(message); }
 const PlanStage &stage_at(const ExecutionPlan &plan,uint32_t id) {
@@ -152,7 +153,7 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         std::shared_ptr<const ExecutionPlanSnapshot> initial,std::shared_ptr<const ExecutionPlanSnapshot> base,
         const std::shared_ptr<const NativeJobCompilation> &job,
         const std::map<uint32_t,std::shared_ptr<const Materialization>> &sources,
-        NativeSourceReplanIds &identities) {
+        NativeSourceReplanIds &identities, CompilationReuse *reuse) {
     controller->validate_stage_reuse_selection();
     const auto candidate=controller->provisional_replan_plan();
     require(candidate && job,"source graph replan requires a real provisional PP and compilation");
@@ -164,7 +165,7 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
     auto compilation=NativeSourceReplanCompilation::compile(access,controller->context()->session(),controller->registry(),base,
         candidate,{physical::PlanId(native_physical::compilation_identity()),0},
         physical::SessionId(native_physical::compilation_identity()),
-        stage_output_schema(stage_at(base->plan(),base->plan().result_stage),base->plan().result_port),controller->context());
+        stage_output_schema(stage_at(base->plan(),base->plan().result_stage),base->plan().result_port),controller->context(),reuse);
     std::set<uint32_t> frozen;
     for (const auto &b : controller->registry()->bindings())
         if (controller->registry()->has_admitted_shuffle(b.exchange)) frozen.insert(b.producer_stage);
@@ -190,8 +191,10 @@ class CoalescedRevisionDriver final : public NativeAdaptiveRevisionDriver {
 public:
     CoalescedRevisionDriver(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,bool allow_coalescing=true,
-            std::shared_ptr<const NativeJobCompilation> job = {}, NativeResultPlanBinding binding = {})
-        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing), job_(std::move(job)) {
+            std::shared_ptr<const NativeJobCompilation> job = {}, NativeResultPlanBinding binding = {},
+            std::shared_ptr<CompilationReuse> reuse = {})
+        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing),
+          job_(std::move(job)), reuse_(std::move(reuse)) {
         if (binding.validation()) {
             // The native factory authenticates the original SQL RDD, then
             // rebuilds its source-facing ancestors with issued Exchange aliases.
@@ -238,7 +241,7 @@ public:
             // the original installed producer through an explicit false receipt.
             if (!enabled_ || sources_.empty()) { receipt_=false;return {}; }
             try {
-                replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,*identities_));
+                replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,*identities_,reuse_.get()));
             } catch (const e::UnsupportedQueryExecutionPath &) {
                 // Optional source choice cannot discard the last installed
                 // computation when its selected input domain cannot lower.
@@ -662,6 +665,7 @@ private:
     bool enabled_ = true, installed_ = false, closed_ = false, result_submitted_ = false;
     bool pending_shuffle_ = false, terminal_local_read_ = false;
     std::shared_ptr<const NativeJobCompilation> job_;
+    std::shared_ptr<CompilationReuse> reuse_;
     std::vector<NativeResultPlanBinding::ReadOccurrence> read_occurrences_;
     std::map<NativeRDDPath,std::vector<uint32_t>> pending_read_groups_;
     std::optional<LoweredReplan> replan_;
@@ -681,10 +685,10 @@ NativeAdaptiveRevisionDriverFactory make_native_conservative_revision_driver_fac
     };
 }
 NativeAdaptiveRevisionDriverFactory make_native_replanning_revision_driver_factory(std::shared_ptr<const NativeJobCompilation> job,
-        NativeResultPlanBinding binding) {
+        NativeResultPlanBinding binding, std::shared_ptr<CompilationReuse> reuse) {
     require(bool(job),"source replan factory requires its initial native compilation");
-    return [job=std::move(job),binding=std::move(binding)](auto &access,auto controller,auto base)->std::unique_ptr<NativeAdaptiveRevisionDriver> {
-        return std::make_unique<CoalescedRevisionDriver>(access,controller,std::move(base),true,job,binding);
+    return [job=std::move(job),binding=std::move(binding),reuse=std::move(reuse)](auto &access,auto controller,auto base)->std::unique_ptr<NativeAdaptiveRevisionDriver> {
+        return std::make_unique<CoalescedRevisionDriver>(access,controller,std::move(base),true,job,binding,reuse);
     };
 }
 } // namespace lemo

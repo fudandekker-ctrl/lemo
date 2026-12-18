@@ -578,6 +578,10 @@ Aggregate/Sort binding 接收已准备布局并保留可追踪引用。region �
 
 `NativeRDDCompilationReuseScope` 只管理已有固定源编译结果复用，不缓存默认布局；保留完整输入身份、角色、存储声明、有效输出 schema、固定环境及词法生命周期限制。没有新增对象级布局缓存或执行阶段。 Range/PreparedExchange 的现有编译复用同样在查找前验证提供的输入布局，不能用命中绕过存储声明漂移或 owner 错配。
 
+源 AQE 重规划沿用 `RangeCompilationReuse` 的有界索引。初次降低有 Shuffle 的执行图时，若没有在消费准备阶段的索引，可记录固定绑定环境下的完整源片段（数据源、Range、本地表或单行源及其投影和过滤链）。初次降低结束后索引只读，由本次查询的图外 Result action 持有布局 Root 和不可变编译定义。重规划只在实际 RDD 身份和输出存储声明都相同、没有显式输入切口时复用，命中仍打开绑定会话检查取消与环境，并校验实际输出布局。其他片段正常编译。每次候选仍独立构造执行图、验证已完成前缀并执行原有准入和恢复流程。
+
+这里借鉴 Spark 4.0.1 `AdaptiveSparkPlanExec.createQueryStages` 和 `QueryStageExec.newReuseInstance` 区分共享产物与当前消费者的做法。Lemo 的复用对象仅为已封存的编译定义，匹配要求同一实际 RDD，不按规范化计划共享物化结果。DuckDB 2.0.0 的 `LogicalOperator::Copy` 和 `test/api/test_plan_serialization.cpp` 通过独立恢复继续优化，Task 仍在本次执行的上下文恢复原生计划，索引不持有连接或可变算子。
+
 固定依据为项目 DuckDB 2.0.0 源码归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）中的 `LogicalOperator::ResolveOperatorTypes`、`PhysicalPlanGenerator::ResolveAndPlan`、`BoundStatement` 及 set-operation 用例。保留 DuckDB 对真实原生类型/列绑定的验证，Lemo 的布局和存储交接是本项目职责适配，不是移植上游布局缓存。契约用例归现有 `native_rdd_layout_reuse` 注册入口；本整理尚未编译或运行验证，也未证明性能收益。
 
 ### Native Context 的 Shuffle 声明宿主

@@ -1687,6 +1687,11 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     rdd=access.cast<const e::PlanningRDD>(c::NodeFactory<e::SQLPlanningRDD>::make(access,writer_input,*query_conf));
                 }
                 check_cancelled();
+                const auto sql_conf = state->session()->sql_conf();
+                const bool allow_source_hash = !table_write && !state->controller() && !state->fixed_sort_plan() &&
+                    sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe();
+                using Reuse = native_rdd_execution_detail::RangeCompilationReuse;
+                std::shared_ptr<Reuse> source_reuse;
                 auto result=[&] {
                     StartupTrace timing("master", "spark_read.lower_execution");
                     auto storage = storage_output_schema;
@@ -1709,9 +1714,15 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         final_reuse = &services->compilation_reuse();
                     }
                     if (final_reuse) final_reuse->finish_preparation();
+                    if (final_reuse && final_reuse->empty()) final_reuse = nullptr;
+                    if (!final_reuse && allow_source_hash) {
+                        source_reuse = std::make_shared<Reuse>(Reuse::Scope::SourceReplan);
+                        final_reuse = source_reuse.get();
+                    }
                     return lower_native_rdd_execution(rdd,identity,session,storage,access.dispatcher(),
-                        nullptr,{},jobs?stage_ids.get():nullptr,final_reuse && !final_reuse->empty() ? final_reuse : nullptr,&request);
+                        nullptr,{},jobs?stage_ids.get():nullptr,final_reuse,&request);
                 }();
+                if (source_reuse) source_reuse->finish_preparation();
                 if (state->controller()) {
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);
                     native->source_plan_selected=true; result.query.native_job=std::move(native);
@@ -1719,17 +1730,15 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 // Admission follows actual lowering-issued Shuffle cuts. Spark's
                 // rules decide compatible read groups and profitable replans;
                 // native compilation/installation still validates each candidate.
-                const auto sql_conf = state->session()->sql_conf();
                 // The fixed terminal plan has its own prepared RDD. QueryExecution
                 // still owns the original plan; probing its to_rdd() here would
                 // execute an unprepared Range Exchange that was already removed.
-                const bool source_hash = !table_write && !state->controller() && !state->fixed_sort_plan() &&
-                    sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe() &&
+                const bool source_hash = allow_source_hash &&
                     state->session()->supports_source_hash_result_action(result,state->query());
                 if (!table_write) result.query.result_action_factory=state->controller() ?
                     make_native_prepared_result_action(access,state->controller(),state->prepared_services(),state->session(),rdd->region(),result,request) :
                     state->source_coalesced_aqe() || source_hash ?
-                    state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
+                    state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision,std::move(source_reuse)) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
                 if (source_hash) capture_log([&] {
                     // Preserve the shared-graph observation without using it

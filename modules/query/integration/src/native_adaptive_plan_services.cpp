@@ -194,7 +194,8 @@ NativeAdaptivePlanServices::Ptr make_native_row_adaptive_plan_services(e::Planni
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_result_action(
         const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request,
-        const NativeAdaptiveRevisionDriverDecorator &decorate_revision) const {
+        const NativeAdaptiveRevisionDriverDecorator &decorate_revision,
+        std::shared_ptr<native_rdd_execution_detail::RangeCompilationReuse> reuse) const {
     auto access = e::CurrentAccess::get();
     require(query && query->session() == local_self<NativeReadSession>(),"source Hash entry requires this Session's exact QueryExecution");
     auto active = activate_query();
@@ -207,7 +208,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_r
     // the already-qualified native graph rather than imposing the specialized
     // grouped Final profile on Join and other existing native result consumers.
     qualify_source_hash_graph(access,source,lowered,sql_conf()->exchange_reuse_enabled(),1);
-    auto revision = make_native_replanning_revision_driver_factory(lowered.query.native_job,lowered.result_plan);
+    auto revision = make_native_replanning_revision_driver_factory(lowered.query.native_job,lowered.result_plan,std::move(reuse));
     if (decorate_revision) revision = decorate_revision(std::move(revision));
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
         make_native_row_adaptive_plan_services(access,query),{},std::move(revision),std::move(request));
