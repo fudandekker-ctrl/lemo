@@ -1759,6 +1759,7 @@ void materialized_cte_execution_contract() {
                 action.tasks={first,last};action.tasks[1].id=1;
                 // Initial sketch must still prove the complete child domain.
                 rejects<std::invalid_argument>([&]{validate_plan(selected);});
+                const auto original_sample = checked_stage_computation(action, 0);
                 auto program=decode_native_range_sample(*action.native_fragment);
                 program.sample.resample=true;program.sample.sample_size=0;program.sample.fraction=0.5;
                 action.native_fragment=make_native_range_sample(program.input,program.sample,true);
@@ -1766,6 +1767,9 @@ void materialized_cte_execution_contract() {
                     const auto input=decode_native_range_sample(variant).input;
                     variant=make_native_range_sample(input,program.sample,true);
                 }
+                // A stale sketch must not override the new resampling envelope.
+                action.checked_computations = {original_sample};
+                validate_plan(selected);
                 action.checked_computations.clear();
                 validate_plan(selected);
                 auto duplicate=copy_plan_header(selected);duplicate.stages=selected.stages;

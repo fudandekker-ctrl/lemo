@@ -855,9 +855,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(task.output_ports.size()==1 && task.output_ports[0].port==0 && task.output_ports[0].layout==OutputLayout::Single,"native table output requires one complete file per task");
             }
         }
+        std::shared_ptr<const TaskComputationBase> checked_base;
         if (stage.native_fragment) {
             require(stage.native_fragment->format_version != 1, "native Stage requires a partition contract");
-            (void)checked_stage_computation(stage,0);
+            checked_base = checked_stage_computation(stage, 0);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
         }
@@ -893,7 +894,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     !task.native_variant && task.inputs.empty() && task.input_ports.empty(),"Range input Stage repeats or changes a Partition");
         }
         if(stage.native_fragment && is_native_range_sample(*stage.native_fragment)) {
-            const auto sample=decode_native_range_sample(*stage.native_fragment).sample;
+            const auto &sample = checked_base->range_sample().value();
             require((is_native_range_general(*stage.native_fragment) || stage.native_variants.empty()) && stage.exchanges.empty() && !stage.table_output &&
                 (sample.resample ? stage.tasks.size()<=sample.partitions : stage.tasks.size()==sample.partitions),
                 "Range sampling Stage differs from its selected input RDD domain");
