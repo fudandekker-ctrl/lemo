@@ -21,6 +21,22 @@ def command(case, *, hdfs=False):
 
 
 class SharedSelection(unittest.TestCase):
+    def test_hdfs_ddl_registration_keeps_each_admission_group_contiguous(self):
+        from itertools import groupby
+        from iceberg_ddl_admission_cases import (
+            LOCAL_DDL_INDEPENDENT_CASES, LOCAL_DDL_SHARED_CASES, shared_case_group,
+        )
+        text = (ROOT / 'modules/storage/tests/registration/main.cmake').read_text()
+        body = text.split('lemo_add_e2e_workflows(pg_hdfs_iceberg_sql_ddl --cases', 1)[1]
+        cases = body.split('-- "${LEMO_S3_TEST_PYTHON}"', 1)[0].split()
+        self.assertCountEqual(cases, LOCAL_DDL_SHARED_CASES | LOCAL_DDL_INDEPENDENT_CASES)
+        groups = [(key, len(list(block))) for key, block in groupby(cases, shared_case_group) if key]
+        self.assertCountEqual(groups, [('add', 29), ('drop', 9), ('create', 55)])
+        self.assertEqual(sum(shared_case_group(case) is None for case in cases), 18)
+        # The portal test owns a named statement until the DROP host closes.
+        drop_cases = [case for case in cases if shared_case_group(case) == 'drop']
+        self.assertEqual(drop_cases[-1], 'drop_suspended_portal_lock')
+
     def test_retired_assignment_policy_uses_unchanged_catalog_fence(self):
         from resident_shared_cases import SHARED_SPARK_REJECTIONS, SHARED_SPARK_SUCCESSES
         self.assertIn('retired_assignment_policy', SHARED_SPARK_REJECTIONS)

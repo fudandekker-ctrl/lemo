@@ -78,6 +78,8 @@ macro(lemo_register_storage_tests_part_087)
       identity_boolean_decimal identity_temporal_binary_float identity_time_uuid_smallint
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --sql-ddl-only)
     set_tests_properties(pg_iceberg_sql_ddl_partition_typed PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    # AdmissionPool closes on every group change or independent workflow.
+    # Keep each reviewed ADD, DROP and CREATE group contiguous.
     lemo_add_e2e_workflows(pg_hdfs_iceberg_sql_ddl --cases
       optional_column_schema_change
       add_column_reject_duplicate_lowercase add_column_reject_duplicate_uppercase add_column_reject_duplicate_quoted
@@ -89,19 +91,21 @@ macro(lemo_register_storage_tests_part_087)
       add_column_reject_if_not_exists_uppercase add_column_reject_if_not_exists_quoted add_column_reject_if_not_exists_missing
       add_column_reject_two_additions add_column_reject_add_then_drop add_column_reject_drop_then_add
       add_column_reject_add_then_default add_column_reject_default_then_add add_column_missing_table
+      add_column_if_exists_missing_table add_column_reject_transaction
       add_column_reject_reader add_column_suspended_portal_lock
       add_column_owner_search_path add_column_prepared_plan_invalidation
       add_column_abort_before_publication add_column_recover_after_publication
       add_column_recover_after_frontend_restart add_column_replay_receipt_after_restart
-      add_column_if_exists_missing_table add_column_reject_transaction
-      drop_suspended_portal_lock drop_abort_before_publication drop_recover_after_gc
+      drop_abort_before_publication drop_recover_after_gc
       drop_held_read_and_recreate drop_recover_after_mapping_replacement
       drop_reject_view_dependency drop_reject_event_trigger drop_reject_not_owner drop_reject_transaction
       drop_reject_cascade drop_reject_if_exists drop_reject_managed_then_local drop_reject_local_then_managed
-      create_managed_table_lifecycle create_without_schema_privilege create_status_without_privilege
-      create_recover_without_privilege create_initialize_without_privilege create_concurrent_same_name
+      drop_suspended_portal_lock
+      create_managed_table_lifecycle
       create_external_publication_conflict create_crash_before_publication create_published_restart_recovery
       create_retired_receipt_recovery
+      create_without_schema_privilege create_status_without_privilege
+      create_recover_without_privilege create_initialize_without_privilege create_concurrent_same_name
       create_search_path_isolation create_if_not_exists_rejected create_quoted_if_not_exists_rejected
       create_basic_column_lifecycle create_extended_column_roundtrip
       create_numeric_minimum_precision create_numeric_maximum_scale create_decimal_alias create_dec_alias create_numeric_default_scale
