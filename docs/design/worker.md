@@ -199,6 +199,8 @@ flowchart TD
 | [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
 
+Parquet 扩展的加载状态由当前 DuckDB 实例管理。每个 Writer 在独立 sink 连接上检查 `DatabaseInstance::ExtensionIsLoaded`。尚未加载时执行 `LOAD parquet`，由 DuckDB 处理并发加载和失败；已加载时保留 DuckDB 2.0.0 `PhysicalLoad` 的连接搜索路径刷新，省去重复提交 SQL。两个路径都为本次写出单独开启事务、查找并校验 COPY 回调、按输出 Schema 绑定。
+
 原生提交边界保留 Task 声明的完整输出列绑定。独立逻辑树的根尚无最终 Projection 时，`DuckDBExecutor` 在 `Submit` 前用原生列引用建立输出投影，表索引在整棵树的既有索引之外分配；已有根投影继续复用。局部优化可以增加辅助分组键或重写 Window，但结果必须仍是提交时选定的列、顺序和类型。批次宽度、类型及 NULL 合同检查保持严格，不在 Fetch 后截列，不关闭局部优化，也不引入新的物化或编码。
 
 依据固定 DuckDB 2.0.0 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `WindowSelfJoinOptimizer::OptimizeInternal`、`Binder::PlanSelectNode`、`Binder::Bind(LogicalPlanStatement)` 和 `plan_window.cpp`：分区全帧窗口可改为带辅助分组键的 Join，普通 SELECT 的最终投影承接列绑定重写；独立 Task 根须保留相同输出约束。已读 `test/sql/optimizer/test_window_self_join.test`、`test/sql/window/test_window_cse.test` 和窗口 Filter 下推测试；沿用其优化与 NULL 分区语义，只适配原生树直接提交边界，未修改 DuckDB 内核，未运行上游测试。
