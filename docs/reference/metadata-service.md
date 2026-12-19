@@ -11,6 +11,8 @@
 
 `BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id、revision 和必需的 expected_table_id，并可携带整数等值约束或 snapshot_only，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
 
+文件列表响应的可选字段 `MetadataRead.selected_file_rows` 为本次 `PlanFiles` 选中的数据文件按出现次数累计的记录数，未扣除残余过滤。枚举时沿用原有格式及删除文件检查。命中文件计划缓存时，文件列表和记录数使用同一版本、谓词及校验后的输入。已知空集返回零，负数、累加溢出、仅固定快照、未枚举文件的版本描述和旧服务响应均保持未知。该字段不进入写回执或事务持久化身份。规划侧的使用范围见[固定扫描统计](optimizer-statistics.md#catalyst-v2-source-statistics)。
+
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
 Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内核对活动作用域和磁盘日志，预留唯一身份。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。从未成功保存的作用域在结束时直接从内存回收，即使日志目录持续不可写也不反复尝试写空日志。执行身份绑定、参与 Worker 登记和远端退出确认仍分别保存。本地退出和结束意图按[读取作用域的收尾顺序](../design/managed-tables.md)保存。重启时继续处理已有日志，包括旧版空日志。

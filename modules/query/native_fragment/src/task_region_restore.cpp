@@ -94,6 +94,22 @@ struct RegionConnections : d::ClientContextState {
     void QueryEnd() override { connections.clear(); }
 };
 
+static bool single_use_region(const NativeTaskRegion &region) {
+    if (region.outputs.size() != 1) return false;
+    std::vector<unsigned> uses(region.nodes.size());
+    ++uses.at(region.outputs.front().node - 1);
+    for (const auto &node : region.nodes) {
+        if (node.shared || node.partition_id || node.fragment.format_version == 101 ||
+            is_native_region(node.fragment) || is_native_sample(node.fragment) || is_native_tail(node.fragment))
+            return false;
+        for (const auto &input : node.inputs) {
+            if (!input.nodes.empty()) return false;
+            if (input.node) ++uses.at(input.node - 1);
+        }
+    }
+    return std::all_of(uses.begin(), uses.end(), [](auto count) { return count == 1; });
+}
+
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
     const NativeTaskOutputFactory &outputs, const NativeTaskRegion *cached,
@@ -107,6 +123,8 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         throw std::invalid_argument("foreign Sample partition override");
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("lemo_execution_region_connections_v1");
     lifetime->connections.clear();
+    RegionIndexes indexes;
+    indexes.enabled = !metadata && !recipe && single_use_region(region);
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
     std::map<uint32_t,std::shared_ptr<NativeLogicalPlan>> definitions;
     for (const auto &node : region.nodes) {
@@ -177,7 +195,10 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             plan->root = restore_task_tree(local,node.fragment,{}, {}, {},
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
                 node.fragment.range_input ? partition : std::optional<uint32_t>{}, {}, {}, {}, freeze_joins);
-        } else plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
+        } else {
+            plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
+                &plan->shared_references, {}, nullptr, indexes.enabled ? &indexes : nullptr);
+        }
         plan->binding_environment=capture_native_binding_environment(local);
         plan->types = plan->root->types;
         for (const auto &field : node.fragment.output_schema) plan->names.emplace_back(field.name);
@@ -201,11 +222,14 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     std::map<d::TableIndex,uint32_t> root_references;
     if (!metadata && outputs) {
         connection.context->RunFunctionInTransaction([&] {
-        auto binder=d::Binder::CreateBinder(*connection.context);
+        auto binder = indexes.enabled ? indexes.allocator : d::Binder::CreateBinder(*connection.context);
         d::vector<d::unique_ptr<d::LogicalOperator>> sinks;
         // Share the binder's index space across the independent native tails.
         for (const auto &out : region.outputs) {
-            auto plan=copy_native_logical_plan(*binder,*plans.at(out.node-1));
+            auto &source = *plans.at(out.node - 1);
+            if (indexes.enabled && !source.binding_environment.empty())
+                adopt_native_binding_environment(*connection.context, source.binding_environment);
+            auto plan = indexes.enabled ? std::move(source) : copy_native_logical_plan(*binder, source);
             root_references.insert(plan.shared_references.begin(),plan.shared_references.end());
             plan.root->ResolveOperatorTypes();
             auto sink=outputs(out.port,plan.types);
@@ -320,13 +344,14 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
         return result;
     }
     std::vector<NativeFragmentInput> inputs;
-    for(auto definition:task_sources(connection,fragment)) {
+    TaskFragmentReader reader(connection, fragment);
+    for (auto definition : reader.sources()) {
         register_native_fragment_source(connection,definition);
         auto query=connection.TableFunction(native_source_function(definition.port))->GetQueryNode();
         inputs.push_back({std::move(definition),std::move(query)});
     }
     NativeLogicalPlan result;
-    result.root=restore_native_fragment(connection,native_fragment(connection,fragment),inputs);
+    result.root=reader.restore(inputs, nullptr, {});
     if(fragment.range && fragment.range->role==NativeRangeRole::Route) {
         for(size_t i=0;i<fragment.range->bucket_column;++i)result.names.emplace_back(fragment.output_schema[i].name);
         result.names.emplace_back(fragment.range->sampled?"__range_key":"__range_low");result.names.emplace_back(fragment.range->sampled?"__range_bounds":"__range_high");

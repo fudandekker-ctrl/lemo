@@ -7,6 +7,7 @@ typedef struct {
     const char *retired_key;
 } LemoParameterName;
 static const LemoParameterName lemo_environment_names[] = {
+    {"WORKER_TASK_ACTIVITY_ENABLED", "WORKER_TASK_ACTIVITY_ENABLED", "digit", 0},
     {"WORKER_RESOURCE_MODE", "WORKER_RESOURCE_MODE", "", 0},
     {"WORKER_SLOTS", "WORKER_SLOTS", "", 0},
     {"WORKER_THREADS", "WORKER_ENGINE_THREADS", "", "LEMO_WORKER_THREADS"},

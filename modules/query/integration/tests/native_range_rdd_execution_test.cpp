@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/experimental_methods_access.hpp"
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
@@ -32,6 +33,7 @@
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/spark_strategies.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include <condition_variable>
@@ -1556,6 +1558,309 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 }
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
+enum class Stream { Single, Multiple, Cancel, ExplicitSource };
+void fixed_broadcast_sort(bool aqe, bool right, Stream scenario) {
+    Directory directory;
+    WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a");
+    WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b");
+    first.start();
+    second.start();
+    const std::vector<Endpoint> workers{first.endpoint(), second.endpoint()};
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication app(runtime, context);
+    d::DuckDB db;
+    d::Connection oracle(db);
+    const auto file = directory.path / "ordered-stream.parquet";
+    const auto build_file = directory.path / "ordered-build.parquet";
+    const auto copy = [&](const fs::path &path, const std::string &rows) {
+        auto written = oracle.Query("COPY (SELECT k::BIGINT AS k FROM (VALUES " + rows +
+            ") tuples(k)) TO " + sql_string(path.string()) + " (FORMAT PARQUET)");
+        if (written->HasError()) written->ThrowError();
+    };
+    copy(file, "(3),(1),(NULL),(3),(2)");
+    copy(build_file, "(1),(3),(3)");
+    const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    const bool multi = scenario == Stream::Multiple;
+    const auto root = directory.path / ("ordered-broadcast-" + std::to_string(aqe) +
+        "-" + std::to_string(right) + "-" + std::to_string(int(scenario)));
+    fs::create_directories(root);
+    TableDefinition stream(std::vector<fs::path>(multi ? 2 : 1, file), schema);
+    TableDefinition build({build_file}, schema);
+    stream.snapshot = SourceSnapshot{"stream",17,"stream-metadata",19};
+    build.snapshot = SourceSnapshot{"build",11,"build-metadata",12};
+    stream.selected_file_rows = multi ? 10 : 5;
+    build.selected_file_rows = 3;
+    const TableCatalog tables{{"probe",stream},{"build",build}};
+    auto query = test::join_query_fixture(tables, right ? "build" : "probe", right ? "probe" : "build",
+        right ? NativeJoinKind::Right : NativeJoinKind::Left);
+    const auto key = test::query_column(query, right ? 2 : 1, "k");
+    test::query_outputs(query, {{"result", key}});
+    query.native_blocks.front().order = {{key, true, true}};
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    configure(conf);
+    conf->set_conf_string("spark.sql.adaptive.enabled", aqe ? "true" : "false");
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "1048576");
+    conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+    const auto configuration = [scenario](e::PlanningOwnerAccess &access) {
+        NativeReadPlanningConfiguration result;
+        result.source_preparation_aqe = true;
+        result.source_coalesced_aqe = scenario == Stream::ExplicitSource;
+        result.session.preparations.requirements.num_shuffle_partitions = 4;
+        result.session.preparations.requirements.default_num_shuffle_partitions = 4;
+        result.split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+            +[](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            });
+        return result;
+    };
+    PreparedJobs jobs(root, workers, false);
+    const auto compiled = app.compile(query, tables, conf, configuration,
+        {p::PlanId(native_physical::compilation_identity()),0}, p::SessionId(native_physical::compilation_identity()),
+        []{}, {}, &jobs);
+    const bool expect_range = multi || scenario == Stream::ExplicitSource;
+    check(expect_range ? !jobs.sample_widths.empty() && jobs.sample_widths.front() == (multi ? 2U : 1U) :
+        jobs.sample_widths.empty() && jobs.prefix_calls == 0,
+        "Range preparation must follow the actual broadcast stream partition count");
+    if (scenario == Stream::Cancel) {
+        const auto &plan = compiled.query;
+        const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(),
+            [&](const auto &s) { return s.id == plan.result_stage; });
+        check(stage != plan.stages.end() && stage->tasks.size() == 1, "expected one terminal Sort Task");
+        (void)jobs.result(plan, stage->tasks.front().id);
+        directory.success = true;
+        return;
+    }
+    const auto result = jobs.result(compiled.query);
+    const auto path = sql_string(file.string());
+    const auto expected = "SELECT s.k FROM read_parquet([" + path + (multi ? "," + path : "") +
+        "]) s LEFT JOIN read_parquet(" + sql_string(build_file.string()) +
+        ") b ON s.k=b.k ORDER BY s.k DESC NULLS FIRST";
+    check(values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")") ==
+        values(oracle, expected), "broadcast sort changed outer rows, NULL order or multiplicity");
+    directory.success = true;
+}
+TEST(BroadcastSort, SingleLeftOuter) { fixed_broadcast_sort(false, false, Stream::Single); }
+TEST(BroadcastSort, SingleRightOuter) { fixed_broadcast_sort(false, true, Stream::Single); }
+TEST(BroadcastSort, SingleLeftOuterAQE) { fixed_broadcast_sort(true, false, Stream::Single); }
+TEST(BroadcastSort, SingleRightOuterAQE) { fixed_broadcast_sort(true, true, Stream::Single); }
+TEST(BroadcastSort, MultipleLeftOuter) { fixed_broadcast_sort(false, false, Stream::Multiple); }
+TEST(BroadcastSort, MultipleRightOuter) { fixed_broadcast_sort(false, true, Stream::Multiple); }
+TEST(BroadcastSort, MultipleLeftOuterAQE) { fixed_broadcast_sort(true, false, Stream::Multiple); }
+TEST(BroadcastSort, MultipleRightOuterAQE) { fixed_broadcast_sort(true, true, Stream::Multiple); }
+TEST(BroadcastSort, CancelDuringResult) { fixed_broadcast_sort(true, false, Stream::Cancel); }
+TEST(BroadcastSort, ExplicitSourceWithAQEDisabled) { fixed_broadcast_sort(false, false, Stream::ExplicitSource); }
+enum class SingleJoinCase { Plain, Ordered, Empty, Cancel, ForcedBroadcast, SizeLimit, MultipleBuild, NullSafe, Composite, Widening };
+void fixed_inner_join(SingleJoinCase scenario, bool aqe, bool build_left = false) {
+    Directory directory;
+    WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a");
+    WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b");
+    first.start();
+    second.start();
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication app(runtime, context);
+    d::DuckDB db;
+    d::Connection oracle(db);
+    const auto data = [&](const std::string &name, const std::string &rows, size_t count, bool multi) {
+        const auto path = directory.path / (name + ".parquet");
+        const std::string offset = name == "probe" ? "10" : "20";
+        const bool narrow = scenario == SingleJoinCase::Widening && name == "lookup";
+        const std::string key_type = narrow ? "INTEGER" : "BIGINT";
+        auto written = oracle.Query("COPY (SELECT k::" + key_type + " AS k, (CASE WHEN k=1 THEN k ELSE k+" + offset +
+            " END)::BIGINT AS v FROM (VALUES " + rows +
+            ") tuples(k)) TO " + sql_string(path.string()) + " (FORMAT PARQUET)");
+        if (written->HasError()) written->ThrowError();
+        TableDefinition table(std::vector<fs::path>(multi ? 2 : 1, path), Schema{
+            {1,"k",{narrow ? TypeKind::Integer : TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+        table.snapshot = SourceSnapshot{name,17,name + "-metadata",19};
+        table.selected_file_rows = count * table.files.size();
+        return table;
+    };
+    const bool multi = scenario == SingleJoinCase::MultipleBuild;
+    const bool forced = scenario == SingleJoinCase::ForcedBroadcast;
+    const bool limited = scenario == SingleJoinCase::SizeLimit;
+    const bool ordered = scenario == SingleJoinCase::Ordered;
+    const auto probe = data("probe", "(3),(NULL),(13),(3),(1),(4),(7),(8),(9)", 9, false);
+    const auto build = data("lookup", scenario == SingleJoinCase::Empty ?
+        "(10),(NULL),(11),(12)" : "(3),(1),(NULL),(3)", 4, multi);
+    const TableCatalog tables{{"probe",probe},{"lookup",build}};
+    const bool null_safe = scenario == SingleJoinCase::NullSafe;
+    auto query = test::join_query_fixture(tables, build_left ? "lookup" : "probe", build_left ? "probe" : "lookup",
+        NativeJoinKind::Inner, null_safe);
+    const auto key = test::query_column(query, 1, "k");
+    const auto lhs = test::query_column(query, 1, "v"), rhs = test::query_column(query, 2, "v");
+    const bool composite = scenario == SingleJoinCase::Composite;
+    if (composite) {
+        auto &condition = query.native_blocks.front().joins.back().condition;
+        condition = boolean_expression(ExpressionKind::And, {condition, comparison_expression("=", lhs, rhs)});
+    }
+    test::query_outputs(query, {{"k",key},{"lhs",lhs},{"rhs",rhs}});
+    if (ordered) query.native_blocks.front().order = {{key,true,true}};
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    configure(conf);
+    conf->set_conf_string("spark.sql.adaptive.enabled", aqe ? "true" : "false");
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "1048576");
+    if (limited) conf->set_conf_string("spark.sql.maxSinglePartitionBytes", "80");
+    const auto configuration = [forced](e::PlanningOwnerAccess &access) {
+        NativeReadPlanningConfiguration result;
+        result.source_preparation_aqe = true;
+        result.source_single_hash_aqe = true;
+        if (forced) result.session.planner.join_selection.requested_strategy = e::RequestedJoinStrategy::BroadcastRight;
+        result.split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+            +[](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            });
+        return result;
+    };
+    PreparedJobs jobs(directory.path / "jobs", {first.endpoint(),second.endpoint()}, false);
+    const auto compiled = app.compile(query, tables, conf, configuration,
+        {p::PlanId(native_physical::compilation_identity()),0}, p::SessionId(native_physical::compilation_identity()),
+        []{}, {}, &jobs);
+    const auto &plan = compiled.query;
+    const bool broadcast = multi || forced || limited || null_safe;
+    check(jobs.prefix_calls == 0 && jobs.sample_widths.empty() && plan.stages.size() == 1U + unsigned(broadcast),
+        "fixed Inner Join unexpected preparation or stage count");
+    const auto final = std::find_if(plan.stages.begin(), plan.stages.end(),
+        [&](const auto &stage) { return stage.id == plan.result_stage; });
+    check(final != plan.stages.end() && final->tasks.size() == 1, "expected one terminal Join Task");
+    if (broadcast) {
+        const auto &stage = plan.stages.front().id == plan.result_stage ? plan.stages.back() : plan.stages.front();
+        check(stage.tasks.size() == (multi ? 2U : 1U) && std::any_of(stage.exchanges.begin(), stage.exchanges.end(),
+            [](const auto &exchange) { return exchange.kind == ExchangeKind::Broadcast; }),
+            "fixed Inner Join lost the original broadcast or build partitions");
+    }
+    if (scenario == SingleJoinCase::Cancel) {
+        (void)jobs.result(plan, final->tasks.front().id);
+    } else {
+        const auto result = jobs.result(plan);
+        const auto path = sql_string(build.files.front().string());
+        const std::string columns = build_left ? "b.v,p.v" : "p.v,b.v";
+        auto expected = values(oracle, "SELECT p.k," + columns + " FROM read_parquet(" +
+            sql_string(probe.files.front().string()) +
+            ") p JOIN read_parquet([" + path + (multi ? "," + path : "") + "]) b ON p.k" +
+            (null_safe ? " IS NOT DISTINCT FROM " : "=") + "b.k" + (composite ? " AND p.v=b.v" : "") +
+            (ordered ? " ORDER BY p.k DESC NULLS FIRST" : ""));
+        auto actual = values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")");
+        if (!ordered) {
+            std::sort(actual.begin(), actual.end());
+            std::sort(expected.begin(), expected.end());
+        }
+        check(actual == expected, "fixed Inner Join changed duplicate, NULL, empty or sorted rows");
+    }
+    directory.success = true;
+}
+TEST(SingleJoin, BuildRight) { fixed_inner_join(SingleJoinCase::Plain, false); }
+TEST(SingleJoin, BuildLeftAQE) { fixed_inner_join(SingleJoinCase::Plain, true, true); }
+TEST(SingleJoin, GlobalOrder) { fixed_inner_join(SingleJoinCase::Ordered, true); }
+TEST(SingleJoin, NoMatches) { fixed_inner_join(SingleJoinCase::Empty, false); }
+TEST(SingleJoin, NumericWidening) { fixed_inner_join(SingleJoinCase::Widening, false); }
+TEST(SingleJoin, CompositeKeys) { fixed_inner_join(SingleJoinCase::Composite, true); }
+TEST(SingleJoin, NullSafeKeys) { fixed_inner_join(SingleJoinCase::NullSafe, false); }
+TEST(SingleJoin, ForcedBroadcast) { fixed_inner_join(SingleJoinCase::ForcedBroadcast, true); }
+TEST(SingleJoin, ProbeExceedsSizeLimit) { fixed_inner_join(SingleJoinCase::SizeLimit, false); }
+TEST(SingleJoin, MultipleBuildPartitions) { fixed_inner_join(SingleJoinCase::MultipleBuild, true); }
+TEST(SingleJoin, CancelDuringResult) { fixed_inner_join(SingleJoinCase::Cancel, true); }
+
+enum class AggregateInput { Single, Empty, Multiple, Broadcast, MultipleBroadcast, LocalJoin, ExplicitSource, Cancel };
+void fixed_global_aggregate(AggregateInput input, bool aqe) {
+    Directory directory;
+    WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a");
+    WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b");
+    first.start();
+    second.start();
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication app(runtime, context);
+    d::DuckDB db;
+    d::Connection oracle(db);
+    const auto path = directory.path / "source.parquet";
+    const auto file = sql_string(path.string());
+    auto written = oracle.Query("COPY (SELECT k::BIGINT AS k FROM (VALUES (3),(1),(NULL),(3)) t(k)) TO " +
+        file + " (FORMAT PARQUET)");
+    if (written->HasError()) written->ThrowError();
+
+    const bool multi = input == AggregateInput::Multiple || input == AggregateInput::MultipleBroadcast;
+    const bool local_join = input == AggregateInput::LocalJoin;
+    const bool join = input == AggregateInput::Broadcast || input == AggregateInput::MultipleBroadcast || local_join;
+    const bool explicit_source = input == AggregateInput::ExplicitSource;
+    const DataType bigint{TypeKind::BigInt};
+    TableDefinition source(std::vector<fs::path>(multi ? 2 : 1, path), Schema{{1,"k",bigint,true}});
+    source.snapshot = SourceSnapshot{"stream",17,"stream-metadata",19};
+    source.selected_file_rows = multi ? 8 : 4;
+    TableCatalog tables{{"probe",source}};
+    if (join) {
+        auto build = source;
+        build.files.resize(1);
+        build.snapshot = SourceSnapshot{"lookup",21,"lookup-metadata",27};
+        build.selected_file_rows = 4;
+        tables.emplace("lookup", build);
+    }
+    auto query = join ? test::join_query_fixture(tables,"probe","lookup") :
+        test::scan_query_fixture("probe",source);
+    const auto key = test::query_column(query,1,"k");
+    auto &block = query.native_blocks.front();
+    if (input == AggregateInput::Empty) block.filter = comparison_expression("<",key,integer_expression(0));
+    block.aggregation = true;
+    block.aggregates = {{"count_star",bigint,{},false,{}},{"max",bigint,{key},false,{}}};
+    test::query_outputs(query, {{"n",test::aggregate_reference(bigint,1,false)},
+        {"largest",test::aggregate_reference(bigint,2,true)}});
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    configure(conf);
+    conf->set_conf_string("spark.sql.adaptive.enabled", aqe ? "true" : "false");
+    const auto configuration = [explicit_source,input](e::PlanningOwnerAccess &access) {
+        NativeReadPlanningConfiguration result;
+        result.source_preparation_aqe = true;
+        result.source_single_hash_aqe = true;
+        result.source_coalesced_aqe = explicit_source;
+        if (input == AggregateInput::Broadcast)
+            result.session.planner.join_selection.requested_strategy = e::RequestedJoinStrategy::BroadcastRight;
+        result.split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+            +[](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            });
+        return result;
+    };
+    PreparedJobs jobs(directory.path / "jobs", {first.endpoint(),second.endpoint()}, false);
+    const auto compiled = app.compile(query, tables, conf, configuration,
+        {p::PlanId(native_physical::compilation_identity()),0}, p::SessionId(native_physical::compilation_identity()),
+        []{}, {}, &jobs);
+    const auto &plan = compiled.query;
+    const auto final = std::find_if(plan.stages.begin(), plan.stages.end(),
+        [&](const auto &stage) { return stage.id == plan.result_stage; });
+    check(final != plan.stages.end() && final->tasks.size() == 1, "global aggregate requires a single result");
+    const auto expected_stages = 1U + unsigned(join && !local_join) + unsigned(multi || explicit_source);
+    check(plan.stages.size() == expected_stages && jobs.prefix_calls == 0,
+        "global aggregate changed Gather or broadcast stage count");
+    check(std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+        return stage.tasks.size() == 2;
+    }) == (multi ? 1 : 0), "global aggregate changed the input partition domain");
+    if (input == AggregateInput::Cancel) {
+        (void)jobs.result(plan, final->tasks.front().id);
+    } else {
+        const auto result = jobs.result(plan);
+        const auto expected = "SELECT COUNT(*),MAX(s.k) FROM read_parquet([" + file +
+            (multi ? "," + file : "") + "]) s" +
+            (join ? " JOIN read_parquet(" + file + ") b ON s.k=b.k" : "") +
+            (input == AggregateInput::Empty ? " WHERE s.k < 0" : "");
+        check(values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")") ==
+            values(oracle, expected), "global Final changed count, duplicate rows, NULLs or empty result");
+    }
+    directory.success = true;
+}
+TEST(GlobalAggregate, FixedPartition) { fixed_global_aggregate(AggregateInput::Single, false); }
+TEST(GlobalAggregate, FixedPartitionAQE) { fixed_global_aggregate(AggregateInput::Single, true); }
+TEST(GlobalAggregate, EmptyAfterFilter) { fixed_global_aggregate(AggregateInput::Empty, true); }
+TEST(GlobalAggregate, MultiplePartitions) { fixed_global_aggregate(AggregateInput::Multiple, false); }
+TEST(GlobalAggregate, MultiplePartitionsAQE) { fixed_global_aggregate(AggregateInput::Multiple, true); }
+TEST(SingleJoin, GlobalAggregate) { fixed_global_aggregate(AggregateInput::LocalJoin, true); }
+TEST(GlobalAggregate, BroadcastProbe) { fixed_global_aggregate(AggregateInput::Broadcast, true); }
+TEST(GlobalAggregate, MultipleBroadcastPartitions) { fixed_global_aggregate(AggregateInput::MultipleBroadcast, true); }
+TEST(GlobalAggregate, ExplicitSource) { fixed_global_aggregate(AggregateInput::ExplicitSource, false); }
+TEST(GlobalAggregate, CancelDuringResult) { fixed_global_aggregate(AggregateInput::Cancel, true); }
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe((replay_only ? LEMO_TEST_SEMANTIC_CALL_SITE() : &sort_fixture_call_site),
@@ -2263,6 +2568,11 @@ int main(int argc,char **argv) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();
+        if (argc >= 2 && (std::string(argv[1]) == "--broadcast-sort" || std::string(argv[1]) == "--single-join" ||
+                std::string(argv[1]) == "--global-aggregate")) {
+            lemo::test::initialize_googletest(argc, argv);
+            return RUN_ALL_TESTS();
+        }
         if(argc==2 && std::string(argv[1])=="--shared-range-cases") {run_shared_range_cases();return 0;}
         if(argc==2 && std::string(argv[1])=="--shared-range-preparation-cases") {run_shared_range_preparation_cases();return 0;}
         Directory directory;

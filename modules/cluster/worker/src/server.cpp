@@ -1217,7 +1217,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         context->run_task_with_listeners([&] {
             check_cancel();
             const auto folder = session_root / "tasks" / key;
-            fs::create_directories(folder / "inputs");
+            fs::create_directories(folder);
             auto spec = entry->execution->request.spec;
             spec.output_directory = folder / "output";
             std::set<uint32_t> cached_inputs;
@@ -1397,27 +1397,30 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 }
 
             }
+            // Only physical downloads need private staging. Keep zero-byte
+            // requests in the list so the disk window still rejects them.
+            std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
             uint64_t staging_bytes=shared_bytes,largest_block=shared_largest;
             for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
-                if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
-                require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
-                staging_bytes += entry->execution->request.files[i].bytes;
-                largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
-            }
-            auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel,
-                *entry->log_context);
-            staging_bytes=staging.bytes;
-            input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging),entry->log_context);
-            require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-            std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
-            for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
                 check_cancel();
-                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
+                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
+                const auto &source=entry->execution->request.files[i];
+                require(source.bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
+                staging_bytes += source.bytes;
+                largest_block=std::max(largest_block,source.bytes);
                 const auto digest = entry->execution->request.input_sha256.find(static_cast<uint32_t>(i));
-                if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
                 spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
-                reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
+                reads.push_back({static_cast<uint32_t>(i), source, spec.inputs[i].path,
                     digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
+            }
+            check_cancel();
+            if (!reads.empty()) {
+                fs::create_directory(folder / "inputs");
+                auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,
+                    check_cancel,*entry->log_context);
+                staging_bytes=staging.bytes;
+                input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging),entry->log_context);
+                require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
             }
             for (auto &read : reads)
                 if (!read.output_check)

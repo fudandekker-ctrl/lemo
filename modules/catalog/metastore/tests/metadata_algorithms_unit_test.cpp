@@ -9,6 +9,18 @@ namespace {
 using namespace lemo;
 namespace algorithm = lemo::metadata::service_algorithms;
 namespace fs = std::filesystem;
+TEST(IcebergFileRows, InvalidOrOverflowingCountsStayUnknown) {
+    std::optional<uint64_t> total = 0;
+    algorithm::add_file_rows(total, -1);
+    algorithm::add_file_rows(total, 7);
+    EXPECT_FALSE(total);
+    total = UINT64_MAX - 1;
+    algorithm::add_file_rows(total, 1);
+    EXPECT_EQ(total, UINT64_MAX);
+    algorithm::add_file_rows(total, 1);
+    algorithm::add_file_rows(total, 0);
+    EXPECT_FALSE(total);
+}
 class IcebergFilePlanTest : public ::testing::Test {
 protected:
     std::shared_ptr<test::IcebergMemoryIO> io = std::make_shared<test::IcebergMemoryIO>();
@@ -37,8 +49,10 @@ protected:
 };
 
 TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate) {
+    read.selected_file_rows = 17;
     plan();
     auto current = read;
+    current.selected_file_rows.reset();
     current.transaction_id = "another-reader";
     current.files.clear();
     EXPECT_FALSE(reuse(current, {}));
@@ -55,10 +69,17 @@ TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate
     ASSERT_TRUE(reuse(current, filter));
     EXPECT_EQ(current.transaction_id, "another-reader");
     EXPECT_EQ(current.files, read.files);
+    EXPECT_EQ(current.selected_file_rows, 17u);
+    read.selected_file_rows.reset();
+    plan();
+    ASSERT_TRUE(reuse(current, filter));
+    EXPECT_FALSE(current.selected_file_rows);
+    read.selected_file_rows = 0;
     read.files.clear();
     plan();
     ASSERT_TRUE(reuse(current, filter));
     EXPECT_TRUE(current.files.empty());
+    EXPECT_EQ(current.selected_file_rows, 0u);
 }
 
 TEST_F(IcebergFilePlanTest, RechecksEveryInputEvenAfterHitAndRejectsReadFailures) {

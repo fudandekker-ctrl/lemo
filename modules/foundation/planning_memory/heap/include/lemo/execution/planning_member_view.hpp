@@ -17,7 +17,7 @@ public:
         using pointer = void;
         using difference_type = std::ptrdiff_t;
         const_iterator() = default;
-        Ptr operator*() const { check(); return CurrentAccess::get().local(storage_->at(index_)); }
+        Ptr operator*() const { check(); return CurrentAccess::local_member(storage_->at(index_)); }
         const_iterator &operator++() { check(); if (index_ >= storage_->size()) throw std::out_of_range("planning child iterator"); ++index_; return *this; }
         const_iterator operator++(int) { auto old = *this; ++*this; return old; }
         bool operator==(const const_iterator &other) const {
@@ -38,7 +38,7 @@ public:
     };
     size_t size() const { check(); return storage_->size(); }
     bool empty() const { return size() == 0; }
-    Ptr operator[](size_t index) const { check(); return CurrentAccess::get().local(storage_->at(index)); }
+    Ptr operator[](size_t index) const { check(); return CurrentAccess::local_member(storage_->at(index)); }
     std::vector<Ptr> to_vector() const { check(); return std::vector<Ptr>(begin(), end()); }
     Ptr front() const { return (*this)[0]; }
     Ptr back() const { return (*this)[size() - 1]; }

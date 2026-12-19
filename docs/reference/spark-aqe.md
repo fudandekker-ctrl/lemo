@@ -419,7 +419,11 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 
 最外层 owner 回调由栈上 `FrameScope` 保持当前帧。守卫安装前核对当前线程与帧及堆的不变 owner 身份，安装后的线程局部指针只对该线程可见。每次访问从当前线程取守卫并检查帧仍然有效。同一宿主同步重入复用外层守卫，正常和异常退出均先失效并解除指针，再撤根。检查借用时将弱帧身份与守卫持有的强引用按控制块核对，无需每次升级弱引用。显式 Access 还核对帧地址。配对操作在一次同步检查中核对两端的身份和各自槽位。守卫只复用 cppgc 的稳定 HeapHandle，每次仍查询原生清理、GC 暂停及 owner 清扫状态。即使外帧有效，内联原生清理期间也拒绝访问。
 
+同步读取自身或子节点时，私有读取路径直接使用当前守卫持有的帧，显式 Access 仍先核对自身的帧。子节点视图先验证父借用再访问存储。帧检查与 typed view 查找之间只取对象地址或执行 `Member::Get()`，不跨回调、分配或 GC 边界复用检查结果。命中仍核对槽位和 token，未命中仍认证对象并登记根。依据为 V8 12.4.254.21（`8ab91836885699b9ef686c3a30df4778501ef7d1`）的 `include/cppgc/member.h`、`src/heap/cppgc/heap-state.cc` 及 `HeterogeneousInterface`、`TraceStrong` 用例。Spark 4.0.1 的 `TreeNode.scala` 和 `TreeNodeSuite` 提供子树遍历与顺序语义的参照，借用失效与所有者检查由 Lemo 负责。
+
 作用域参考 Spark 4.0.1 [Task.run](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/Task.scala) 对 TaskContext 的安装和 finally 清理，以及 DuckDB 2.0.0 `src/main/http/http_transport_manager.cpp` 的线程局部 `HTTPTransportCapacityGuard`。这里复用已有规划帧，禁止桥接不同宿主，未引入任务上下文或 HTTP 容量管理。
+
+同一规划堆的 owner 串行执行最外层帧，嵌套回调共享该帧。已完成对象的原生记录直接保存本帧的 BorrowPin，省去按对象地址另建的帧内哈希表。帧槽保留根表插入位置，对象记录保留对象索引插入位置。两张有序表的其他插入或删除均不改变这些位置。退帧先失效，再核对 token、根角色和对象，清空记录上的 pin 后才删除对应 Persistent。外部根或服务根仍保活的对象在下次回调中重新登记。对象终结时按原位置移除已完成记录。位置只在 owner 内使用，不作为跨帧身份。每个对象记录和借用槽增加固定存储，代价随存活对象和当前帧的借用数增长。
 
 同一帧的类型视图索引只追加，随帧销毁。索引按候选地址和类型匹配函数共同查找，哈希仅选择起始槽，冲突必须继续核对完整键。连续槽位和递增步长探测参考 Spark 4.0.1 的 [AppendOnlyMap](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/collection/AppendOnlyMap.scala) 与 [AppendOnlyMapSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/collection/AppendOnlyMapSuite.scala)，地址混合参考 DuckDB 2.0.0 的 `common/types/hash.hpp`。本地以空 pin 表示空槽，按需分配，装载率上限为 3/4。扩容先分配新表再迁移引用，不移动真实根。首次认证失败不发布视图，原有有效项不受影响。帧内保留峰值容量，扩容期间短暂同时持有新旧槽数组。
 

@@ -46,6 +46,9 @@ public:
     static catalyst::JoinSelectionHelper::HashKeySupport broadcast_hash_key_support(PlanningOwnerAccess &access, Ptr backend);
     // A backend can limit physical candidates to the ExistenceJoin domains it executes.
     virtual bool supports_hash_existence_join() const { return true; }
+    // A one-sided outer BNLJ that broadcasts the preserved side needs
+    // global match tracking across all streamed partitions.
+    virtual bool supports_outer_build_tracking() const { return true; }
     virtual bool orderable_keys(const catalyst::Expression::Children &) const = 0;
     virtual PlanningBorrow<const catalyst::HintErrorHandler> hint_error_handler() const = 0;
 };

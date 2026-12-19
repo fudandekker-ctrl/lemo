@@ -688,6 +688,10 @@ def main():
         if args.case=='optimizer':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
+        # Exercise the SMJ chain in both execution and EXPLAIN even when the
+        # fixture tables are small enough for automatic broadcast.
+        if args.case == 'native-query-inner-join-lineage':
+            master_args.extend(['--query-auto-broadcast-enabled', 'off'])
         for name,path in native_files.items():fixture_sources[name]=[path]
         if seed_tables is not None:
             assert seed_tables <= fixture_sources.keys(), ('Missing declared seed', seed_tables)
@@ -5087,12 +5091,12 @@ print(json.dumps(result))
             cleanup_action(f'stop child {process.pid}', lambda process=process: stop_child(process))
         for index, log in enumerate(logs):
             cleanup_action(f'close log {index}', log.close)
-        if (body_ok and args.case == 'optimizer' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1'
-                and os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1'):
-            from architecture_query_timing import summarize_execution
-            for timing in [root / 'architecture-timing.json', *root.glob('shared-cases/*/architecture-timing.json')]:
-                if timing.is_file():
-                    cleanup_action('summarize Worker execution', lambda: summarize_execution(root, timing))
+        if body_ok and args.case == 'optimizer' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1':
+            from architecture_query_timing import summarize_execution, worker_activity_enabled
+            if os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1' or worker_activity_enabled():
+                for timing in [root / 'architecture-timing.json', *root.glob('shared-cases/*/architecture-timing.json')]:
+                    if timing.is_file():
+                        cleanup_action('summarize Worker execution', lambda: summarize_execution(root, timing))
         if body_ok and args.case=='trace-contract':
             cleanup_action('trace assertions', check_trace)
         # Failed teardown retains the frontend for diagnosis, as does a failed body.

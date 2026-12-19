@@ -230,11 +230,14 @@ struct NetworkCoordinator::Impl {
             const auto owned=fs::absolute(diagnostic_spool)/(domain ? query+"-"+job.filename().string() : query);
             try {
                 fs::create_directories(owned);
-                for(const auto *name:{"events.log"}) {
-                    std::ofstream initial(owned/name);initial.close();
-                    check(bool(initial),"cannot create diagnostic spool file");
-                    fs::create_hard_link(owned/name,job/name);
-                }
+                const auto events = owned / "events.log";
+                std::ofstream initial(events);
+                initial.close();
+                check(bool(initial), "cannot create diagnostic spool file");
+                // Only the Query directory exposes events.log. Preparation Jobs
+                // are observed through Diagnostics, even after their private
+                // directories are removed. Keep their independent spool and tail.
+                if (!preparation_job) fs::create_hard_link(events, job / "events.log");
                 log_directory=owned;diagnostics->owned_directory=owned;
             }catch(...) {note_log_capture_failure();std::error_code ignored;fs::remove_all(owned,ignored);}
         }

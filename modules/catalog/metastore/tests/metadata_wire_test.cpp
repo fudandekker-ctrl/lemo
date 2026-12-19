@@ -115,6 +115,18 @@ TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdenti
     }
     EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).deleted_rows);
 }
+TEST(MetadataWire, SelectedFileRowsPreservesUnknownEmptyAndLargeCounts) {
+    MetadataRead read;
+    EXPECT_FALSE(codec::to_wire(read).has_selected_file_rows());
+    EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).selected_file_rows);
+    for (auto rows : {uint64_t{0}, std::numeric_limits<uint64_t>::max()}) {
+        read.selected_file_rows = rows;
+        const auto encoded = codec::to_wire(read);
+        ASSERT_TRUE(encoded.has_selected_file_rows());
+        EXPECT_EQ(encoded.selected_file_rows(), rows);
+        EXPECT_EQ(codec::from_wire(encoded).selected_file_rows, rows);
+    }
+}
 TEST(MetadataWire, FileCoordinatesAndOptionalMatchCountsAreLossless) {
     MetadataFile value; value.query = "query"; value.stage = 7; value.task = 8; value.attempt = 9; value.path = "/file";
     value.rows = std::numeric_limits<uint64_t>::max(); value.bytes = 4294967301ULL; value.sha256 = "digest";

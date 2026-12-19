@@ -1681,6 +1681,122 @@ class LocalDdlHistoryContracts(unittest.TestCase):
 
 
 class ArchitectureTimingContracts(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {'LEMO_WORKER_TASK_ACTIVITY_ENABLED': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_activity_only_disables_session_trace_and_reads_each_confirmed_id(self):
+        from architecture_query_timing import measure
+        calls = []
+
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql.startswith('SET trace'):
+                return []
+            if sql == 'SHOW lemo.session_last_query_id':
+                return [[f'q{len(calls)}']]
+            return [['1'], ['2'], ['3']]
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'scan',
+                'LEMO_WORKER_TASK_ACTIVITY_ENABLED': 'on'}):
+            timing = Path(folder) / 'timing.json'
+            measure(query, timing, __file__, {})
+            report = json.loads(timing.read_text())
+            self.assertTrue(report['worker_activity_only'])
+            self.assertFalse(report['session_trace'])
+            self.assertEqual(calls[:2], ['SHOW trace', 'SET trace = off'])
+            self.assertEqual(calls[-1], 'SET trace = on')
+            self.assertEqual(calls[3:-1:2], ['SHOW lemo.session_last_query_id'] * 11)
+            self.assertEqual([r['request_id'] for r in report['samples']], [f'q{i}' for i in range(4, 25, 2)])
+            with self.assertRaisesRegex(ValueError, 'untraced'):
+                measure(query, timing, __file__, {}, reference_query=query)
+
+    def test_uninstrumented_control_turns_off_inherited_trace_and_restores_it(self):
+        from architecture_query_timing import measure
+        calls = []
+
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql.startswith('SET trace'):
+                return []
+            return [['1'], ['2'], ['3']]
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'scan'}):
+            timing = Path(folder) / 'timing.json'
+            measure(query, timing, __file__, {})
+            report = json.loads(timing.read_text())
+            self.assertFalse(report['worker_activity_only'])
+            self.assertFalse(report['session_trace'])
+            self.assertEqual(calls[:2], ['SHOW trace', 'SET trace = off'])
+            self.assertEqual(calls[2:-1], [report['cases'][0]['sql']] * 11)
+            self.assertEqual(calls[-1], 'SET trace = on')
+
+    def test_activity_only_requires_matching_publication_and_complete_fragment(self):
+        from architecture_query_timing import summarize_execution
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            timing = root / 'architecture-timing.json'
+            sample = dict(case='scan', round=2, warmup=False, elapsed_ns=150, request_id='request')
+            timing.write_text(json.dumps(dict(worker_activity_only=True, samples=[sample])))
+            logs = root / 'master/logs'
+            logs.mkdir(parents=True)
+            stage = dict(event='stage_state', request_id='request', query_id='job', stage_id=2,
+                         stage_round=1, failed_attempts=0, retried_attempts=0, round_selected_tasks=1)
+            selection = dict(stage, event='attempt_state', state='selected', task_id=3, attempt_id=1,
+                             worker_id='worker', incarnation='original')
+            history = [dict(stage, state='running'), selection, dict(stage, state='completed')]
+            (logs / 'query-history.log').write_text('\n'.join(map(json.dumps, history)))
+            publication = dict(selection, event='candidate_output_published')
+            activity = dict(event='worker_task_activity', query_id='job', stage_id=2, task_id=3, attempt_id=1,
+                            query_begin_steady_ns=100, query_end_steady_ns=200, query_ns=100,
+                            duckdb_task_first_ns=110, duckdb_task_last_ns=180,
+                            duckdb_task_active_ns=45, duckdb_task_starts=3)
+
+            def result(*records):
+                (root / 'worker.log').write_text('\n'.join(map(json.dumps, records)))
+                summarize_execution(root, timing)
+                return json.loads((root / 'architecture-execution.json').read_text())['samples'][0]
+
+            self.assertEqual(result(activity, publication),
+                             dict(sample, attempts=1, duckdb_task_active_ns=45,
+                                  duckdb_task_starts=3, outside_duckdb_tasks_ns=105))
+            for records in [(activity,), (publication,), (publication, activity, activity),
+                            (publication, dict(activity, query_ns=10)),
+                            (publication, dict(activity, duckdb_task_last_ns=201)),
+                            (publication, dict(activity, attempt_id=2)),
+                            (dict(publication, incarnation='other'), activity)]:
+                with self.subTest(records=records):
+                    row = result(*records)
+                    self.assertIn('unavailable', row)
+                    self.assertNotIn('outside_duckdb_tasks_ns', row)
+
+    def test_duckdb_activity_requires_disjoint_complete_task_envelopes(self):
+        from architecture_query_timing import _duckdb_activity
+        first = dict(duckdb_task_first_ns=10, duckdb_task_last_ns=30,
+                     duckdb_task_active_ns=16, duckdb_task_starts=5)
+        second = dict(duckdb_task_first_ns=30, duckdb_task_last_ns=50,
+                      duckdb_task_active_ns=11, duckdb_task_starts=3)
+
+        def measure(record):
+            return _duckdb_activity(64, [(20, 51, record), (8, 39, first)])
+
+        self.assertEqual(measure(second), dict(duckdb_task_active_ns=27, outside_duckdb_tasks_ns=37,
+                                               duckdb_task_starts=8))
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            measure(dict(second, duckdb_task_first_ns=29))
+        for record in ({}, dict(second, duckdb_task_starts=0), dict(second, duckdb_task_active_ns=True),
+                       dict(second, duckdb_task_active_ns=0), dict(second, duckdb_task_active_ns=21),
+                       dict(second, duckdb_task_first_ns=19), dict(second, duckdb_task_last_ns=52)):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, 'inconsistent'):
+                measure(record)
+
     def test_trace_execution_coverage_uses_selected_attempts_and_one_clock(self):
         from architecture_query_timing import _request_window
         stage = dict(event='stage_state', query_id='q', stage_id=1, stage_round=1, state='completed',
@@ -1692,11 +1808,45 @@ class ArchitectureTimingContracts(unittest.TestCase):
                                              query_end_steady_ns=160 + i * 20, query_ns=60)] for i in (0, 1)}
         submits = {str(i): [dict(begin_steady_ns=110 + i * 20, duration_ns=2, completed=1)] for i in (0, 1)}
         running = dict(stage, state='running')
+        fetches = {'0': [dict(fetch_ns=21, fetch_calls=4, batches=3)],
+                   '1': [dict(fetch_ns=6, fetch_calls=1, batches=0)]}
         def measure(rows, timings=fragments, tasks=(first, second)):
-            return _request_window({'elapsed_ns': 100}, [running, *rows], tasks, timings, submits)
+            return _request_window({'elapsed_ns': 100}, [running, *rows], tasks, timings, submits, fetches)
         # Coverage [110, 160) U [130, 180) excludes pre-submit setup and counts overlap once.
         rows = [stage, first, second]
-        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2))
+        for i in (0, 1):
+            fragments[('q', 1, i, 0)][0].update(duckdb_task_first_ns=120 + i * 30,
+                                                duckdb_task_last_ns=140 + i * 30,
+                                                duckdb_task_active_ns=16, duckdb_task_starts=3)
+        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2,
+                                             post_submit_window_ns=68, outside_post_submit_ns=32,
+                                             duckdb_task_active_ns=32, outside_duckdb_tasks_ns=68, duckdb_task_starts=6,
+                                             fetch_unavailable='overlapping post-Submit windows'))
+        del fragments[('q', 1, 1, 0)][0]['duckdb_task_active_ns']
+        # The original intervals overlap, but the post-Submit intervals can be disjoint or empty.
+        submits['1'][0]['duration_ns'] = 40
+        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2,
+                                             post_submit_window_ns=58, outside_post_submit_ns=42,
+                                             duckdb_activity_unavailable='missing or inconsistent DuckDB task activity',
+                                             fetch_calls=5, fetch_window_ns=27, outside_fetch_ns=73))
+        valid, = fetches['1']
+        for entries in ([], [valid, valid], [dict(valid, fetch_ns=11)], [dict(valid, fetch_ns=-1)],
+                        [dict(valid, fetch_calls=2)], [dict(valid, fetch_ns=True)], [{}]):
+            with self.subTest(entries=entries):
+                fetches['1'] = entries
+                result = measure(rows)
+                self.assertIn('fetch_unavailable', result)
+                self.assertNotIn('outside_fetch_ns', result)
+                self.assertEqual(result['outside_post_submit_ns'], 42)
+        fetches['1'] = [valid]
+        for submit in submits.values():
+            submit[0]['duration_ns'] = 50
+        self.assertEqual(measure(rows)['outside_post_submit_ns'], 100)
+        submits['0'][0]['duration_ns'] = 51
+        with self.assertRaisesRegex(ValueError, 'inconsistent Submit'):
+            measure(rows)
+        for submit in submits.values():
+            submit[0]['duration_ns'] = 2
         foreign = dict(second, incarnation='b')
         with self.assertRaisesRegex(ValueError, 'multiple Worker clocks'):
             measure([stage, first, foreign], tasks=[first, foreign])
@@ -1795,6 +1945,10 @@ class ArchitectureTimingContracts(unittest.TestCase):
             source.write_bytes(b'source')
             calls = []
             def query(sql):
+                if sql == 'SHOW trace':
+                    return [['off']]
+                if sql.startswith('SET trace'):
+                    return []
                 calls.append('lemo')
                 return [['1', '10'], ['2', '20'], ['3', '30']]
             def reference(sql):
@@ -1827,13 +1981,22 @@ class ArchitectureTimingContracts(unittest.TestCase):
             output = root / 'report.json'
             with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '0',
                                          'LEMO_ARCHITECTURE_TIMING_CASES': 'scan'}):
-                measure(lambda sql: [['3'], ['1'], ['2']], output, binary, {},
+                def query(sql):
+                    if sql == 'SHOW trace':
+                        return [['off']]
+                    if sql.startswith('SET trace'):
+                        return []
+                    return rows
+
+                rows = [['3'], ['1'], ['2']]
+                measure(query, output, binary, {},
                         reference_query=lambda sql: [(2,), (1,), (3,)])
                 report = json.loads(output.read_text())
                 self.assertEqual(report['samples'][0]['rows'], [['3'], ['1'], ['2']])
                 self.assertEqual(len(report['reference_samples']), 11)
+                rows = [['1'], ['2'], ['2']]
                 with self.assertRaises(AssertionError):
-                    measure(lambda sql: [['1'], ['2'], ['2']], output, binary, {})
+                    measure(query, output, binary, {})
                 self.assertEqual(json.loads(output.read_text())['samples'][0]['status'], 'result-mismatch')
 
     def test_duckdb_path_comparison_rejects_trace(self):
@@ -1854,6 +2017,10 @@ class ArchitectureTimingContracts(unittest.TestCase):
             source.write_bytes(b'source')
             calls = []
             def query(path, sql):
+                if path == 'lemo' and sql == 'SHOW trace':
+                    return [['off']]
+                if path == 'lemo' and sql.startswith('SET trace'):
+                    return []
                 case = 'aggregate_join' if 'COUNT(*)' in sql else 'join'
                 calls.append((case, path))
                 return [['3', '60']] if case == 'aggregate_join' else [['1', '10'], ['2', '20'], ['3', '30']]

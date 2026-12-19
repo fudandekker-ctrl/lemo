@@ -1363,6 +1363,15 @@ bool is_complete_single_gather_join_input(const NativeBatchPlanningRDD::Ptr &inp
     const auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(reader->partition_specs().front());
     return spec && spec->start_reducer_index==0 && spec->end_reducer_index==1;
 }
+bool is_single_fixed_join_input(const NativeBatchPlanningRDD::Ptr &input) {
+    auto access = e::CurrentAccess::get();
+    const auto grouped = access.cast<const NativeCoalescedPlanningRDD>(input);
+    if (!grouped || grouped->get_num_partitions() != 1 || grouped->parent()->get_num_partitions() != 1 ||
+            !access.cast<const c::SinglePartition>(grouped->region()->output_partitioning()) ||
+            !native_coalesced_source_input(*grouped)) return false;
+    const auto source = grouped->source_rdd();
+    return source && !source->cache_generation() && source->source_partitions().size() == 1;
+}
 bool is_single_key_full_outer_hash(e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> join) {
     return join && e::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) &&
         join->left_keys().size()==1 && join->right_keys().size()==1;
@@ -1450,7 +1459,9 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         same_attributes(node->children()[0]->output(),left->region()->output()) && same_attributes(node->children()[1]->output(),right->region()->output()) &&
         left->context()==right->context() && left->services()==right->services() &&
         e::exchange::ValidateRequirements::validate_node(*node),"native Join lost its actual prepared same-query inputs");
-    if (is_complete_single_gather_join_input(left) && is_complete_single_gather_join_input(right)) {
+    const bool fixed_pair = hash && !hash->condition() && access.cast<const c::Inner>(hash->join_type()) &&
+        is_single_fixed_join_input(left) && is_single_fixed_join_input(right);
+    if (fixed_pair || (is_complete_single_gather_join_input(left) && is_complete_single_gather_join_input(right))) {
         qualify_broadcast_parent(left);qualify_broadcast_parent(right);
         (void)join_key_ordinals(left,physical->left_keys());(void)join_key_ordinals(right,physical->right_keys());
         return;
@@ -1549,7 +1560,11 @@ bool NativeJoinPlanningRDD::single_input_domain() const {
     return left_input()->get_num_partitions()==1 && right_input()->get_num_partitions()==1 &&
         (is_computed_join_input(left_input(), sort_merge, full_outer_hash) ||
          is_computed_join_input(right_input(), sort_merge, full_outer_hash) ||
-         (is_complete_single_gather_join_input(left_input()) && is_complete_single_gather_join_input(right_input())));
+         (is_complete_single_gather_join_input(left_input()) && is_complete_single_gather_join_input(right_input())) ||
+         // Only qualify_join_inputs admits two Coalesced parents. Their
+         // immutable identities distinguish this pair from one-bucket Hash.
+         (access.cast<const NativeCoalescedPlanningRDD>(left_input()) &&
+          access.cast<const NativeCoalescedPlanningRDD>(right_input())));
 }
 NativeHashShuffleBinding::Ptr NativeJoinPlanningRDD::input_hash_binding(bool right) const {
     require(!single_input_domain(),"complete Single Join has no Hash witness");

@@ -309,6 +309,8 @@ void metadata_observation_before_io_contract(const fs::path &root) {
     const auto read = client.begin_read_transaction(table, "pin-local", 0, replacement.table_id);
     const auto replay = client.begin_read_transaction(table, "pin-local", replacement.revision,
                                                       replacement.table_id, {}, true);
+    check(read.selected_file_rows == 0 && !replay.selected_file_rows,
+          "empty file plan and snapshot-only acquisition must remain distinct");
     check(read.metadata == replacement.metadata && replay.metadata == read.metadata &&
           scalar(root, "SELECT count(*) FROM ice_reads") == 1, "read replay changed its pin");
     const auto parallel = client.begin_read_transaction(peer, "pin-other", 0, other.table_id);
@@ -1369,11 +1371,18 @@ void partition_overwrite_contract(const fs::path &root) {
         c.abort(conflicted);
         const auto original = c.begin_read_transaction(table,"original",base.revision,base.table_id);
         auto current = c.begin_read_transaction(table,"after-replace",0,base.table_id);
+        check(original.selected_file_rows == 1 && current.selected_file_rows == 2,
+              "file row counts must follow the pinned version");
         check(original.files.size()==1 && current.files.size()==2 &&
               std::find(current.files.begin(),current.files.end(),replacement)!=current.files.end() &&
               std::find(current.files.begin(),current.files.end(),original.files.front())==current.files.end(),
               "overwrite changed old snapshot or lost disjoint append");
 
+        const auto filtered = c.begin_read_transaction(table, "only-one", replacement_head.revision,
+            base.table_id, MetadataIntegerEquality{current.schema.front().id, 1});
+        check(filtered.files == std::vector<std::string>{replacement} && filtered.selected_file_rows == 1,
+              "record count must describe only the files selected by the partition predicate");
+        c.commit_read_transaction(table, "only-one");
         auto appended_conflict = write(replacement_head,"same-partition-append",1);
         c.begin(appended_conflict); seal_key_write(c,appended_conflict,1);
         const auto before_clear = append("append-one-again",1);
@@ -1389,6 +1398,9 @@ void partition_overwrite_contract(const fs::path &root) {
         check(cleared.revision == before_clear.revision+1 && cleared.snapshot != before_clear.snapshot,
               "empty output failed to publish a clear");
         const auto after_clear = c.begin_read_transaction(table,"after-clear",0,base.table_id);
+        check(after_clear.selected_file_rows == 1 &&
+              c.begin_read_transaction(table,"after-replace",replacement_head.revision,base.table_id).selected_file_rows == 2,
+              "read replay must preserve file row counts across partition overwrite");
         check(after_clear.files.size()==1 && after_clear.files.front().find("/append-two/")!=std::string::npos &&
               c.begin_read_transaction(table,"original",base.revision,base.table_id).files==original.files,
               "clear removed a disjoint partition or changed fixed reads");

@@ -19,6 +19,9 @@ struct TableDefinition {
     Schema schema;
     std::optional<SourceSnapshot> snapshot;
     std::optional<TableStatistics> statistics;
+    // Planning estimate for this pinned Iceberg file bag, before residual filters.
+    // Kept separate from analyzed table and column facts.
+    std::optional<uint64_t> selected_file_rows;
     // Fixed-source adapter metadata, keyed by canonical local path/object URI.
     // Planning hints only; never substitutes for snapshot/version validation.
     std::map<std::string, TableStatistics> file_statistics;

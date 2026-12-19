@@ -313,6 +313,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             r.pinned_iceberg_uuid = md->table_uuid;
             return r;
         }
+        if (!transaction_id.empty()) r.selected_file_rows = 0;
         if (!transaction_id.empty() && r.snapshot != 0) {
             MetadataPhase phase("plan_files",transaction_id);
             if (inputs && file_plans.reuse(*inputs, r, equality)) {
@@ -342,6 +343,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 require(task->data_file()->file_format == ice::FileFormatType::kParquet,
                         "only Parquet data supported");
                 r.files.push_back(task->data_file()->file_path);
+                add_file_rows(r.selected_file_rows, task->data_file()->record_count);
             }
             if (inputs) file_plans.remember(*inputs, r, equality);
         }

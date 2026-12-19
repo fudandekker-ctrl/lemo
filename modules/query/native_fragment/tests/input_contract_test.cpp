@@ -222,6 +222,27 @@ TEST_F(NativeFragmentInputs, TaskRestoreRefusesStaleCompiledInputLayout) {
     EXPECT_NO_THROW(lemo::restore_native_task_plan(connection_, original));
 }
 
+TEST_F(NativeFragmentInputs, TaskRestoreRechecksPayloadAndOutputOnEveryAttempt) {
+    auto task = lemo::native_task_fragment(fragment(), {task_source()}, output_schema());
+    lemo::NativeFileInput input;
+    input.port = source_.port;
+    input.empty = true;
+    const auto restore = [&] { return lemo::restore_native_task(connection_, task, {input}); };
+    ASSERT_TRUE(restore());
+    task.payload.push_back('x');
+    rejects([&] { (void)restore(); }, "trailing native fragment payload");
+    rejects([&] { (void)lemo::restore_native_task_plan(connection_, task); }, "trailing native fragment payload");
+    task.payload.pop_back();
+    task.output_schema.front().type = {lemo::TypeKind::Varchar};
+    rejects([&] { (void)restore(); }, "native I/O output schema mismatch");
+    rejects([&] { (void)lemo::restore_native_task_plan(connection_, task); }, "native I/O output schema mismatch");
+    task.output_schema = output_schema();
+    auto retried = restore();
+    ASSERT_TRUE(retried);
+    ASSERT_EQ(retried->types.size(), 1U);
+    EXPECT_EQ(retried->types.front(), d::LogicalType::BIGINT);
+}
+
 std::vector<lemo::NativeTaskSource> offset_sources(const lemo::NativeTaskSource &data, lemo::NativeOffsetRole role) {
     const lemo::NativeTaskSource counts{2, "offset-counts", {
         {21, "pid", {lemo::TypeKind::BigInt}, false}, {22, "rows", {lemo::TypeKind::BigInt}, false}}};

@@ -123,6 +123,8 @@ struct MetadataRead {
     std::optional<uint64_t> deleted_rows;
     std::string pinned_iceberg_uuid = {};
     Schema storage_schema = {}; // Actual versioned native Schema before logical annotations.
+    // Only for an enumerated read. Counts file occurrences before residual predicates.
+    std::optional<uint64_t> selected_file_rows = {};
 };
 struct MetadataDataRewriteCheck {
     MetadataTable table;

@@ -8,6 +8,10 @@ from pathlib import Path
 import time
 
 
+def worker_activity_enabled():
+    return os.environ.get('LEMO_WORKER_TASK_ACTIVITY_ENABLED') in ('1', 'true', 'on')
+
+
 def _matches(name, rows, expected):
     if name in ('scan', 'plain_join'):
         return sorted(rows) == sorted(expected)
@@ -41,11 +45,13 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
             raise ValueError('Unknown, empty or repeated architecture timing case selection')
         cases = tuple(available[name] for name in names)
     traced = os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1'
-    if traced and reference_query is not None:
+    activity_only = not traced and worker_activity_enabled()
+    if (traced or activity_only) and reference_query is not None:
         raise ValueError('DuckDB path comparison requires untraced SQL requests')
     report = {
         'version': 2,
         'session_trace': traced,
+        'worker_activity_only': activity_only,
         'scope': 'Small fixed-source SQL through PG; request through full row consumption; excludes fixture startup, oracle, result checks and shutdown',
         'binary_sha256': hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         'sources': {name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in sources.items()},
@@ -60,10 +66,10 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
     previous_trace = None
     restore_trace = False
     try:
-        if traced:
-            previous_trace = query('SHOW trace')[0][0]
-            restore_trace = True
-            query('SET trace = on')
+        # The control and reference paths may inherit a traced PG session too.
+        previous_trace = query('SHOW trace')[0][0]
+        restore_trace = True
+        query('SET trace = on' if traced else 'SET trace = off')
         for round_index in range(11):
             # Rotate query order without changing work or dropping slow samples.
             for offset in range(len(cases)):
@@ -91,7 +97,7 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
                     sample['status'] = 'result-mismatch'
                     raise AssertionError((name, rows, expected))
                 sample['status'] = 'passed'
-                if traced:
+                if traced or activity_only:
                     # Read only after full consumption, outside the request timer.
                     identity = query('SHOW lemo.session_last_query_id')
                     sample['request_id'] = identity[0][0] if identity and identity[0] else None
@@ -180,7 +186,51 @@ def _execution_id(row):
     return _attempt(row), row['stage_round'], row['worker_id'], row['incarnation']
 
 
-def _request_window(sample, history, tasks, fragments, submits):
+def _fetch_window(elapsed, windows, fetches):
+    # Per-attempt totals do not locate individual calls inside a window.
+    # They are additive only when these enclosing intervals are disjoint.
+    end = total = calls = 0
+    for start, stop, parent in sorted(windows):
+        if start < end:
+            raise ValueError('overlapping post-Submit windows')
+        end = stop
+        records = fetches.get(parent, ())
+        if len(records) != 1:
+            raise ValueError('missing or duplicated Fetch summary')
+        record = records[0]
+        duration, count, batches = record['fetch_ns'], record['fetch_calls'], record['batches']
+        if (any(type(n) is not int for n in (duration, count, batches))
+                or not 0 <= duration <= stop - start or count != batches + 1 or batches < 0):
+            raise ValueError('inconsistent Fetch summary')
+        total += duration
+        calls += count
+    return dict(fetch_window_ns=total, outside_fetch_ns=elapsed - total, fetch_calls=calls)
+
+
+def _duckdb_activity(elapsed, fragments):
+    # Each fragment records a union across DuckDB threads. Without individual
+    # intervals, overlapping envelopes cannot be combined across fragments.
+    spans = []
+    for start, stop, record in fragments:
+        first, last, active, starts = (record.get('duckdb_task_' + key)
+                                       for key in ('first_ns', 'last_ns', 'active_ns', 'starts'))
+        if (any(type(n) is not int for n in (first, last, active, starts))
+                or not start <= first < last <= stop or not 0 < active <= last - first or starts < 1):
+            raise ValueError('missing or inconsistent DuckDB task activity')
+        spans.append((first, last, active, starts))
+    end = total = calls = 0
+    for first, last, active, starts in sorted(spans):
+        if first < end:
+            raise ValueError('overlapping DuckDB task envelopes')
+        end = last
+        total += active
+        calls += starts
+    if not 0 < total <= elapsed:
+        raise ValueError('invalid DuckDB task coverage')
+    return dict(duckdb_task_active_ns=total, outside_duckdb_tasks_ns=elapsed - total, duckdb_task_starts=calls)
+
+
+def _request_window(sample, history, tasks, fragments, submits, fetches, *, activity_only=False):
     selected = [r for r in history if r['event'] == 'attempt_state']
     stages = [r for r in history if r['event'] == 'stage_state']
     if (any(r['state'] != 'selected' for r in selected)
@@ -206,46 +256,87 @@ def _request_window(sample, history, tasks, fragments, submits):
     if {key for key in fragments if key[0] in queries} != set(map(_attempt, selected)):
         raise ValueError('fragment set differs from selected attempts')
     intervals = []
+    post_submit = []
+    activity = []
     parents = set()
     for task in selected:
         fragment, = fragments[_attempt(task)]
+        begin, end = fragment['query_begin_steady_ns'], fragment['query_end_steady_ns']
+        if activity_only:
+            # No Submit trace in this mode. Only use the fragment's own
+            # executor call to check containment, never as a compute estimate.
+            duration = fragment['query_ns']
+            if (any(type(n) is not int for n in (begin, end, duration))
+                    or not 0 < begin < end or abs(end - begin - duration) > 1):
+                raise ValueError('inconsistent fragment activity interval')
+            activity.append((begin, end, fragment))
+            continue
         parent = fragment['trace_parent']
         if not parent or parent in parents:
             raise ValueError('ambiguous submission trace')
         parents.add(parent)
         submit, = submits[parent]
-        begin, end = fragment['query_begin_steady_ns'], fragment['query_end_steady_ns']
         start = submit['begin_steady_ns']
-        if not (submit['completed'] and begin <= start <= start + submit['duration_ns'] <= end
+        returned = start + submit['duration_ns']
+        if not (submit['completed'] and begin <= start <= returned <= end
                 and abs(end - begin - fragment['query_ns']) <= 1):
             raise ValueError('inconsistent Submit and fragment intervals')
         intervals.append((start, end))
-    return dict(_execution_window(sample['elapsed_ns'], intervals), attempts=len(intervals))
+        activity.append((start, end, fragment))
+        post_submit.append((returned, end, parent))
+    # A concurrent Submit can overlap another task's fetch. Subtracting
+    # summed Submit durations from the original union would count it twice.
+    elapsed = sample['elapsed_ns']
+    if activity_only:
+        return dict(attempts=len(activity), **_duckdb_activity(elapsed, activity))
+    nonempty = [(start, end) for start, end, _ in post_submit if start < end]
+    covered = _execution_window(elapsed, nonempty)['execution_window_ns'] if nonempty else 0
+    result = dict(_execution_window(elapsed, intervals), attempts=len(intervals),
+                  post_submit_window_ns=covered, outside_post_submit_ns=elapsed - covered)
+    try:
+        result.update(_fetch_window(elapsed, post_submit, fetches))
+    except (KeyError, TypeError, ValueError) as error:
+        result['fetch_unavailable'] = str(error)
+    try:
+        result.update(_duckdb_activity(elapsed, activity))
+    except ValueError as error:
+        result['duckdb_activity_unavailable'] = str(error)
+    return result
 
 
-def _trace_index(root):
+def _trace_index(root, activity_only):
     history, tasks = defaultdict(list), defaultdict(list)
     for r in _records(root / 'master/logs/query-history.log', {'attempt_state', 'stage_state'}):
         history[r['request_id']].append(r)
-    fragments, submits = defaultdict(list), defaultdict(list)
+    fragments, submits, fetches = defaultdict(list), defaultdict(list), defaultdict(list)
+    if activity_only:
+        task_event, fragment_event = 'candidate_output_published', 'worker_task_activity'
+        events = {task_event, fragment_event}
+    else:
+        task_event, fragment_event = 'task_execution_timing', 'fragment_execution_timing'
+        events = {task_event, fragment_event, 'startup_timing', 'native_fetch_timing'}
     for path in root.glob('worker*.log'):
-        for r in _records(path, {'fragment_execution_timing', 'task_execution_timing', 'startup_timing'}):
-            if r['event'] == 'task_execution_timing':
+        for r in _records(path, events):
+            if r['event'] == task_event:
                 tasks[r['request_id']].append(r)
-            elif r['event'] == 'fragment_execution_timing':
+            elif r['event'] == fragment_event:
                 fragments[_attempt(r)].append(r)
+            elif r['event'] == 'native_fetch_timing':
+                fetches[r['trace_parent']].append(r)
             elif r['phase'] == 'native_plan.submit':
                 submits[r['trace_parent']].append(r)
-    return history, tasks, fragments, submits
+    return history, tasks, fragments, submits, fetches
 
 
 def summarize_execution(root, timing):
     """Join flushed trace records by identity. Never infer a task from wall time."""
-    samples = json.loads(timing.read_text())['samples']
+    report = json.loads(timing.read_text())
+    samples = report['samples']
+    activity_only = report.get('worker_activity_only', False)
     counts = Counter(s.get('request_id') for s in samples)
     failure = None
     try:
-        history, tasks, fragments, submits = _trace_index(root)
+        history, tasks, fragments, submits, fetches = _trace_index(root, activity_only)
     except (KeyError, TypeError, ValueError, OSError) as error:
         # Damage without a reliable request ID can affect any window.
         failure = f'incomplete trace logs: {error}'
@@ -260,10 +351,16 @@ def summarize_execution(root, timing):
             row['unavailable'] = 'missing or duplicated trace request ID'
         else:
             try:
-                row.update(_request_window(sample, history[request], tasks[request], fragments, submits))
+                row.update(_request_window(sample, history[request], tasks[request], fragments, submits, fetches,
+                                           activity_only=activity_only))
             except (KeyError, TypeError, ValueError) as error:
                 row['unavailable'] = str(error)
         results.append(row)
+    scope = ('Single Worker, activity only. ' if activity_only else
+             'Single Worker, unions from Submit start and return through fragment query end; '
+             'Fetch alone excludes consumer callbacks and requires disjoint post-Submit windows. ')
     timing.with_name('architecture-execution.json').write_text(json.dumps({
-        'version': 1, 'scope': 'Single Worker, union of Submit through fragment query end; includes fetch and output callbacks',
+        'version': 1, 'scope': scope + 'DuckDB task activity excludes same-thread writer callbacks and requires '
+                                       'disjoint fragment task envelopes',
+        'worker_activity_only': activity_only,
         'samples': results}, indent=2) + '\n')

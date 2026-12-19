@@ -876,7 +876,6 @@ void copyable_frame_protocol() {
         root.reset();
     });
     rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
-    escaped_access.reset();
     dispatcher = {};
     host.collect();
     check(facts->destroyed == 1, "frame exit releases pins even while escaped copies exist");
@@ -886,11 +885,16 @@ void copyable_frame_protocol() {
     auto fresh = host.make_root<Node>(facts, 83);
     host.invoke([&](PlanningOwnerAccess &access) {
         auto current = access.borrow(fresh);
+        const auto member = access.member(current);
+        check(access.local(member) == current, "fresh Member resolves in the new frame");
+        rejects([&] { (void)escaped_access->local(member); });
+        rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
         rejects([&] { current = *escaped; });
         rejects([&] { *escaped = current; });
         rejects([&] { current = std::move(*escaped); });
         check(current->value() == 83, "a new frame cannot renew an expired lease by assignment");
     });
+    escaped_access.reset();
     fresh.reset();
     host.close(); // An invalid native cell has no lease and cannot block close.
     check(facts->destroyed == 2, "close finalizes new-frame objects without expired-cell retention");
@@ -938,6 +942,7 @@ void frame_exception_invalidates_escapes() {
     auto facts = std::make_shared<Facts>();
     auto root = host.make_root<Node>(facts, 93);
     std::unique_ptr<PlanningBorrow<Node>> escaped;
+    auto retained = host.make_root<Node>(facts, 94);
     PlanningFrameStamp failed_frame;
     bool failed = false;
     try {
@@ -945,19 +950,25 @@ void frame_exception_invalidates_escapes() {
             failed_frame = CurrentAccess::get().frame_stamp();
             auto local = access.borrow(root);
             escaped = std::make_unique<PlanningBorrow<Node>>(local);
+            check(access.borrow(retained)->value() == 94, "pin both objects in the failed frame");
             root.reset();
             throw std::runtime_error("frame body failed");
         });
     } catch (const std::runtime_error &error) { failed = std::string(error.what()) == "frame body failed"; }
     check(failed, "original callback exception is preserved");
+    host.collect();
+    check(facts->destroyed == 1, "exceptional pin cleanup preserves only the external root");
     host.invoke([&](PlanningOwnerAccess &access) {
         auto current = CurrentAccess::get();
         current.check_frame(access.frame_stamp());
         rejects([&] { current.check_frame(failed_frame); });
+        auto fresh = access.borrow(retained);
+        retained.reset();
+        check(fresh->value() == 94, "a surviving object binds a fresh pin after exceptional cleanup");
         rejects([&] { (void)(*escaped)->value(); });
     });
     host.collect(); host.close();
-    check(facts->destroyed == 1, "exceptional frame exit retires all real pins");
+    check(facts->destroyed == 2, "exceptional and replacement frames retire all real pins");
     rejects([&] { (void)(*escaped)->value(); });
     escaped.reset();
 }

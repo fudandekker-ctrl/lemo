@@ -115,6 +115,8 @@ message MetadataRead {
   // Present only when BeginReadTransaction granted a snapshot-only read.
   string pinned_iceberg_uuid = 11;
   repeated ColumnField storage_schema = 12;
+  // Optional sum of record counts for exactly the returned file occurrences.
+  optional uint64 selected_file_rows = 13;
 }
 message MetadataFile {
   string query = 1;

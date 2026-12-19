@@ -32,11 +32,28 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。 `LEMO_ARCHITECTURE_TIMING_TRACE=1` 仅在该计时调用内保存并开启 PG session trace，退出时恢复原值；样本另存 Unix/monotonic 起止锚点，以对齐已有日志，不把不同进程的未校准时钟直接相减。可用 `LEMO_ARCHITECTURE_TIMING_CASES=join,aggregate_join` 显式选择诊断子集，未知、空或重复项拒绝；默认仍执行全部三条，报告列出实际 SQL，局部成功不能覆盖其他 SQL 的失败。恢复 trace 的次生错误单列，保留原查询异常。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
 
-分层诊断可显式选用 `LEMO_ARCHITECTURE_TIMING_CASES=scan,filter,aggregate,plain_join,join,aggregate_join,multi_join`。其中 scan 和 plain_join 在计时外按多重集校验，保留原始顺序。join 包含排序，multi_join 用三份关系输入和全局聚合。对照组可用 `LEMO_ARCHITECTURE_TIMING_DUCKDB=1` 在同一夹具内交替执行嵌入式 DuckDB 并取完结果。该选项与 trace 互斥。
+分层诊断可显式选用 `LEMO_ARCHITECTURE_TIMING_CASES=scan,filter,aggregate,plain_join,join,aggregate_join,multi_join`。其中 scan 和 plain_join 在计时外按多重集校验，保留原始顺序。join 包含排序，multi_join 用三份关系输入和全局聚合。对照组可用 `LEMO_ARCHITECTURE_TIMING_DUCKDB=1` 在同一夹具内交替执行嵌入式 DuckDB 并取完结果。该选项要求关闭会话追踪和 Worker 任务活动采集。
 
 开启 trace 后，Master 的 `query_execution.analysis`、`query_execution.optimizer` 和 `query_execution.physical_plan` 分别记录按依赖顺序读取惰性计划的区间，含缓存命中。`query_execution.optimize` 包含分析和优化，`query_execution.prepare` 记录随后读取准备计划的区间。Worker 的 `native_region.restore` 包含逐节点的 `native_region.connection`，`native_plan.submit` 只覆盖 DuckDB Submit 调用，后续 Fetch 仍可能执行计算。嵌套区间不可相加，多任务累计时间不代表关键路径。macOS 详细 trace 会额外解析调用栈符号，延迟基线使用关闭 trace 的独立样本。
 
 在上述 PG 夹具开启 trace 时，每次完整消费结果后在计时外读取 `SHOW lemo.session_last_query_id`。服务日志关闭后，`architecture-execution.json` 按请求关联 Master 选中的 Attempt、Worker 的 `fragment_execution_timing` 和同一 `trace_parent` 的 `native_plan.submit`。在同一 Worker 实例的单调时钟上，对各次 Submit 开始到 `query_end_steady_ns` 的区间取并集，得到 `execution_window_ns`。请求耗时减去该并集得到 `outside_execution_ns`。每个任务自身的绑定早于 Submit，只有与其他任务执行区间重叠的部分会被扣除。区间包含 DuckDB 内部准备、Fetch 以及区间内的输出回调，差值含 trace 成本，不能当作纯计算或无追踪框架耗时。按轮次核对 Stage 起止与选中数量，再核对 Worker 任务身份和片段集合。跨实例、重试、缺失或歧义记录标记为 `unavailable`，不填估算值。无法确定受影响请求的日志损坏会使该批分解不可用，原始计时仍保留。
+
+同一批有效样本另给出 `post_submit_window_ns` 和 `outside_post_submit_ns`。前者逐任务改用 `native_plan.submit` 计时结束到片段查询结束的区间，重新取并集；相同端点贡献零时长。后者为完整请求减去该并集。两种窗口外时间之差只包含未与其他任务后续执行重叠的 Submit 时间，不能直接累加各任务提交耗时。DuckDB 2.0.0 的 `ResultStreamBase::FetchUnitInternal` 可驱动任务执行或等待，提交与取数也可能同后台计算重叠。两种口径用于判断计量边界的影响，均不直接代表纯 SQL 计算。
+
+为区分输出回调与 DuckDB 取数，同步原生查询在 trace 开启且完整读到 EOF 后记录一条 `native_fetch_timing`。它按同一 `trace_parent` 汇总各次 `QueryResultStream::Fetch` 墙钟，含末次空取数，排除两次调用之间的消费、取消检查与结果处理。每个选中任务的 `fetch_calls` 必须等于非空批次数加一。仅当任务的提交返回至片段查询结束区间互不重叠时，报告才将各任务的取数时间相加得到 `fetch_window_ns`，并给出请求总调用数 `fetch_calls` 和完整请求减去取数时间的 `outside_fetch_ns`。区间重叠时，累计值不足以还原并集。此时或关联汇总缺失、重复、计数或耗时不合法时，单列 `fetch_unavailable`，保留可核实的原窗口。Fetch 仍包含等待和可能由 DuckDB 触发的写出，后台执行也可能发生在 Fetch 之外。三种口径仅用于衡量窗口选择的影响。
+
+为减少把 Submit 准备、取数等待和输出时间算入 SQL 计算的偏差，开启 trace 时还记录 DuckDB 的任务活动。Worker 在片段绑定末尾向当前连接临时注册 `ClientContextState`，在查询结束或异常退出时撤销。依据 DuckDB 2.0.0 的 `src/parallel/{executor_task,task_executor,task_notifier}.cpp` 和 `test/api/test_lifecycle_hooks.cpp`，按线程配对 `OnTaskStart` 与 `OnTaskStop`，允许嵌套。每个线程扣掉自己进入 Worker 的 `append` 回调的时间，再对所有线程的活动区间取并集，其他线程仍在执行时继续计时。
+
+`fragment_execution_timing` 只保存活动并集时长、任务启动次数及首次启动与末次停止的单调时钟读数。仅当所有选中片段都有完整记录、各自首尾在 Submit 开始至查询结束内且片段间任务首尾区间互不重叠时，才汇总请求的 `duckdb_task_active_ns` 和 `duckdb_task_starts`，用完整请求减去并集得到 `outside_duckdb_tasks_ns`。已有请求关联有效但任务活动不可核实时单列 `duckdb_activity_unavailable`，不影响其他窗口。此口径仍包含任务内部的 I/O、等待和调度，无法覆盖未通知此连接的工作，也受追踪本身影响。不可当作纯 SQL CPU 时间或与其他窗口直接相加。
+
+在常驻 PG 夹具中，可用下列命令单独采集 Worker 任务活动，避免详细追踪的 RPC 记录和调用栈符号化开销。保持同一构建和输入，另跑关闭该开关的完整请求，交替顺序核对观测扰动。
+
+```bash
+LEMO_ARCHITECTURE_TIMING=1 LEMO_ARCHITECTURE_TIMING_TRACE=0 LEMO_QUERY_TRACE_ENABLED=0 LEMO_WORKER_TASK_ACTIVITY_ENABLED=1 \
+  python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input
+```
+
+所有计时模式都保存 PG 会话追踪设置并在退出时恢复。除显式请求完整追踪外，无探针对照、轻量模式和 DuckDB 对照都临时关闭 PG 会话追踪，避免继承已有会话设置。进程级追踪独立控制后台清理等 RPC 的记录，性能对照两侧都应关闭 `LEMO_QUERY_TRACE_ENABLED`。轻量模式完整取数后在计时外读取请求 ID。报告以 `worker_activity_only` 标明模式。用 Master 选中的 Attempt 与 Worker 的 `candidate_output_published` 核对轮次和实例，再按执行身份关联 `worker_task_activity`。只验证活动首尾落在对应片段的查询区间内，沿用单 Worker、活动区间互不重叠等条件。身份不匹配、记录缺失或重复时给出 `unavailable`，不推算 Submit 和 Fetch 窗口。若同时指定 `LEMO_ARCHITECTURE_TIMING_TRACE=1`，本次测量使用完整追踪并复用同一观察器。任务活动仍受回调和日志开销影响。
 
 排序 Join 的 Range 采样可按同一请求的 trace ID 核对。`spark_read.range_partitioning` 从构造 RangePartitioner 到生成分区边界，含采样 Job 和可能的重采样。`spark_read.range_sample_read` 从 Job 返回并检查交付物后开始，到该次本地读取器释放为止。其中 `preparation_reader.acquire` 覆盖[借用实例](../reference/rdd-core.md#preparation-job-artifact-lifetime)，未命中才嵌套 `preparation_reader.database`（实例构造）。`preparation_reader.connect`、`preparation_reader.parquet_query`、`preparation_reader.close` 分别测连接创建、同步 Parquet 查询和关闭连接、撤销授权及归池检查。未归池实例在成员析构时销毁，该销毁只计入外层回读。`spark_read.range_sample_consume` 覆盖类型核对、Fetch 和样本收集。配置、路径授权、查询结果对象析构及计时记录等开销未单列。子查询也使用同一读取器，统计 Range 时只取回读区间内的事件。
 

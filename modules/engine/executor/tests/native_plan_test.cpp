@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/executor/executor.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include "duckdb/main/relation.hpp"
@@ -22,6 +24,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <sstream>
 #include <unistd.h>
 #include <optional>
 #include <algorithm>
@@ -493,6 +496,39 @@ TEST(NativePlan, NativePlanExecutionAndInterruption) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativePlan, SynchronousFetchTraceRequiresCompleteDrain) {
+    NativePlanDirectory directory;
+    lemo::DuckDBExecutor executor((directory.path / "spill").string());
+    const auto path = (directory.path / "input.parquet").string();
+    executor.query("COPY (SELECT i::BIGINT k FROM range(10000) t(i)) TO " +
+        lemo::sql_string(path) + " (FORMAT PARQUET)");
+    lemo::drain_logging();
+    std::ostringstream log;
+    struct Restore {
+        int trace;
+        std::streambuf *sink;
+        ~Restore() {
+            lemo_query_trace_exchange(trace);
+            lemo::drain_logging();
+            std::cerr.rdbuf(sink);
+        }
+    } restore{lemo_query_trace_exchange(0), std::cerr.rdbuf(log.rdbuf())};
+    EXPECT_EQ(executor.query(scan(path, 10)).rows, 9989u);
+    lemo_query_trace_exchange(1);
+    EXPECT_THROW(executor.query(scan(path, 10), [](duckdb_data_chunk) { return false; }), lemo::Cancelled);
+    const auto full = executor.query(scan(path, 10));
+    EXPECT_GT(full.batches, 1u);
+    EXPECT_EQ(executor.query(scan(path, 10000)).rows, 0u);
+    lemo::drain_logging();
+    std::istringstream records(log.str());
+    std::vector<std::string> summaries;
+    for (std::string line; std::getline(records, line);)
+        if (line.find("\"event\":\"native_fetch_timing\"") != std::string::npos) summaries.push_back(line);
+    ASSERT_EQ(summaries.size(), 2u);
+    EXPECT_NE(summaries[0].find("\"fetch_calls\":" + std::to_string(full.batches + 1) + ","), std::string::npos);
+    EXPECT_NE(summaries[1].find("\"fetch_calls\":1,"), std::string::npos);
 }
 
 int main(int argc, char **argv) {

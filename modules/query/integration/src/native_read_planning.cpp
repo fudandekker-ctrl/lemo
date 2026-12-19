@@ -62,11 +62,18 @@
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -558,36 +565,174 @@ public:
         return c::NodeFactory<NativeReadConstruction>::make(access,session(),query()->without_cache_substitution(),
             backend(),source_coalesced_aqe(),source_single_hash_aqe(),preparation_aqe_);
     }
-    e::SparkPlan::Ptr single_fixed_partition_sort(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) const {
+    static bool deterministic(const e::SparkPlan::Ptr &node) {
+        for (const auto &expression : node->expressions())
+            if (!expression || !expression->deterministic() ||
+                    expression->exists([](const c::Expression::Ptr &child) {
+                        return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(child));
+                    })) return false;
+        return true;
+    }
+    static bool single_fixed_partition(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &child,
+            bool allow_join) {
+        const auto row_input = [&](e::SparkPlan::Ptr node) {
+            while (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) {
+                if (!deterministic(node)) return e::SparkPlan::Ptr{};
+                node = node->children().front();
+            }
+            return node;
+        };
+        const auto fixed_scan = [&](const e::SparkPlan::Ptr &node)
+                -> e::PlanningBorrow<const e::datasources::v2::BatchScanExec> {
+            const auto scan = access.cast<const e::datasources::v2::BatchScanExec>(node);
+            if (!scan || !scan->runtime_filters().empty() || scan->key_grouped_partitioning() ||
+                    !access.cast<const NativeQueryTable>(scan->table())) return {};
+            return scan;
+        };
+        auto input = row_input(child);
+        if (const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(input)) {
+            // A broadcast hash join preserves the streamed partition domain.
+            // Require a direct, independent build. Never infer cardinality from
+            // a requested partition count or UnknownPartitioning(1).
+            if (!allow_join || !deterministic(join)) return false;
+            const bool left = join->build_side() == c::BuildLeft;
+            const auto build = access.cast<const e::exchange::BroadcastExchangeExec>(left ? join->left() : join->right());
+            if (!build || !fixed_scan(row_input(build->child()))) return false;
+            input = row_input(left ? join->right() : join->left());
+        }
+        const auto scan = fixed_scan(input);
+        if (!scan) return false;
+        const auto parts = scan->input_partitions();
+        return parts.size() == 1 && access.cast<const NativeFixedInputPartition>(parts.front());
+    }
+    // Only a terminal, independently scanned pair can replace an automatic
+    // broadcast. Do not cross an explicit distribution or a finite consumer.
+    e::SparkPlan::Ptr prefer_single_join(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &plan) const {
+        if (::lemo::is_native_projection(plan) || access.cast<const e::FilterExec>(plan)) {
+            if (!deterministic(plan)) return plan;
+            const auto child = plan->children().front();
+            const auto rewritten = prefer_single_join(access, child);
+            return rewritten == child ? plan : plan->with_new_children({rewritten});
+        }
+        const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(plan);
+        if (!join || !access.cast<const c::Inner>(join->join_type()) || join->condition() ||
+                join->is_null_aware_anti_join() || !join->output_ordering().empty()) return plan;
+        const auto settings = session()->planner()->settings().join_selection;
+        const auto logical = access.cast<const c::Join>(join->logical_link());
+        if (settings.requested_strategy != e::RequestedJoinStrategy::Auto || !logical ||
+                !logical->hint().is_empty() || !deterministic(join)) return plan;
+        const bool build_left = join->build_side() == c::BuildLeft;
+        const auto exchange = access.cast<const e::exchange::BroadcastExchangeExec>(
+            build_left ? join->left() : join->right());
+        const auto options = session()->native_batch_preparation_options();
+        if (!exchange || !options) return plan;
+        const auto left = build_left ? exchange->child() : join->left();
+        const auto right = build_left ? join->right() : exchange->child();
+        const auto left_keys = join->left_keys(), right_keys = join->right_keys();
+        if (left_keys.empty() || left_keys.size() != right_keys.size()) return plan;
+        // Preparation can turn null-safe equality and arbitrary expressions
+        // into direct-looking slots. Check the logical predicates as well as
+        // the final slots. Preserve existing bound, lossless key widening.
+        const auto condition = logical->condition();
+        if (!condition) return plan;
+        const auto predicates = c::PredicateHelper::split_conjunctive_predicates(*condition);
+        if (predicates.size() != left_keys.size()) return plan;
+        const auto column = [&](const c::Expression::Ptr &key) {
+            if (access.cast<const c::AttributeReference>(key)) return true;
+            const auto cast = access.cast<const c::Cast>(key);
+            return cast && !cast->is_try_cast() && cast->binding_matches_input() &&
+                cast->native_binding()->safe_numeric_widening && !cast->throwable() && cast->deterministic() &&
+                access.cast<const c::AttributeReference>(cast->child());
+        };
+        for (size_t i = 0; i < left_keys.size(); ++i) {
+            const auto eq = access.cast<const c::EqualTo>(predicates[i]);
+            const auto lhs = access.cast<const c::AttributeReference>(left_keys[i]);
+            const auto rhs = access.cast<const c::AttributeReference>(right_keys[i]);
+            if (!eq || !column(eq->left()) || !column(eq->right()) || !lhs || !rhs ||
+                    !lhs->data_type().EqualsIncludingCollation(rhs->data_type())) return plan;
+        }
+        // EnsureRequirements prefers SinglePartition only within the size
+        // budget on BOTH sides. Use the original links before wrapping them.
+        const auto eligible = [&](const e::SparkPlan::Ptr &input) {
+            const auto link = input->logical_link();
+            if (!link || !single_fixed_partition(access, input, false)) return false;
+            const auto &requirements = options->requirements;
+            const auto bytes = link->stats(requirements.statistics).size_in_bytes;
+            if (bytes < 0 || bytes > requirements.max_single_partition_bytes) return false;
+            for (auto node = input; ::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node);
+                    node = node->children().front()) {
+                for (const auto &expr : node->expressions()) if (expr->throwable()) return false;
+            }
+            return true;
+        };
+        if (!eligible(left) || !eligible(right)) return plan;
+        const auto l = c::NodeFactory<e::CoalesceExec>::make(access, 1, left);
+        const auto r = c::NodeFactory<e::CoalesceExec>::make(access, 1, right);
+        const auto local = c::NodeFactory<e::joins::ShuffledHashJoinExec>::make(access, left_keys, right_keys,
+            join->join_type(), join->build_side(), join->condition(), l, r, false, settings.require_all_cluster_keys);
+        if (!e::exchange::ValidateRequirements::validate_node(*local)) return plan;
+        local->copy_tags_from(*join);
+        local->set_logical_link(logical);
+        return local;
+    }
+    e::SparkPlan::Ptr single_partition_global_aggregate(e::PlanningOwnerAccess &access,
+            const e::SparkPlan::Ptr &plan, bool allow_local_join) const {
+        using Hash = e::aggregate::HashAggregateExec;
+        const auto global_phase = [&](const e::PlanningBorrow<const Hash> &node, c::AggregateMode mode) {
+            if (!node || node->is_streaming() || !node->grouping_expressions().empty()) return false;
+            const auto calls = node->aggregate_expressions();
+            return !calls.empty() && std::all_of(calls.begin(), calls.end(), [&](const auto &call) {
+                return call->mode() == mode && !call->is_distinct();
+            });
+        };
+        const auto final = access.cast<const Hash>(plan);
+        if (!global_phase(final, c::AggregateMode::Final) ||
+                !access.cast<const c::AllTuples>(final->required_child_distribution().front())) return plan;
+        const auto gather = access.cast<const e::exchange::ShuffleExchangeExec>(final->child());
+        if (!gather || gather->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+                !access.cast<const c::SinglePartition>(gather->output_partitioning())) return plan;
+        const auto partial = access.cast<const Hash>(gather->child());
+        if (!global_phase(partial, c::AggregateMode::Partial) || partial->required_child_distribution_expressions() ||
+                !deterministic(final) || !deterministic(partial) ||
+                !single_fixed_partition(access, partial->child(), true)) return plan;
+        // Keep both AggUtils phases and their original buffer attributes.
+        // A single Join already satisfies AllTuples. Add a narrow certificate
+        // only when the producer cannot expose the proven distribution.
+        auto input = allow_local_join ? prefer_single_join(access, partial->child()) : partial->child();
+        if (input == partial->child() || !input->output_partitioning()->satisfies(*final->required_child_distribution().front()))
+            input = c::NodeFactory<e::CoalesceExec>::make(access, 1, input);
+        const auto local = partial->with_new_children({input});
+        if (!local->output_partitioning()->satisfies(*final->required_child_distribution().front())) return plan;
+        return final->with_new_children({local});
+    }
+    e::SparkPlan::Ptr simplify_terminal_distribution(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan,
+            bool table_write, bool allow_local_join = true) const {
         if (::lemo::is_native_projection(plan) || access.cast<const e::CollectLimitExec>(plan)) {
             // These terminal operators have no co-partitioned sibling.
             const auto child = plan->children().front();
-            auto rewritten = single_fixed_partition_sort(access, child);
+            auto rewritten = simplify_terminal_distribution(access, child, table_write,
+                allow_local_join && !access.cast<const e::CollectLimitExec>(plan) && deterministic(plan));
             return rewritten == child ? plan : plan->with_new_children({rewritten});
         }
+        // Explicit source admission authenticates the original QueryExecution
+        // even with AQE disabled. Keep its exchanges intact.
+        const bool ordinary_read = !table_write && !source_coalesced_aqe();
+        if (ordinary_read && access.cast<const e::aggregate::HashAggregateExec>(plan))
+            return single_partition_global_aggregate(access, plan, allow_local_join);
+        if (ordinary_read && allow_local_join && (access.cast<const e::joins::BroadcastHashJoinExec>(plan) ||
+                access.cast<const e::FilterExec>(plan))) return prefer_single_join(access, plan);
         const auto sort = access.cast<const e::SortExec>(plan);
         if (!sort || !sort->global() || sort->test_spill_frequency() > 0) return plan;
         const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(sort->child());
         if (!exchange || exchange->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
                 !access.cast<const c::RangePartitioning>(exchange->output_partitioning())) return plan;
-        auto leaf = exchange->child();
-        while (::lemo::is_native_projection(leaf) || access.cast<const e::FilterExec>(leaf)) {
-            for (const auto &expression : leaf->expressions())
-                if (!expression || !expression->deterministic() ||
-                        expression->exists([](const c::Expression::Ptr &child) {
-                            return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(child));
-                        })) return plan;
-            leaf = leaf->children().front();
-        }
-        const auto scan = access.cast<const e::datasources::v2::BatchScanExec>(leaf);
-        if (!scan || !scan->runtime_filters().empty() || scan->key_grouped_partitioning() ||
-                !access.cast<const NativeQueryTable>(scan->table())) return plan;
-        const auto parts = scan->input_partitions();
-        if (parts.size() != 1 || !access.cast<const NativeFixedInputPartition>(parts.front())) return plan;
+        if (!single_fixed_partition(access, exchange->child(), ordinary_read && deterministic(sort))) return plan;
         // Coalesce(1) certifies SinglePartition in the existing narrow
         // RDD. With one actual split it neither gathers nor repartitions rows.
-        const auto single = c::NodeFactory<e::CoalesceExec>::make(access, 1, exchange->child());
-        return sort->with_new_children({single});
+        auto input = ordinary_read && allow_local_join ? prefer_single_join(access, exchange->child()) : exchange->child();
+        if (input == exchange->child() || !input->output_partitioning()->satisfies(*sort->required_child_distribution().front()))
+            input = c::NodeFactory<e::CoalesceExec>::make(access, 1, input);
+        return sort->with_new_children({input});
     }
     e::SparkPlan::Ptr select_global_ntile(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &plan,
             int32_t partitions) const {
@@ -649,13 +794,14 @@ public:
             e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
         return c::NodeFactory<e::SortExec>::make(access,promised,true,collected);
     }
-    e::SparkPlan::Ptr fixed_sort_plan() const { return e::CurrentAccess::get().local(fixed_sort_plan_); }
+    e::SparkPlan::Ptr fixed_terminal_plan() const { return e::CurrentAccess::get().local(fixed_terminal_plan_); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
             std::vector<NativePreparedCacheJob> &caches, std::optional<PendingCacheInput> &plain_cache,
             const std::shared_ptr<NativeJobStageIds> &stage_ids,
             physical::PlanIdentity identity,physical::SessionId session,
-            const PlanningRequestContext &request, native_rdd_execution_detail::RangeCompilationReuse *range_reuse) const {
+            const PlanningRequestContext &request, native_rdd_execution_detail::RangeCompilationReuse *range_reuse,
+            bool table_write) const {
         auto active=this->session()->activate_query();
         StartupTrace timing("master", "spark_read.prepare_next");
         const bool preparation_available = preparation_aqe_ && stage_ids && conf.adaptive_execution_enabled();
@@ -707,13 +853,13 @@ public:
                 e::adaptive::AdaptiveExecutionContext::Ptr{});
         }();
         if (!controller_) {
-            if (auto fixed = fixed_sort_plan()) {
+            if (auto fixed = fixed_terminal_plan()) {
                 plan = fixed;
             } else {
-                auto simplified = select_global_ntile(access,single_fixed_partition_sort(access,plan),
+                auto simplified = select_global_ntile(access,simplify_terminal_distribution(access,plan,table_write),
                     conf.num_shuffle_partitions());
                 if (simplified != plan) {
-                    fixed_sort_plan_ = access.member(simplified);
+                    fixed_terminal_plan_ = access.member(simplified);
                     plan = simplified;
                 }
             }
@@ -1110,7 +1256,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); visitor->Trace(controller_); visitor->Trace(prepared_services_);
         visitor->Trace(adaptive_context_);
-        visitor->Trace(subquery_controller_); visitor->Trace(fixed_sort_plan_);
+        visitor->Trace(subquery_controller_); visitor->Trace(fixed_terminal_plan_);
     }
 private:
     mutable c::PlanningFields<Stored> fields_;
@@ -1119,7 +1265,7 @@ private:
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> controller_;
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> subquery_controller_;
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
-    mutable cppgc::Member<const e::SparkPlan> fixed_sort_plan_;
+    mutable cppgc::Member<const e::SparkPlan> fixed_terminal_plan_;
 };
 template<class Action> decltype(auto) native_read_errors(Action &&action, const PlanningCheck *cancelled = nullptr) {
     try { return std::forward<Action>(action)(); }
@@ -1462,7 +1608,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         try {
                             access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,plain_cache,
-                                jobs?stage_ids:nullptr,identity,session,request,reuse);
+                                jobs?stage_ids:nullptr,identity,session,request,reuse,table_write);
                         } catch (...) {
                             try { settle_preparation_failure(access,std::current_exception()); } catch (...) {}
                             throw;
@@ -1667,7 +1813,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         const auto source=candidate->execute();
                         return e::PlanningRDD::Ptr(c::NodeFactory<e::SQLPlanningRDD>::make(access,source,*query_conf));
                     }
-                    if (const auto fixed = state->fixed_sort_plan()) {
+                    if (const auto fixed = state->fixed_terminal_plan()) {
                         auto active = state->session()->activate_query();
                         fixed->bind_rdd_backend(state->backend());
                         const auto source = fixed->execute();
@@ -1688,7 +1834,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 }
                 check_cancelled();
                 const auto sql_conf = state->session()->sql_conf();
-                const bool allow_source_hash = !table_write && !state->controller() && !state->fixed_sort_plan() &&
+                const bool allow_source_hash = !table_write && !state->controller() && !state->fixed_terminal_plan() &&
                     sql_conf->adaptive_execution_enabled() && state->source_single_hash_aqe();
                 using Reuse = native_rdd_execution_detail::RangeCompilationReuse;
                 std::shared_ptr<Reuse> source_reuse;

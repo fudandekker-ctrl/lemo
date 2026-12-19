@@ -202,6 +202,9 @@ TEST(FoundationEncoding, WireEscapingCountingAndSignedMinimumAreExact) {
     EXPECT_EQ(number.size().bytes, 20u);
     WireSizeCounter hex; hex << wire_quoted_hex(std::string("\0\xff", 2));
     EXPECT_EQ(hex.size().bytes, 6u);
+    std::ostringstream encoded;
+    encoded << wire_quoted_hex("") << wire_quoted_hex(std::string("\0\x0f\x10\x80\xab\xff", 6));
+    EXPECT_EQ(encoded.str(), "\"\"\"000f1080abff\"");
     EXPECT_THROW(counter << std::string_view("x\0y", 3), std::invalid_argument);
 }
 }

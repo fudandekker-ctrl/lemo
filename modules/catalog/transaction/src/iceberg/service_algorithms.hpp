@@ -79,6 +79,14 @@
 #include <limits>
 
 namespace lemo::metadata::service_algorithms {
+inline void add_file_rows(std::optional<uint64_t> &total, int64_t rows) {
+    if (!total) return;
+    if (rows < 0 || uint64_t(rows) > UINT64_MAX - *total)
+        total.reset();
+    else
+        *total += uint64_t(rows);
+}
+
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 inline void require(bool ok, const std::string &message) {

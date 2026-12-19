@@ -1023,7 +1023,7 @@ RightOuter BuildLeft 增量沿上述 Identity 广播路径，`do_execute`、QE �
 
 等值分支先判 hash 资格；有 hint 时按 BHJ → hinted SMJ → SHJ → hinted Cartesian 的源顺序尝试，不适用时进入普通顺序 BHJ → SHJ → SMJ → Cartesian → BNLJ。LeftSingle 不允许 SMJ。BHJ/SHJ/SMJ 接收提取后的 otherCondition，Cartesian 和最终 BNLJ 接收原始完整 ON（包括已提取的等值条件）。单列 NAAJ 保持独立模式分支，固定 LeftAnti/BuildRight/无 residual/NAAJ=true；其源分支不受自动广播阈值或普通 hash 资格判断约束。关闭该优化后保留普通 anti 的完整条件。
 
-非等值分支先按 JoinType/大小计算 desiredBuildSide，随后按 hinted Broadcast NL、hinted Cartesian、普通 Broadcast NL、普通 Cartesian、最终 Broadcast NL 的源流程选型；NO_BROADCAST_AND_REPLICATION 的两侧排除及 requiredBuildSide 复用 helper。特别保留代码实际行为：只有一侧符合广播条件时直接采用该侧，不根据上方源注释另加 outer-side 过滤。所选 BNLJ 的全局匹配协调/局部执行资格仍以[BNLJ 合同](#broadcast-nested-loop)为准；选型存在不代表该执行分支已经接入。
+非等值分支先按 JoinType/大小计算 desiredBuildSide，随后按 hinted Broadcast NL、hinted Cartesian、普通 Broadcast NL、普通 Cartesian、最终 Broadcast NL 的源流程选型；NO_BROADCAST_AND_REPLICATION 的两侧排除及 requiredBuildSide 复用 helper。Spark 在只有一侧符合广播条件时直接采用该侧。其 BroadcastNestedLoopJoinExec.defaultJoin 对广播保留侧的单侧外连接跨分区合并匹配位图。NativeReadPlannerBackend 不具备该能力，自动按大小选择时跳过这种候选，沿原有最终回退让保留侧流式执行。显式策略及提示仍按原规则选型和校验。所选 BNLJ 的全局匹配协调/局部执行资格仍以[BNLJ 合同](#broadcast-nested-loop)为准；选型存在不代表该执行分支已经接入。
 
 JoinSelectionConfig 保存 JoinSelectionOptions、BHJ 展开配置和 shuffled requireAllClusterKeys 的查询配置快照；尚无全局 session/config 权威。Spark UnsafeRowUtils 的 hash 稳定性与 RowOrdering.isOrderable 分别由必需的 HashKeySupport(key)、OrderableKeys(keys) 后端事实接口替代；Literal.default 沿既有显式原生工厂，不能在 planner 中计算值或假定所有 native 类型可哈希/排序。默认原生能力工厂及完整 BindingEnvironment 未安装。提供者缺失在构造时拒绝，提供者/统计异常传播，不吞异常伪装成普通 fallback。左右统计的读取及分支短路按源保留：等值单侧显式 hint 可避免大小读取，双侧 hint 需选较小侧；非等值 desiredBuildSide 仍按源提前求值。
 

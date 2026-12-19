@@ -2369,12 +2369,24 @@ void pruned_map_filter_contracts() {
     NativeExecutionRegionNode shared_node{1,producer,{{2,0,2}},true};
     NativeExecutionRegionNode consumer{2,fragment,{{1,0,1},{2,1,0}}};
     const auto shared=make_native_region_base({{shared_node,consumer},{{0,2}}},sources)->fragment();
+    // Independently bound sibling trees reuse local table indexes. Check
+    // both grafts, and a mixed graft with one freshly bound file.
+    shared_node.shared = false;
+    const auto mixed = make_native_region_base({{shared_node, consumer}, {{0, 2}}}, sources)->fragment();
+    auto left_graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT * FROM lemo_fragment_input_1()"));
+    const auto left_native = serialize_native_fragment(owner, left_graph);
+    auto left_schema = schema;
+    for (size_t i = 0; i < left_schema.size(); ++i) left_schema[i].name = left_native.names[i];
+    const auto left = native_task_fragment(left_native, {sources[0]}, std::move(left_schema));
+    NativeExecutionRegionNode sibling{2, left, {{1, 0, 1}}};
+    NativeExecutionRegionNode join{3, fragment, {{1, 2, 0}, {2, 1, 0}}};
+    const auto tree = make_native_region_base({{shared_node, sibling, join}, {{0, 3}}}, sources)->fragment();
     auto expected_result=receiver.Query(sql(relations[0],relations[1]));
     auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
     // Install the production callback before the test's post-optimization observer.
     (void)restore_native_task(receiver,fragment,inputs);
     register_filter_observer(receiver);
-    for (const auto *candidate : {&fragment,&region,&shared}) for (unsigned mode=0;mode<4;++mode) {
+    for (const auto *candidate : {&fragment,&region,&shared,&mixed,&tree}) for (unsigned mode=0;mode<4;++mode) {
         execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":
                          mode==3?"SET disabled_optimizers='extension'":"SET disabled_optimizers=''");
         if (mode==2)execute(receiver,"PRAGMA disable_optimizer");
@@ -2388,6 +2400,36 @@ void pruned_map_filter_contracts() {
         if (mode==0) require(observation->pruned_scan,"wide filter fixture did not exercise column pruning");
         if (mode==2)execute(receiver,"PRAGMA enable_optimizer");
     }
+    // Exercise the single Shuffle sink, including failure and a fresh retry
+    // on the same connection. A consumed tree must not escape the attempt.
+    bool append_attempted = false;
+    const NativeTaskOutputFactory rejecting = [&](uint32_t, const auto &) {
+        return NativeTaskOutputSink{[&](d::DataChunk &) {
+            append_attempted = true;
+            throw std::runtime_error("reject region output");
+        }};
+    };
+    fails([&] {
+        auto failed = restore_native_task(receiver, tree, inputs, rejecting);
+        auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(failed)));
+        (void)collect(*result);
+    }, "reject region output");
+    require(append_attempted, "region failed before reaching the Shuffle sink");
+    Rows delivered;
+    auto retry = restore_native_task(receiver, tree, inputs, [&](uint32_t port, const auto &types) {
+        require(port == 0 && types == graph.types, "region changed the Shuffle output signature");
+        return NativeTaskOutputSink{[&](d::DataChunk &chunk) {
+            for (d::idx_t i = 0; i < chunk.size(); ++i) {
+                auto &row = delivered.emplace_back();
+                for (d::idx_t j = 0; j < chunk.ColumnCount(); ++j)
+                    row.push_back(chunk.GetValue(j, i).ToString());
+            }
+        }};
+    });
+    auto retried = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(retry)));
+    require(collect(*retried) == Rows{{std::to_string(expected.size())}}, "region sink count changed");
+    std::sort(delivered.begin(), delivered.end());
+    require(delivered == expected, "region retry lost or duplicated output");
     std::filesystem::remove_all(directory);
 }
 void optimizer_contract(){

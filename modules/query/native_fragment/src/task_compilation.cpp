@@ -25,7 +25,13 @@ bool wire_type_matches(const DataType &wire,const d::LogicalType &type) {
 
 std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const NativeTaskFragment &fragment) {
     if (is_native_sample(fragment)) return task_sources(connection, decode_native_sample(fragment).input);
-    auto layout=native_fragment_layout(connection,fragment.payload);
+    TaskFragmentReader reader(connection, fragment);
+    return reader.sources();
+}
+
+const std::vector<NativeFragmentSource> &TaskFragmentReader::sources() & {
+    const auto &fragment = task_;
+    const auto &layout = read_layout();
     if(layout.sources.size()!=fragment.sources.size())throw std::invalid_argument("native I/O source count mismatch");
     for(const auto &source:fragment.sources) {
         const auto found=std::find_if(layout.sources.begin(),layout.sources.end(),[&](const auto &s){return s.port==source.port;});
@@ -38,11 +44,11 @@ std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const N
     return layout.sources;
 }
 
-NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragment &fragment) {
+NativeFragment TaskFragmentReader::signature() {
+    const auto &fragment = task_;
     NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
     result.metrics = fragment.metrics;
-    result.payload = fragment.payload;
-    const auto layout=native_fragment_layout(connection,fragment.payload);
+    const auto &layout = read_layout();
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?fragment.output_schema.size()-1:fragment.output_schema.size();
     if(layout.outputs.size()!=(route?width+2:width))throw std::invalid_argument("native I/O output width mismatch");

@@ -453,6 +453,7 @@ void restrict_rewrite_sources(TableCatalog &fixed, const std::vector<std::string
     if (fixed.empty())
         throw std::invalid_argument("rewrite inputs differ from the pinned snapshot");
     auto &input = fixed.begin()->second;
+    input.selected_file_rows.reset();
     const std::set<std::string> paths(rewrite_files.begin(), rewrite_files.end());
     auto &uris = input.object_uris;
     uris.erase(std::remove_if(uris.begin(), uris.end(), [&](const auto &uri) { return !paths.count(uri); }), uris.end());
@@ -555,6 +556,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
             if (file.rfind("hdfs://",0)==0 || file.rfind("s3://",0)==0) result.object_uris.push_back(file);
             else result.files.emplace_back(file);
         }
+        result.selected_file_rows = read.selected_file_rows;
         result.snapshot=fixed;return result;
     }
     CatalogClient catalog(*catalog_endpoint_);LocalFileIO io;IcebergTableFormat format(extensions_);

@@ -2,8 +2,93 @@
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <unistd.h>
+
+namespace {
+lemo::SchedulingHooks empty_cluster_hooks() {
+    lemo::SchedulingHooks hooks;
+    hooks.discover = [] { return std::vector<lemo::SchedulingWorker>{}; };
+    hooks.reserve = [](const auto &, const auto &) { return false; };
+    hooks.release = [](const auto &, const auto &) {};
+    hooks.valid = [](const auto &) { return false; };
+    hooks.accept = [](const auto &, const auto &) { return false; };
+    hooks.finish_query = [](const auto &, const auto &, bool) {};
+    return hooks;
+}
+
+class CoordinatorJobDiagnostics : public ::testing::Test {
+protected:
+    const std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("lemo-job-diagnostics-" + std::to_string(getpid()));
+    const std::filesystem::path job = root / "job";
+    const std::filesystem::path spool = root / ".query-logs";
+
+    void SetUp() override {
+        ASSERT_TRUE(std::filesystem::create_directory(root));
+        owned_ = true;
+    }
+    void TearDown() override {
+        lemo::drain_logging();
+        if (owned_) std::filesystem::remove_all(root);
+    }
+    std::shared_ptr<const lemo::NetworkCoordinator::Diagnostics> record(bool preparation) {
+        auto scheduler = std::make_shared<lemo::TaskSchedulerImpl>();
+        lemo::NetworkCoordinator coordinator(job, {}, empty_cluster_hooks(), scheduler, spool, {}, {}, preparation);
+        auto logs = coordinator.diagnostics();
+        EXPECT_TRUE(logs->events.append_text("accepted event"));
+        return logs;
+    }
+private:
+    bool owned_ = false;
+};
+
+TEST_F(CoordinatorJobDiagnostics, PreparationRetainsEventsWithoutJobLink) {
+    const auto logs = record(true);
+    ASSERT_EQ(logs->owned_directory.parent_path(), spool);
+    EXPECT_FALSE(std::filesystem::exists(job / "events.log"));
+    ASSERT_TRUE(std::filesystem::remove(job));
+    lemo::drain_logging();
+    std::string event;
+    std::ifstream input(logs->owned_directory / "events.log");
+    ASSERT_TRUE(std::getline(input, event));
+    EXPECT_EQ(event, "accepted event");
+    input.close();
+    ASSERT_TRUE(lemo::retire_log_files({logs->events}, logs->owned_directory));
+    lemo::drain_logging();
+    EXPECT_FALSE(std::filesystem::exists(logs->owned_directory));
+    EXPECT_EQ(logs->events.tail(32768), "accepted event\n");
+}
+
+TEST_F(CoordinatorJobDiagnostics, QueryExposesTheSameEventFile) {
+    const auto logs = record(false);
+    ASSERT_EQ(logs->owned_directory.parent_path(), spool);
+    EXPECT_TRUE(std::filesystem::equivalent(job / "events.log", logs->owned_directory / "events.log"));
+    ASSERT_TRUE(lemo::retire_log_files({logs->events}, logs->owned_directory));
+    lemo::drain_logging();
+    EXPECT_FALSE(std::filesystem::exists(logs->owned_directory));
+    std::string event;
+    std::ifstream input(job / "events.log");
+    ASSERT_TRUE(std::getline(input, event));
+    EXPECT_EQ(event, "accepted event");
+}
+
+TEST_F(CoordinatorJobDiagnostics, PreparationFallsBackWhenSpoolIsUnavailable) {
+    std::ofstream blocker(spool);
+    blocker.close();
+    ASSERT_TRUE(blocker);
+    const auto logs = record(true);
+    EXPECT_TRUE(logs->owned_directory.empty());
+    lemo::drain_logging();
+    EXPECT_TRUE(std::filesystem::is_regular_file(spool));
+    std::ifstream input(job / "events.log");
+    std::string event;
+    ASSERT_TRUE(std::getline(input, event));
+    EXPECT_EQ(event, "accepted event");
+    EXPECT_EQ(logs->events.tail(32768), "accepted event\n");
+}
+} // namespace
 
 static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
@@ -18,13 +103,7 @@ static int run_contract_scenario(int argc, char **argv) {
         if (name == "shared-domain") {
             auto scheduler = std::make_shared<lemo::TaskSchedulerImpl>();
             auto domain = std::make_shared<lemo::SqlExecutionDomain>();
-            lemo::SchedulingHooks hooks;
-            hooks.discover = [] { return std::vector<lemo::SchedulingWorker>{}; };
-            hooks.reserve = [](const auto &, const auto &) { return false; };
-            hooks.release = [](const auto &, const auto &) {};
-            hooks.valid = [](const auto &) { return false; };
-            hooks.accept = [](const auto &, const auto &) { return false; };
-            hooks.finish_query = [](const auto &, const auto &, bool) {};
+            auto hooks = empty_cluster_hooks();
             lemo::NetworkCoordinator owner(root / "owner", {}, hooks, scheduler, {}, {}, domain);
             const auto rejects_domain = [&](const std::string &job) {
                 bool rejected = false;

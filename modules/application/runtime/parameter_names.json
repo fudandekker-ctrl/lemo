@@ -79,6 +79,7 @@
     }
   },
   "environment": {
+    "LEMO_WORKER_TASK_ACTIVITY_ENABLED": "worker_task_activity_enabled",
     "LEMO_WORKER_RESOURCE_MODE": "worker_resource_mode",
     "LEMO_WORKER_SLOTS": "worker_slots",
     "LEMO_WORKER_THREADS": "worker_engine_threads",
@@ -136,6 +137,7 @@
     "LEMO_SHUFFLE_PARQUET_EXPERIMENT": "worker_shuffle_parquet_experiment"
   },
   "environment_boolean_styles": {
+    "LEMO_WORKER_TASK_ACTIVITY_ENABLED": "digit",
     "LEMO_WORKER_PROCESS_PARTIAL": "digit",
     "LEMO_SHUFFLE_LOCAL_READ": "digit",
     "LEMO_SHUFFLE_BATCH_FETCH": "digit",

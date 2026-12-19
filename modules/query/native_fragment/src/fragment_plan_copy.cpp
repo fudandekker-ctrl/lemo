@@ -74,46 +74,121 @@ namespace d = duckdb;
 using namespace native_fragment_detail;
 namespace native_fragment_detail {
 namespace {
-struct BoundFile {
+struct BoundInput {
     std::shared_ptr<NativeLogicalPlan> plan;
     size_t remaining = 0;
 };
-using BoundFiles = std::map<uint32_t, BoundFile>;
+using BoundInputs = std::map<uint32_t, BoundInput>;
 
-void count_file_uses(d::LogicalOperator &op, BoundFiles &files) {
+void count_input_uses(d::LogicalOperator &op, BoundInputs &owned) {
     if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
         auto &get = op.Cast<d::LogicalGet>();
         if (get.function.bind == bind_source && get.bind_data) {
-            auto file = files.find(get.bind_data->Cast<SourceData>().source.port);
-            if (file != files.end()) ++file->second.remaining;
+            auto entry = owned.find(get.bind_data->Cast<SourceData>().source.port);
+            if (entry != owned.end()) ++entry->second.remaining;
         }
     }
-    for (auto &child : op.children) count_file_uses(*child, files);
+    for (auto &child : op.children) count_input_uses(*child, owned);
+}
+
+// DuckDB v2.0.0 LogicalOperatorDeepCopy visits index owners in postorder.
+// Collect without mutation so an unsupported owner or ambiguous unused
+// aggregate index can still take the normal deep-copy path.
+bool collect_indexes(d::LogicalOperator &op, std::vector<d::TableIndex *> &fields) {
+    for (auto &child : op.children) {
+        if (!collect_indexes(*child, fields)) return false;
+    }
+    using Type = d::LogicalOperatorType;
+    switch (op.type) {
+    case Type::LOGICAL_GET:
+        fields.push_back(&op.Cast<d::LogicalGet>().table_index);
+        return true;
+    case Type::LOGICAL_PROJECTION:
+        fields.push_back(&op.Cast<d::LogicalProjection>().table_index);
+        return true;
+    case Type::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+        auto &aggregate = op.Cast<d::LogicalAggregate>();
+        fields.push_back(&aggregate.group_index);
+        fields.push_back(&aggregate.aggregate_index);
+        // LogicalAggregate::GetTableIndex omits an absent GROUPING slot.
+        if (aggregate.groupings_index.IsValid() || !aggregate.grouping_functions.empty())
+            fields.push_back(&aggregate.groupings_index);
+        return true;
+    }
+    case Type::LOGICAL_COMPARISON_JOIN: {
+        auto &join = op.Cast<d::LogicalComparisonJoin>();
+        if (join.join_type == d::JoinType::MARK) fields.push_back(&join.mark_index);
+        return true;
+    }
+    case Type::LOGICAL_FILTER:
+    case Type::LOGICAL_ORDER_BY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Only fresh operators belong to this local binder. Producers have already
+// been assigned region indexes and must never be visited by this replacer.
+bool prepare_region_inputs(d::ClientContext &context, d::LogicalOperator &root,
+    const std::map<uint32_t, const NativeFragmentInput *> &inputs, BoundInputs &bound,
+    native_task_detail::RegionIndexes &region) {
+    auto owned = bound;
+    for (const auto &[port, input] : inputs) {
+        if (owned.count(port)) continue;
+        if (!input->logical || !input->logical->root || !input->logical->shared_references.empty()) return false;
+        owned.emplace(port, BoundInput{input->logical});
+    }
+    count_input_uses(root, owned);
+    for (const auto &entry : owned) {
+        if (entry.second.remaining != 1) return false;
+    }
+    std::vector<d::TableIndex *> fields;
+    if (!collect_indexes(root, fields)) return false;
+    for (const auto &entry : bound) {
+        if (!collect_indexes(*entry.second.plan->root, fields)) return false;
+    }
+    if (!region.allocator) region.allocator = d::Binder::CreateBinder(context);
+    d::unordered_map<d::TableIndex, d::TableIndex> mapping;
+    for (const auto *field : fields) {
+        if (!field->IsValid() || !mapping.emplace(*field, region.allocator->GenerateTableIndex()).second)
+            return false;
+    }
+    for (const auto &[port, input] : inputs) {
+        if (input->logical && !input->logical->binding_environment.empty())
+            adopt_native_binding_environment(context, input->logical->binding_environment);
+    }
+    for (auto *field : fields) *field = mapping.at(*field);
+    d::TableBindingReplacer replacer(mapping, nullptr);
+    replacer.VisitOperator(root);
+    for (const auto &entry : bound) replacer.VisitOperator(*entry.second.plan->root);
+    bound.swap(owned);
+    return true;
 }
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
     d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references,
-    BoundFiles &files) {
+    BoundInputs &owned) {
     if (op->type != d::LogicalOperatorType::LOGICAL_GET) {
-        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references, files);
+        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references, owned);
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
-    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references,files);return;}
+    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references,owned);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
     require(found != inputs.end(), "missing native fragment input");
     const auto &input = *found->second;
     check_source(input.source, source);
-    auto file = files.find(source.port);
-    auto *logical = file == files.end() ? input.logical.get() : file->second.plan.get();
+    auto entry = owned.find(source.port);
+    auto *logical = entry == owned.end() ? input.logical.get() : entry->second.plan.get();
     require(bool(input.query) != bool(logical), "native input requires one query or owned plan");
     d::BoundStatement bound;
-    // Only fresh file bindings use this fragment's index allocator. Keep the
-    // original intact for independent copies until the final read occurrence.
-    if (file != files.end() && --file->second.remaining == 0) {
+    // A region input is moved only after proving a single occurrence. Fresh
+    // local file plans can also be copied until their last occurrence.
+    if (entry != owned.end() && --entry->second.remaining == 0) {
         bound.plan = std::move(logical->root);
         bound.types = std::move(logical->types);
         bound.names = std::move(logical->names);
@@ -177,21 +252,32 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
 
 void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
     const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
-    std::map<d::TableIndex,uint32_t> *shared_references, const native_task_detail::FileInputs &files) {
+    std::map<d::TableIndex,uint32_t> *shared_references, const native_task_detail::RestoreInputs *inputs) {
     auto binder = d::Binder::CreateBinder(*connection.context);
     d::LogicalPlanStatement statement(std::move(root));
     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
     root = std::move(bound.plan);
     d::ColumnBindingReplacer replacer;
     std::set<uint32_t> used;
-    BoundFiles bound_files;
-    for (const auto &[port, file] : files) {
-        const auto &input = *by_port.at(port);
-        require(file && file->port == port && !input.logical && !input.query, "invalid native file input");
-        bound_files[port].plan = native_task_detail::bind_file_plan(connection, *binder, input.source, *file, {});
+    BoundInputs owned;
+    auto *region = inputs ? inputs->indexes : nullptr;
+    if (inputs) {
+        for (const auto &[port, file] : inputs->files) {
+            const auto &input = *by_port.at(port);
+            require(file && file->port == port && !input.logical && !input.query, "invalid native file input");
+            if (region && !file->native_catalogs.empty()) region->enabled = false;
+            owned[port].plan = native_task_detail::bind_file_plan(connection, *binder, input.source, *file, {});
+        }
     }
-    if (!bound_files.empty()) count_file_uses(*root, bound_files);
-    replace_sources(root, *binder, by_port, used, replacer, shared_references, bound_files);
+    if (region && region->enabled)
+        region->enabled = prepare_region_inputs(*connection.context, *root, by_port, owned, *region);
+    if (region && region->enabled) {
+        // Every source is owned. Only projection indexes are allocated here.
+        replace_sources(root, *region->allocator, by_port, used, replacer, shared_references, owned);
+    } else {
+        if (!owned.empty()) count_input_uses(*root, owned);
+        replace_sources(root, *binder, by_port, used, replacer, shared_references, owned);
+    }
     require(used.size() == by_port.size(), "unused native fragment input");
     replacer.VisitOperator(*root);
     root->ResolveOperatorTypes();

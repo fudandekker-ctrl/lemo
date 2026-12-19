@@ -190,6 +190,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
+| 无旧名 | `worker_task_activity_enabled` | 默认关闭，布尔 | Worker 首次执行片段时读取进程设置。未开启会话追踪时单独记录 [DuckDB 任务活动](../testing/benchmarking.md)，不启用 RPC 追踪 |
 | `LEMO_WORKER_RESOURCE_MODE` | `worker_resource_mode` | shared；其他模式拒绝 | 一个共享常驻实例 |
 | `LEMO_WORKER_SLOTS` | `worker_slots` | 2；1..64 | Task 接纳槽位 |
 | `LEMO_WORKER_THREADS` | `worker_engine_threads` | 4；1..INT32_MAX | DuckDB 实例线程预算 |
