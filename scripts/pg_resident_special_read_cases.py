@@ -154,7 +154,8 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
     ]
     records=[];window_workers=set();window_executions=set()
     for name,sql,distributed in scenarios:
-        if args.subcase not in (None, name, 'window_worker_coverage'):
+        # Only distributed scenarios contribute a (query, stage) to the Worker check.
+        if args.subcase not in (None, name) and not (args.subcase == 'window_worker_coverage' and distributed):
             continue
         record=native_oracle(sql,ordered=False)
         expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
@@ -478,7 +479,8 @@ def run_distributed_set_ops(*, args, client, db, execute_native, explain_native,
         records.append(ordered_record)
         print('PASS distributed-set-ops wide_window_distinct_ordered', flush=True)
     for name,sql,distributed in input_scenarios+scenarios:
-        if args.subcase not in (None, name, 'set_worker_coverage'):
+        # Only distributed scenarios contribute a (query, stage) to the Worker check.
+        if args.subcase not in (None, name) and not (args.subcase == 'set_worker_coverage' and distributed):
             continue
         oracle=sql.replace('business.items','read_parquet('+literal(typed)+')').replace(
             'business.native_values','read_parquet('+literal(native_files['native_values'])+')')
@@ -768,7 +770,9 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
         ('empty','SELECT id FROM business.items WHERE id<0 LIMIT 3',False,False),
         ('zero','SELECT id FROM business.items LIMIT 0',False,False),
     ]
-    scenarios = select_distributed_scenarios(scenarios, None if args.subcase == 'offset_worker_coverage' else args.subcase, ('offset_worker_coverage',))
+    # Only offset_unordered contributes the producer stage to offset_inputs.
+    selected = 'offset_unordered' if args.subcase == 'offset_worker_coverage' else args.subcase
+    scenarios = select_distributed_scenarios(scenarios, selected)
     records=[]; executions=set(); workers=set(); offset_inputs=set(); offset_workers=set()
     for name,sql,ordered,candidate in scenarios:
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])

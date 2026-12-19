@@ -80,8 +80,6 @@ SHARED_SCHEMA_OWNER_CASES = frozenset({
 })
 
 
-FIXED_REPLAY_FAMILIES = frozenset({'distributed-global-windows', 'distributed-order'})
-
 # Same order as the SQL outcome checks in run_distributed_global_windows.
 GLOBAL_WINDOW_PG_ONLY_CASES = (
     'invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand',
@@ -89,15 +87,51 @@ GLOBAL_WINDOW_PG_ONLY_CASES = (
 )
 
 
-def shared_replay_policy(family, case):
-    """Fixed CLI replay options for shared hosts with a single policy."""
-    if family not in FIXED_REPLAY_FAMILIES:
+# Keep local logs for Worker proofs. Cases with their own switches,
+# expected CLI failures, or PG/Explain only retain their original lifecycle.
+CASE_LOCAL_REPLAY = {
+    'partitioned-window': {'partitioned_window_execution_modes', 'window_worker_coverage'},
+    'distributed-set-ops': {
+        'except_all_exchange_reuse', 'set_worker_coverage', 'wide_window_distinct_ordered',
+        'invalid_runtime_ntile', 'runtime_ntile_finite_demand',
+    },
+    'distributed-generators': {'seed_rows', 'addition_overflow'},
+    'distributed-limit': {'unordered'},
+    'distributed-aggregates': {'global', 'empty'},
+}
+
+# Subqueries also include PG-only checks, an Explain-only plan, expected
+# errors and a join switch matrix. Only these execute the common CLI path.
+SUBQUERY_REPLAY_CASES = frozenset({
+    'correlated_any_domains', 'correlated_not_in_domains', 'mark_null', 'mark_empty',
+    'correlated_mark', 'correlated_not_in', 'duplicate_outer', 'consumer_group',
+    'consumer_distinct', 'consumer_window', 'consumer_union', 'consumer_intersect',
+    'single', 'count_empty', 'nullable_domain', 'multiple_keys', 'wide_state',
+    'scalar_global', 'nested',
+})
+
+
+def shared_replay_policies(family, case):
+    """Return fixed policy keys, () for PG-only windows, or None for case-local services."""
+    if case not in SHARED_RESIDENT_READ_CASES.get(family, ()):
         return None
-    if case not in SHARED_RESIDENT_READ_CASES[family]:
+    if family in CASE_LOCAL_REPLAY:
+        if case in CASE_LOCAL_REPLAY[family]:
+            return None
+    elif family == 'distributed-subqueries':
+        if case not in SUBQUERY_REPLAY_CASES:
+            return None
+    elif family == 'distributed-global-windows':
+        if case in GLOBAL_WINDOW_PG_ONLY_CASES:
+            return ()
+    elif family != 'distributed-order':
         return None
-    if family == 'distributed-global-windows' and case in GLOBAL_WINDOW_PG_ONLY_CASES:
-        return None
-    return ('--aqe', 'off')
+    base = ('--aqe', 'off')
+    if family == 'distributed-aggregates':
+        return tuple(base + ('--state-aggregates', mode) for mode in ('on', 'off'))
+    if family == 'distributed-limit':
+        return (base + ('--native-optimizer-rule', 'top-n=off'),)
+    return (base,)
 
 
 def can_share_native_case(family, case):
@@ -2788,11 +2822,16 @@ ITEMS_ONLY_READ_FAMILIES = frozenset({
     'closeout-audit', 'distributed-global-windows', 'distributed-order', 'domain-adoption',
     'extension-assessment', 'grouped-nested-cardinality', 'native-with-ties',
     'nested-distinct-hash', 'nested-scalar', 'rank-frames', 'window-consumer-audit',
+    'distributed-generators', 'distributed-limit', 'distributed-subqueries',
+    'distributed-topn', 'partitioned-window',
 })
 
 SHARED_READ_SEEDS = {
     **dict.fromkeys(ITEMS_ONLY_READ_FAMILIES, frozenset({'items'})),
     'parameter-acl': frozenset({'items'}),
+    'distributed-aggregates': frozenset({'items', 'aggregate_single'}),
+    'distributed-set-ops': frozenset({'items', 'native_values'}),
+    'aggregate-demand': frozenset({'items', 'orders'}),
     'native-default': frozenset({'orders'}),
     'native-set-scope': frozenset({'orders'}),
     'native-values': frozenset({'orders'}),

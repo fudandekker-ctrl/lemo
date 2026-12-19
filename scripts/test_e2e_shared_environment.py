@@ -310,6 +310,8 @@ class SharedSelection(unittest.TestCase):
             'closeout-audit', 'distributed-global-windows', 'distributed-order', 'domain-adoption',
             'extension-assessment', 'grouped-nested-cardinality', 'native-with-ties',
             'nested-distinct-hash', 'nested-scalar', 'rank-frames', 'window-consumer-audit',
+            'distributed-generators', 'distributed-limit', 'distributed-subqueries',
+            'distributed-topn', 'partitioned-window',
         ):
             with self.subTest(family=family):
                 self.assertTrue(SHARED_RESIDENT_READ_CASES[family])
@@ -327,6 +329,9 @@ class SharedSelection(unittest.TestCase):
             ('resident-decimal-bindings', {'money', 'money_overflow'}),
             ('window-initialization', {'items', 'date_values'}),
             ('calendar-expression', {'items', 'date_values'}),
+            ('distributed-aggregates', {'items', 'aggregate_single'}),
+            ('distributed-set-ops', {'items', 'native_values'}),
+            ('aggregate-demand', {'items', 'orders'}),
         ):
             with self.subTest(family=family):
                 for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
@@ -339,6 +344,8 @@ class SharedSelection(unittest.TestCase):
             ('native-with-ties', 'hidden_order_column_permissions'),
             ('grouped-nested-cardinality', 'prefix_demands_cardinality'),
             ('nested-scalar', 'outer_scalar_multiple_rows'),
+            ('distributed-limit', 'offset_worker_coverage'),
+            ('distributed-subqueries', 'subquery_worker_coverage'),
         ):
             self.assertIsNone(required_seed_tables(family, case), case)
 
@@ -766,7 +773,7 @@ class SharedProcess(unittest.TestCase):
 
 class CasePolicyServices(unittest.TestCase):
     def test_fixed_replay_only_for_reviewed_cli_cases(self):
-        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, shared_replay_policy
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, shared_replay_policies
         pg_only = {
             'invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand',
             'negative_preceding', 'negative_following', 'negative_range_empty_demand',
@@ -774,10 +781,39 @@ class CasePolicyServices(unittest.TestCase):
         self.assertLess(pg_only, SHARED_RESIDENT_READ_CASES['distributed-global-windows'])
         for family in ('distributed-global-windows', 'distributed-order'):
             for case in SHARED_RESIDENT_READ_CASES[family]:
-                expected = None if case in pg_only else ('--aqe', 'off')
-                self.assertEqual(shared_replay_policy(family, case), expected, case)
-            self.assertIsNone(shared_replay_policy(family, 'unreviewed_future_case'))
-        self.assertIsNone(shared_replay_policy('distributed-topn', 'selected_case_error'))
+                expected = () if case in pg_only else (('--aqe', 'off'),)
+                self.assertEqual(shared_replay_policies(family, case), expected, case)
+            self.assertIsNone(shared_replay_policies(family, 'unreviewed_future_case'))
+        self.assertIsNone(shared_replay_policies('distributed-topn', 'selected_case_error'))
+
+    def test_fixed_replay_preserves_limit_and_aggregate_switches(self):
+        from resident_shared_cases import shared_replay_policies
+        base = ('--aqe', 'off')
+        for family, case in (
+            ('partitioned-window', 'integer_rank'), ('distributed-generators', 'constant'),
+            ('distributed-subqueries', 'consumer_window'), ('distributed-set-ops', 'except_all'),
+        ):
+            self.assertEqual(shared_replay_policies(family, case), (base,))
+            self.assertIsNone(shared_replay_policies(family, 'unknown_case'))
+        self.assertEqual(shared_replay_policies('distributed-limit', 'offset_unordered'),
+                         (base + ('--native-optimizer-rule', 'top-n=off'),))
+        self.assertEqual(shared_replay_policies('distributed-aggregates', 'grouped'),
+                         (base + ('--state-aggregates', 'on'), base + ('--state-aggregates', 'off')))
+
+    def test_worker_proofs_and_special_policies_do_not_inherit_a_fixed_pool(self):
+        from resident_shared_cases import shared_replay_policies
+        for family, cases in (
+            ('partitioned-window', ('window_worker_coverage', 'partitioned_window_execution_modes')),
+            ('distributed-set-ops', ('set_worker_coverage', 'except_all_exchange_reuse',
+                                     'invalid_runtime_ntile', 'runtime_ntile_finite_demand', 'wide_window_distinct_ordered')),
+            ('distributed-aggregates', ('global', 'empty')),
+            ('distributed-generators', ('seed_rows', 'addition_overflow')),
+            ('distributed-limit', ('unordered', 'offset_worker_coverage')),
+            ('distributed-subqueries', ('subquery_worker_coverage', 'scalar_unmatched_checked_join',
+                                        'cardinality_error', 'scalar_zero_or_one', 'mark_integer')),
+        ):
+            for case in cases:
+                self.assertIsNone(shared_replay_policies(family, case), case)
 
     def test_release_then_drain_then_stop_only_case_services(self):
         events = []

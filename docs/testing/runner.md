@@ -116,7 +116,11 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 <a id="resident-policy-pool"></a>
 
-`distributed-global-windows` 与 `distributed-order` 的共享宿主分别按需启动一组固定 `--aqe off` 的 CLI 重放服务（一个 Master 和两个 Worker）。仅执行 PG 结果或错误检查的窗口用例不触发启动。各用例保留原有的计划和结果断言，需要运行计划时按查询 ID 读取。每例完成后按 ID 释放 CLI 查询，等待基础服务和重放服务空闲。策略、追踪配置变化或清理失败时停止复用。服务日志放在宿主的 `policy-pool-1`，查询结果和计划证据仍按 case 隔离。两族与 TopN 采用相同的池计时和记录格式。
+[共享清单](../../scripts/resident_shared_cases.py)中的 `shared_replay_policies` 按用例选择宿主内可复用的 CLI 重放服务。每种策略使用一个 Master 和两个 Worker。全局窗口、分区窗口、排序、集合运算、子查询和生成器的常规重放使用 `--aqe off`。分布式 LIMIT 额外指定 `top-n=off`，分布式聚合分别保留 `--state-aggregates on` 和 `off` 两种策略。仅做 PG 检查的用例不启动重放服务。
+
+上述测试族中，读取独立 Worker 日志、切换其他策略、仅检查 Explain 或预期 CLI 执行失败的用例不复用策略服务。进入这些用例前先回收已有池，之后按需重新启动。各用例保留计划和结果断言，需要运行计划时按查询 ID 读取。每例完成后按 ID 释放成功提交并取得回执的 CLI 查询，等待基础服务和重放服务空闲。固定策略或追踪配置失配、清理失败时停止复用。服务日志保存在宿主的 `policy-pool-<代次>`，查询结果和计划证据按 case 隔离。固定策略池与 TopN 采用相同的计时和记录格式。
+
+`offset_worker_coverage` 只重放能提供 OFFSET 输入阶段证据的 `offset_unordered`。`window_worker_coverage` 和 `set_worker_coverage` 只重放参与双 Worker 断言的分布式场景。按原查询和阶段身份检查两名不同 Worker 的发布日志，其他场景保留各自的具名测试，整族执行仍覆盖全部查询。
 
 `distributed-topn` 已审核共享用例在宿主内复用同策略测试 Master/Worker；每例仍释放 CLI 查询、确认查询与 Worker 空闲，失败丢弃宿主。同一池最多四种策略，AQE 配置改变前先回收旧池，不扩大原四策略峰值；服务在宿主退出时统一清理。`policy_preparation` 单独计时，`policy-pool.json` 记录池代次和端点供核查复用。
 
@@ -124,7 +128,7 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 `native-query-scopes/relation_alias_binding` 沿原 DDL 流程检查类型不匹配 `0A000`，恢复类型后核对行袋，退出删除自有临时外表；现与同族用例复用服务，PG 状态围栏确认临时关系与授权已恢复。已审核 `resident-relations` 仅准备 `orders`、`items`、`money`、`floating`；`resident-windows` 在这四张基础表之外保留固定 Q12/Q49/Q51/Q63 依赖的九张 TPC-DS 表。声明含 TPC-DS 表时仍沿原样本构造准备完整本地参考，只裁剪受管创建、导入和绑定。保留原样本、结果/类型/NULL/顺序/边界断言及双 Worker 检查和退出 drain。未知选择保持完整准备。
 
-[Resident 共享清单](../../scripts/resident_shared_cases.py)中的 `SHARED_READ_SEEDS` 按族声明受管种表集合，适用于共享宿主和清单内的单例。只用 `business.items` 或内联数据的场景统一绑定 `items`。其他已审核场景按需绑定订单、金额、日期或 JOIN USING 的来源表，均跳过无关的 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
+[Resident 共享清单](../../scripts/resident_shared_cases.py)中的 `SHARED_READ_SEEDS` 按族声明受管种表集合，适用于共享宿主和清单内的单例。只用 `business.items` 或内联数据的场景统一绑定 `items`。分布式聚合还绑定单文件的 `aggregate_single`，集合运算还绑定 `native_values`，聚合需求检查保留 `orders`。其他已审核场景按需绑定订单、金额、日期或 JOIN USING 的来源表，均跳过无关的 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
 
 已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
