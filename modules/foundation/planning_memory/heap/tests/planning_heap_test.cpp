@@ -863,13 +863,14 @@ void copyable_frame_protocol() {
             "nested success and exception do not retire outer pins");
         std::atomic<unsigned> rejected{0};
         std::thread outsider([&] {
+            try { (void)CurrentAccess::get(); } catch (const std::logic_error &) { ++rejected; }
             try { auto invalid = first; } catch (const std::logic_error &) { ++rejected; }
             try { auto invalid = std::move(first); } catch (const std::logic_error &) { ++rejected; }
             try { (void)first->value(); } catch (const std::logic_error &) { ++rejected; }
             try { (void)access.local(cppgc::Member<Node>{}); } catch (const std::logic_error &) { ++rejected; }
         });
         outsider.join();
-        check(rejected == 4 && first->value() == 81, "off-owner copy/move/deref and empty Member access reject");
+        check(rejected == 5 && first->value() == 81, "off-owner current access, copy/move/deref and empty Member access reject");
         escaped_access.reset(new PlanningOwnerAccess(CurrentAccess::get()));
         escaped = std::make_unique<PlanningBorrow<Node>>(first);
         root.reset();
@@ -937,9 +938,11 @@ void frame_exception_invalidates_escapes() {
     auto facts = std::make_shared<Facts>();
     auto root = host.make_root<Node>(facts, 93);
     std::unique_ptr<PlanningBorrow<Node>> escaped;
+    PlanningFrameStamp failed_frame;
     bool failed = false;
     try {
         host.invoke([&](PlanningOwnerAccess &access) {
+            failed_frame = CurrentAccess::get().frame_stamp();
             auto local = access.borrow(root);
             escaped = std::make_unique<PlanningBorrow<Node>>(local);
             root.reset();
@@ -947,6 +950,12 @@ void frame_exception_invalidates_escapes() {
         });
     } catch (const std::runtime_error &error) { failed = std::string(error.what()) == "frame body failed"; }
     check(failed, "original callback exception is preserved");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = CurrentAccess::get();
+        current.check_frame(access.frame_stamp());
+        rejects([&] { current.check_frame(failed_frame); });
+        rejects([&] { (void)(*escaped)->value(); });
+    });
     host.collect(); host.close();
     check(facts->destroyed == 1, "exceptional frame exit retires all real pins");
     rejects([&] { (void)(*escaped)->value(); });

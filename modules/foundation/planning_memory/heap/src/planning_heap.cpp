@@ -470,6 +470,11 @@ namespace {
 FrameScope::FrameScope(std::shared_ptr<AccessFrame> value)
     : frame(std::move(value)), handle(frame->state->heap->GetHeapHandle()) {
     if (current_frame) throw std::logic_error("planning owner frame already installed");
+    // Only this owner thread can see the installed scope. Both owner IDs
+    // are immutable and the guard cannot be copied or moved.
+    const auto thread = std::this_thread::get_id();
+    if (frame->owner != thread || frame->state->owner != thread)
+        throw std::logic_error("planning heap access requires owner thread");
     current_frame = this;
 }
 FrameScope::~FrameScope() noexcept {
@@ -484,10 +489,7 @@ const std::shared_ptr<AccessFrame> &checked_current_frame() {
     if (!scope || !scope->frame->active.load(std::memory_order_acquire))
         throw std::logic_error("planning borrow requires its live owner callback scope");
     const auto &frame = scope->frame;
-    const auto thread = std::this_thread::get_id();
-    if (frame->owner != thread || frame->state->owner != thread)
-        throw std::logic_error("planning heap access requires owner thread");
-    // The handle is stable for the heap lifetime. Its GC state is not.
+    // TLS proves thread ownership, but GC and cleanup can start mid-callback.
     frame->state->assert_mutator_state(scope->handle);
     return frame;
 }
