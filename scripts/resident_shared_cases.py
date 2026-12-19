@@ -2754,6 +2754,20 @@ REVIEWED_SEED_CASES = {
 SHARED_RESIDENT_READ_CASES.update({family: cases - INDEPENDENT_NATIVE_CASES.get(family, frozenset())
                                    for family, cases in REVIEWED_SEED_CASES.items()})
 
+
+# These oracle families use business.items or inline VALUES. Keep the same
+# binding for the whole host, including single-case runs of VALUES queries.
+ITEMS_ONLY_ORACLE_FAMILIES = frozenset({
+    'aggregate-operand-quantified', 'aggregate-quantified', 'boolean-exists',
+    'comparison-exists', 'compound-exists', 'conditional-nested-cardinality',
+    'correlated-quantified', 'correlated-top-one', 'distinct-quantified',
+    'distinct-scalar', 'filtered-window-aggregate', 'filtered-window-prefix',
+    'grouped-distinct', 'grouped-quantified', 'implicit-partition-prefix',
+    'mixed-distinct', 'mixed-numeric-quantified', 'partition-window-prefix',
+    'postgroup-quantified', 'simple-case-nested', 'typed-scalar', 'window-prefix',
+})
+
+
 def required_seed_tables(family, case):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
     if family == 'resident-values' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
@@ -2780,7 +2794,8 @@ def required_seed_tables(family, case):
         return frozenset({'orders'} if family == 'native-generators' else {'native_values', 'native_empty'})
     if family == 'native-query' and case in BIND_FUNCTION_CASES | READ_REVOCATION_CASES:
         return frozenset({'orders'})
-    if family == 'parameter-acl' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+    if (family == 'parameter-acl' or family in ITEMS_ONLY_ORACLE_FAMILIES) and (
+            case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'items'})
     if family == 'distinct-on' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'items', 'using_left', 'using_right'})

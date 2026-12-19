@@ -855,304 +855,171 @@ class Contracts(unittest.TestCase):
                     self.assertNotEqual(denied.returncode, 0)
                     self.assertIn(error, denied.stdout + denied.stderr)
 
-    def test_module_declarations_detect_missing_and_duplicate_ownership(self):
+    @contextlib.contextmanager
+    def module_tree(self):
+        # Keep the real include graph and both toolchains' declarations isolated.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in ('cmake', 'modules'):
+            for name in ('cmake', 'modules', 'tests/registration'):
                 shutil.copytree(runner.ROOT / name, root / name)
             shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
-            runner.cmake_test_sources.copy_sources(runner.ROOT, root)
-            for cmake in (runner.ROOT / 'modules').rglob('CMakeLists.txt'):
-                target = root / cmake.relative_to(runner.ROOT)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cmake, target)
+            with patch.object(boundaries, 'ROOT', root), patch.object(boundaries, 'PUBLIC_HEADERS', {}):
+                yield root
 
-            def errors():
-                output = io.StringIO()
-                with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
-                    boundaries.main()
-                return set(output.getvalue().splitlines())
+    def boundary_errors(self, expected_status):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            status = boundaries.main()
+        if expected_status is not None:
+            self.assertEqual(status, expected_status, errors.getvalue())
+        return set(errors.getvalue().splitlines())
 
+    def test_module_declarations_detect_missing_and_duplicate_ownership(self):
+        with self.module_tree() as root:
             # Isolate ownership regressions even when unrelated include checks
             # already fail in the production snapshot. Do not waive those checks.
-            baseline = errors()
+            baseline = self.boundary_errors(None)
             self.assertFalse(any('CMake toolchain owner(s)' in item for item in baseline))
             declaration = root / 'modules/foundation/common.cmake'
             original = declaration.read_text()
             declaration.write_text(original.replace('modules/foundation/common/src/query_trace.cpp', ''))
-            self.assertEqual(errors() - baseline, {
+            self.assertEqual(self.boundary_errors(1) - baseline, {
                 'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 1'})
             declaration.write_text(original + '\n# duplicate modules/foundation/common/src/query_trace.cpp\n')
-            self.assertEqual(errors() - baseline, {
+            self.assertEqual(self.boundary_errors(1) - baseline, {
                 'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 3'})
             declaration.write_text(original)
-            self.assertEqual(errors(), baseline)
+            self.assertEqual(self.boundary_errors(None), baseline)
 
     def test_module_boundaries_check_inc_and_both_project_include_styles(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            # Preserve the real ownership graph and inject violations into an
-            # isolated copy, never into another checkout or production source.
-            for name in ('cmake', 'modules'):
-                shutil.copytree(runner.ROOT / name, root / name)
-            shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
-            runner.cmake_test_sources.copy_sources(runner.ROOT, root)
-            for cmake in (runner.ROOT / 'modules').rglob('CMakeLists.txt'):
-                target = root / cmake.relative_to(runner.ROOT)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cmake, target)
-            for suffix, include in [('.inc', '"lemo/worker/server.hpp"'),
-                                    ('.hpp', '<lemo/worker/server.hpp>'),
-                                    ('.inc', '<lemo/worker/server.hpp>')]:
-                source = root / ('modules/foundation/common/src/forbidden' + suffix)
-                source.write_text('#include ' + include + '\n')
-                errors = io.StringIO()
-                with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                    self.assertEqual(boundaries.main(), 1)
-                self.assertIn('common must not include lemo/worker/server.hpp', errors.getvalue())
-                source.unlink()
-            source = root / 'modules/foundation/common/src/allowed.inc'
-            source.write_text('#include <vector>\n#include <lemo/common/schema.hpp>\n')
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(boundaries.main(), 0)
-            # Catalyst may inspect only the std-only native cancellation exception.
-            probe = root / 'modules/query/catalyst/src/cancelled_identity.inc'
+        with self.module_tree() as root:
+            modules = root / 'modules'
+            common = modules / 'foundation/common'
+            query = modules / 'query'
+            cli = query / 'integration/include/lemo/cli'
+            product = modules / 'application/src/cluster.cpp'
+            facts = query / 'adaptive/contracts/include/lemo/adaptive/materialization.hpp'
+            records = query / 'integration/src/rdd_graph/input_analysis.hpp'
+            result = cli / 'native_read_result.hpp'
+            lowering = 'lemo/cli/detail/native_rdd_lowering.hpp'
+            original = {}
+            expected = []
+
+            def append(path, line):
+                if path not in original:
+                    original[path] = path.read_text() if path.exists() else None
+                with path.open('a') as stream:
+                    stream.write('\n' + line + '\n')
+
+            def via(header, helper, target, *, system=False):
+                path = header.with_name(helper)
+                self.assertTrue(header.is_file(), header)
+                self.assertFalse(path.exists(), path)
+                append(header, f'#include "{helper}"')
+                append(path, f'#include <{target}>' if system else f'#include "{target}"')
+                return path.relative_to(root)
+
+            def check_batch():
+                # The checker emits all violations. Require each probe's own
+                # diagnostic, including the file on the offending include edge.
+                actual = self.boundary_errors(1)
+                for diagnostic in expected:
+                    with self.subTest(diagnostic=diagnostic):
+                        self.assertIn(diagnostic, actual)
+                for path, text in original.items():
+                    if text is None:
+                        path.unlink()
+                    else:
+                        path.write_text(text)
+                original.clear()
+                expected.clear()
+
+            (common / 'src/allowed.inc').write_text('#include <vector>\n#include <lemo/common/schema.hpp>\n')
+            probe = query / 'catalyst/src/cancelled_identity.inc'
             probe.write_text('#include "lemo/common/cancelled.hpp"\n')
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(boundaries.main(), 0)
-            probe.write_text('#include "lemo/common/cancellation.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('catalyst must not include lemo/common/cancellation.hpp', errors.getvalue())
-            probe.unlink()
-            leaf = root / 'modules/foundation/common/include/lemo/common/cancelled.hpp'
-            original_leaf = leaf.read_text()
-            leaf.write_text(original_leaf + '#include "lemo/common/cancellation.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('Cancelled exception identity must be standard-library-only', errors.getvalue())
-            leaf.write_text(original_leaf)
-            # Query wire keeps its public namespace but must remain independent
-            # of Task wire after moving into a separate physical module.
-            query_result = root / 'modules/query/api/protocol/include/lemo/protocol/result_batch.hpp'
-            original_result = query_result.read_text()
-            query_result.write_text(original_result + '\n#include "lemo/protocol/task.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('query_protocol must not include lemo/protocol/task.hpp', errors.getvalue())
-            query_result.write_text(original_result)
-            duplicate = root / 'modules/cluster/protocol/include/lemo/protocol/result_batch.hpp'
-            duplicate.write_text('#pragma once\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('duplicate public include spelling: lemo/protocol/result_batch.hpp', errors.getvalue())
-            duplicate.unlink()
-            # Compilation contract closure must reject runtime state even when
-            # introduced via a private relative helper, then recover on restore.
-            contract = root / 'modules/query/compilation/include/lemo/compilation/adaptive_plan.hpp'
-            original_contract = contract.read_text()
-            contract.write_text(original_contract + '\n#include "owner_leak.inc"\n')
-            indirect = contract.with_name('owner_leak.inc')
-            indirect.write_text('#include "lemo/master/adaptive_plan_state.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
-            contract.write_text(original_contract)
-            indirect.unlink()
-            # Adaptive facts must reject both indirect runtime imports and
-            # candidate APIs; a moved header cannot silently restore either edge.
-            facts = root / 'modules/query/adaptive/contracts/include/lemo/adaptive/materialization.hpp'
-            original_facts = facts.read_text()
-            facts.write_text(original_facts + '\n#include "adaptive_leak.inc"\n')
-            indirect = facts.with_name('adaptive_leak.inc')
-            indirect.write_text('#include "lemo/master/materialization.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
-            indirect.write_text('#include "lemo/adaptive/native_planning.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('adaptive facts/statistics reach candidate/compiler API', errors.getvalue())
-            facts.write_text(original_facts)
-            indirect.unlink()
-            # Shared handoff headers must not import actual runtime classes,
-            # including through a relative helper instead of a public spelling.
-            handoff = root / 'modules/query/api/execution/include/lemo/query/compiled_query.hpp'
-            original_handoff = handoff.read_text()
-            handoff.write_text(original_handoff + '\n#include "runtime_leak.inc"\n')
-            indirect = handoff.with_name('runtime_leak.inc')
-            indirect.write_text('#include "lemo/master/coordinator.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
-            handoff.write_text(original_handoff)
-            indirect.unlink()
-            # The ordinary/shared observer closure cannot absorb the source
-            # registry even through a private relative include.
-            observer = root / 'modules/query/integration/src/aqe_observer/internal.hpp'
-            original_observer = observer.read_text()
-            observer.write_text(original_observer + '\n#include "source_leak.inc"\n')
-            indirect = observer.with_name('source_leak.inc')
-            indirect.write_text('#include "lemo/cli/native_source_aqe_observer.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('ordinary/shared AQE observer reaches source controller', errors.getvalue())
-            observer.write_text(original_observer)
-            indirect.unlink()
-            # Compile-local RDD facts cannot regain controller headers through
-            # a relative .inc, nor escape into a public integration header.
-            records = root / 'modules/query/integration/src/rdd_graph/input_analysis.hpp'
-            original_records = records.read_text()
-            records.write_text(original_records + '\n#include "controller_leak.inc"\n')
-            indirect = records.with_name('controller_leak.inc')
-            indirect.write_text('#include "lemo/cli/native_read_planning.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('RDD graph compile helper reaches controller/runtime', errors.getvalue())
-            records.write_text(original_records)
-            indirect.unlink()
-            probe = root / 'modules/query/integration/include/lemo/cli/rdd_records_leak.inc'
-            probe.write_text('#include "../../../src/rdd_graph/input_analysis.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('RDD graph private header escapes its owner', errors.getvalue())
-            probe.unlink()
-            # A private include hop cannot reconnect the narrowed input facts
-            # to computation/attachment records.
-            records.write_text(original_records + '\n#include "record_leak.inc"\n')
-            indirect = records.with_name('record_leak.inc')
-            indirect.write_text('#include "computation_records.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('RDD graph narrow collaborator reaches unrelated record', errors.getvalue())
-            records.write_text(original_records)
-            indirect.unlink()
-            # The product creation facade cannot import advanced read setup,
-            # directly or through a private include hop in a product source.
-            creation = root / 'modules/query/integration/include/lemo/cli/native_read_application.hpp'
-            original_creation = creation.read_text()
-            creation.write_text(original_creation + '\n#include "read_host_leak.inc"\n')
-            indirect = creation.with_name('read_host_leak.inc')
-            indirect.write_text('#include "lemo/cli/native_read_planning.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('product read environment creation header must remain memory-only', errors.getvalue())
-            creation.write_text(original_creation)
-            indirect.unlink()
-            product = root / 'modules/application/src/cluster.cpp'
-            original_product = product.read_text()
-            product.write_text(original_product + '\n#include "configured_read_leak.inc"\n')
-            indirect = product.with_name('configured_read_leak.inc')
-            indirect.write_text('#include "lemo/cli/native_read_planning.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('product reaches configured read environment', errors.getvalue())
-            product.write_text(original_product)
-            indirect.unlink()
-            # File contract and local IO cannot absorb the native adapter even
-            # through a relative include, and the binding needs no engine body.
-            file_io = root / 'modules/storage/files/include/lemo/storage/file_io.hpp'
-            original_file_io = file_io.read_text()
-            file_io.write_text(original_file_io + '\n#include "engine_leak.inc"\n')
-            indirect = file_io.with_name('engine_leak.inc')
-            indirect.write_text('#include "lemo/storage/file_io_engine.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('plain FileIO reaches native scan capability', errors.getvalue())
-            file_io.write_text(original_file_io)
-            indirect.unlink()
-            binding = root / 'modules/storage/files/src/file_io_binding.cpp'
-            original_binding = binding.read_text()
-            binding.write_text(original_binding + '\n#include "executor_leak.inc"\n')
-            indirect = binding.with_name('executor_leak.inc')
-            indirect.write_text('#include "lemo/executor/executor.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('FileIO capability binding imports engine implementation', errors.getvalue())
-            binding.write_text(original_binding)
-            indirect.unlink()
-            # Pure legacy codecs and write contracts must not regain a client,
-            # even through a private relative include. Product must only compose.
-            codec = root / 'modules/catalog/model/include/lemo/catalog/catalog_model.hpp'
-            original_codec = codec.read_text()
-            codec.write_text(original_codec + '\n#include "client_leak.inc"\n')
-            indirect = codec.with_name('client_leak.inc')
-            indirect.write_text('#include "lemo/catalog/catalog_client.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('narrow catalog/write contract reaches implementation', errors.getvalue())
-            codec.write_text(original_codec)
-            indirect.unlink()
-            product = root / 'modules/application/src/cluster.cpp'
-            original_product = product.read_text()
-            product.write_text(original_product + '\nvoid misplaced() { plan_table_output(); }\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('application write/DDL flow belongs to query integration', errors.getvalue())
-            product.write_text(original_product)
-            # Public results and the read application may not re-export the
-            # internal proof/entry, including via a value header's indirect edge.
-            result = root / 'modules/query/integration/include/lemo/cli/native_read_result.hpp'
-            original_result = result.read_text()
-            result.write_text(original_result + '\n#include <lemo/cli/detail/native_rdd_lowering.hpp>\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
-            self.assertIn('public native_read_planning.hpp reaches internal planning/lowering header', errors.getvalue())
-            result.write_text(original_result)
-            result.write_text(original_result + '\n#include "lowering_leak.inc"\n')
-            indirect = result.with_name('lowering_leak.inc')
-            indirect.write_text('#include "detail/native_rdd_lowering.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
-            self.assertIn('public native_read_planning.hpp reaches internal planning/lowering header', errors.getvalue())
-            result.write_text(original_result)
-            indirect.unlink()
-            schema = root / 'modules/query/catalyst/include/lemo/catalyst/plans/plan_schema.hpp'
-            original_schema = schema.read_text()
-            schema.write_text(original_schema + '\n#include "lemo/catalyst/plans/query_plan.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
-            schema.write_text(original_schema)
-            probe = root / 'modules/application/src/lowering_leak.inc'
-            probe.write_text('#include "lemo/cli/detail/native_rdd_lowering.hpp"\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('internal lowering contract belongs to query integration', errors.getvalue())
-            probe.unlink()
-            # Engine-free frontend closure must follow private relative .inc
-            # edges too, not only public lemo/... header names.
-            query = root / 'modules/query/plan/include/lemo/plan/native_query.hpp'
-            query.write_text(query.read_text() + '\n#include "closure.inc"\n')
-            query.with_name('closure.inc').write_text('#include <duckdb.hpp>\n')
-            errors = io.StringIO()
-            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
-                self.assertEqual(boundaries.main(), 1)
-            self.assertIn('frontend query contract reaches DuckDB types', errors.getvalue())
+            self.assertFalse(self.boundary_errors(0))
+
+            for name, include in [('quoted.inc', '"lemo/worker/server.hpp"'),
+                                  ('angled.hpp', '<lemo/worker/server.hpp>'),
+                                  ('angled.inc', '<lemo/worker/server.hpp>')]:
+                source = common / 'src' / name
+                append(source, '#include ' + include)
+                expected.append(f'{source.relative_to(root)}: common must not include lemo/worker/server.hpp')
+            append(probe, '#include "lemo/common/cancellation.hpp"')
+            expected.append(f'{probe.relative_to(root)}: catalyst must not include lemo/common/cancellation.hpp')
+            result_batch = query / 'api/protocol/include/lemo/protocol/result_batch.hpp'
+            append(result_batch, '#include "lemo/protocol/task.hpp"')
+            expected.append(f'{result_batch.relative_to(root)}: query_protocol must not include lemo/protocol/task.hpp')
+
+            for header, helper, target in (
+                (query / 'compilation/include/lemo/compilation/adaptive_plan.hpp',
+                 'owner_leak.inc', 'lemo/master/adaptive_plan_state.hpp'),
+                (facts, 'adaptive_leak.inc', 'lemo/master/materialization.hpp'),
+                (query / 'api/execution/include/lemo/query/compiled_query.hpp',
+                 'runtime_leak.inc', 'lemo/master/coordinator.hpp'),
+            ):
+                edge = via(header, helper, target)
+                expected.append(f'query compilation/adaptive code reaches runtime/adapter header: {edge}: {target}')
+
+            observer = query / 'integration/src/aqe_observer/internal.hpp'
+            edge = via(observer, 'source_leak.inc', 'lemo/cli/native_source_aqe_observer.hpp')
+            expected.append(f'ordinary/shared AQE observer reaches source controller: {edge}: lemo/cli/native_source_aqe_observer.hpp')
+            edge = via(records, 'controller_leak.inc', 'lemo/cli/native_read_planning.hpp')
+            expected.append(f'RDD graph compile helper reaches controller/runtime: {edge}: lemo/cli/native_read_planning.hpp')
+            edge = via(product, 'configured_read_leak.inc', 'lemo/cli/native_read_planning.hpp')
+            expected.append(f'product reaches configured read environment: {edge}: lemo/cli/native_read_planning.hpp')
+
+            files = modules / 'storage/files'
+            via(files / 'include/lemo/storage/file_io.hpp', 'engine_leak.inc', 'lemo/storage/file_io_engine.hpp')
+            expected.append('plain FileIO reaches native scan capability: modules/storage/files/include/lemo/storage/file_io_engine.hpp')
+            edge = via(files / 'src/file_io_binding.cpp', 'executor_leak.inc', 'lemo/executor/executor.hpp')
+            expected.append(f'FileIO capability binding imports engine implementation: {edge}')
+            codec = modules / 'catalog/model/include/lemo/catalog/catalog_model.hpp'
+            edge = via(codec, 'client_leak.inc', 'lemo/catalog/catalog_client.hpp')
+            expected.append(f'narrow catalog/write contract reaches implementation: {edge}: lemo/catalog/catalog_client.hpp')
+            edge = via(query / 'plan/include/lemo/plan/native_query.hpp', 'closure.inc', 'duckdb.hpp', system=True)
+            expected.append(f'frontend query contract reaches DuckDB types: {edge}')
+
+            append(result, f'#include <{lowering}>')
+            for entry in ('native_read_result.hpp', 'native_read_planning.hpp'):
+                expected.append(f'public {entry} reaches internal planning/lowering header: {result.relative_to(root)}: {lowering}')
+            check_batch()
+
+            # Exercise alternate edges only after restoring the first graph.
+            leaf = common / 'include/lemo/common/cancelled.hpp'
+            append(leaf, '#include "lemo/common/cancellation.hpp"')
+            expected.append(f'{leaf.relative_to(root)}: Cancelled exception identity must be standard-library-only')
+            edge = via(facts, 'adaptive_leak.inc', 'lemo/adaptive/native_planning.hpp')
+            expected.append(f'adaptive facts/statistics reach candidate/compiler API: {edge}: lemo/adaptive/native_planning.hpp')
+            edge = via(records, 'record_leak.inc', 'computation_records.hpp')
+            expected.append(f'RDD graph narrow collaborator reaches unrelated record: input_analysis.hpp: {edge}: computation_records.hpp')
+            leak = cli / 'rdd_records_leak.inc'
+            append(leak, '#include "../../../src/rdd_graph/input_analysis.hpp"')
+            expected.append(f'RDD graph private header escapes its owner: {leak.relative_to(root)}')
+            via(cli / 'native_read_application.hpp', 'read_host_leak.inc', 'lemo/cli/native_read_planning.hpp')
+            expected.append('product read environment creation header must remain memory-only')
+            append(product, 'void misplaced() { plan_table_output(); }')
+            expected.append('application write/DDL flow belongs to query integration: modules/application/src/cluster.cpp')
+            leak = product.with_name('lowering_leak.inc')
+            append(leak, f'#include "{lowering}"')
+            expected.append(f'{leak.relative_to(root)}: internal lowering contract belongs to query integration')
+            edge = via(result, 'lowering_leak.inc', 'detail/native_rdd_lowering.hpp')
+            for entry in ('native_read_result.hpp', 'native_read_planning.hpp'):
+                expected.append(f'public {entry} reaches internal planning/lowering header: {edge}: detail/native_rdd_lowering.hpp')
+            check_batch()
+
+            schema = query / 'catalyst/include/lemo/catalyst/plans/plan_schema.hpp'
+            append(schema, '#include "lemo/catalyst/plans/query_plan.hpp"')
+            expected.append('public native_read_result.hpp reaches internal planning/lowering header: '
+                            f'{schema.relative_to(root)}: lemo/catalyst/plans/query_plan.hpp')
+            check_batch()
+
+            # Duplicate spellings change the header index for the entire scan.
+            duplicate = modules / 'cluster/protocol/include/lemo/protocol/result_batch.hpp'
+            append(duplicate, '#pragma once')
+            expected.append('duplicate public include spelling: lemo/protocol/result_batch.hpp')
+            check_batch()
+            self.assertFalse(self.boundary_errors(0))
 
     def test_module_dependency_guard_follows_interface_and_link_only_edges(self):
         source = (runner.ROOT / 'CMakeLists.txt').read_text()

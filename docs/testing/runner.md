@@ -120,6 +120,8 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 `native-query-scopes/relation_alias_binding` 沿原 DDL 流程检查类型不匹配 `0A000`，恢复类型后核对行袋，退出删除自有临时外表；现与同族用例复用服务，PG 状态围栏确认临时关系与授权已恢复。已审核 `resident-relations` 仅准备 `orders`、`items`、`money`、`floating`；`resident-windows` 在这四张基础表之外保留固定 Q12/Q49/Q51/Q63 依赖的九张 TPC-DS 表。声明含 TPC-DS 表时仍沿原样本构造准备完整本地参考，只裁剪受管创建、导入和绑定。保留原样本、结果/类型/NULL/顺序/边界断言及双 Worker 检查和退出 drain。未知选择保持完整准备。
 
+[Resident 共享清单](../../scripts/resident_shared_cases.py)中 `ITEMS_ONLY_ORACLE_FAMILIES` 列出的量化子查询、标量子查询、EXISTS 和窗口场景只使用 `business.items` 或内联数据。共享宿主和清单内的单例均只创建、导入和绑定 `items`，不准备 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
+
 已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。

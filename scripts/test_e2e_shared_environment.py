@@ -297,6 +297,23 @@ class SharedSelection(unittest.TestCase):
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
 
+    def test_oracle_families_limit_managed_tables_to_items_for_reviewed_cases(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for family in (
+            'aggregate-operand-quantified', 'aggregate-quantified', 'boolean-exists',
+            'comparison-exists', 'compound-exists', 'conditional-nested-cardinality',
+            'correlated-quantified', 'correlated-top-one', 'distinct-quantified',
+            'distinct-scalar', 'filtered-window-aggregate', 'filtered-window-prefix',
+            'grouped-distinct', 'grouped-quantified', 'implicit-partition-prefix',
+            'mixed-distinct', 'mixed-numeric-quantified', 'partition-window-prefix',
+            'postgroup-quantified', 'simple-case-nested', 'typed-scalar', 'window-prefix',
+        ):
+            with self.subTest(family=family):
+                self.assertTrue(SHARED_RESIDENT_READ_CASES[family])
+                for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
+                    self.assertEqual(required_seed_tables(family, case), frozenset({'items'}), case)
+                self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+
     def test_read_family_seed_boundaries_and_restored_alias_sharing(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
         for family in ('resident-relations', 'resident-windows'):
