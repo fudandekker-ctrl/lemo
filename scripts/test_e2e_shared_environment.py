@@ -279,6 +279,47 @@ class SharedSelection(unittest.TestCase):
         self.assertNotIn('--shared-read-revocation-cases', unknown[0])
         self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
 
+    def test_registered_window_workflows_each_use_one_matching_host(self):
+        import shlex
+        from e2e_case_selection import declared_workflow_cases
+        from resident_shared_cases import WINDOW_CASE_GROUPS
+        from run_tests import source_tests
+        commands, _ = source_tests(ROOT)
+        special = {'pg_window_values': 'typed', 'pg_lag_lead_typed': 'typed',
+                   'pg_lag_lead_native_types': 'native'}
+        for family in ('window-values', 'lag-lead'):
+            prefix = 'pg_' + family.replace('-', '_')
+            base = [sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '--metadata-binary', '/metadata',
+                    '/lemo', '/deps', '/module', '--case', family, '--subcase']
+            seen = []
+            for entry, command_line in commands.items():
+                if entry != prefix and not entry.startswith(prefix + '_'):
+                    continue
+                cases = declared_workflow_cases(shlex.split(command_line))
+                self.assertTrue(cases, entry)
+                for case in cases:
+                    identity, selected = shared.shared_command([*base, case])
+                    self.assertEqual(selected, case)
+                    self.assertEqual(identity, (*base[:2], *base[4:-1], '--metadata-binary', '/metadata',
+                                                '--shared-window-group', special.get(entry, 'basic')), case)
+                seen.extend(cases)
+            self.assertCountEqual(seen, list(WINDOW_CASE_GROUPS[family]))
+            self.assertIsNone(shared.shared_command([*base, 'unreviewed_future_case']))
+
+    def test_window_group_tables_are_scoped_to_shared_hosts(self):
+        from resident_shared_cases import WINDOW_GROUP_SEEDS, required_seed_tables
+        basic = {'items', 'money'}
+        typed = basic | {'real_numbers', 'small_numbers'}
+        native = {'lag_' + kind for kind in ('uuid', 'blob', 'timestamp', 'time', 'timestamptz',
+                                             'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')}
+        self.assertEqual(WINDOW_GROUP_SEEDS, {
+            ('window-values', 'basic'): basic, ('lag-lead', 'basic'): basic,
+            ('window-values', 'typed'): typed | native | {'lag_double'},
+            ('lag-lead', 'typed'): typed | {'floating'}, ('lag-lead', 'native'): native,
+        })
+        self.assertIsNone(required_seed_tables('window-values', 'lag_double_value'))
+        self.assertEqual(required_seed_tables('lag-lead', 'native_uuid'), typed | native | {'floating'})
+
     def test_minimal_native_seeds_and_column_permission_sharing(self):
         from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
         for family, cases in REVIEWED_SEED_CASES.items():

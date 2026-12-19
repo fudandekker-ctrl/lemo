@@ -91,7 +91,7 @@ def shared_command(command):
             if index + 1 >= len(args) or args.count('--metadata-binary') != 1:
                 return None
             metadata, args = args[index:index+2], args[:index] + args[index+2:]
-        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
+        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES, WINDOW_CASE_GROUPS
         if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
             return tuple([*args[:5], *metadata, '--shared-session-gucs']), args[6]
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
@@ -106,6 +106,9 @@ def shared_command(command):
             return tuple([*args[:-2], *metadata, '--shared-protocol-permissions']), args[-1]
         if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
             return tuple([*args[:-2], *metadata, '--shared-chain-oracle']), args[-1]
+        if args[6] in WINDOW_CASE_GROUPS:
+            group = WINDOW_CASE_GROUPS[args[6]][args[-1]]
+            return tuple([*args[:-2], *metadata, '--shared-window-group', group]), args[-1]
         return tuple([*args[:-2], *metadata]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None

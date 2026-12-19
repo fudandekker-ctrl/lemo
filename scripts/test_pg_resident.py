@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--shared-native-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--shared-window-group', help=argparse.SUPPRESS)
     parser.add_argument('--shared-protocol-permissions', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-read-revocation-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-bind-function-cases', action='store_true', help=argparse.SUPPRESS)
@@ -112,8 +113,12 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
-    from resident_shared_cases import required_seed_tables, shared_replay_policies
+    from resident_shared_cases import required_seed_tables, shared_replay_policies, WINDOW_CASE_GROUPS, WINDOW_GROUP_SEEDS
     seed_tables = required_seed_tables(args.case, args.subcase, shared_host=args.shared_native_cases)
+    if args.shared_window_group is not None:
+        if not args.shared_native_cases or (args.case, args.shared_window_group) not in WINDOW_GROUP_SEEDS:
+            parser.error('Window group requires a matching shared window host')
+        seed_tables = WINDOW_GROUP_SEEDS[args.case, args.shared_window_group]
     if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
             parser.error('Permission fixture requires shared native-query host')
@@ -552,6 +557,8 @@ def main():
             if args.case=='window-values':lag_types['double']='i/8.0'
             for name,value in lag_types.items():
                 table='lag_'+name
+                if seed_tables is not None and table not in seed_tables:
+                    continue
                 db.execute('CREATE TABLE '+table+' AS SELECT i::INTEGER id,CASE WHEN i=3 THEN NULL ELSE '+value+' END AS value FROM range(8) t(i)')
                 extra_tables.append(table)
         using_files={}
@@ -975,6 +982,7 @@ def main():
                     }, indent=2) + '\n')
             from resident_shared_cases import SHARED_CHAIN_CASES
             serve_shared_cases(root, execute_shared_case, lambda case: can_share_native_case(args.case, case)
+                and (args.shared_window_group is None or WINDOW_CASE_GROUPS[args.case].get(case) == args.shared_window_group)
                 and ((case in SHARED_CHAIN_CASES) == args.shared_chain_oracle))
 
         from pg_resident_special_read_cases import check_session_gucs

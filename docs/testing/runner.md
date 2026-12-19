@@ -136,7 +136,9 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 原生查询的订单自连接参考结果只在需要时由 DuckDB 计算，同一用例的结果比较与 EXPLAIN ANALYZE 行数检查复用该结果，跨用例不共享。窗口帧 GROUPS 的同值组按原始 Parquet 的布尔键及 NULL 顺序构造，仍以独立公式逐行核对 PG 聚合结果。其他窗口帧用例跳过这项输入准备。
 
-已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
+`lag-lead` 和 `window-values` 的共享环境按[用例组及表清单](../../scripts/resident_shared_cases.py)准备受管表。普通组只导入和绑定 `items`、`money`。`pg_lag_lead_typed` 另需 `small_numbers`、`real_numbers` 和 `floating`，`pg_lag_lead_native_types` 只需十张 `lag_*` 表。`pg_window_values` 使用 `items`、`money`、`small_numbers`、`real_numbers` 和含 `lag_double` 的十一张类型表。组别参与共享环境匹配，宿主拒绝跨组用例。独立运行仍按原测试族准备，未知用例不进入共享环境。
+
+已审核 `expression-exists` 仅创建、导入和绑定 `items`。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。
 

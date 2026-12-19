@@ -2215,6 +2215,72 @@ COUNT_ARITY_BATCHES = {
     for first in range(start, stop, width)
 }
 
+# Each registered window workflow shares one host. Use the same exact case
+# IDs for handler validation, environment identity and host admission.
+LAG_NATIVE_TYPES = (
+    'uuid', 'blob', 'timestamp', 'time', 'timestamptz',
+    'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint',
+)
+LAG_NATIVE_TABLES = frozenset('lag_' + kind for kind in LAG_NATIVE_TYPES)
+WINDOW_GROUP_SEEDS = {
+    ('lag-lead', 'native'): LAG_NATIVE_TABLES,
+    ('lag-lead', 'typed'): frozenset({'items', 'money', 'small_numbers', 'real_numbers', 'floating'}),
+    ('lag-lead', 'basic'): frozenset({'items', 'money'}),
+    ('window-values', 'typed'): LAG_NATIVE_TABLES | {'lag_double', 'items', 'money', 'small_numbers', 'real_numbers'},
+    ('window-values', 'basic'): frozenset({'items', 'money'}),
+}
+WINDOW_CASE_GROUPS = {
+    'lag-lead': {
+        **{f'{column}_{function}_{offset}': 'typed'
+           for column in ('items_id', 'items_amount', 'items_label', 'items_active', 'items_day',
+                          'money_price', 'money_wide', 'small_numbers_value', 'real_numbers_value', 'floating_value')
+           for function in ('lag', 'lead')
+           for offset in ('implicit_offset', 'zero_offset', 'explicit_default')},
+        **{'native_' + kind: 'native' for kind in LAG_NATIVE_TYPES},
+        **dict.fromkeys((
+            'lag_negative', 'lag_null', 'lag_max_int',
+            'lag_min_int', 'lag_row_dependent', 'lead_negative',
+            'lead_null', 'lead_max_int', 'lead_min_int',
+            'lead_row_dependent', 'lag_lead_ignore_rows', 'lag_lead_ignore_range',
+            'lag_lead_ignore_groups_exclusion', 'negative_rows_bound', 'null_groups_bound',
+            'null_range_bound', 'mixed_range_independent_oracle', 'partitioned_mixed_window',
+            'empty_input', 'null_numeric_default', 'nested_lead_of_lag',
+            'nested_lag_of_lag', 'nested_lead_of_lead', 'nested_filter_and_slice',
+            'materialized_aggregate_before_lag', 'materialized_division_before_lead', 'peer_order_shared_by_row_number_and_offsets',
+            'unordered_neighbor_identity', 'prepared_offsets_and_defaults', 'narrowed_frame_error_and_recovery',
+            'cached_function_permission_revocation', 'describe_integer_lag', 'describe_text_lead',
+            'describe_decimal_lag', 'throwing_lag_value', 'throwing_lead_default',
+            'throwing_lag_offset',
+        ), 'basic'),
+    },
+    'window-values': {
+        **dict.fromkeys((
+            'items_id', 'items_amount', 'items_label', 'items_active', 'items_day', 'money_price',
+            'small_numbers_value', 'real_numbers_value', 'lag_double_value',
+        ), 'typed'),
+        **{table + '_value': 'typed' for table in LAG_NATIVE_TABLES},
+        **dict.fromkeys((
+            'rows_with_preceding_and_following_no_others', 'rows_with_preceding_and_following_current_row', 'rows_with_preceding_and_following_group',
+            'rows_with_preceding_and_following_ties', 'rows_current_no_others', 'rows_current_current_row',
+            'rows_current_group', 'rows_current_ties', 'rows_empty_no_others',
+            'rows_empty_current_row', 'rows_empty_group', 'rows_empty_ties',
+            'range_prefix_no_others', 'range_prefix_current_row', 'range_prefix_group',
+            'range_prefix_ties', 'groups_neighbors_no_others', 'groups_neighbors_current_row',
+            'groups_neighbors_group', 'groups_neighbors_ties', 'nested_last_value',
+            'nested_rank', 'mixed_partitioned_group_frame', 'empty_input_invalid_nth',
+            'nth_null_and_beyond_frame', 'saturated_following', 'materialized_last_value_self_join',
+            'window_over_grouped_average', 'typed_null_values', 'prepared_nth_valid_null_and_invalid_index',
+            'first_and_last_only_requested_values', 'first_and_last_skip_empty_frame', 'nth_only_requested_value',
+            'nth_null_skips_throwing_value', 'last_value_excludes_current_error_row', 'nth_dynamic_index',
+            'first_value_skips_later_substring_error', 'throwing_nth_index', 'throwing_index_even_with_empty_frame',
+            'first_value_requires_throwing_input', 'last_value_requires_throwing_substring', 'group_neighbors_no_exclusion',
+            'group_neighbors_exclude_current', 'group_neighbors_exclude_group', 'group_neighbors_exclude_ties',
+            'empty_excluded_group_skips_value_errors', 'empty_input_skips_nth_index_error', 'compile_lazy_frame_value',
+            'compile_mixed_partitioned_frame',
+        ), 'basic'),
+    },
+}
+
 # Reviewed managed seed dependencies; case IDs follow the scenario handlers.
 REVIEWED_SEED_CASES = {
     'native-query-counts': frozenset({
@@ -2704,116 +2770,9 @@ REVIEWED_SEED_CASES = {
         'zero_limit_skips_multiple_rows',
         'zero_limit_still_checks_column_permissions',
     }),
-    'lag-lead': frozenset({
-        'cached_function_permission_revocation',
-        'describe_decimal_lag',
-        'describe_integer_lag',
-        'describe_text_lead',
-        'empty_input',
-        'floating_value_lag_explicit_default',
-        'floating_value_lag_implicit_offset',
-        'floating_value_lag_zero_offset',
-        'floating_value_lead_explicit_default',
-        'floating_value_lead_implicit_offset',
-        'floating_value_lead_zero_offset',
-        'items_active_lag_explicit_default',
-        'items_active_lag_implicit_offset',
-        'items_active_lag_zero_offset',
-        'items_active_lead_explicit_default',
-        'items_active_lead_implicit_offset',
-        'items_active_lead_zero_offset',
-        'items_amount_lag_explicit_default',
-        'items_amount_lag_implicit_offset',
-        'items_amount_lag_zero_offset',
-        'items_amount_lead_explicit_default',
-        'items_amount_lead_implicit_offset',
-        'items_amount_lead_zero_offset',
-        'items_day_lag_explicit_default',
-        'items_day_lag_implicit_offset',
-        'items_day_lag_zero_offset',
-        'items_day_lead_explicit_default',
-        'items_day_lead_implicit_offset',
-        'items_day_lead_zero_offset',
-        'items_id_lag_explicit_default',
-        'items_id_lag_implicit_offset',
-        'items_id_lag_zero_offset',
-        'items_id_lead_explicit_default',
-        'items_id_lead_implicit_offset',
-        'items_id_lead_zero_offset',
-        'items_label_lag_explicit_default',
-        'items_label_lag_implicit_offset',
-        'items_label_lag_zero_offset',
-        'items_label_lead_explicit_default',
-        'items_label_lead_implicit_offset',
-        'items_label_lead_zero_offset',
-        'lag_lead_ignore_groups_exclusion',
-        'lag_lead_ignore_range',
-        'lag_lead_ignore_rows',
-        'lag_max_int',
-        'lag_min_int',
-        'lag_negative',
-        'lag_null',
-        'lag_row_dependent',
-        'lead_max_int',
-        'lead_min_int',
-        'lead_negative',
-        'lead_null',
-        'lead_row_dependent',
-        'materialized_aggregate_before_lag',
-        'materialized_division_before_lead',
-        'mixed_range_independent_oracle',
-        'money_price_lag_explicit_default',
-        'money_price_lag_implicit_offset',
-        'money_price_lag_zero_offset',
-        'money_price_lead_explicit_default',
-        'money_price_lead_implicit_offset',
-        'money_price_lead_zero_offset',
-        'money_wide_lag_explicit_default',
-        'money_wide_lag_implicit_offset',
-        'money_wide_lag_zero_offset',
-        'money_wide_lead_explicit_default',
-        'money_wide_lead_implicit_offset',
-        'money_wide_lead_zero_offset',
-        'narrowed_frame_error_and_recovery',
-        'native_blob',
-        'native_time',
-        'native_timestamp',
-        'native_timestamptz',
-        'native_tinyint',
-        'native_ubigint',
-        'native_uinteger',
-        'native_usmallint',
-        'native_utinyint',
-        'native_uuid',
-        'negative_rows_bound',
-        'nested_filter_and_slice',
-        'nested_lag_of_lag',
-        'nested_lead_of_lag',
-        'nested_lead_of_lead',
-        'null_groups_bound',
-        'null_numeric_default',
-        'null_range_bound',
-        'partitioned_mixed_window',
-        'peer_order_shared_by_row_number_and_offsets',
-        'prepared_offsets_and_defaults',
-        'real_numbers_value_lag_explicit_default',
-        'real_numbers_value_lag_implicit_offset',
-        'real_numbers_value_lag_zero_offset',
-        'real_numbers_value_lead_explicit_default',
-        'real_numbers_value_lead_implicit_offset',
-        'real_numbers_value_lead_zero_offset',
-        'small_numbers_value_lag_explicit_default',
-        'small_numbers_value_lag_implicit_offset',
-        'small_numbers_value_lag_zero_offset',
-        'small_numbers_value_lead_explicit_default',
-        'small_numbers_value_lead_implicit_offset',
-        'small_numbers_value_lead_zero_offset',
-        'throwing_lag_offset',
-        'throwing_lag_value',
-        'throwing_lead_default',
-        'unordered_neighbor_identity',
-    }),
+    'lag-lead': frozenset(WINDOW_CASE_GROUPS['lag-lead']),
 }
+SHARED_RESIDENT_READ_CASES['window-values'] = frozenset(WINDOW_CASE_GROUPS['window-values'])
 SHARED_RESIDENT_READ_CASES.update({family: cases - INDEPENDENT_NATIVE_CASES.get(family, frozenset())
                                    for family, cases in REVIEWED_SEED_CASES.items()})
 
@@ -2888,9 +2847,7 @@ def required_seed_tables(family, case, *, shared_host=False):
     if family == 'expression-exists' and (case is None or case in REVIEWED_SEED_CASES[family]):
         return frozenset({'items'})
     if family == 'lag-lead' and (case is None or case in REVIEWED_SEED_CASES[family]):
-        return frozenset({'items', 'money', 'small_numbers', 'real_numbers', 'floating'} |
-                         {'lag_'+kind for kind in ('uuid', 'blob', 'timestamp', 'time', 'timestamptz',
-                                                   'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')})
+        return WINDOW_GROUP_SEEDS['lag-lead', 'typed'] | LAG_NATIVE_TABLES
     if family == 'resident-relations' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'orders', 'items', 'money', 'floating'})
     if family == 'resident-windows' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
