@@ -861,8 +861,8 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             for name in ('cmake', 'modules', 'tests/registration'):
-                shutil.copytree(runner.ROOT / name, root / name)
-            shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
+                shutil.copytree(runner.ROOT / name, root / name, copy_function=shutil.copyfile)
+            shutil.copyfile(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
             with patch.object(boundaries, 'ROOT', root), patch.object(boundaries, 'PUBLIC_HEADERS', {}):
                 yield root
 
@@ -870,26 +870,26 @@ class Contracts(unittest.TestCase):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
             status = boundaries.main()
-        if expected_status is not None:
-            self.assertEqual(status, expected_status, errors.getvalue())
+        self.assertEqual(status, expected_status, errors.getvalue())
         return set(errors.getvalue().splitlines())
 
     def test_module_declarations_detect_missing_and_duplicate_ownership(self):
         with self.module_tree() as root:
-            # Isolate ownership regressions even when unrelated include checks
-            # already fail in the production snapshot. Do not waive those checks.
-            baseline = self.boundary_errors(None)
-            self.assertFalse(any('CMake toolchain owner(s)' in item for item in baseline))
+            # Only the CMake declarations change. Exercise the full command on
+            # a missing owner as well, so dropping the check from main fails here.
+            self.assertEqual(boundaries.build_ownership_errors(), [])
             declaration = root / 'modules/foundation/common.cmake'
             original = declaration.read_text()
-            declaration.write_text(original.replace('modules/foundation/common/src/query_trace.cpp', ''))
-            self.assertEqual(self.boundary_errors(1) - baseline, {
-                'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 1'})
-            declaration.write_text(original + '\n# duplicate modules/foundation/common/src/query_trace.cpp\n')
-            self.assertEqual(self.boundary_errors(1) - baseline, {
-                'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 3'})
+            source = 'modules/foundation/common/src/query_trace.cpp'
+            declaration.write_text(original.replace(source, ''))
+            missing = f'{source}: expected 2 CMake toolchain owner(s), found 1'
+            self.assertEqual(boundaries.build_ownership_errors(), [missing])
+            self.assertIn(missing, self.boundary_errors(1))
+            declaration.write_text(original + f'\nadd_library(duplicate_owner STATIC {source})\n')
+            self.assertEqual(boundaries.build_ownership_errors(), [
+                f'{source}: expected 2 CMake toolchain owner(s), found 3'])
             declaration.write_text(original)
-            self.assertEqual(self.boundary_errors(None), baseline)
+            self.assertEqual(boundaries.build_ownership_errors(), [])
 
     def test_module_boundaries_check_inc_and_both_project_include_styles(self):
         with self.module_tree() as root:
@@ -947,6 +947,10 @@ class Contracts(unittest.TestCase):
                 expected.append(f'{source.relative_to(root)}: common must not include lemo/worker/server.hpp')
             append(probe, '#include "lemo/common/cancellation.hpp"')
             expected.append(f'{probe.relative_to(root)}: catalyst must not include lemo/common/cancellation.hpp')
+            dependency = probe.with_name('late_dependency.inc')
+            self.assertFalse(dependency.exists())
+            append(probe, f'#include "{dependency.name}"')
+            expected.append(f'{probe.relative_to(root)}: missing include {dependency.name}')
             result_batch = query / 'api/protocol/include/lemo/protocol/result_batch.hpp'
             append(result_batch, '#include "lemo/protocol/task.hpp"')
             expected.append(f'{result_batch.relative_to(root)}: query_protocol must not include lemo/protocol/task.hpp')
@@ -1019,6 +1023,9 @@ class Contracts(unittest.TestCase):
             append(duplicate, '#pragma once')
             expected.append('duplicate public include spelling: lemo/protocol/result_batch.hpp')
             check_batch()
+            # A cached miss from the first batch must not survive the next scan.
+            dependency.write_text('#include "lemo/common/cancelled.hpp"\n')
+            append(probe, f'#include "{dependency.name}"')
             self.assertFalse(self.boundary_errors(0))
 
     def test_module_dependency_guard_follows_interface_and_link_only_edges(self):
