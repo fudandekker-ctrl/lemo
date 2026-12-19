@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  metadata_read_poll_schedule
   native_analysis_contract
   catalyst_constraint_inference_contract
   metrics_completion_contract

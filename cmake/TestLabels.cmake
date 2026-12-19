@@ -8,6 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  metadata_read_poll_schedule
   native_analysis_contract
   catalyst_constraint_inference_contract
   metrics_completion_contract
@@ -900,6 +901,7 @@ lemo_label_tests(table
   catalog_store_contract
 
   metadata_model_contract
+  metadata_read_poll_schedule
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   catalog_write_abort_restart catalog_write_payload_conflict catalog_write_reservation_rollback

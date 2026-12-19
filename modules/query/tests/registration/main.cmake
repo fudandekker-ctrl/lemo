@@ -2468,6 +2468,11 @@ macro(lemo_register_query_preparation_tests)
   lemo_label_googletest(manifest_cancellation)
   set_tests_properties(manifest_cancellation PROPERTIES TIMEOUT 60)
 
+  add_executable(metadata_read_poll_schedule_test modules/query/integration/tests/metadata_read_poll_schedule_test.cpp)
+  add_test(NAME metadata_read_poll_schedule COMMAND metadata_read_poll_schedule_test)
+  lemo_use_googletest(metadata_read_poll_schedule_test metadata_read_poll_schedule)
+  set_tests_properties(metadata_read_poll_schedule PROPERTIES TIMEOUT 30)
+
   add_executable(metadata_read_scope_test modules/query/integration/tests/metadata_read_scope_test.cpp)
   target_link_libraries(metadata_read_scope_test PRIVATE lemo_query_read_adapter lemo_transport)
   target_compile_options(metadata_read_scope_test PRIVATE -Wall -Wextra -Wpedantic)

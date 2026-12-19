@@ -285,13 +285,12 @@ void isolation_and_proofs(const fs::path &root) {
     peer.held.insert("slow");
     peer.fail_once.insert("retry");
     std::mutex observer_mutex;
-    std::function<void()> closed;
-    unsigned observed = 0;
+    std::map<std::string, std::function<void()>> confirmations;
     MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([&](const auto &, const auto &query, auto confirmed) {
+    manager.activate([&](const auto &target, const auto &query, auto confirmed) {
         check(query == "protected", "wrong participant query");
         std::lock_guard<std::mutex> lock(observer_mutex);
-        ++observed; closed = std::move(confirmed);
+        confirmations.emplace(target.incarnation, std::move(confirmed));
     });
     auto slow = read(manager, "slow");
     slow->finish(true);
@@ -302,22 +301,40 @@ void isolation_and_proofs(const fs::path &root) {
     SchedulingWorker worker;
     worker.endpoint = {"127.0.0.1", 1}; worker.incarnation = "incarnation";
     protected_read->before_dispatch(worker);
+    worker.incarnation = "replacement";
+    protected_read->before_dispatch(worker);
     protected_read->finish(true);
     auto fast = read(manager, "fast"); fast->finish(false);
     eventually([&] { return manager.query_drained("fast"); }, "slow scope blocked independent close");
     check(!manager.query_drained("slow") && !manager.query_drained("protected"), "unconfirmed scope drained");
     {
         std::lock_guard<std::mutex> lock(observer_mutex);
-        check(observed == 0, "participant closure requested before local exit");
+        check(confirmations.empty(), "participant closure requested before local exit");
     }
     protected_read->local_drained();
-    eventually([&] { std::lock_guard<std::mutex> lock(observer_mutex); return bool(closed); },
+    eventually([&] { std::lock_guard<std::mutex> lock(observer_mutex); return confirmations.size() == 2; },
         "local exit did not register participant observation");
     check(peer.count("protected") == 0, "read released before participant closure proof");
-    std::function<void()> confirm;
-    { std::lock_guard<std::mutex> lock(observer_mutex); confirm = closed; }
-    confirm();
+    std::function<void()> original, replacement;
+    {
+        std::lock_guard<std::mutex> lock(observer_mutex);
+        original = confirmations.at("incarnation");
+        replacement = confirmations.at("replacement");
+    }
+    fs::path journal;
+    {
+        std::lock_guard<std::mutex> lock(peer.mutex);
+        const auto &id = peer.identities.at("protected"); // read-<scope>-0
+        journal = root / (id.substr(5, id.rfind('-') - 5) + ".read");
+    }
+    replacement();
+    replacement();
+    check(!manager.query_drained("protected") && peer.count("protected") == 0 && fs::exists(journal),
+        "repeated proof for a replacement released the original participant");
+    original();
     eventually([&] { return manager.query_drained("protected"); }, "confirmed scope did not close");
+    original();
+    check(peer.count("protected") == 1 && !fs::exists(journal), "late proof revived a finished scope");
 
     auto retry = read(manager, "retry"); retry->finish(true);
     eventually([&] { return manager.query_drained("retry"); }, "lost close reply did not retry");
