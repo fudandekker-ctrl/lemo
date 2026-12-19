@@ -1018,7 +1018,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ASCII 与 CHR 的 UTF-8 长度边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 分别核对一到四字节编码的交界和 U+10FFFF 的字符值，并检查 ASCII 读回原码点 |
 | ASCII 与 CHR 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用均核对四字节字符与码点、NULL 输入及 ASCII 空串返回零；ASCII 返回 INTEGER OID，CHR 返回 TEXT OID |
 | CHR 的非法 Unicode 码点 | [基础文本用例](../../scripts/pg_resident_values.py) | 负数、代理区间两端和超出 Unicode 上界的码点分别报 Invalid UTF8 Codepoint，无返回行和完成标签；随后同连接可读取有效字符 |
-| 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
+| 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐列检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |
 | STRPOS 与 REPLACE 的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均核对结果值和字段 OID，STRPOS 覆盖字符索引、未匹配与 NULL 并断言 INT4，REPLACE 覆盖替换、删除与 NULL 并断言 TEXT |
@@ -1548,7 +1548,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、跨 1970 年纪元、负数、零偏移及 NULL 传播；加法的两种操作数顺序使用同一组断言 |
 | DATE 与 DATE 相减 | [原生标量入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)、[日期算术解析](../../modules/query/catalyst/src/analysis/binary_arithmetic_with_datetime_resolver.cpp) | 源码中的 DATE 减法要求右操作数为整数天数，日期解析也明确拒绝两个 DATE 相减；该签名未纳入受支持功能覆盖，SQLSTATE 未执行验证 |
 | BIGINT 加减乘溢出及 MOD 零除数 | [`check_basic_arithmetic_errors`](../../scripts/pg_resident_values.py) | 逐条检查原生错误及零交付，同一会话随后执行对应的 NULL 输入 |
-| CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单个表达式逐条检查命中、边界及 NULL 的结果 |
+| CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 相同输入上的表达式按列投影，逐列逐行检查命中、边界及 NULL 的结果 |
 | COALESCE 的单参数和多参数、NULLIF 的参数顺序 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单参数保留原值；多参数检查跳过 NULL、最后一个参数回退及全 NULL；NULLIF 在两个参数不等或右值为 NULL 时返回左值 |
 | CASE 的分支顺序与 NULL | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查首次命中、NULL 比较或条件、命中后返回 NULL 及省略 ELSE |
 | BIGINT 转 VARCHAR 与 CHARACTER VARYING 的准入边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种声明均返回 0A000，且无结果行、列描述或完成标签；同一连接随后能把原列转换为 TEXT |

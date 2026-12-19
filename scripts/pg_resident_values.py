@@ -2,7 +2,7 @@
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal
-from itertools import product
+from itertools import groupby, product
 from pathlib import Path
 import hashlib
 import json
@@ -12,6 +12,42 @@ from pg_native_query_checks import check_null_trunc_precision
 from pg_resident_comparison import equal_cell
 ROOT = Path(__file__).resolve().parents[1]
 NUMERIC_INPUT_TYPES = ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(12,2)", "REAL", "DOUBLE PRECISION")
+
+
+def _check_projections(query, source, cases, *, convert=None):
+    """Check independent expressions on the same ordered rows, including NULLs."""
+    columns = ", ".join(f"{expr} AS c{i}" for i, (expr, _) in enumerate(cases))
+    sql = f"SELECT {columns} FROM {source}"
+    rows = query(sql)
+    assert all(len(row) == len(cases) for row in rows), (sql, rows)
+    for index, (expr, expected) in enumerate(cases):
+        actual = [row[index] for row in rows]
+        if convert:
+            actual = [convert(value) if value is not None else None for value in actual]
+        assert actual == expected, (expr, index, actual, expected, sql)
+
+
+def _check_single_row(query, source, cases, *, convert=None):
+    # Bound SQL width and keep any failure local to a small group of expressions.
+    for start in range(0, len(cases), 16):
+        columns = [(expr, [expected]) for expr, expected in cases[start:start + 16]]
+        _check_projections(query, source, columns, convert=convert)
+
+
+def _typed_query(client, sql, width):
+    rows, errors, description, _ = client.query(sql)
+    assert not errors and description, (sql, errors)
+    assert struct.unpack_from("!H", description)[0] == width, (sql, description)
+    assert all(len(row) == width for row in rows), (sql, rows)
+    fields = []
+    offset = 2
+    for _ in range(width):
+        end = description.index(b"\0", offset)
+        fields.append((description[offset:end], struct.unpack_from("!I", description, end + 7)[0]))
+        offset = end + 19
+    assert offset == len(description), (sql, description)
+    return rows, fields
+
 
 def check_basic_boolean_logic(query):
     pairs = (
@@ -25,34 +61,25 @@ def check_basic_boolean_logic(query):
         ("a = b", ["t", "f", None, "f", "t", None, None, None, None]),
         ("a IS NOT DISTINCT FROM b", ["t", "f", "f", "f", "t", "f", "f", "f", "t"]),
     ]
-    for expression, expected in cases:
-        sql = f"SELECT {expression} AS result FROM {pairs} ORDER BY id"
-        actual = query(sql)
-        assert actual == [[value] for value in expected], (sql, actual, expected)
+    _check_projections(query, f"{pairs} ORDER BY id", cases)
     sql = "SELECT NOT active FROM business.items WHERE id<3 ORDER BY id"
     actual = query(sql)
     assert actual == [[None], ["t"], ["f"]], (sql, actual)
-    for predicate, expected in (
-        ("IS TRUE", ["t", "f", "f"]),
-        ("IS NOT TRUE", ["f", "t", "t"]),
-        ("IS FALSE", ["f", "t", "f"]),
-        ("IS NOT FALSE", ["t", "f", "t"]),
-        ("IS UNKNOWN", ["f", "f", "t"]),
-        ("IS NOT UNKNOWN", ["t", "t", "f"]),
-    ):
-        sql = f"SELECT flag {predicate} FROM (VALUES (1,TRUE),(2,FALSE),(3,NULL)) AS v(id,flag) ORDER BY id"
-        actual = query(sql)
-        assert actual == [[value] for value in expected], (sql, actual, expected)
+    _check_projections(query, "(VALUES (1,TRUE),(2,FALSE),(3,NULL)) AS v(id,flag) ORDER BY id", (
+        ("flag IS TRUE", ["t", "f", "f"]),
+        ("flag IS NOT TRUE", ["f", "t", "t"]),
+        ("flag IS FALSE", ["f", "t", "f"]),
+        ("flag IS NOT FALSE", ["t", "f", "t"]),
+        ("flag IS UNKNOWN", ["f", "f", "t"]),
+        ("flag IS NOT UNKNOWN", ["t", "t", "f"]),
+    ))
     triples = "(VALUES (1,TRUE,FALSE,NULL),(2,FALSE,TRUE,FALSE),(3,NULL,FALSE,TRUE)) AS v(id,a,b,c)"
-    for expression, expected in (
+    _check_projections(query, f"{triples} ORDER BY id", (
         ("a OR b AND c", ["t", "f", None]),
         ("(a OR b) AND c", [None, "f", None]),
         ("NOT a AND b", ["f", "t", "f"]),
         ("NOT (a AND b)", ["t", "t", "t"]),
-    ):
-        sql = f"SELECT {expression} FROM {triples} ORDER BY id"
-        actual = query(sql)
-        assert actual == [[value] for value in expected], (sql, actual, expected)
+    ))
 
 
 def check_basic_typed_arithmetic(query, client):
@@ -228,13 +255,14 @@ def check_basic_typed_comparisons(query):
         0: ["t", "f", "f", "f", "t", "f", "t", "f", "t"],
         1: ["f", "t", "t", "f", "f", "t", "t", "t", "f"],
     }
-    for left, right, source, ordering in cases:
-        columns = ", ".join(f"{left} {operator} {right} AS c{index}"
-                            for index, operator in enumerate(operators))
-        sql = f"SELECT {columns} FROM {source}"
-        actual = query(sql)
-        expected = [expected_by_ordering[value] for value in ordering]
-        assert actual == expected, (sql, actual, expected)
+    # Keep all six right-hand numeric casts for each left-hand type.
+    for (left, source), group in groupby(cases, key=lambda case: (case[0], case[2])):
+        projections = []
+        for _, right, _, ordering in group:
+            for index, operator in enumerate(operators):
+                expected = [expected_by_ordering[value][index] for value in ordering]
+                projections.append((f"{left} {operator} {right}", expected))
+        _check_projections(query, source, projections)
 
 
 def check_exact_numeric_comparisons(query):
@@ -308,14 +336,9 @@ def check_typed_null_expressions(query, client):
             "SELECT a=b,a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b "
             f"FROM (VALUES (1,{lower},{upper}),(2,{upper},{lower})) AS pairs(id,a,b) ORDER BY id"
         )
-        rows, errors, description, _ = client.query(distinct_sql)
-        assert not errors and rows == [["f", "t", "f"], ["f", "t", "f"]], (distinct_sql, rows, errors)
-        assert struct.unpack_from("!H", description)[0] == 3, (distinct_sql, description)
-        offset = 2
-        for _ in range(3):
-            end = description.index(b"\0", offset)
-            assert struct.unpack_from("!I", description, end + 7)[0] == 16, (distinct_sql, description)
-            offset = end + 19
+        rows, fields = _typed_query(client, distinct_sql, 3)
+        assert rows == [["f", "t", "f"], ["f", "t", "f"]], (distinct_sql, rows)
+        assert [oid for _, oid in fields] == [16] * 3, (distinct_sql, fields)
 
         count_sql = f"SELECT COUNT(*),COUNT(x),COUNT(DISTINCT x) FROM {source}"
         counts = query(count_sql)
@@ -324,19 +347,26 @@ def check_typed_null_expressions(query, client):
     for value in values:
         left = f"CASE WHEN user_id IN (1,3) THEN {value} END"
         right = f"CASE WHEN user_id IN (2,3) THEN {value} END"
-        sql = (f"SELECT {left} = {right}, {left} IS DISTINCT FROM {right}, "
-               f"{left} IS NOT DISTINCT FROM {right} FROM orders WHERE user_id<4 ORDER BY user_id")
-        actual = query(sql)
-        assert actual == [[None, "f", "t"], [None, "t", "f"], [None, "t", "f"], ["t", "f", "t"]], (sql, actual)
         source = f"(SELECT {left} AS a,{right} AS b,user_id FROM orders WHERE user_id<4) AS v"
-        null_sql = f"SELECT a IS NULL,a IS NOT NULL FROM {source} ORDER BY user_id"
-        actual = query(null_sql)
-        assert actual == [["t", "f"], ["f", "t"], ["t", "f"], ["f", "t"]], (null_sql, actual)
-        baseline, errors, baseline_description, _ = client.query(f"SELECT {value} FROM orders WHERE user_id=1")
-        assert not errors and len(baseline) == 1 and baseline[0][0] is not None, (value, baseline, errors)
-        baseline_end = baseline_description.index(b"\0", 2)
-        expected_oid = struct.unpack_from("!I", baseline_description, baseline_end + 7)[0]
+        baseline, fields = _typed_query(client, f"SELECT {value} FROM orders WHERE user_id=1", 1)
+        assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
         non_null = baseline[0][0]
+        expected_oid = fields[0][1]
+
+        sql = (
+            "SELECT a=b,a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b,a IS NULL,a IS NOT NULL,"
+            "CASE a WHEN NULL THEN 'null arm' WHEN b THEN 'match' ELSE 'miss' END,"
+            f"COALESCE(a,b),NULLIF(a,b) FROM {source} ORDER BY user_id"
+        )
+        rows, fields = _typed_query(client, sql, 8)
+        assert rows == [
+            [None, "f", "t", "t", "f", "miss", None, None],
+            [None, "t", "f", "f", "t", "miss", non_null, non_null],
+            [None, "t", "f", "t", "f", "miss", non_null, None],
+            ["t", "f", "t", "f", "t", "match", non_null, None],
+        ], (sql, rows, non_null)
+        assert [oid for _, oid in fields] == [16] * 5 + [25, expected_oid, expected_oid], (sql, fields)
+
         distinct_sql = f"SELECT DISTINCT a FROM {source}"
         distinct_rows = query(distinct_sql)
         assert Counter(map(tuple, distinct_rows)) == Counter([(None,), (non_null,)]), (
@@ -372,14 +402,8 @@ def check_typed_null_expressions(query, client):
         ]), (grouped_sql, grouped_rows)
         frame = "OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)"
         window_count_sql = f"SELECT COUNT(*) {frame},COUNT(a) {frame} FROM {source} ORDER BY user_id"
-        window_counts, errors, description, _ = client.query(window_count_sql)
-        assert not errors and description, (window_count_sql, errors)
-        assert struct.unpack_from("!H", description)[0] == 2, (window_count_sql, description)
-        offset = 2
-        for _ in range(2):
-            end = description.index(b"\0", offset)
-            assert struct.unpack_from("!I", description, end + 7)[0] == 20, (window_count_sql, description)
-            offset = end + 19
+        window_counts, fields = _typed_query(client, window_count_sql, 2)
+        assert [oid for _, oid in fields] == [20, 20], (window_count_sql, fields)
         assert window_counts == [["1", "0"], ["2", "1"], ["3", "1"], ["4", "2"]], (
             window_count_sql, window_counts,
         )
@@ -391,29 +415,12 @@ def check_typed_null_expressions(query, client):
         assert partition_rows == [["0", "1"], ["1", "1"], ["2", "2"], ["3", "2"]], (
             partition_sql, partition_rows,
         )
-        for expression in (
-            f"CASE user_id WHEN 1 THEN {value} END",
-            f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
-        ):
-            sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
-            actual, errors, description, _ = client.query(sql)
-            assert not errors and actual == [[None], [non_null], [None]], (sql, actual, errors)
-            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
-            name_end = description.index(b"\0", 2)
-            assert description[2:name_end] == b"result", (sql, description)
-            assert struct.unpack_from("!I", description, name_end + 7)[0] == expected_oid, (sql, description)
-        for expression, expected, oid in (
-            ("CASE a WHEN NULL THEN 'null arm' WHEN b THEN 'match' ELSE 'miss' END",
-             ["miss", "miss", "miss", "match"], 25),
-            ("COALESCE(a,b)", [None, non_null, non_null, non_null], expected_oid),
-            ("NULLIF(a,b)", [None, non_null, None, None], expected_oid),
-        ):
-            sql = f"SELECT {expression} FROM {source} ORDER BY user_id"
-            actual, errors, description, _ = client.query(sql)
-            assert not errors and actual == [[item] for item in expected], (sql, actual, errors, expected)
-            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
-            name_end = description.index(b"\0", 2)
-            assert struct.unpack_from("!I", description, name_end + 7)[0] == oid, (sql, description)
+        sql = (f"SELECT CASE user_id WHEN 1 THEN {value} END AS result,"
+               f"CASE WHEN user_id=1 THEN {value} ELSE NULL END AS result "
+               "FROM orders WHERE user_id<3 ORDER BY user_id")
+        rows, fields = _typed_query(client, sql, 2)
+        assert rows == [[None, None], [non_null, non_null], [None, None]], (sql, rows, non_null)
+        assert fields == [(b"result", expected_oid)] * 2, (sql, fields)
 
 
 def check_basic_conditionals(query):
@@ -476,10 +483,7 @@ def check_basic_conditionals(query):
         ("GREATEST(amount,1)", ["1", "1", "2"]),
         ("LEAST(amount,1)", ["1", "1", "1"]),
     ]
-    for expression, expected in cases:
-        sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
-        actual = query(sql)
-        assert actual == [[value] for value in expected], (sql, actual, expected)
+    _check_projections(query, "orders WHERE user_id<3 ORDER BY user_id", cases)
 
 
 def check_array_membership_rejections(client, query):
@@ -564,19 +568,22 @@ def check_typed_extrema(query, client):
         source = (f"(VALUES (1,{low},{high}),(2,NULL,{low}),(3,{high},NULL),"
                   "(4,NULL,NULL)) AS v(id,a,b)")
         ordered_sql = (
-            f"SELECT COALESCE(a,b),COALESCE(b,a),NULLIF(a,b),NULLIF(b,a),a,b "
+            "SELECT a,b,COALESCE(a,b),COALESCE(b,a),NULLIF(a,b),NULLIF(b,a),"
+            "GREATEST(a),GREATEST(a,NULL,b),LEAST(a),LEAST(a,NULL,b) "
             f"FROM {source} ORDER BY id"
         )
-        actual = query(ordered_sql)
-        assert len(actual) == 4, (ordered_sql, actual)
-        low_value, high_value = actual[0][4:]
-        assert low_value is not None and high_value is not None and low_value != high_value, actual
-        assert actual == [
-            [low_value, high_value, low_value, high_value, low_value, high_value],
-            [low_value, low_value, None, low_value, None, low_value],
-            [high_value, high_value, high_value, None, high_value, None],
-            [None, None, None, None, None, None],
-        ], (ordered_sql, actual)
+        rows, fields = _typed_query(client, ordered_sql, 10)
+        assert len(rows) == 4, (ordered_sql, rows)
+        low_value, high_value = rows[0][:2]
+        assert low_value is not None and high_value is not None and low_value != high_value, rows
+        assert [oid for _, oid in fields] == [fields[0][1]] * 10, (ordered_sql, fields)
+        assert rows == [
+            [low_value, high_value, low_value, high_value, low_value, high_value,
+             low_value, high_value, low_value, low_value],
+            [None, low_value, low_value, low_value, None, low_value, None, low_value, None, low_value],
+            [high_value, None, high_value, high_value, high_value, None] + [high_value] * 4,
+            [None] * 10,
+        ], (ordered_sql, rows)
         for direction, expected, ranks in (
             ("ASC", [[low_value], [high_value], [None], [None]], [["1"], ["3"], ["2"], ["3"]]),
             ("DESC", [[None], [None], [high_value], [low_value]], [["4"], ["1"], ["3"], ["1"]]),
@@ -613,27 +620,10 @@ def check_typed_extrema(query, client):
             ["t", None, "f", "t", "f", None, "t", "f"],
             [None, None, None, None, None, None, None, None],
         ], (between_sql, actual)
-        for function, expected in (("GREATEST", high_value), ("LEAST", low_value)):
-            sql = f"SELECT {function}(a),{function}(a,NULL,b),a FROM {source} ORDER BY id"
-            rows, errors, description, _ = client.query(sql)
-            assert not errors and rows == [
-                [low_value, expected, low_value],
-                [None, low_value, None],
-                [high_value, high_value, high_value],
-                [None, None, None],
-            ], (sql, rows, errors)
-            assert struct.unpack_from("!H", description)[0] == 3, (sql, description)
-            offset = 2
-            oids = []
-            for _ in range(3):
-                name_end = description.index(b"\0", offset)
-                oids.append(struct.unpack_from("!I", description, name_end + 7)[0])
-                offset = name_end + 19
-            assert oids[:2] == [oids[2]] * 2, (sql, description)
 
 
 def check_basic_text_functions(query, failed):
-    source = " FROM business.items WHERE id=1"
+    source = "business.items WHERE id=1"
     cases = [
         ("LOWER(label||'A')", "你好a"),
         ("UPPER(label||'a')", "你好A"),
@@ -901,14 +891,10 @@ def check_basic_text_functions(query, failed):
         "TRIM(LEADING 'x' FROM 'x'||label||'x')",
         "TRIM(TRAILING 'x' FROM 'x'||label||'x')",
     ):
-        failed(f"SELECT {expression}{source}", "0A000")
+        failed(f"SELECT {expression} FROM {source}", "0A000")
 
-    for expression, expected in cases:
-        sql = f"SELECT {expression} AS result{source}"
-        actual = query(sql)
-        assert actual == [[expected]], (sql, actual, expected)
-
-    for expression, expected in (
+    _check_single_row(query, source, cases)
+    _check_single_row(query, "business.items WHERE id=0", (
         ("label||'!'", None),
         ("CONCAT(label,'!')", "!"),
         ("CONCAT_WS('-',label,'!')", "!"),
@@ -938,10 +924,7 @@ def check_basic_text_functions(query, failed):
         ("REPEAT(label,2)", None),
         ("SUBSTRING(label,1,1)", None),
         ("label LIKE '%'", None),
-    ):
-        sql = f"SELECT {expression} AS result FROM business.items WHERE id=0"
-        actual = query(sql)
-        assert actual == [[expected]], (sql, actual, expected)
+    ))
 
 
 def check_basic_concat_arities(query, failed):
@@ -2187,6 +2170,12 @@ def check_basic_temporal_extract(query, failed):
             actual = query(sql)
             assert actual == [[None]], (sql, actual)
 
+    # The rejection and recovery probes above keep their own query boundaries.
+    calendar_cases = []
+
+    def add_extract(field, expression, expected):
+        calendar_cases.append((f"EXTRACT({field} FROM {expression})", Decimal(expected)))
+
     for kind, time_suffix in (("DATE", ""), ("TIMESTAMP", " 00:00:00")):
         for day, decade, century, millennium in (
             ("1999-12-31", "199", "20", "2"),
@@ -2195,7 +2184,7 @@ def check_basic_temporal_extract(query, failed):
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{time_suffix}' END"
             for field, expected in (("DECADE", decade), ("CENTURY", century), ("MILLENNIUM", millennium)):
-                check(field, expression, expected, "FROM orders WHERE user_id=1")
+                add_extract(field, expression, expected)
 
     for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 12:00:00")):
         for day, quarter in (
@@ -2205,7 +2194,7 @@ def check_basic_temporal_extract(query, failed):
             ("2024-12-31", "4"), ("2025-01-01", "1"),
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
-            check("QUARTER", expression, quarter, "FROM orders WHERE user_id=1")
+            add_extract("QUARTER", expression, quarter)
 
     for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 00:00:00")):
         for day, calendar_year, iso_year, week in (
@@ -2217,7 +2206,7 @@ def check_basic_temporal_extract(query, failed):
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
             for field, expected in (("YEAR", calendar_year), ("ISOYEAR", iso_year), ("WEEK", week)):
-                check(field, expression, expected, "FROM orders WHERE user_id=1")
+                add_extract(field, expression, expected)
     for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 12:00:00")):
         for day, dow, iso_dow in (
             ("2024-03-03", "0", "7"),
@@ -2229,8 +2218,8 @@ def check_basic_temporal_extract(query, failed):
             ("2024-03-09", "6", "6"),
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
-            check("DOW", expression, dow, "FROM orders WHERE user_id=1")
-            check("ISODOW", expression, iso_dow, "FROM orders WHERE user_id=1")
+            add_extract("DOW", expression, dow)
+            add_extract("ISODOW", expression, iso_dow)
 
     for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 23:59:59.999999")):
         for day, day_of_year in (
@@ -2240,7 +2229,7 @@ def check_basic_temporal_extract(query, failed):
             ("2025-01-01", "1"),
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
-            check("DOY", expression, day_of_year, "FROM orders WHERE user_id=1")
+            add_extract("DOY", expression, day_of_year)
 
     for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 12:00:00")):
         for day, month, month_day, year_day in (
@@ -2252,7 +2241,7 @@ def check_basic_temporal_extract(query, failed):
         ):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
             for field, expected in (("MONTH", month), ("DAY", month_day), ("DOY", year_day)):
-                check(field, expression, expected, "FROM orders WHERE user_id=1")
+                add_extract(field, expression, expected)
 
     for field, literal, expected in (
         ("DOW", "DATE '2024-03-03'", "0"),
@@ -2288,8 +2277,9 @@ def check_basic_temporal_extract(query, failed):
         ("MILLISECONDS", "TIMESTAMP '1969-12-31 23:59:59.999000'", "59999"),
         ("SECOND", "TIMESTAMP '1970-01-01 00:00:00'", "0"),
     ):
-        check(field, f"CASE WHEN amount IS NOT NULL THEN {literal} END", expected,
-              "FROM orders WHERE user_id=1")
+        add_extract(field, f"CASE WHEN amount IS NOT NULL THEN {literal} END", expected)
+
+    _check_single_row(query, "orders WHERE user_id=1", calendar_cases, convert=Decimal)
 
 
 def check_basic_prepared_statement(query, failed):

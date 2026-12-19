@@ -1,14 +1,45 @@
 """Mutation contracts for native numeric oracles and query descriptions."""
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import unittest
 import shlex
 
 from pg_native_query_checks import assert_native_numeric_bag, make_checks
 from pg_native_query_counts import check_count_arities
+from pg_resident_values import _check_projections, _check_single_row, check_basic_typed_comparisons
 from resident_shared_cases import COUNT_ARITY_BATCHES, can_share_native_case
 from metadata_scan_evidence import assert_hash_join_plan, assert_hash_join_routes
+
+
+class ResidentProjectionTests(unittest.TestCase):
+    def test_all_numeric_comparison_pairs_keep_each_operator(self):
+        kinds = ('SMALLINT', 'INTEGER', 'BIGINT', 'NUMERIC(12,2)', 'REAL', 'DOUBLE PRECISION')
+        operators = ('=', '<>', '!=', '<', '<=', '>', '>=', 'IS DISTINCT FROM', 'IS NOT DISTINCT FROM')
+        with patch('pg_resident_values._check_projections') as check:
+            check_basic_typed_comparisons(Mock())
+        actual = [expr for call in check.call_args_list for expr, _ in call.args[2]
+                  if expr.startswith('CAST(amount AS ')]
+        self.assertCountEqual(actual, [
+            f'CAST(amount AS {left}) {operator} CAST(2 AS {right})'
+            for left in kinds for right in kinds for operator in operators
+        ])
+
+    def test_projection_rejects_missing_extra_reordered_and_null_results(self):
+        cases = [('a', ['x', None]), ('b', [None, 'y'])]
+        _check_projections(Mock(return_value=[['x', None], [None, 'y']]), 't ORDER BY id', cases)
+        for rows in ([], [['x', None]], [['x'], [None]], [['x', None, None], [None, 'y', None]],
+                     [[None, 'y'], ['x', None]], [['x', None], [None, None]]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                _check_projections(Mock(return_value=rows), 't ORDER BY id', cases)
+
+    def test_decimal_batch_checks_the_partial_last_group(self):
+        cases = [(str(i), Decimal(i)) for i in range(17)]
+        first = [[str(i) + '.00' for i in range(16)]]
+        for last in ('16.01', None):
+            with self.subTest(last=last), self.assertRaises(AssertionError):
+                _check_single_row(Mock(side_effect=[first, [[last]]]), 't', cases, convert=Decimal)
+        _check_single_row(Mock(side_effect=[first, [['16.00']]]), 't', cases, convert=Decimal)
 
 
 class CountArityTests(unittest.TestCase):
