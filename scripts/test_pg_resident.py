@@ -112,7 +112,7 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
-    from resident_shared_cases import required_seed_tables
+    from resident_shared_cases import FIXED_REPLAY_FAMILIES, required_seed_tables, shared_replay_policy
     seed_tables = required_seed_tables(args.case, args.subcase)
     if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
@@ -807,6 +807,7 @@ def main():
             return rows
         # Canonical names use one native PG GUC stack, including subtransaction restoration.
         policy_masters={}
+        fixed_replay = args.shared_native_cases and args.case in FIXED_REPLAY_FAMILIES
         def run_shared_resident_cases(execute_case, *, reset_case=None, check_state=None):
             from resident_shared_cases import can_share_native_case
             from e2e_shared_environment import serve_shared_cases
@@ -848,27 +849,28 @@ def main():
                     if not released():
                         raise
 
-            topn_pool_group = None
+            pool_group = None
             topn_pool_marks = None
-            topn_pool_generation = 0
+            pool_generation = 0
 
             def execute_shared_case(case):
-                nonlocal client, db, active_case_root, topn_pool_group, topn_pool_marks, topn_pool_generation
+                nonlocal client, db, active_case_root, pool_group, topn_pool_marks, pool_generation
+                args.subcase = case
                 policy_started = time.monotonic()
                 if args.case == 'distributed-topn':
                     from e2e_shared_environment import retire_case_services
                     wanted_group = 'error' if case in ('selected_case_error', 'order_case_error') else 'normal'
                     drain_shared_queries()
-                    if topn_pool_group is not None and topn_pool_group != wanted_group:
+                    if pool_group is not None and pool_group != wanted_group:
                         retire_case_services(children=children, logs=logs, workers=shared_workers,
                             marks=topn_pool_marks, queries=shared_cli_queries, policies=policy_masters,
                             release=release_shared_cli_query, drain=drain_shared_queries)
-                        topn_pool_group = None
-                    if topn_pool_group is None:
+                        pool_group = None
+                    if pool_group is None:
                         topn_pool_marks = (len(children), len(logs), len(shared_workers))
-                        topn_pool_group = wanted_group
-                        topn_pool_generation += 1
-                    active_case_root = fixture_root/('policy-pool-'+str(topn_pool_generation))
+                        pool_group = wanted_group
+                        pool_generation += 1
+                    active_case_root = fixture_root/('policy-pool-'+str(pool_generation))
                     active_case_root.mkdir(exist_ok=True)
                     modes = ('on', 'off', 'sort', 'sort_off') if wanted_group == 'error' or case.startswith(('deferred_', 'hidden_wide_')) else ('on', 'off')
                     for mode in modes:
@@ -879,6 +881,18 @@ def main():
                         policy_master(policy, execute=True)
                     assert len(policy_masters) <= 4, 'TopN policy pool exceeded the existing four-policy peak'
                     active_case_root = fixture_root
+                elif fixed_replay and pool_group is None:
+                    # Prepare before taking the case ownership marks. PG-only
+                    # outcome checks never need to start a CLI cluster.
+                    policy = shared_replay_policy(args.case, case)
+                    if policy is not None:
+                        drain_shared_queries()
+                        pool_group = 'aqe-off'
+                        pool_generation = 1
+                        active_case_root = fixture_root/'policy-pool-1'
+                        active_case_root.mkdir()
+                        policy_master(policy, execute=True)
+                        active_case_root = fixture_root
                 if args.shared_protocol_permissions:
                     from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES
                     assert case in SHARED_PERMISSION_PROTOCOL_CASES, ('Case outside protocol permission fixture', case)
@@ -892,9 +906,10 @@ def main():
                 case_root.mkdir(parents=True, exist_ok=False)
                 active_case_root = case_root
                 child_mark, log_mark, worker_mark = len(children), len(logs), len(shared_workers)
-                phases = {'policy_preparation': time.monotonic()-policy_started} if args.case == 'distributed-topn' else {}
+                pooled = pool_group is not None
+                phases = {'policy_preparation': time.monotonic()-policy_started} if pooled else {}
                 phase_started = time.monotonic()
-                started_case = policy_started if args.case == 'distributed-topn' else phase_started
+                started_case = policy_started if pooled else phase_started
                 phase = 'case_preparation'
                 def mark(next_phase):
                     nonlocal phase, phase_started
@@ -915,7 +930,6 @@ def main():
                         query('SET trace = on')
                     oracle = oracle_database.cursor()
                     db = oracle
-                    args.subcase = case
                     mark('case_execution')
                     execute_case(case_root, oracle)
                     mark('case_cleanup')
@@ -930,11 +944,11 @@ def main():
                         marks=(child_mark, log_mark, worker_mark), queries=shared_cli_queries,
                         policies=policy_masters,
                         release=release_shared_cli_query,
-                        drain=drain_shared_queries, retain_policies=args.case == 'distributed-topn')
-                    if args.case == 'distributed-topn':
-                        assert len(policy_masters) <= 4
+                        drain=drain_shared_queries, retain_policies=pooled)
+                    if pooled:
+                        assert len(policy_masters) <= (1 if fixed_replay else 4)
                         (case_root/'policy-pool.json').write_text(json.dumps({
-                            'generation':topn_pool_generation, 'group':topn_pool_group,
+                            'generation':pool_generation, 'group':pool_group,
                             'policies':[{'options':list(key[:-1]), 'endpoint':entry[0], 'directory':str(entry[1])}
                                         for key,entry in policy_masters.items()],
                             'queries_released':not shared_cli_queries, 'idle_confirmed':True},indent=2)+'\n')
@@ -993,6 +1007,9 @@ def main():
             from parameter_names import NAMES
             names = NAMES['cli']['master']
             key=tuple(policy)+(os.environ.get('LEMO_QUERY_TRACE_ENABLED',''),)
+            if fixed_replay:
+                assert tuple(policy) == shared_replay_policy(args.case, args.subcase), (args.subcase, policy)
+                assert not policy_masters or key in policy_masters, 'Shared replay policy changed'
             if key not in policy_masters:
                 directory=active_case_root/('policy-master-'+str(len(policy_masters)))
                 # Source and authorization configuration is shared; every replay

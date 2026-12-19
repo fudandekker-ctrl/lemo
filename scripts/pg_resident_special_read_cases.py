@@ -3,6 +3,7 @@ from urllib.parse import unquote, urlsplit
 from collections import Counter
 from pathlib import Path
 from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
+from resident_shared_cases import GLOBAL_WINDOW_PG_ONLY_CASES
 import duckdb
 from plan_description import input_summaries,stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
 import json
@@ -81,7 +82,7 @@ def run_distributed_global_windows(*, args, db, execute_native, explain_native, 
         ('state_ordered_whole','SELECT id,SUM(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS s,AVG(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS a FROM business.items'),
         ('text_state_whole','SELECT id,MIN(label) OVER () AS lo,MAX(label) OVER () AS hi FROM business.items'),
     ]
-    scenarios = select_distributed_scenarios(scenarios, args.subcase, ('invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand', 'negative_preceding', 'negative_following', 'negative_range_empty_demand'))
+    scenarios = select_distributed_scenarios(scenarios, args.subcase, GLOBAL_WINDOW_PG_ONLY_CASES)
     records=[]
     for name,sql in scenarios:
         print('RUN distributed-global-windows '+name,flush=True)
@@ -118,8 +119,7 @@ def run_distributed_global_windows(*, args, db, execute_native, explain_native, 
         'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND -1 FOLLOWING) FROM business.items',
         'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM business.items LIMIT 0',
     ]
-    invalid_ids = ('invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand', 'negative_preceding', 'negative_following', 'negative_range_empty_demand')
-    for case_id, sql in zip(invalid_ids, invalid_windows, strict=True):
+    for case_id, sql in zip(GLOBAL_WINDOW_PG_ONLY_CASES, invalid_windows, strict=True):
         if args.subcase in (None, case_id):
             outcome_checks.append(native_baseline(sql,ordered=False,integer_slots=(1,) if 'NTILE(' in sql else ()))
             (root/'distributed-global-windows.json').write_text(

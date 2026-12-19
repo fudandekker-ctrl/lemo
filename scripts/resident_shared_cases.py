@@ -80,6 +80,26 @@ SHARED_SCHEMA_OWNER_CASES = frozenset({
 })
 
 
+FIXED_REPLAY_FAMILIES = frozenset({'distributed-global-windows', 'distributed-order'})
+
+# Same order as the SQL outcome checks in run_distributed_global_windows.
+GLOBAL_WINDOW_PG_ONLY_CASES = (
+    'invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand',
+    'negative_preceding', 'negative_following', 'negative_range_empty_demand',
+)
+
+
+def shared_replay_policy(family, case):
+    """Fixed CLI replay options for shared hosts with a single policy."""
+    if family not in FIXED_REPLAY_FAMILIES:
+        return None
+    if case not in SHARED_RESIDENT_READ_CASES[family]:
+        return None
+    if family == 'distributed-global-windows' and case in GLOBAL_WINDOW_PG_ONLY_CASES:
+        return None
+    return ('--aqe', 'off')
+
+
 def can_share_native_case(family, case):
     if family is None:
         return case in SHARED_SESSION_GUCS
@@ -2755,9 +2775,9 @@ SHARED_RESIDENT_READ_CASES.update({family: cases - INDEPENDENT_NATIVE_CASES.get(
                                    for family, cases in REVIEWED_SEED_CASES.items()})
 
 
-# These oracle families use business.items or inline VALUES. Keep the same
+# These read families use business.items or inline data. Keep the same
 # binding for the whole host, including single-case runs of VALUES queries.
-ITEMS_ONLY_ORACLE_FAMILIES = frozenset({
+ITEMS_ONLY_READ_FAMILIES = frozenset({
     'aggregate-operand-quantified', 'aggregate-quantified', 'boolean-exists',
     'comparison-exists', 'compound-exists', 'conditional-nested-cardinality',
     'correlated-quantified', 'correlated-top-one', 'distinct-quantified',
@@ -2765,7 +2785,25 @@ ITEMS_ONLY_ORACLE_FAMILIES = frozenset({
     'grouped-distinct', 'grouped-quantified', 'implicit-partition-prefix',
     'mixed-distinct', 'mixed-numeric-quantified', 'partition-window-prefix',
     'postgroup-quantified', 'simple-case-nested', 'typed-scalar', 'window-prefix',
+    'closeout-audit', 'distributed-global-windows', 'distributed-order', 'domain-adoption',
+    'extension-assessment', 'grouped-nested-cardinality', 'native-with-ties',
+    'nested-distinct-hash', 'nested-scalar', 'rank-frames', 'window-consumer-audit',
 })
+
+SHARED_READ_SEEDS = {
+    **dict.fromkeys(ITEMS_ONLY_READ_FAMILIES, frozenset({'items'})),
+    'parameter-acl': frozenset({'items'}),
+    'native-default': frozenset({'orders'}),
+    'native-set-scope': frozenset({'orders'}),
+    'native-values': frozenset({'orders'}),
+    'native-subqueries': frozenset({'orders'}),
+    'native-analyzer': frozenset({'orders', 'items'}),
+    'native-relations': frozenset({'orders', 'money'}),
+    'join-using': frozenset({'using_left', 'using_right', 'using_third'}),
+    'resident-decimal-bindings': frozenset({'money', 'money_overflow'}),
+    'window-initialization': frozenset({'items', 'date_values'}),
+    'calendar-expression': frozenset({'items', 'date_values'}),
+}
 
 
 def required_seed_tables(family, case):
@@ -2794,9 +2832,8 @@ def required_seed_tables(family, case):
         return frozenset({'orders'} if family == 'native-generators' else {'native_values', 'native_empty'})
     if family == 'native-query' and case in BIND_FUNCTION_CASES | READ_REVOCATION_CASES:
         return frozenset({'orders'})
-    if (family == 'parameter-acl' or family in ITEMS_ONLY_ORACLE_FAMILIES) and (
-            case is None or case in SHARED_RESIDENT_READ_CASES[family]):
-        return frozenset({'items'})
+    if family in SHARED_READ_SEEDS and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
+        return SHARED_READ_SEEDS[family]
     if family == 'distinct-on' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'items', 'using_left', 'using_right'})
     if family == 'correlated-slice' and (case in (None, 'scalar_limit_and_offset')

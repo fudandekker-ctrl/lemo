@@ -297,7 +297,7 @@ class SharedSelection(unittest.TestCase):
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
 
-    def test_oracle_families_limit_managed_tables_to_items_for_reviewed_cases(self):
+    def test_read_families_limit_managed_tables_to_items_for_reviewed_cases(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
         for family in (
             'aggregate-operand-quantified', 'aggregate-quantified', 'boolean-exists',
@@ -307,12 +307,40 @@ class SharedSelection(unittest.TestCase):
             'grouped-distinct', 'grouped-quantified', 'implicit-partition-prefix',
             'mixed-distinct', 'mixed-numeric-quantified', 'partition-window-prefix',
             'postgroup-quantified', 'simple-case-nested', 'typed-scalar', 'window-prefix',
+            'closeout-audit', 'distributed-global-windows', 'distributed-order', 'domain-adoption',
+            'extension-assessment', 'grouped-nested-cardinality', 'native-with-ties',
+            'nested-distinct-hash', 'nested-scalar', 'rank-frames', 'window-consumer-audit',
         ):
             with self.subTest(family=family):
                 self.assertTrue(SHARED_RESIDENT_READ_CASES[family])
                 for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
                     self.assertEqual(required_seed_tables(family, case), frozenset({'items'}), case)
                 self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+
+    def test_read_seeds_cover_reviewed_hosts_and_keep_independent_cases_isolated(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for family, tables in (
+            ('native-default', {'orders'}), ('native-set-scope', {'orders'}),
+            ('native-values', {'orders'}), ('native-subqueries', {'orders'}),
+            ('native-analyzer', {'orders', 'items'}), ('native-relations', {'orders', 'money'}),
+            ('join-using', {'using_left', 'using_right', 'using_third'}),
+            ('resident-decimal-bindings', {'money', 'money_overflow'}),
+            ('window-initialization', {'items', 'date_values'}),
+            ('calendar-expression', {'items', 'date_values'}),
+        ):
+            with self.subTest(family=family):
+                for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
+                    self.assertEqual(required_seed_tables(family, case), tables, case)
+                self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+        for family, case in (
+            ('join-using', 'merged_key_acl_and_cached_revoke'),
+            ('native-subqueries', 'native_subquery_plan'),
+            ('native-relations', 'merged_key_permission_revocation'),
+            ('native-with-ties', 'hidden_order_column_permissions'),
+            ('grouped-nested-cardinality', 'prefix_demands_cardinality'),
+            ('nested-scalar', 'outer_scalar_multiple_rows'),
+        ):
+            self.assertIsNone(required_seed_tables(family, case), case)
 
     def test_read_family_seed_boundaries_and_restored_alias_sharing(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
@@ -737,6 +765,20 @@ class SharedProcess(unittest.TestCase):
 
 
 class CasePolicyServices(unittest.TestCase):
+    def test_fixed_replay_only_for_reviewed_cli_cases(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, shared_replay_policy
+        pg_only = {
+            'invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand',
+            'negative_preceding', 'negative_following', 'negative_range_empty_demand',
+        }
+        self.assertLess(pg_only, SHARED_RESIDENT_READ_CASES['distributed-global-windows'])
+        for family in ('distributed-global-windows', 'distributed-order'):
+            for case in SHARED_RESIDENT_READ_CASES[family]:
+                expected = None if case in pg_only else ('--aqe', 'off')
+                self.assertEqual(shared_replay_policy(family, case), expected, case)
+            self.assertIsNone(shared_replay_policy(family, 'unreviewed_future_case'))
+        self.assertIsNone(shared_replay_policy('distributed-topn', 'selected_case_error'))
+
     def test_release_then_drain_then_stop_only_case_services(self):
         events = []
         base = Mock()
