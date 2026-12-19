@@ -1254,6 +1254,32 @@ class TimingRecords(unittest.TestCase):
 
 
 class SeededIcebergSelection(unittest.TestCase):
+    def test_combined_partition_seeds_require_a_complete_local_selection(self):
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        base = command('unused')[:6]
+        for family, count, flags in (('typed', 62, []), ('keys', 76, ['--partition-key-operations'])):
+            cases = [case for case, group in SHARED_ICEBERG_READ_GROUPS.items()
+                     if group.startswith(family + ':')]
+            self.assertEqual(len(cases), count)
+            prefix = [*base, *flags, '--master-scan', '/extensions']
+            entries = [[*prefix, '--case', case] for case in cases]
+            pool = shared.SharedEnvironmentPool(entries)
+            for entry in entries:
+                identity, case = pool.selection(entry)
+                self.assertEqual(identity, (*prefix, '--shared-family', family + ':all'))
+                self.assertEqual(case, entry[-1])
+            changed = [*prefix[:-1], '/other', '--case', cases[-1]]
+            for selection in (entries[:1], entries[:-1], [*entries[:-1], entries[0]],
+                              [*entries[:-1], changed], [entries[0], command('other'), *entries[1:]]):
+                pool = shared.SharedEnvironmentPool(selection)
+                self.assertEqual(pool.selection(entries[0]), shared.shared_command(entries[0]))
+                self.assertFalse(pool.partition_batches)
+            for remote in (['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+                commands = [[*prefix, *remote, '--case', case] for case in cases]
+                self.assertFalse(shared.full_partition_batches(commands))
+            with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+                self.assertIsNone(shared.SharedEnvironmentPool(entries).selection(entries[0]))
+
     def test_seed_groups_preserve_topology_and_reject_unreviewed_modes(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps', '/module', '/metadata']
         def select(case, *flags):

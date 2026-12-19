@@ -342,8 +342,11 @@ def main():
         if '--sql-ddl-only' not in sys.argv or '--case' in sys.argv or shared_family not in ('create', 'add-column'):
             raise ValueError('Shared DDL fixture requires a reviewed SQL DDL environment')
     if shared_reads:
-        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
-        if shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
+        from iceberg_shared_cases import FULL_PARTITION_CASES, SHARED_ICEBERG_READ_GROUPS
+        if shared_family in FULL_PARTITION_CASES:
+            if any(flag in sys.argv for flag in ('--hdfs', '--real-hdfs', '--webhdfs-read')):
+                raise ValueError('Combined partition seeds require local storage')
+        elif shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
             raise ValueError('Unknown shared Iceberg read group')
     join_cases = None
     if '--shared-join-cases' in sys.argv:
@@ -594,7 +597,11 @@ def main():
         allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
         if shared_family == 'join':
             allowed = frozenset(join_cases)
-        representative = min(allowed)
+        if shared_family in FULL_PARTITION_CASES:
+            allowed = FULL_PARTITION_CASES[shared_family]
+            representative = None  # Both preparation helpers select all their tables.
+        else:
+            representative = min(allowed)
         local_head = None
         retired_join_processes = set()
         join_enabled = True

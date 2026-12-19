@@ -359,6 +359,15 @@ SHARED_ICEBERG_READ_GROUPS = {
 }
 
 
+# The full preparations use separate tables for typed pruning and key operations.
+# In particular only the latter derives bigints and appends to day_instants.
+FULL_PARTITION_CASES = {
+    family + ':all': frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items()
+                               if group.startswith(family + ':'))
+    for family in ('typed', 'keys')
+}
+
+
 # Local DDL effects are retired before the complete PG/Catalog fence is compared.
 SHARED_LOCAL_DDL_GROUPS = {
     **{case: 'ddl:drop' for case in (

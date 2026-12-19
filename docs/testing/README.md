@@ -201,7 +201,7 @@ pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查
 
 模拟 HDFS 与真实 HDFS 的 DDL 准入继续使用原有分组与独立流程，不纳入本地统一宿主；[iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py) 维护其显式白名单。所有拓扑、扩展路径及启动参数分别隔离，事务拒绝显式回滚。
 
-Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。 本地 `pg_iceberg_master_scan_typed_partitions` 将相同种子的多字段布局与裁剪 case 连续注册，避免在 `day_region` 与 `three_text` 之间往返启动；仍保留全部具名 case 及单项独立执行能力。
+Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。本地类型裁剪的 62 项与分区键操作的 76 项各自连续选全且启动参数一致时，每组共用一个环境，分别调用原有的完整数据准备逻辑。两组不互用种子，只有分区键操作组派生 BIGINT 表并向 day_instants 追加一行。单选、部分选择及 HDFS 仍按原固定种子分组。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。 本地 `pg_iceberg_master_scan_typed_partitions` 将相同种子的多字段布局与裁剪 case 连续注册，避免在 `day_region` 与 `three_text` 之间往返启动；仍保留全部具名 case 及单项独立执行能力。
 
 本地 Iceberg Join pruning 的 13 项只读 case 共享 PG、Metadata 及固定 `prune.events`/`prune.keys` 种子。宿主接收本次 pytest 连续选中的具名 case 清单，先逐项执行开启配置，再只重启一次 Master/双 Worker，逐项执行关闭配置；单独选择只执行该项，不附带未选中的用例。每项两种模式使用新 PG 会话，保留原结果、选中文件及真实 Worker 文件访问断言，每次执行前后均检查原完整 PG/Catalog/对象摘要基线并排空；两种模式证据分别保存在 case 下的 on/off 目录，最终具名 case 只有两者通过后才报告成功。每个具名 case 的开启/关闭阶段累计仍受原单项超时限制，宿主首次准备与一次配置切换计入首项，写出逐项预算记录；批量等待使用选中项预算总和，后续请求恢复单项等待预算，不放宽任何单项执行期限。开启阶段失败保留具体 case 的失败记录并使准备失败，不继续复用；切换配置时核对固定元信息头及新 Worker 身份、健康和排空。已正常停止并 wait 的旧进程留作最终清理记录，不再作为当前服务检查；异常退出不豁免。独立 DPP 及 HDFS 路径保持独立，不扩大复用范围。
 

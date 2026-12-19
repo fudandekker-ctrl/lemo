@@ -211,7 +211,7 @@ RDD Source 与 AQE 私有执行组使用同一宿主的数据模式，不额外�
 
 每场景保留独立查询、规划 owner 和输出目录；前后检查 Worker 未完成工作与固定输入指纹，排空异步诊断后检查场景日志及 stderr 中的清理未知状态。场景拥有的 Query 若曾返回 `draining`，夹具以原 Query ID 向本环境 Worker 重试 `close_query`，在 10 秒确认期限内取得成功并核对 Worker 排空后才回收场景目录；RPC 错误、超时和明确的清理未知仍失败，不把历史 `draining` 日志当作最终确认。失败或清理未知时停止该环境接纳后续场景，并停止后续组的共享复用；失败现场和环境报告保留。HTML 中每项链接同一环境证据及自身阶段耗时。恢复、取消、生命周期和缓存初始状态场景逐项核查后决定，不因具备 Worker 就强制共享。具体复用与清理结果以当次报告为准，接入本身不表示运行验收或已证明提速。
 
-`pg_iceberg_partition_key_operations` 的 76 项按既有九种固定种子分组相邻注册，同组内部保留原相对顺序，避免跨组后再次启动相同环境；单项选择、全部断言、数据、串行限制和期限不变。共享与独立路径仍使用同一注册次序，不跨不同配置复用服务。
+本地 `pg_iceberg_master_scan_typed_partitions` 和 `pg_iceberg_partition_key_operations` 按[共享夹具合同](README.md#共享环境与-case-隔离)分别合并完整类型裁剪组和分区键操作组的准备。多字段分区仍独立分组。单项选择沿用原种子，全部断言、数据、注册次序、串行限制和期限不变。
 
 Iceberg 夹具启动时通过既有 `bind_test_source` 完成来源绑定：来源 DDL 查询仅对 SQLSTATE `08006` 且消息精确为 `lemo: metadata planning registry busy; retry` 的响应进行短暂等待及重试，使用新连接并共用原 45 秒绑定预算。映射 DDL 仅执行一次，其他错误、连接失败或预算耗尽明确失败。Resident 其他调用默认不启用重试，保留原单次行为。
 
