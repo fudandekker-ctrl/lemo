@@ -2003,6 +2003,22 @@ void iceberg_field_id_contracts() {
     const Rows mixed{{"1","<NULL>"},{"2","new"}};
     require(run({old,fresh},schema)==mixed && run({fresh,old},schema)==mixed,"field IDs depended on file order/name/position");
     require(run({old},schema,{ParquetReadRange{0,1}})==Rows{{"1","<NULL>"}},"ranged mapped read changed results");
+    // Project the non-leading field twice while the key is used only as a
+    // filter. File order and physical column order both differ from the schema.
+    auto projected = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT note AS a, note AS b FROM lemo_fragment_input_1() WHERE k = 2"));
+    auto encoded = serialize_native_fragment(owner, projected);
+    auto fields = native_intermediate_schema(projected.types);
+    for (size_t i = 0; i < fields.size(); ++i) fields[i].name = encoded.names[i];
+    const auto filtered = native_task_fragment(encoded, {source}, fields);
+    NativeFileInput files;
+    files.port = 1;
+    files.locations = {fresh, old, fresh};
+    files.parquet_read_schema = schema;
+    auto restored = restore_native_task(receiver, filtered, {files});
+    auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored)));
+    require(collect(*result) == Rows{{"new", "new"}, {"new", "new"}},
+        "mapped scan lost a repeated file, repeated output or filter-only column");
     const auto rejects=[&](const std::function<void()> &action){bool failed=false;try{action();}catch(const std::exception &){failed=true;}require(failed,"invalid field-ID file accepted");};
     rejects([&]{run({invalid},schema);});rejects([&]{run({wrong},schema);});
     auto required=schema;required.back().nullable=false;rejects([&]{run({old},required);});
