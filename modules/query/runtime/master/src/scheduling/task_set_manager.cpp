@@ -1,5 +1,6 @@
 #include "lemo/common/environment.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/protocol/log_context.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include <cstdlib>
@@ -915,6 +916,18 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
 
         }
         try {
+            // Result work may outlive this scheduler turn. Retain the exact
+            // submitted Attempt, including its trace decision, across the queue.
+            const auto submit_result = [&](auto action) {
+                if (!state.request_snapshot || !(state.request_snapshot->spec.identity == request.spec.identity) ||
+                    state.request_snapshot->registration != request.registration)
+                    throw std::logic_error("missing or stale result request snapshot");
+                return scheduler.result_pool_->submit(
+                    [snapshot = state.request_snapshot, action = std::move(action)] {
+                        RpcTraceContext trace(snapshot->log_context.trace_parent);
+                        return action(*snapshot);
+                    }, completion(i, scheduler));
+            };
             const auto *success_notice=scheduler.uses_task_status_updates(state.node)?
                 scheduler.task_status_notice(state.node,request.spec.identity):nullptr;
             if(!state.candidate && !state.result_legacy && callbacks_.read_task_result && nodes_[state.node].task_result_protocol==1 &&
@@ -934,10 +947,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     auto read=callbacks_.read_task_result;const auto worker=nodes_[state.node].descriptor();
                     if(!state.result_cancellation)state.result_cancellation.emplace();
                     const auto cancelled=CancellationContext{}.with(state.result_cancellation->token());
-                    const auto snapshot=state.request_snapshot;check(bool(snapshot),"missing owned result request snapshot");
-                    auto work=scheduler.result_pool_->submit([read,snapshot,worker,cancelled] {
-                        cancelled();return read(*snapshot,worker,cancelled);
-                    },completion(i,scheduler));
+                    auto work=submit_result([read=std::move(read),worker,cancelled](const RemoteTask &task) {
+                        cancelled();return read(task,worker,cancelled);
+                    });
                     if(work) {
                         state.reading_task_result=std::move(*work);state.result_read_counted=true;++scheduler.result_reads_;
                         scheduler.result_pool_blocked_=false;
@@ -1012,9 +1024,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 scheduler.cancel_result_wait(*this, i, false);
                                 auto read = callbacks_.read_result;
                                 const auto worker = nodes_[state.node].descriptor();
-                                auto work = scheduler.result_pool_->submit([read, request, worker, result = result] {
-                                    return read(request, worker, result);
-                                }, completion(i, scheduler));
+                                auto work = submit_result([read = std::move(read), worker, result = result](const RemoteTask &task) {
+                                    return read(task, worker, result);
+                                });
                                 if (work) {
                                     state.reading_result = std::move(*work);
                                     state.result_read_counted = true; ++scheduler.result_reads_;
@@ -1054,9 +1066,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             scheduler.cancel_result_wait(*this, i, true);
                             auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
-                            auto work = scheduler.result_pool_->submit([confirm = std::move(confirm), request, worker, result = result] {
-                                return std::make_shared<PreparedTaskResult>(confirm(request, worker, result));
-                            }, completion(i, scheduler));
+                            auto work = submit_result([confirm = std::move(confirm), worker, result = result](const RemoteTask &task) {
+                                return std::make_shared<PreparedTaskResult>(confirm(task, worker, result));
+                            });
                             if (work) {
                                 state.validating = std::move(*work); scheduler.validation_busy_ = true;
                                 scheduler.result_pool_blocked_ = false;

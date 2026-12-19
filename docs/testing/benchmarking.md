@@ -66,6 +66,8 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 异步 Task 在接纳时保存提交 RPC 的服务端上下文，完成/失败/取消状态沿现有 `TaskStatusUpdates` 通知。每项更新可附带 `trace_parent`，与 Task/Attempt 身份一起形成 `rpc_task_link`；一批通知可以关联多个查询。通知有自己的 span，不能复用提交 span ID。混合开/关查询的一批通知从已采样项选择父上下文，只为有合法提交 trace 的项建立关联；未采样项不因同批其他查询被采集。上下文缺失、非法或记录丢失不影响状态验收、去重、确认和恢复。同一 master 进程可用 `begin_steady_ns` 计算提交到通知的间隔；该本地时间差包含排队、执行及通知传输，不等同 Worker 纯执行时间。
 
+Master 结果池在每次读取或确认回调内恢复对应 Attempt 请求中的追踪上下文，退出时还原线程原有状态。可沿查询 trace 关联 `FetchTaskResult` 或回退时的 `OutputMetadata`，并结合 `task_result_confirmation_timing` 分析确认开销。采样关闭或父上下文无效时不沿用其他查询的采样决定。事件数量受采样及日志完整性影响，不能直接代表 RPC 次数的变化。
+
 `rpc_span` 和 `rpc_task_link` 复用现有有界异步运行日志出口。常驻服务在运行日志中输出事件，选定 SQL trace 的 runner 按[专项约定](runner.md#选定-sql-的-rpc-trace-诊断)另行采集并生成报告。队列拒收/写入失败通过既有 logging status 计数观察；强杀或日志丢失可能使 trace 不完整。日志接入方按 ID 关联；不承诺自动全局汇总或跨主机时钟同步。持续时间由各进程单调时钟测量，不能跨主机时间戳相减推导精确网络耗时。
 
 开启查询 trace 时，Master 用 `read_acquisition_shadow` 记录成功返回的表身份、元数据位置和 Schema 的 SHA-256 摘要、revision、snapshot ID、schema ID、请求核对结果及读取模式。用 `scope_id` 关联持久绑定后的 `read_scope_bound`，按同一请求与实际执行 ID 比较各准备 Job 和主读取。同域共享时每个作用域仅首次绑定记录事件。按请求核对准备事件、实际执行 ID、读取身份与 BeginReadTransaction RPC 数，不能用准备 Job 数推算获取次数。缺少绑定、取消、分域回退或不同保护要求不能推断为可共享。事件不参与事务及恢复决策。

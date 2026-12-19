@@ -1,5 +1,7 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "control_fixture.hpp"
+#include "gtest_runner.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <fstream>
@@ -370,6 +372,62 @@ struct ResultProgressProbe {
         }
         std::cout<<"PASS combined task result: two-slot FIFO, one read, size fallback, cancellation drain and invalid receipt\n";
     }
+    static void attempt_snapshot_handoff(const std::string &input, bool enabled, bool fail_confirm) {
+        // Force all callbacks and the final observation onto the same thread.
+        AsyncWorkPool pool(1);
+        Fixture f(1,1,"combined");
+        f.query->result_pool_=&pool;
+        f.combined_legacy=true;
+        static_cast<Backend &>(*f.query->backend_).allow_status=true;
+        f.fail_confirm=fail_confirm;
+        pool.submit([enabled]{lemo_query_trace_exchange(enabled ? 0 : 1);})->get();
+        auto request=f.manager->requests_[0];
+        request.log_context.trace_parent=input;
+        auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(request));
+        f.manager->tasks_[0].request_snapshot=snapshot;
+        auto observe=[&](auto &callback) {
+            callback=[original=callback,snapshot,enabled](const RemoteTask &task,const auto &...args) {
+                check(&task==snapshot.get(),"result callback copied or replaced submitted Attempt");
+                check(current_rpc_trace_parent()==(enabled ? task.log_context.trace_parent : std::string{}) &&
+                    bool(lemo_query_trace_enabled())==enabled,"result callback lost query trace decision");
+                return original(task,args...);
+            };
+        };
+        observe(f.query->callbacks_.read_task_result);
+        observe(f.query->callbacks_.read_result);
+        observe(f.query->callbacks_.confirm_result);
+        await([&]{f.step();return f.manager->finished() || f.manager->failure_;});
+        check(f.combined_reads==1 && f.reads==1 && f.confirms==1 &&
+            bool(f.manager->failure_)==f.fail_confirm && bool(f.manager->tasks_[0].selected)!=f.fail_confirm,
+            "snapshot handoff changed fallback or confirmation outcome");
+        check(pool.submit([enabled]{return current_rpc_trace_parent().empty() &&
+            bool(lemo_query_trace_enabled())!=enabled;})->get(),"result callback leaked trace state");
+        if (fail_confirm) {
+            ASSERT_EQ(f.manager->failure_->reason.kind,TaskFailureKind::InvalidResult);
+            EXPECT_EQ(f.manager->failure_->detail,"mock result confirm failure");
+        }
+    }
+    enum class SnapshotError { Missing, Attempt, Registration };
+    static void reject_snapshot(SnapshotError error) {
+        Fixture f(1,1,"hash-ready");
+        auto &state=f.manager->tasks_[0];
+        if (error==SnapshotError::Missing) {
+            state.request_snapshot.reset();
+        } else {
+            auto request=*state.request_snapshot;
+            if (error==SnapshotError::Attempt) ++request.spec.identity.attempt_id;
+            else request.registration="previous-generation";
+            state.request_snapshot=std::make_shared<const RemoteTask>(std::move(request));
+        }
+        f.step();
+        ASSERT_TRUE(f.manager->failure_);
+        EXPECT_EQ(f.manager->failure_->reason.kind,TaskFailureKind::InvalidResult);
+        EXPECT_EQ(f.manager->failure_->detail,"missing or stale result request snapshot");
+        EXPECT_FALSE(state.selected);
+        EXPECT_FALSE(f.query->validation_busy_);
+        EXPECT_FALSE(state.validating.valid());
+        EXPECT_EQ(f.confirms.load(),0U);
+    }
     static void definition_wait_deadline() {
         Fixture f(1,1,"combined");auto &task=f.manager->tasks_[0];
         auto &backend=static_cast<Backend &>(*f.query->backend_);
@@ -382,8 +440,7 @@ struct ResultProgressProbe {
         check(backend.definition_expired==1 && !task.submitting.valid() && !task.active,
             "TaskSet deadline did not retire the expired unsent wait without submitting");
     }
-    static void run() {
-        metrics_retry_deadline();definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
+    static void bursts() {
         std::ofstream csv;
         if(const auto *path=lemo::get_environment("LEMO_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");
@@ -393,5 +450,31 @@ struct ResultProgressProbe {
             for(const auto &phase:{"status-ready","hash-ready","confirmed"})burst(workers,1024,phase,round,csv.is_open()?&csv:nullptr);
     }
 };
+
+TEST(ResultHandoff, Sampled) {
+    ResultProgressProbe::attempt_snapshot_handoff("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",true,false);
 }
-void result_progress_probe() { lemo::test::ResultProgressProbe::run(); }
+TEST(ResultHandoff, Disabled) { ResultProgressProbe::attempt_snapshot_handoff("",false,false); }
+TEST(ResultHandoff, InvalidParent) { ResultProgressProbe::attempt_snapshot_handoff("invalid",false,false); }
+TEST(ResultHandoff, ConfirmationFailure) {
+    ResultProgressProbe::attempt_snapshot_handoff("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",true,true);
+}
+TEST(ResultHandoff, MissingSnapshot) { ResultProgressProbe::reject_snapshot(ResultProgressProbe::SnapshotError::Missing); }
+TEST(ResultHandoff, StaleAttempt) { ResultProgressProbe::reject_snapshot(ResultProgressProbe::SnapshotError::Attempt); }
+TEST(ResultHandoff, StaleRegistration) { ResultProgressProbe::reject_snapshot(ResultProgressProbe::SnapshotError::Registration); }
+
+TEST(ResultProgress, MetricsRetryDeadline) { ResultProgressProbe::metrics_retry_deadline(); }
+TEST(ResultProgress, DefinitionWaitDeadline) { ResultProgressProbe::definition_wait_deadline(); }
+TEST(ResultProgress, CombinedHandoff) { ResultProgressProbe::combined_handoff(); }
+TEST(ResultProgress, ReadLimits) { ResultProgressProbe::limits(); }
+TEST(ResultProgress, SerialConfirmation) { ResultProgressProbe::serial_and_timer(); }
+TEST(ResultProgress, Cleanup) { ResultProgressProbe::cleanup_boundaries(); }
+TEST(ResultProgress, SharedPoolFull) { ResultProgressProbe::shared_pool_full(); }
+TEST(ResultProgress, CrossTaskSetRetirement) { ResultProgressProbe::cross_taskset_retirement(); }
+TEST(ResultProgress, Bursts) { ResultProgressProbe::bursts(); }
+}
+
+int result_progress_probe(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

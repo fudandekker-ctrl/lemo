@@ -13,9 +13,6 @@ void run_control_group(const fs::path &root, const std::string &group) {
     else if (group == "offer-alignment") offer_alignment_contracts();
     else if (group == "result-cost") remote_result_cost(root/"result-cost");
     else if (group == "busy") { busy_admission_contracts(); busy_admission_rpc(root/"busy-rpc"); }
-    else if (group == "result-progress") {
-        result_progress_probe();
-    }
     else if (group == "batch-finalization") {
         batch_finalization_probe();
     }

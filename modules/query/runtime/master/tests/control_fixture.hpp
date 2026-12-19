@@ -60,7 +60,7 @@ void offer_alignment_contracts();
 void dispatch_timing_contract();
 void batch_finalization_probe();
 
-void result_progress_probe();
+int result_progress_probe(int argc, char **argv);
 
 void scheduler_event_contracts();
 
