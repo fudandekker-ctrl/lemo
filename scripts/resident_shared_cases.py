@@ -111,8 +111,24 @@ SUBQUERY_REPLAY_CASES = frozenset({
 })
 
 
+# An empty option tuple runs the CLI with production defaults. Only the
+# repeated execution policies share services, never Explain-only cases.
+NATIVE_ORDERING_REPLAY = {
+    **dict.fromkeys((
+        'single_bucket_range_sort', 'range_sort', 'single_input_sort',
+        'cte_packed_sort', 'cte_single_bucket_gather_sort', 'cte_two_target_range_sort',
+    ), ((),)),
+    **dict.fromkeys((
+        'topn_global_gather', 'topn_single_source', 'cte_topn_global_gather',
+        'cte_topn_single_source', 'cte_topn_reduced_source',
+    ), (('--native-optimizer-rule', 'distributed-topn=off'),)),
+}
+
+
 def shared_replay_policies(family, case):
     """Return fixed policy keys, () for PG-only windows, or None for case-local services."""
+    if family == 'native-query-ordering':
+        return NATIVE_ORDERING_REPLAY.get(case)
     if case not in SHARED_RESIDENT_READ_CASES.get(family, ()):
         return None
     if family in CASE_LOCAL_REPLAY:
@@ -2820,6 +2836,17 @@ SHARED_HOST_SEEDS = {
     'native-query-types': frozenset({'orders', 'items'}),
     'native-query-parameters': frozenset({'orders'}),
     'native-query-scalars': frozenset({'orders', 'native_values'}),
+    'native-query-aggregates': frozenset({'native_values', 'native_empty'}),
+    'native-query-set-operations': frozenset({'orders', 'native_values', 'native_empty'}),
+    'native-query-range': frozenset({'native_values', 'native_empty', 'native_range_values'}),
+    'native-query-windows': frozenset({'orders', 'native_values', 'native_empty', 'native_hot'}),
+    'native-query-ordering': frozenset({'orders', 'items', 'window_cte_split', 'native_values', 'native_empty'}),
+    'native-query-window-values': frozenset({'orders', 'items', 'window_cte_split', 'native_values',
+                                              'native_empty', 'native_hot', 'native_window_range_edge'}),
+    # Explicit join strategies validate orders and every native file in
+    # make_checks.distributed_explain, even if the SQL reads fewer tables.
+    **dict.fromkeys(('native-query-join-keys', 'native-query-aggregate-execution'),
+                    frozenset({'orders', 'native_values', 'native_empty', 'native_hot', 'native_range_values'})),
     'conditional-decimal-avg': frozenset({'demand_avg'}),
     'quantified-subquery': frozenset({'items', 'money', 'real_numbers'}),
     'integer-types': frozenset({'tinyint_values', 'utinyint_values', 'usmallint_values',

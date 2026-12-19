@@ -108,7 +108,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `parameter-acl/cached_column_revoke`、`expression-exists/zero_limit_still_checks_column_permissions`、`lag-lead/cached_function_permission_revocation` 与各自同族用例复用服务。三者保留列或函数权限拒绝断言，恢复授权后通过既有独立结果 oracle 验证继续执行，并清理自有角色、prepared statement 及参考会话设置；LAG 的 PUBLIC 函数授权在失败退出时也恢复。三个测试族的共享 case 前后核对 PG 目录与权限快照，内置函数范围包含 `lag`。`parameter-acl` 两个已审核 case 仅导入和绑定 `items`，未知选择仍完整准备；`expression-exists` 与 `lag-lead` 的种表按下文依赖集合准备，不调整样本数据规模或超时。
 
-原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`；沿用完整种表与原有超时。
+原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`。各族按下文 `SHARED_HOST_SEEDS` 准备所需种表，超时设置不变。
 
 多参数 COUNT、regr_count、GROUPING SETS 的具名缓存撤权用例及 generate_series 的 execute/LIMIT 0 两个撤权用例复用各自同族宿主，前后检查 PG 状态。角色、prepared statement 及 PUBLIC 函数授权按自有对象和恢复责任在异常退出时清理；保留 `42501`，恢复后用独立 DuckDB 数值/行袋 oracle 或既有显式序列结果验收。多参数 COUNT 的参考查询显式排除任一参数为 NULL 的行。函数状态快照包含 `count`、`regr_count`、`generate_series`；两个权限组别名仍独立执行，超时不变；受管种表准备采用下文的最小集合。
 
@@ -116,9 +116,11 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 <a id="resident-policy-pool"></a>
 
-[共享清单](../../scripts/resident_shared_cases.py)中的 `shared_replay_policies` 按用例选择宿主内可复用的 CLI 重放服务。每种策略使用一个 Master 和两个 Worker。全局窗口、分区窗口、排序、集合运算、子查询和生成器的常规重放使用 `--aqe off`。分布式 LIMIT 额外指定 `top-n=off`，分布式聚合分别保留 `--state-aggregates on` 和 `off` 两种策略。仅做 PG 检查的用例不启动重放服务。
+[共享清单](../../scripts/resident_shared_cases.py)中的 `shared_replay_policies` 按用例选择宿主内可复用的 CLI 重放服务。本段列出的分布式测试族每种策略使用一个 Master 和两个 Worker。全局窗口、分区窗口、分布式排序、集合运算、子查询和生成器的常规重放使用 `--aqe off`。分布式 LIMIT 额外指定 `top-n=off`，分布式聚合分别保留 `--state-aggregates on` 和 `off` 两种策略。仅做 PG 检查的用例不启动重放服务。
 
 上述测试族中，读取独立 Worker 日志、切换其他策略、仅检查 Explain 或预期 CLI 执行失败的用例不复用策略服务。进入这些用例前先回收已有池，之后按需重新启动。各用例保留计划和结果断言，需要运行计划时按查询 ID 读取。每例完成后按 ID 释放成功提交并取得回执的 CLI 查询，等待基础服务和重放服务空闲。固定策略或追踪配置失配、清理失败时停止复用。服务日志保存在宿主的 `policy-pool-<代次>`，查询结果和计划证据按 case 隔离。固定策略池与 TopN 采用相同的计时和记录格式。
+
+原生排序的 `pg_native_query_ordering_distributed` 和 `pg_native_query_ordering_cte` 沿用每个重放 Master 一个 Worker 的配置。连续的默认排序用例共享一组服务，连续的 `distributed-topn=off` 用例共享另一组。切换前先回收前一组，同一时刻只保留一组。每个入口中唯一的 `distributed-topn=on` 用例仍单独启动重放服务。每例保留独立 PG 会话、参考结果、计划和输出目录，按查询 ID 释放并确认空闲。仅检查 Explain 的用例不进入共享重放组。
 
 `offset_worker_coverage` 只重放能提供 OFFSET 输入阶段证据的 `offset_unordered`。`window_worker_coverage` 和 `set_worker_coverage` 只重放参与双 Worker 断言的分布式场景。按原查询和阶段身份检查两名不同 Worker 的发布日志，其他场景保留各自的具名测试，整族执行仍覆盖全部查询。
 
@@ -131,6 +133,8 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 [Resident 共享清单](../../scripts/resident_shared_cases.py)中的 `SHARED_READ_SEEDS` 按族声明受管种表集合，适用于共享宿主和清单内的单例。只用 `business.items` 或内联数据的场景统一绑定 `items`。分布式聚合还绑定单文件的 `aggregate_single`，集合运算还绑定 `native_values`，聚合需求检查保留 `orders`。其他已审核场景按需绑定订单、金额、日期或 JOIN USING 的来源表，均跳过无关的 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
 
 同一清单的 `SHARED_HOST_SEEDS` 只用于共享宿主启动，按测试族准备所需受管表的并集。原生类型、参数和标量检查按需使用 `orders`、`items` 和 `native_values`。整数、时间、BYTEA、UUID、条件 DECIMAL 和量化子查询保留各自的类型样本。窗口帧、延迟偏移、分数排名和 slice 族保留 `items` 绑定。独立启动、二进制协议恢复和未列出的测试族沿用原有准备方式。
+
+原生聚合、集合运算、RANGE、窗口、排序和连接键测试按 `SHARED_HOST_SEEDS` 导入和绑定所需表。排序与窗口值保留 `window_cte_split` 的两个输入分片。连接键和聚合执行的显式连接策略还会核对 `orders` 和全部原生输入文件的注册路径，因此保留这五张表。独立参考查询仍使用原始 Parquet 文件。
 
 多参数 COUNT 的三个 E2E 入口按连续参数个数合并为具名用例。普通聚合与 DISTINCT（4–99）每组 4 列，窗口（2–100）每组最多 8 列。每个参数个数占一列，逐行核对列数和结果。DISTINCT 通过物化 CTE 构造含重复元组和 NULL 的六行输入。原来的单个参数个数 ID 改为范围 ID，例如 `python3 scripts/run_tests.py --build-type Release --tests pg_native_query_counts_arity_window --case window_arity_98_to_100`。分组范围见 [COUNT_ARITY_BATCHES](../../scripts/resident_shared_cases.py)，NULL 位置、重复元组、空输入、超限拒绝及协议场景仍单独注册。
 

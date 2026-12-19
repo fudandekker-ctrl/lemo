@@ -268,13 +268,13 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query)
     set_tests_properties(pg_native_query PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_distributed --subcases
-      single_bucket_range_sort range_sort single_input_sort topn_global_gather topn_local_candidates
-      topn_single_source
+      single_bucket_range_sort range_sort single_input_sort
+      topn_global_gather topn_single_source topn_local_candidates
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-ordering)
     set_tests_properties(pg_native_query_ordering_distributed PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_cte --subcases
-      cte_topn_global_gather cte_single_bucket_gather_sort cte_topn_local_candidates cte_topn_single_source cte_topn_reduced_source
-      cte_packed_sort cte_two_target_range_sort
+      cte_topn_global_gather cte_topn_single_source cte_topn_reduced_source
+      cte_packed_sort cte_single_bucket_gather_sort cte_two_target_range_sort cte_topn_local_candidates
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-ordering)
     set_tests_properties(pg_native_query_ordering_cte PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_bounds --subcases

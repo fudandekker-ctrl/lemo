@@ -867,6 +867,8 @@ def main():
                 fixed_policies = shared_replay_policies(args.case, case)
                 if args.case == 'distributed-topn':
                     wanted_group = 'error' if case in ('selected_case_error', 'order_case_error') else 'normal'
+                elif args.case == 'native-query-ordering' and fixed_policies:
+                    wanted_group = 'native-sort' if fixed_policies == ((),) else 'native-topn-off'
                 else:
                     wanted_group = 'aqe-off' if fixed_policies else None
 

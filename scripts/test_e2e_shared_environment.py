@@ -366,6 +366,15 @@ class SharedSelection(unittest.TestCase):
             (('native-query-types',), {'orders', 'items'}),
             (('native-query-parameters',), {'orders'}),
             (('native-query-scalars',), {'orders', 'native_values'}),
+            (('native-query-aggregates',), {'native_values', 'native_empty'}),
+            (('native-query-set-operations',), {'orders', 'native_values', 'native_empty'}),
+            (('native-query-range',), {'native_values', 'native_empty', 'native_range_values'}),
+            (('native-query-windows',), {'orders', 'native_values', 'native_empty', 'native_hot'}),
+            (('native-query-ordering',), {'orders', 'items', 'window_cte_split', 'native_values', 'native_empty'}),
+            (('native-query-window-values',), {'orders', 'items', 'window_cte_split', 'native_values',
+                                              'native_empty', 'native_hot', 'native_window_range_edge'}),
+            (('native-query-join-keys', 'native-query-aggregate-execution'),
+             {'orders', 'native_values', 'native_empty', 'native_hot', 'native_range_values'}),
             (('conditional-decimal-avg',), {'demand_avg'}),
             (('quantified-subquery',), {'items', 'money', 'real_numbers'}),
             (('integer-types',), {kind + '_values' for kind in
@@ -840,6 +849,35 @@ class SharedProcess(unittest.TestCase):
 
 
 class CasePolicyServices(unittest.TestCase):
+    def test_native_ordering_reuses_only_consecutive_matching_execution_policies(self):
+        from itertools import groupby
+        import shlex
+        from e2e_case_selection import declared_workflow_cases
+        from resident_shared_cases import shared_replay_policies
+        from run_tests import source_tests
+        commands, _ = source_tests(ROOT)
+        default = ((),)
+        gather = (('--native-optimizer-rule', 'distributed-topn=off'),)
+        for entry, expected in (
+            ('pg_native_query_ordering_distributed', [
+                (default, {'single_bucket_range_sort', 'range_sort', 'single_input_sort'}),
+                (gather, {'topn_global_gather', 'topn_single_source'}),
+                (None, {'topn_local_candidates'}),
+            ]),
+            ('pg_native_query_ordering_cte', [
+                (gather, {'cte_topn_global_gather', 'cte_topn_single_source', 'cte_topn_reduced_source'}),
+                (default, {'cte_packed_sort', 'cte_single_bucket_gather_sort', 'cte_two_target_range_sort'}),
+                (None, {'cte_topn_local_candidates'}),
+            ]),
+        ):
+            cases = declared_workflow_cases(shlex.split(commands[entry]))
+            groups = groupby(cases, key=lambda case: shared_replay_policies('native-query-ordering', case))
+            self.assertEqual([(policy, set(group)) for policy, group in groups], expected, entry)
+        for case in ('descending_source_slice', 'unordered_limit_offset_overflow', 'prepared_limits_and_recovery',
+                     'materialized_cte_sort_and_topn', 'unreviewed_future_case'):
+            self.assertIsNone(shared_replay_policies('native-query-ordering', case))
+        self.assertIsNone(shared_replay_policies('native-query-windows', 'range_sort'))
+
     def test_fixed_replay_only_for_reviewed_cli_cases(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, shared_replay_policies
         pg_only = {
