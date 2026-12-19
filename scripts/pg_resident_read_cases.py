@@ -175,7 +175,6 @@ def run_quantified_subquery(*, subcase, db, typed, literal, query, root, worker_
 def run_window_frames(*, subcase, db, client, query, literal, typed, native_baseline, root, worker_endpoint, peer_endpoint):
     import duckdb
     evidence=[]
-    base=[(int(r[0]),int(r[1]),r[2]) for r in query('SELECT id,amount,active FROM business.items')]
     exclusions=['NO OTHERS','CURRENT ROW','GROUP','TIES']
     frames = (
         ('unbounded_prefix', 'UNBOUNDED PRECEDING AND CURRENT ROW', None, 0),
@@ -188,13 +187,19 @@ def run_window_frames(*, subcase, db, client, query, literal, typed, native_base
         ('saturated_following', '9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING', 9223372036854775807, None),
     )
     group_formula_count = 0
+    base = None
     for descending in [False,True]:
-        ordered=sorted(base,key=lambda r:(r[2] is not None,r[2]=='t'),reverse=descending)
+        direction = 'desc' if descending else 'asc'
+        if subcase is not None and not subcase.startswith(direction + '_'):
+            continue
+        # Derive peer groups from the fixture, independently of the PG scan under test.
+        if base is None:
+            base = db.execute('SELECT id, amount, active FROM read_parquet(?)', [str(typed)]).fetchall()
+        ordered = sorted(base, key=lambda row: (row[2] is not None, row[2]), reverse=descending)
         peers=[]
         for row in ordered:
             if not peers or peers[-1][0][2]!=row[2]:peers.append([])
             peers[-1].append(row)
-        direction = 'desc' if descending else 'asc'
         for frame_id, frame, start, end in frames:
             for exclusion in exclusions:
                 case_id = f"{direction}_{frame_id}_{exclusion.lower().replace(' ', '_')}"

@@ -319,6 +319,33 @@ class SharedSelection(unittest.TestCase):
                     self.assertEqual(required_seed_tables(family, case), frozenset({'items'}), case)
                 self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
 
+    def test_shared_host_seed_limits_leave_direct_and_recovery_runs_unchanged(self):
+        from resident_shared_cases import INDEPENDENT_NATIVE_CASES, required_seed_tables
+        for families, tables in (
+            (('native-query-types',), {'orders', 'items'}),
+            (('native-query-parameters',), {'orders'}),
+            (('native-query-scalars',), {'orders', 'native_values'}),
+            (('conditional-decimal-avg',), {'demand_avg'}),
+            (('quantified-subquery',), {'items', 'money', 'real_numbers'}),
+            (('integer-types',), {kind + '_values' for kind in
+                                 ('tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')}),
+            (('temporal',), {'time_values', 'timestamptz_values'}),
+            (('timestamp',), {'timestamp_values', 'items'}),
+            (('blob',), {'blob_values'}),
+            (('uuid',), {'uuid_values'}),
+            (('window-frames', 'lazy-offset', 'fractional-ranking', 'constant-slice',
+              'global-aggregate-slice', 'parameter-slice', 'slice-combination-audit',
+              'derived-slice-demand', 'cte-slice-demand', 'nested-slice-distinct'), {'items'}),
+        ):
+            for family in families:
+                with self.subTest(family=family):
+                    self.assertEqual(required_seed_tables(family, None, shared_host=True), tables)
+                    self.assertIsNone(required_seed_tables(family, None))
+                    self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+                    for case in INDEPENDENT_NATIVE_CASES.get(family, ()):
+                        self.assertIsNone(required_seed_tables(family, case), case)
+        self.assertIsNone(required_seed_tables('unreviewed_family', None, shared_host=True))
+
     def test_read_seeds_cover_reviewed_hosts_and_keep_independent_cases_isolated(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
         for family, tables in (

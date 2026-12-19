@@ -2845,8 +2845,34 @@ SHARED_READ_SEEDS = {
 }
 
 
-def required_seed_tables(family, case):
+# These families dispatch named checks inside their own helpers. Use the
+# union of their inputs only for the shared host. Independently launched
+# checks (including protocol recovery) keep their existing setup.
+SHARED_HOST_SEEDS = {
+    'native-query-types': frozenset({'orders', 'items'}),
+    'native-query-parameters': frozenset({'orders'}),
+    'native-query-scalars': frozenset({'orders', 'native_values'}),
+    'conditional-decimal-avg': frozenset({'demand_avg'}),
+    'quantified-subquery': frozenset({'items', 'money', 'real_numbers'}),
+    'integer-types': frozenset({'tinyint_values', 'utinyint_values', 'usmallint_values',
+                                'uinteger_values', 'ubigint_values'}),
+    'temporal': frozenset({'time_values', 'timestamptz_values'}),
+    'timestamp': frozenset({'timestamp_values', 'items'}),
+    'blob': frozenset({'blob_values'}),
+    'uuid': frozenset({'uuid_values'}),
+    # Keep the business schema and its items binding for inline slice queries.
+    **dict.fromkeys((
+        'window-frames', 'lazy-offset', 'fractional-ranking', 'constant-slice',
+        'global-aggregate-slice', 'parameter-slice', 'slice-combination-audit',
+        'derived-slice-demand', 'cte-slice-demand', 'nested-slice-distinct',
+    ), frozenset({'items'})),
+}
+
+
+def required_seed_tables(family, case, *, shared_host=False):
     """Reviewed managed seed dependencies; unknown selections keep full setup."""
+    if shared_host and case is None and family in SHARED_HOST_SEEDS:
+        return SHARED_HOST_SEEDS[family]
     if family == 'resident-values' and (case is None or case in SHARED_RESIDENT_READ_CASES[family]):
         return frozenset({'orders', 'items', 'money', 'floating', 'date_values', 'web_sales',
                           'catalog_sales', 'store_sales', 'date_dim', 'time_dim', 'item'})

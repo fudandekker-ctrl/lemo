@@ -130,6 +130,10 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 [Resident 共享清单](../../scripts/resident_shared_cases.py)中的 `SHARED_READ_SEEDS` 按族声明受管种表集合，适用于共享宿主和清单内的单例。只用 `business.items` 或内联数据的场景统一绑定 `items`。分布式聚合还绑定单文件的 `aggregate_single`，集合运算还绑定 `native_values`，聚合需求检查保留 `orders`。其他已审核场景按需绑定订单、金额、日期或 JOIN USING 的来源表，均跳过无关的 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
 
+同一清单的 `SHARED_HOST_SEEDS` 只用于共享宿主启动，按测试族准备所需受管表的并集。原生类型、参数和标量检查按需使用 `orders`、`items` 和 `native_values`。整数、时间、BYTEA、UUID、条件 DECIMAL 和量化子查询保留各自的类型样本。窗口帧、延迟偏移、分数排名和 slice 族保留 `items` 绑定。独立启动、二进制协议恢复和未列出的测试族沿用原有准备方式。
+
+原生查询的订单自连接参考结果只在需要时由 DuckDB 计算，同一用例的结果比较与 EXPLAIN ANALYZE 行数检查复用该结果，跨用例不共享。窗口帧 GROUPS 的同值组按原始 Parquet 的布尔键及 NULL 顺序构造，仍以独立公式逐行核对 PG 聚合结果。其他窗口帧用例跳过这项输入准备。
+
 已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。

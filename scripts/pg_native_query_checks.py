@@ -1,6 +1,7 @@
 """Shared native query codec, Explain and pinned-oracle checks; no scenario execution."""
 from collections import Counter
 from decimal import Decimal, InvalidOperation
+from functools import cache
 import json
 import math
 import shlex
@@ -179,7 +180,14 @@ def assert_composition(wire):
 
 def make_checks(*, query, db, file, native_files, root, explain_native, literal):
     sql='SELECT l.user_id AS "Key",r.amount AS "value" FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<100 AND (r.amount IS NOT NULL OR l.amount IS NULL)'
-    expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
+
+    # Most callers use other queries. Keep the reference local to this
+    # case, including the row count checked by EXPLAIN ANALYZE.
+    @cache
+    def expected_join_rows():
+        source = "read_parquet(" + literal(file) + ")"
+        rows = db.execute(sql.replace('business.orders', source)).fetchall()
+        return [[None if value is None else str(value) for value in row] for row in rows]
 
     def native_stats():
         return {key:int(value) for key,value in (item.split('=') for item in query('SELECT lemo_execution_stats()')[0][0].split())}
@@ -209,7 +217,7 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         after=native_stats()
         assert after['portal_starts']==before['portal_starts']+(1 if analyze else 0),(before,after)
         assert after['executor_entries']==0 and after['custom_scan_plans']==0,after
-        if analyze:assert properties['Actual Rows']==len(expected),document
+        if analyze:assert properties['Actual Rows']==len(expected_join_rows()),document
         return physical
 
     def native_reference(body,values=None):
@@ -239,4 +247,4 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         except AssertionError as error:
             raise AssertionError((body,types,observed,reference)) from error
 
-    return (assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected)
+    return (assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected_join_rows)

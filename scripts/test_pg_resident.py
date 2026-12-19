@@ -113,7 +113,7 @@ def main():
     parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     from resident_shared_cases import required_seed_tables, shared_replay_policies
-    seed_tables = required_seed_tables(args.case, args.subcase)
+    seed_tables = required_seed_tables(args.case, args.subcase, shared_host=args.shared_native_cases)
     if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
             parser.error('Permission fixture requires shared native-query host')
@@ -2195,17 +2195,17 @@ print(json.dumps(result))
             def run_native_case(root, db):
                 query('SET lemo.query_partitions=5')
                 from pg_native_query_checks import make_checks
-                assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected = make_checks(
+                assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected_join_rows = make_checks(
                     query=query, db=db, file=file, native_files=native_files, root=root, explain_native=explain_native, literal=literal)
                 if args.case=='native-query':
                     from pg_native_query_core import run_core
-                    run_core(subcase=args.subcase, assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
+                    run_core(subcase=args.subcase, assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected_join_rows=expected_join_rows, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
                 elif args.case=='native-query-ordering':
                     from pg_native_query_ordering import run_ordering
                     run_ordering(subcase=args.subcase, assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed, observed_native_plan=observed_native_plan)
                 elif args.case=='native-query-protocol':
                     from pg_native_query_protocol import run_protocol
-                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)
+                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, expected=expected_join_rows(), query=query, root=root, sql=sql)
                 elif args.case=='native-query-scalars':
                     from pg_native_query_scalars import run_scalars
                     run_scalars(subcase=args.subcase, client=client, literal=literal, native_expected=native_expected, query=query)

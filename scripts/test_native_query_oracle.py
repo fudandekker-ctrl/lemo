@@ -1,6 +1,7 @@
 """Mutation contracts for native numeric oracles and query descriptions."""
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 import unittest
 import shlex
 
@@ -142,6 +143,22 @@ class NativeNumericOracleTests(unittest.TestCase):
         self.rejects([['1.5']], [(1,)], ['INTEGER'])
         self.rejects([['bad']], [(1.0,)], ['DOUBLE'])
         self.rejects([], [], ['VARCHAR'])
+
+    def test_orders_join_reference_is_lazy_and_local_to_one_case(self):
+        def reference(db):
+            return make_checks(query=None, db=db, file='/orders.parquet', native_files={},
+                               root=Path('/unused'), explain_native=None, literal=repr)[-1]
+
+        db = Mock()
+        db.execute.return_value.fetchall.side_effect = [[(1, None), (1, None)], [(2, 3)]]
+        first = reference(db)
+        db.execute.assert_not_called()
+        self.assertEqual(first(), [['1', None], ['1', None]])
+        self.assertEqual(first(), [['1', None], ['1', None]])
+        db.execute.assert_called_once()
+        self.assertEqual(db.execute.call_args.args[0].count("read_parquet('/orders.parquet')"), 2)
+        self.assertEqual(reference(db)(), [['2', '3']])
+        self.assertEqual(db.execute.call_count, 2)
 
     def test_factory_preserves_reference_types_and_parameters(self):
         class Reference:
