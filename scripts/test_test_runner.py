@@ -1553,17 +1553,21 @@ class Contracts(unittest.TestCase):
 
     def test_layered_execution_preserves_each_ctest_junit_file(self):
         with tempfile.TemporaryDirectory() as temporary:
-            runtime = runner.Runner(runner.ROOT, runner.parser().parse_args(['--suite', 'all']))
+            args = runner.parser().parse_args(['--suite', 'all', '--build-dir', 'build/custom-release'])
+            runtime = runner.Runner(runner.ROOT, args)
             runtime.output = Path(temporary)
             runtime.report['features'] = []
             runtime.report['layers'] = {'unit': 'ut', 'integration': 'it'}
             selection = {'main': ['integration', 'unit'], 'metadata': [], 'auxiliary': []}
             def command(argv, **kwargs):
+                self.assertEqual(kwargs['env']['LEMO_WIRE_FIXTURE'],
+                                 str(runner.ROOT / 'build/custom-release/protocol_wire_fixture'))
                 xml = Path(argv[argv.index('--output-junit') + 1])
                 name = 'unit' if 'unit' in argv[-1] else 'integration'
                 xml.write_text('<testsuite><testcase name="' + name + '" time="0"/></testsuite>')
                 return SimpleNamespace(returncode=0)
-            with patch.object(runtime, 'command', side_effect=command), contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict('os.environ', LEMO_WIRE_FIXTURE='/stale/protocol_wire_fixture'), \
+                 patch.object(runtime, 'command', side_effect=command), contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(runtime.execute(SimpleNamespace(extensions=Path('/extensions'),
                                                                 metadata=Path('/metadata')), selection))
             results = runtime.report['results']
