@@ -1,32 +1,40 @@
 """Native PG counts scenarios."""
 import struct
+from resident_shared_cases import COUNT_ARITY_BATCHES
 from test_pg_custom_scan import packet
+
 
 def check_count_arities(client, query, subcase=None):
     def arguments(arity, second="amount"):
         return ",".join(("user_id", second)[index % 2] for index in range(arity))
 
-    if subcase and subcase.rsplit('_', 1)[-1].isdigit():
-        family, arity_text = subcase.rsplit('_', 1)
-        arity = int(arity_text)
-        if family == 'window_arity' and 2 <= arity <= 100:
-            sql = f"SELECT COUNT({arguments(arity)}) OVER () FROM business.native_values"
-            actual = query(sql)
-            assert actual == [["4"]] * 6, (sql, actual)
-        elif family == 'aggregate_arity' and 4 <= arity < 100:
-            sql = f"SELECT COUNT({arguments(arity)}) FROM business.native_values"
-            actual = query(sql)
-            assert actual == [["4"]], (sql, actual)
-        elif family == 'distinct_arity' and 4 <= arity < 100:
-            sql = (
-                f"SELECT COUNT(DISTINCT {arguments(arity, 'key_amount')}) FROM "
-                "(SELECT user_id, CASE WHEN amount=11 THEN 10::BIGINT ELSE amount END AS key_amount "
-                "FROM business.native_values) AS input_rows"
+    def check_batch(case_id):
+        kind, arities = COUNT_ARITY_BATCHES[case_id]
+        prefix = ""
+        source = " FROM business.native_values"
+        if kind == 'distinct':
+            # Collapse the two user_id=1 tuples and exclude both incomplete rows.
+            prefix = (
+                "WITH input_rows AS MATERIALIZED (SELECT user_id, CASE WHEN amount=11 THEN 10::BIGINT ELSE amount END AS key_amount"
+                " FROM business.native_values) "
             )
-            actual = query(sql)
-            assert actual == [["3"]], (sql, actual)
+            source = " FROM input_rows"
+            columns = [f"COUNT(DISTINCT {arguments(n, 'key_amount')}) AS d{n}" for n in arities]
         else:
-            return False
+            window = " OVER ()" if kind == 'window' else ""
+            columns = [f"COUNT({arguments(n)}){window} AS n{n}" for n in arities]
+        sql = prefix + "SELECT " + ", ".join(columns) + source
+        actual = query(sql)
+        row_count = 6 if kind == 'window' else 1
+        expected = "3" if kind == 'distinct' else "4"
+        assert len(actual) == row_count, (case_id, sql, actual)
+        for index, row in enumerate(actual):
+            assert len(row) == len(arities), (case_id, index, sql, row)
+            for n, value in zip(arities, row):
+                assert value == expected, (case_id, n, index, value, expected, sql)
+
+    if subcase in COUNT_ARITY_BATCHES:
+        check_batch(subcase)
         return True
 
     matched = False
@@ -96,31 +104,8 @@ def check_count_arities(client, query, subcase=None):
     if subcase is not None:
         return matched
 
-    # Four of the six fixture rows have both input columns non-NULL.
-    # Batch projections to reuse each scan while keeping one result column per arity.
-    for first, stop, window, row_count in ((4, 100, "", 1), (2, 101, " OVER ()", 6)):
-        for start in range(first, stop, 8):
-            arities = range(start, min(start + 8, stop))
-            projection = ", ".join(f"COUNT({arguments(n)}){window} AS n{n}" for n in arities)
-            sql = "SELECT " + projection + source
-            actual = query(sql)
-            expected = [["4"] * len(arities) for _ in range(row_count)]
-            assert actual == expected, (sql, actual, expected)
-
-
-
-    # Make the two user_id=1 rows equal as complete tuples. The other
-    # complete tuples stay distinct and both rows containing NULL are excluded.
-    duplicate_source = (
-        " FROM (SELECT user_id, CASE WHEN amount=11 THEN 10::BIGINT ELSE amount END AS key_amount"
-        " FROM business.native_values) AS input_rows"
-    )
-    for start in range(4, 100, 4):
-        arities = range(start, min(start + 4, 100))
-        projection = ", ".join(f"COUNT(DISTINCT {arguments(n, 'key_amount')}) AS d{n}" for n in arities)
-        sql = "SELECT " + projection + duplicate_source
-        actual = query(sql)
-        assert actual == [["3"] * len(arities)], (sql, actual)
+    for case_id in COUNT_ARITY_BATCHES:
+        check_batch(case_id)
 
 
 def run_counts(*, assert_composition, client, literal, native_advanced_check, query, subcase=None):

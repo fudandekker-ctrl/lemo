@@ -6,7 +6,58 @@ import unittest
 import shlex
 
 from pg_native_query_checks import assert_native_numeric_bag, make_checks
+from pg_native_query_counts import check_count_arities
+from resident_shared_cases import COUNT_ARITY_BATCHES, can_share_native_case
 from metadata_scan_evidence import assert_hash_join_plan, assert_hash_join_routes
+
+
+class CountArityTests(unittest.TestCase):
+    def test_runner_can_select_each_registered_range(self):
+        from e2e_case_selection import declared_workflow_cases
+        from run_tests import source_tests
+        commands, _ = source_tests(Path(__file__).resolve().parents[1])
+        for kind in ('aggregate', 'window', 'distinct'):
+            command = commands['pg_native_query_counts_arity_' + kind]
+            selected = declared_workflow_cases(shlex.split(command))
+            expected = [case for case, (family, _) in COUNT_ARITY_BATCHES.items() if family == kind]
+            self.assertCountEqual(selected, expected)
+
+    def test_batches_cover_each_signature_once(self):
+        seen = {'aggregate': [], 'window': [], 'distinct': []}
+        for case, (kind, arities) in COUNT_ARITY_BATCHES.items():
+            with self.subTest(case=case):
+                self.assertEqual(case, f'{kind}_arity_{arities[0]}_to_{arities[-1]}')
+                self.assertTrue(can_share_native_case('native-query-counts', case))
+                seen[kind].extend(arities)
+                distinct = kind == 'distinct'
+                window = kind == 'window'
+                query = Mock(return_value=[['3' if distinct else '4'] * len(arities)] * (6 if window else 1))
+                self.assertTrue(check_count_arities(None, query, case))
+                query.assert_called_once()
+                sql = query.call_args.args[0]
+                self.assertEqual(sql.count('COUNT('), len(arities))
+                self.assertEqual(sql.count('business.native_values'), 1)
+                for n in arities:
+                    pair = ['user_id', 'key_amount' if distinct else 'amount']
+                    args = ','.join((pair * 50)[:n])
+                    if distinct:
+                        self.assertIn(f'COUNT(DISTINCT {args}) AS d{n}', sql)
+                    else:
+                        suffix = ' OVER ()' if window else ''
+                        self.assertIn(f'COUNT({args}){suffix} AS n{n}', sql)
+        self.assertEqual(seen['aggregate'], list(range(4, 100)))
+        self.assertEqual(seen['distinct'], list(range(4, 100)))
+        self.assertEqual(seen['window'], list(range(2, 101)))
+
+    def test_batches_reject_missing_or_wrong_results(self):
+        for case, rows in (
+            ('window_arity_98_to_100', [['4'] * 3] * 5),
+            ('window_arity_98_to_100', [['4'] * 3] * 5 + [['4', '4', None]]),
+            ('aggregate_arity_4_to_7', [['4'] * 3]),
+            ('distinct_arity_96_to_99', [['3', '4', '3', '3']]),
+        ):
+            with self.subTest(case=case, rows=rows), self.assertRaises(AssertionError):
+                check_count_arities(None, Mock(return_value=rows), case)
 
 
 class MetadataHashJoinEvidenceTests(unittest.TestCase):

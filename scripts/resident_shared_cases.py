@@ -2205,6 +2205,16 @@ SHARED_SPARK_SUCCESSES = frozenset({
 })
 
 
+# One projection per named range, with one result column per signature.
+COUNT_ARITY_BATCHES = {
+    f'{kind}_arity_{first}_to_{min(first + width, stop) - 1}':
+        (kind, range(first, min(first + width, stop)))
+    for kind, start, stop, width in (
+        ('aggregate', 4, 100, 4), ('window', 2, 101, 8), ('distinct', 4, 100, 4),
+    )
+    for first in range(start, stop, width)
+}
+
 # Reviewed managed seed dependencies; case IDs follow the scenario handlers.
 REVIEWED_SEED_CASES = {
     'native-query-counts': frozenset({
@@ -2258,8 +2268,7 @@ REVIEWED_SEED_CASES = {
         'window_groups_exclude_group',
         'window_rejects_101_arguments',
         'window_rows_neighbors',
-    }) | frozenset(f'{kind}_arity_{arity}' for kind in ('aggregate', 'distinct') for arity in range(4, 100))
-       | frozenset(f'window_arity_{arity}' for arity in range(2, 101)),
+    }) | frozenset(COUNT_ARITY_BATCHES),
     'native-query-grouping-sets': frozenset({
         'cached_grouping_permission_revocation',
         'cube_grouping_mask',

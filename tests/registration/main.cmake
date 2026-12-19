@@ -890,28 +890,30 @@ macro(lemo_register_integration_tests_part_088)
       prepared_grouping_generic prepared_grouping_custom grouping_protocol_description cached_grouping_permission_revocation
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-grouping-sets)
     set_tests_properties(pg_native_query_grouping_sets_protocol PROPERTIES TIMEOUT 180)
-    set(lemo_count_arity_cases)
-    foreach(lemo_count_arity RANGE 4 99)
-      list(APPEND lemo_count_arity_cases "aggregate_arity_${lemo_count_arity}")
-    endforeach()
+    # The runner reads literal case IDs from source before CMake expands variables.
     lemo_add_e2e_workflows(pg_native_query_counts_arity_aggregate --subcases
-      ${lemo_count_arity_cases}
+      aggregate_arity_4_to_7 aggregate_arity_8_to_11 aggregate_arity_12_to_15 aggregate_arity_16_to_19
+      aggregate_arity_20_to_23 aggregate_arity_24_to_27 aggregate_arity_28_to_31 aggregate_arity_32_to_35
+      aggregate_arity_36_to_39 aggregate_arity_40_to_43 aggregate_arity_44_to_47 aggregate_arity_48_to_51
+      aggregate_arity_52_to_55 aggregate_arity_56_to_59 aggregate_arity_60_to_63 aggregate_arity_64_to_67
+      aggregate_arity_68_to_71 aggregate_arity_72_to_75 aggregate_arity_76_to_79 aggregate_arity_80_to_83
+      aggregate_arity_84_to_87 aggregate_arity_88_to_91 aggregate_arity_92_to_95 aggregate_arity_96_to_99
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-counts)
     set_tests_properties(pg_native_query_counts_arity_aggregate PROPERTIES TIMEOUT 180)
-    set(lemo_count_arity_cases)
-    foreach(lemo_count_arity RANGE 2 100)
-      list(APPEND lemo_count_arity_cases "window_arity_${lemo_count_arity}")
-    endforeach()
     lemo_add_e2e_workflows(pg_native_query_counts_arity_window --subcases
-      ${lemo_count_arity_cases}
+      window_arity_2_to_9 window_arity_10_to_17 window_arity_18_to_25 window_arity_26_to_33
+      window_arity_34_to_41 window_arity_42_to_49 window_arity_50_to_57 window_arity_58_to_65
+      window_arity_66_to_73 window_arity_74_to_81 window_arity_82_to_89 window_arity_90_to_97
+      window_arity_98_to_100
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-counts)
     set_tests_properties(pg_native_query_counts_arity_window PROPERTIES TIMEOUT 180)
-    set(lemo_count_arity_cases)
-    foreach(lemo_count_arity RANGE 4 99)
-      list(APPEND lemo_count_arity_cases "distinct_arity_${lemo_count_arity}")
-    endforeach()
     lemo_add_e2e_workflows(pg_native_query_counts_arity_distinct --subcases
-      ${lemo_count_arity_cases}
+      distinct_arity_4_to_7 distinct_arity_8_to_11 distinct_arity_12_to_15 distinct_arity_16_to_19
+      distinct_arity_20_to_23 distinct_arity_24_to_27 distinct_arity_28_to_31 distinct_arity_32_to_35
+      distinct_arity_36_to_39 distinct_arity_40_to_43 distinct_arity_44_to_47 distinct_arity_48_to_51
+      distinct_arity_52_to_55 distinct_arity_56_to_59 distinct_arity_60_to_63 distinct_arity_64_to_67
+      distinct_arity_68_to_71 distinct_arity_72_to_75 distinct_arity_76_to_79 distinct_arity_80_to_83
+      distinct_arity_84_to_87 distinct_arity_88_to_91 distinct_arity_92_to_95 distinct_arity_96_to_99
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-counts)
     set_tests_properties(pg_native_query_counts_arity_distinct PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_counts --subcases

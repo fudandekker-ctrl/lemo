@@ -132,6 +132,8 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 同一清单的 `SHARED_HOST_SEEDS` 只用于共享宿主启动，按测试族准备所需受管表的并集。原生类型、参数和标量检查按需使用 `orders`、`items` 和 `native_values`。整数、时间、BYTEA、UUID、条件 DECIMAL 和量化子查询保留各自的类型样本。窗口帧、延迟偏移、分数排名和 slice 族保留 `items` 绑定。独立启动、二进制协议恢复和未列出的测试族沿用原有准备方式。
 
+多参数 COUNT 的三个 E2E 入口按连续参数个数合并为具名用例。普通聚合与 DISTINCT（4–99）每组 4 列，窗口（2–100）每组最多 8 列。每个参数个数占一列，逐行核对列数和结果。DISTINCT 通过物化 CTE 构造含重复元组和 NULL 的六行输入。原来的单个参数个数 ID 改为范围 ID，例如 `python3 scripts/run_tests.py --build-type Release --tests pg_native_query_counts_arity_window --case window_arity_98_to_100`。分组范围见 [COUNT_ARITY_BATCHES](../../scripts/resident_shared_cases.py)，NULL 位置、重复元组、空输入、超限拒绝及协议场景仍单独注册。
+
 原生查询的订单自连接参考结果只在需要时由 DuckDB 计算，同一用例的结果比较与 EXPLAIN ANALYZE 行数检查复用该结果，跨用例不共享。窗口帧 GROUPS 的同值组按原始 Parquet 的布尔键及 NULL 顺序构造，仍以独立公式逐行核对 PG 聚合结果。其他窗口帧用例跳过这项输入准备。
 
 已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
