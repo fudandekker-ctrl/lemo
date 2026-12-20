@@ -20,9 +20,6 @@ TableDefinition table_definition(ParquetSourceMetadata source) {
     return result;
 }
 } // namespace
-void collect_local_row_groups(TableDefinition &source, uint64_t max_groups) {
-    collect_parquet_row_groups(metadata_view(source), max_groups);
-}
 void collect_parquet_footer_statistics(TableDefinition &source, uint64_t max_entries, std::string_view source_name) {
     collect_parquet_metadata_statistics(metadata_view(source), max_entries, source_name);
 }

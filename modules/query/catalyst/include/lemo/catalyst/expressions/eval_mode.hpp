@@ -21,5 +21,4 @@ namespace lemo::catalyst {
 // Spark descriptor identity for canonicalization. This is not an execution
 // policy: native CastMode and DuckDB remain the computation authority.
 enum class EvalMode { Legacy, Ansi, Try };
-inline EvalMode eval_mode_from_boolean(bool ansi_enabled) { return ansi_enabled ? EvalMode::Ansi : EvalMode::Legacy; }
 } // namespace lemo::catalyst

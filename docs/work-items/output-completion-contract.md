@@ -19,7 +19,7 @@ lemo 采用分工，不引入 Spark JVM 或假设其文件提交等于内部 Cat
 - plan/protocol：TableOutput 单独保存目标端口及 Schema。中间用途由 Exchange 依赖表达，查询用途由 result_stage/result_port 表达；表输出只能是终端，不能成为下游输入或取得查询消费租约。
 - master/planning/output.cpp：字段 ID/名称投影融合进末端模板和每任务覆盖片段，保留 Stage/Task 集合及原输出分区身份；不插入 Gather Stage。目标非空约束不冒充优化器可用的非空事实。
 - Worker/executor：类型化输出 writer 保留目标 Parquet 字段 ID、NULL/精度验收；每 Task 一个 Single 文件，取消与原子 Attempt 发布沿用共同路径。
-- Coordinator/恢复：validate_output_action 核对执行与恢复动作，选中输出携带表用途并匹配原派发契约；table_output_schema 提供目标字段。计算交接与表提交仍分开；已发布输出只核对/读取，不能恢复执行。
+- Coordinator/恢复：validate_output_action 核对执行与恢复动作，选中输出携带表用途并匹配原派发契约；表输出阶段由 `PlanStage::table_output` 持有目标 Schema。计算交接与表提交仍分开；已发布输出只核对/读取，不能恢复执行。
 - CLI：内部表、元信息表写和 Hudi 分发改用正常片段与表输出契约。旧 WriteTable 保存计划及显式 SQL 夹具继续解码和执行。
 - 协议：新表契约 ExecutionPlan v11 / Task v4 / Result v3；普通图和历史编码不升级。Worker Task 4 / Remote 7，托管集群拒绝旧能力。无新 AQE 改写，表写保持原有不自适应边界。
 

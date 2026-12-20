@@ -43,7 +43,6 @@ std::shared_ptr<Control> dispatcher_control(const std::shared_ptr<DispatcherLeas
 void check_dispatcher_owner(const std::shared_ptr<DispatcherLease> &);
 void release_native(const std::shared_ptr<DispatcherLease> &, std::function<void()>) noexcept;
 void release_root(const std::shared_ptr<Control> &, uint64_t) noexcept;
-std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
 std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &, const void *,
     bool (*matches)(PlanningHeapObject *, const void *));
 void check_pin(const std::shared_ptr<BorrowPin> &);

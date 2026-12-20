@@ -446,28 +446,6 @@ NativeFragment serialize_native_partial_groups_fragment(d::Connection &connectio
     return result;
 }
 
-NativeFragment serialize_native_window_group_limit_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
-    require(window_candidate_graph(*plan.root),"invalid local window candidate graph");
-    auto result=serialize_native_fragment(connection,plan);
-    require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
-        !result.values && !result.subqueries && !result.generators && !result.window_values && !result.window_ranges,
-        "local window candidate mixed capability");
-    result.partitioning=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
-    return result;
-}
-
-NativeFragment serialize_native_ordered_window_group_limit_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
-    require(window_candidate_graph(*plan.root,true),"invalid ordered window candidate graph");
-    auto result=serialize_native_fragment(connection,plan);
-    require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
-        !result.values && !result.subqueries && !result.generators && !result.window_values && !result.window_ranges &&
-        !result.any_join && !result.set_operations && result.output_lineage.empty(),
-        "ordered window candidate mixed capability");
-    result.partitioning=ordered_window_candidate_contract(*plan.root);
-    result.ordered_window_candidates=true;
-    return result;
-}
-
 NativeFragment serialize_native_general_window_group_limit_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     auto *ordered = plan.root.get();
     auto projected = ordered->GetColumnBindings();
@@ -488,16 +466,6 @@ NativeFragment serialize_native_general_window_group_limit_fragment(d::Connectio
     result.ordered_window_candidates=true;
     result.general_window_candidates=true;
     result.output_lineage=ordered_window_candidate_lineage(*plan.root);
-    return result;
-}
-
-NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
-    auto result=serialize_native_fragment(connection,plan);
-    if(result.partitioning && result.partitioning->scope==NativePartitionScope::PartialAggregate) {
-        const auto complete=complete_export_contract(*plan.root);
-        require(bool(complete),"complete state export has no proven grouping domain");
-        result.partitioning=*complete;
-    }
     return result;
 }
 

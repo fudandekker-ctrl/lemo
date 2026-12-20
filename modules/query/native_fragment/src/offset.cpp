@@ -55,9 +55,6 @@ void register_native_offset_functions(d::Connection &connection) {
             throw std::invalid_argument("native task partition registration conflict");
     });
 }
-void set_native_task_partition(d::Connection &connection, uint32_t id) {
-    connection.context->registered_state->GetOrCreate<PartitionState>(partition_function)->id = id;
-}
 bool native_task_partition_identity(const d::BoundFunctionExpression &call) {
     const auto &function = call.Function();
     const auto function_callback = function.GetFunctionCallback();

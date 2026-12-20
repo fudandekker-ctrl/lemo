@@ -353,10 +353,6 @@ template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan,
 }
 
 }
-const Schema &table_output_schema(const PlanStage &stage) {
-    require(is_table_output(stage), "not a table output stage");
-    return stage.table_output->schema;
-}
 static void check_output_action(const ExecutionPlan &plan, bool table_files) {
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){ return s.id == plan.result_stage; });
     require(sink != plan.stages.end() && is_table_output(*sink) == table_files, "output action does not match plan");

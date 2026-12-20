@@ -574,10 +574,6 @@ std::shared_ptr<BorrowPin> pin_record(const std::shared_ptr<AccessFrame> &frame,
     return pin;
 }
 }
-std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
-    check_frame(frame);
-    return pin_record(frame, *frame->state->object_index.at(object));
-}
 namespace {
 std::shared_ptr<BorrowPin> lookup_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
         bool (*matches)(PlanningHeapObject *, const void *)) {

@@ -268,10 +268,6 @@ const PhysicalKey *aggregate_group_keys(const PhysicalNode &node) {
 bool ordinary_group_aggregate(const PhysicalNode &node) {
     const auto *groups=aggregate_group_keys(node);return groups && !groups->empty();
 }
-bool single_group_aggregate(const PhysicalNode &node) {
-    const auto *groups=aggregate_group_keys(node);return groups && groups->size()==1;
-}
-
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
     const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
         selected.kind() == PhysicalNodeKind::BroadcastJoin;
@@ -1065,18 +1061,4 @@ std::unique_ptr<BroadcastJoinNode> make_broadcast_join(
     return std::make_unique<BroadcastJoinNode>(std::move(node), std::move(spec));
 }
 
-std::unique_ptr<PartitionedNestedLoopJoinNode> make_partitioned_nested_loop_join(
-    NodeDescription node, JoinType type, RegionRef predicate, std::optional<uint32_t> build_port) {
-    require(node.inputs.size() == 2, "partitioned nested-loop Join requires two inputs");
-    const auto left = node.inputs[0].port, right = node.inputs[1].port;
-    const auto build = build_port.value_or(right);
-    require(build == left || build == right, "selected nested-loop build port is not a Join input");
-    const auto stream = build == left ? right : left;
-    for (auto &input : node.inputs) {
-        input.domain = build_port && input.port == build ?
-            ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition;
-    }
-    return std::make_unique<PartitionedNestedLoopJoinNode>(std::move(node),
-        PartitionedNestedLoopJoinSpec{type, predicate, stream, build, !build_port});
-}
 } // namespace lemo::physical

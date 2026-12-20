@@ -1316,7 +1316,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。
 
-`native_planning/catalyst_query.cpp` 的 `lower_native_count_grouping_sets` 归现有 native 规划桥接，接收 owned Catalyst 节点并输出普通 Aggregate/Union；entry 的 NativeReadSession 调用它后沿原分析链。原始来源/分布/计算权威不变，限定范围见[GroupingSets COUNT](spark-plan.md#native-count-grouping-sets)。
+[NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 在读取计划准备阶段调用 [lower_native_grouping_sets](../../modules/query/native_planning/src/catalyst_ingress/catalyst_grouping_sets.cpp)。该函数复用 Catalyst 的分组分析构造 Expand 和 Aggregate，并按需补充空分组的种子行。适用范围见 [GroupingSets 的单输入展开](spark-plan.md#native-count-grouping-sets)。
 
 `execution/subquery_exec.hpp/.cpp`、`execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp/.cpp` 归原 `lemo_spark_execution`，沿既有 Session/SparkPlanRDDBackend 组合规划/完成结果适配；不链接原生引擎实现，不新增执行阶段、wire 或选中输出权威。默认阶段优化组及缺失生产 provider 见[唯一 owner](spark-aqe.md#adaptive-stage-optimizer-dpp)。
 

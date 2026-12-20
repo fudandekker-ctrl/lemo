@@ -27,8 +27,6 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_if(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
-// Source Product; native Double multiplication, nullable state and merge semantics.
-catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source paired statistics; policy applies after pairwise NULL skipping and merge.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_covar_samp(duckdb::Connection &, catalyst::Expression::Ptr, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &, catalyst::Expression::Ptr, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
@@ -52,7 +50,6 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_un
 enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
 // Exact multi-DISTINCT plus ordinary COUNTs rewrite with integer grouping keys, including gid=0.
-bool native_mixed_multi_count_distinct_input(const catalyst::Aggregate &);
 std::optional<size_t> native_mixed_multi_count_distinct_keys(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
 bool native_mixed_multi_count_distinct_regular(const catalyst::AggregateExpression &,
@@ -63,23 +60,11 @@ bool native_mixed_multi_count_distinct_filters(duckdb::Connection &,
     const std::vector<catalyst::PlanningBorrow<const catalyst::AggregateExpression>> &,
     const catalyst::LogicalPlan::Attributes &, size_t groups);
 bool native_mixed_multi_count_distinct_inner(const catalyst::Aggregate &);
-bool native_mixed_multi_count_distinct_rewrite(duckdb::Connection &, const catalyst::Aggregate &);
-// Ordinary complete COUNT outputs over a tuple of direct INTEGER/BIGINT
-// grouping attributes. Child algorithms are admitted recursively by their owner.
-// This authenticates native definitions and result identities, not display names.
-bool native_ordinary_count_aggregate_input(const catalyst::Aggregate &);
-// Source DISTINCT / grouping-only Aggregate admission. Outputs may project a
-// subset (including none) of the keys, but cannot change the grouping domain.
-bool native_distinct_key_attributes(const catalyst::LogicalPlan::Attributes &);
-bool native_key_only_aggregate_input(const catalyst::Aggregate &);
-// Exact multi-set COUNT DISTINCT closure: distinct integer columns, no SQL FILTER,
-// regular aggregates, integer grouping keys. Uses identities, never names.
-bool native_multi_count_distinct_input(const catalyst::Aggregate &);
+// Validate the actual Expand and aggregate filters for multiple distinct COUNTs.
 bool native_multi_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
 bool native_multi_count_distinct_filters(const std::vector<catalyst::PlanningBorrow<const catalyst::AggregateExpression>> &,
     const catalyst::LogicalPlan::Attributes &);
-bool native_multi_count_distinct_rewrite(const catalyst::Aggregate &);
 // Provider-owned fixed builtin identity, including the bound NULL policy.
 // A name-only or foreign aggregate definition cannot obtain this qualification.
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &, const catalyst::AggregateFunction &);

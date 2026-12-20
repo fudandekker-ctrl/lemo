@@ -4,6 +4,7 @@
 #include "lemo/storage/s3_result.hpp"
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/query_trace.h"
+#include <algorithm>
 #include <fstream>
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
@@ -36,7 +37,6 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
-#include "lemo/common/runtime_log.hpp"
 #include "lemo/result/cursor.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/transport/detail/grpc.hpp"

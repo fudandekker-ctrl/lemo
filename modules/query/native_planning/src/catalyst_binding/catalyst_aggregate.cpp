@@ -949,11 +949,6 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
             name == "min" || name == "max" || native_bitwise_aggregate(name) ?
             ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
 }
-catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
-    // Source Product has a nullable Double buffer and multiplies partial
-    // buffers. Native optional-state export/combine owns NULL and IEEE values.
-    return bind_function(connection,{std::move(child)},"product",ResultPolicy::BoundType);
-}
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     // Spark Skewness is the uncorrected population third moment. Capture the
     // bound zero-variance policy in the actual native function/state identity.

@@ -101,8 +101,6 @@ bool same_hash_contract(const HashContract &, const HashContract &);
 // Producer identities and source positions may change; semantic values may not.
 // Also proves a HashJoin -> BroadcastJoin distribution-only implementation change.
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected);
-// Scope of optional single-key aggregate output partitioning reuse.
-bool single_group_aggregate(const PhysicalNode &);
 const PhysicalKey *aggregate_group_keys(const PhysicalNode &);
 bool ordinary_group_aggregate(const PhysicalNode &);
 bool ordinary_hash_window(const PhysicalNode &);
@@ -171,7 +169,5 @@ private:
 bool broadcast_join_codec_supported(const NodeDescription &);
 std::unique_ptr<BroadcastJoinNode> make_broadcast_join(
     NodeDescription, JoinSpec, uint32_t build_port);
-std::unique_ptr<PartitionedNestedLoopJoinNode> make_partitioned_nested_loop_join(
-    NodeDescription, JoinType, RegionRef, std::optional<uint32_t> build_port);
 
 } // namespace lemo::physical
