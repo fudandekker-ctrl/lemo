@@ -20,6 +20,8 @@
 #include "lemo/cli/native_read_planning.hpp"
 #include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/catalyst/query_planning_tracker.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/plan/comparison.hpp"
@@ -483,6 +485,59 @@ void query_policy_configuration() {
                 check(bool(artifact.query.result_action_factory), "ordinary aggregation must retain a legal native Result action");
             }
         }
+    }
+    host.collect(); host.close();
+}
+void optimizer_rule_configuration() {
+    const TableDefinition fixed({"rules.parquet"}, {{1, "key", {TypeKind::BigInt}, false}});
+    const auto query = test::scan_query_fixture("source", fixed);
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
+    auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
+    e::PlanningHeapHost host;
+    const std::vector<std::pair<std::string, std::string>> rules{
+        {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
+        {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
+        {"window-group-limit", "InferWindowGroupLimit"}};
+    for (const auto *name : {"grouping-sets", "in-clause", "build-side-probe-side", "top-n"}) {
+        NativeOptimizerOptions local;
+        const bool enabled = std::string(name) == "grouping-sets" || std::string(name) == "in-clause";
+        set_native_optimizer_rule(local, name, enabled);
+        bool rejected = false;
+        try { runtime->require_options(local); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "a different kernel policy must not reuse the shared instance");
+        set_native_optimizer_rule(local, name, !enabled);
+        runtime->require_options(local);
+    }
+    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "all", "none"}) {
+        NativePlanningOptions options;
+        for (const auto &[name, rule] : rules)
+            set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
+        runtime->require_options(options.optimizer);
+        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread = util::ThreadContext::bind_root();
+            auto configuration = prepared.configure(access);
+            auto connection = NativeReadConnectionAttachment::create(std::make_unique<duckdb::Connection>(runtime->database()));
+            auto session = NativeReadSession::create(access, connection, make_bound_native_read_catalog(access),
+                c::NodeFactory<Hints>::make(access), NativeReadSQLConfAttachment::acquire(prepared.conf),
+                c::NodeFactory<sql::ExperimentalMethods>::make(access),
+                c::NodeFactory<NativeSparkPlanRDDBackend>::make(access, services), make_native_read_log_diagnostics(access),
+                NativeReadCachePolicy::DisabledRegistration, std::move(configuration.session));
+            auto active = session->activate_query();
+            auto tracker = c::NodeFactory<c::QueryPlanningTracker>::make(access);
+            auto row = c::NodeFactory<c::OneRowRelation>::make(access);
+            auto result = session->optimizer()->execute_and_track(row, *tracker);
+            check(result->fast_equals(*row), "optimizer changed the one-row relation");
+            const auto calls = tracker->rules();
+            const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+            for (const auto &[name, rule] : rules) {
+                if (bool(calls.count(prefix + rule)) != (disabled != name && disabled != "all"))
+                    throw std::runtime_error("unexpected optimizer invocation for " + rule + " with disabled=" + disabled);
+            }
+            check(calls.count(prefix + "RewritePredicateSubquery"), "required predicate lowering must still run");
+        });
     }
     host.collect(); host.close();
 }
@@ -1425,10 +1480,15 @@ void default_pipeline_composition() {
                 {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
             for(unsigned profile=0;profile<8;++profile) {
                 auto query=test::window_terminal_query(source,profile);
-                const auto configured=[configuration,profile](e::PlanningOwnerAccess &access) {
+                NativePlanningOptions policy;
+                set_native_optimizer_rule(policy.optimizer, "distributed-topn", profile != 7);
+                const auto prepared = prepare_native_read_query(query, 2, policy, false, false, false);
+                const auto configured=[configuration, &prepared](e::PlanningOwnerAccess &access) {
                     auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;
-                    if(profile==7)result.session.planner.top_k_sort_fallback_threshold=1;return result;
+                    result.session.planner.top_k_sort_fallback_threshold =
+                        prepared.configure(access).session.planner.top_k_sort_fallback_threshold;
+                    return result;
                 };
                 auto planned = [&] {
                     try {
@@ -1509,9 +1569,14 @@ void default_pipeline_composition() {
                 result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
             };
             for(bool enabled:{true,false}) {
-                auto selected_conf=sql::internal::SQLConf::create_native_safe();selected_conf->set_conf_string("spark.sql.shuffle.partitions","4");
+                NativePlanningOptions policy;
+                set_native_optimizer_rule(policy.optimizer, "window-group-limit", enabled);
+                auto selected_conf = prepare_native_read_query(window, 4, policy, false, false, false).conf;
                 auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("");
-                if(!enabled){if(!excluded.empty())excluded+=',';excluded+="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}
+                if (const auto window_rules = selected_conf->optimizer_excluded_rules()) {
+                    if (!excluded.empty()) excluded += ',';
+                    excluded += *window_rules;
+                }
                 if(!excluded.empty())selected_conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
                 auto planned=application.compile(window,{{"window_source",source}},selected_conf,configured,
                     identity(),session_identity(),[]{},schema);
@@ -2278,6 +2343,10 @@ int main(int argc,char **argv) {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
+        if (argc == 2 && std::string(argv[1]) == "--optimizer-rules") {
+            optimizer_rule_configuration();
+            return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--preparation-read") {
             preparation_result_consumption_contract();
             std::cout<<"Preparation result formal application contracts passed\n";return 0;

@@ -219,6 +219,8 @@ PG 入口的动态 `NTILE` 使用 DuckDB v2.0.0 `WindowNtileExecutor::GetData` �
 <a id="分区非等值-inner-join"></a>
 ### 分区非等值与任意条件 Join
 
+已有扩展格式的 Inner Comparison Join 可以在等值键之外保留布尔 ON 谓词。[片段分区校验](../../../modules/query/native_fragment/src/fragment_partition.cpp)在生成和恢复时都要求存在等值键，并保留原端口、纯度和角色检查。额外谓词留在候选行对上求值，无匹配的行不应触发其中的乘法溢出。旧格式、无等值键的 Comparison Join 和外连接均不由此获得该能力。依据为 DuckDB 2.0.0 的 `plan_comparison_join.cpp` 与 `test/sql/join/hash_join/hash_join_residual_predicates.test`。局部算法仍由 DuckDB 选择。
+
 `PartitionedNestedLoopJoinNode`（O29）让保留侧沿已有 RDD 分区域执行，另一侧完整复制；Right 交换 streamed/build 角色。Inner/Cross、Left/Right、Semi/Anti 与 Full 分解的精确合同、上游依据及容量差异见[非等值与任意条件 Join](#非等值与任意条件-joindistinct-on)。原生 codec 重证实际类型、来源和角色，全图拒绝 streamed 桶重复、build 缺块或与所选合同不符的角色。原有格式20/Task29仍限于普通非等值 Inner；扩展能力通过独立格式和 Task 门禁接入，见[Task 协议](../../reference/protocols/task.md)。恢复、取消及 Attempt 选择权威不变，不能由此推断跨 Join 融合或巨大 build 状态问题已经解决。
 
 普通确定性 INNER/CROSS 可选择双侧分区配对（`cartesian`）：输出域为父分区数 P×Q，按父域顺序用除法/取余定位左右输入，支持非连续父分区编号。两侧要求 Any/PerPartition，输出不继承 keyed layout 或顺序。可选优化器对 Inner/Cross 分别用固定行数（优先）或估算输出行数乘实际输入列的估算行宽，再与广播字节门限比较。每个候选还须独立通过行数上限，默认 10000 行，两项均含上限。压缩文件和 Shuffle 字节不参与此项资格检查；行数、行宽未知或乘积溢出时该侧不合格：仅一侧合格时选该侧，两侧合格时选较小侧，相等选右侧。未知侧不参与选择；均不合格、禁用自动广播或显式 Shuffle 时采用配对，显式 BroadcastRight 保持广播右侧。逻辑左右输入、完整谓词与输出字段顺序不变，仅选择 streamed/replicated 端口；左侧完整复制使用格式64/Task76，旧格式的固定方向不变。任务数上限为 131072，超出明确拒绝，不放宽容量限制。LEFT/RIGHT/FULL/SEMI/ANTI 不进入配对。
@@ -337,7 +339,7 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 闭合区域的标量输入校验可沿 MARK 的左侧证明至多一行。固定 DuckDB v2.0.0 的 `PhysicalJoin::ConstructMarkJoinResult` 保留左输入行数，仅追加三值标记。区域代理叶须按 proxy 身份和实际输入端口追踪已准备生产者，仅无分组 FinalAggregate／CompleteAggregate，以及其后的逐行 Project／Filter 和 Gather 取得这项界限。PartialAggregate、分组聚合、未知生产者及普通扫描不据此取得标量资格。这样聚合结果上的 ANY／ALL 可以在原生闭合区域组合；基表聚合仍沿既有分布式状态归并，原生 MARK 的重复、NULL 和空集语义保持。
 
-非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate/Window 路径降低，输出须具备合法物化类型。子查询输入可包含纯来源、Filter/Project 及可独立物化的普通分组聚合，基数检查仍完整消费该聚合输出。原生统计已证明的整数压缩 CAST 沿用既有安全证明。标量守卫的输入排除 Limit、Union、CTE owner 及关联/Delim/Mark/Single。用户 CASE、易变及只在 query/transaction 内稳定的函数也不获得该资格。`closed-input-pushdown=off` 关闭该选择及原有安全输入前置。
+非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate/Window 路径降低，输出须具备合法物化类型。子查询输入可包含纯来源、Filter/Project 及可独立物化的普通分组聚合，基数检查仍完整消费该聚合输出。原生统计已证明的整数压缩 CAST 沿用既有安全证明。标量守卫的输入排除 Limit、Union、CTE owner 及关联/Delim/Mark/Single。用户 CASE、易变及只在 query/transaction 内稳定的函数也不获得该资格。
 
 可失败表达式由其原生 Project/Filter/Join 拥有，不能当作整棵查询必须完整执行的理由，也不移动成提前计算的输入。确定完整消费的输出保持原算子；消费未知或可能被跳过时，从该算子到其确定完整消费者之间记录 `NativeEvaluationDependency`。该约束属于 PP 编译证据，clone、策略替换和 Exchange 准备均保留。现有 region 编译器必须证明路径处于同一窄依赖内联原生树；在原子多输出合并前检查，不能以最终 Task 编号相同代替。不能满足时抛出专用规划拒绝，入口仅关闭这项可选标量边界候选后重新规划；其他规划、编码和运行错误不触发此回退。可失败连接键不取得提前 Shuffle 路由资格。约束不进入 Task 或线上协议，不新增执行阶段种类；多 Join 内联区域仍遵循现有 AQE 模板准入，不拆开内部求值路径。
 
@@ -453,9 +455,9 @@ Task 53/54 的协议及原生树证明见[Task 协议](../../reference/protocols
 
 ### TopN 的局部候选与最终选择
 
-`distributed-topn` 默认开启：对已绑定为有限 LogicalTopN 的节点，在原输入分区先取 `N + offset` 个候选，再经显式 Gather 交给原 TopN，最终取 N 并应用 offset。LocalCandidate 的 offset 严格为零，排序为分区内；GlobalFinal 保留原完整排序键、方向、NULL 顺序和最终输入域。候选和原输入相同列布局，隐藏排序键在最终裁列前保留。局部候选与唯一 Gather/Global 的配对属于 Planner 选定的 TopN 拓扑。即使候选输出已证明是 Single，EP 仍要求这条 Gather 边和唯一完整的 Global 消费者。普通有限 Limit 的 GlobalFinal 则声明 Single 和所需排序，由公共物理准备按实际属性补齐。
+`distributed-topn` 默认开启：对 Spark Planner 选中的 TakeOrderedAndProjectExec，在原输入分区先取 `N + offset` 个候选，再经显式 Gather 交给原 TopN，最终取 N 并应用 offset。LocalCandidate 的 offset 严格为零，排序为分区内；GlobalFinal 保留原完整排序键、方向、NULL 顺序和最终输入域。候选和原输入相同列布局，隐藏排序键在最终裁列前保留。局部候选与唯一 Gather/Global 的配对属于 Planner 选定的 TopN 拓扑。即使候选输出已证明是 Single，EP 仍要求这条 Gather 边和唯一完整的 Global 消费者。普通有限 Limit 的 GlobalFinal 则声明 Single 和所需排序，由公共物理准备按实际属性补齐。
 
-计算规格冻结后，编码同时核对请求的角色、limit/offset、排序位置和方向；Worker 从真实树再次推导合同。全图继续要求唯一 Gather、唯一 Global 消费者、相同 Schema/keys、`local.limit = global.limit + global.offset` 及全部生产者块覆盖。所有数量均先核对 INT64 界限与加法；空/零 limit、没有 LIMIT 的排序、动态或尚未消费的扫描剪枝 offset 不借此取得候选资格。关闭本规则保留原完整 GlobalTopN 的分布要求。分区确定后，若沿实际输入链证明它会 Gather 多个生产分区的源记录，Stage 生成前拒绝。局部候选和真实单生产分区仍可执行。关闭内核 `top-n` 时，实际 Sort/Limit 沿各自的准入路径。输出顺序只由所选排序键定义，不额外承诺相同键行的稳定顺序。
+计算规格冻结后，编码同时核对请求的角色、limit/offset、排序位置和方向；Worker 从真实树再次推导合同。全图继续要求唯一 Gather、唯一 Global 消费者、相同 Schema/keys、`local.limit = global.limit + global.offset` 及全部生产者块覆盖。所有数量均先核对 INT64 界限与加法；空/零 limit、没有 LIMIT 的排序、动态或尚未消费的扫描剪枝 offset 不借此取得候选资格。关闭 `distributed-topn` 时跳过该候选，按 Sort 与 Limit 的分布及求值要求准备后备计划。内核 `top-n` 只影响 Master 规划实例的 DuckDB 配置，不能切换这条物理策略。输出顺序只由所选排序键定义，不额外承诺相同键行的稳定顺序。
 
 内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键须携带完整的 decoded_type 证明；仅 HUGEINT/UHUGEINT 私有键可在还原整数后排序，AggregateState 和其他私有类型仍拒绝。字段映射、复用、冻结计算和片段输入同时核对该证明，编码端再与冻结计算类型核对，不按自由文本类型名授权。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
 

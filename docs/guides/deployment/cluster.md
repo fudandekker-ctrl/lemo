@@ -152,8 +152,19 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。原生 Spark source 规划使用同一开关。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭时为计算或继承的多分区 Hash 属性恢复显式 Shuffle；已有直接 ShuffleExchange 边界和单分区输入保持合法，不重复叠加 Exchange。必要分布及排序校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
 - `--query-auto-broadcast-enabled on|off`：控制初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 按 Spark 统计字节判断自动广播资格，并要求已知的非负输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
-- `--query-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `on`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，单跳有限等待100ms、多跳按链深最多1000ms，小输入实际传输上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
-- `--query-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 lemo 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，后备计划仍须满足[全局 TopN 准入](../../design/planning/operators.md#topn-的局部候选与最终选择)。该开关独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/planning.md)。
+- `--query-optimizer-rule NAME=on|off` 可重复，同名以末次为准。例如 `--query-optimizer-rule filter-pushdown=off --query-optimizer-rule unused-columns=off`。下表列出[各层实际决策位置](../../reference/optimizer-framework.md#可选优化的独立开关)。开启只允许候选参与，仍受适用条件和统计约束。
+
+  | 名称 | 默认 | 关闭效果 |
+  |---|---|---|
+  | `filter-pushdown` | on | 排除 Catalyst `PushDownPredicates`，不禁止所有扫描过滤 |
+  | `unused-columns` | on | 排除 Catalyst `ColumnPruning`，保留必要输出绑定 |
+  | `join-order` | on | 排除 `ReorderJoin` 与 `CostBasedJoinReorder`，不强制物理构建侧或开启 CBO |
+  | `window-group-limit` | on | 排除 `InferWindowGroupLimit`，保留完整 Window 求值 |
+  | `distributed-topn` | on | Spark Planner 跳过 `TakeOrderedAndProjectExec`，走排序及分页路径 |
+  | `build-side-probe-side`、`top-n` | on | 仅禁用 Master 规划实例中 DuckDB 对应的构建侧交换或 TopN 改写 |
+  | `in-clause`、`grouping-sets` | off | 仅禁用该实例 DuckDB 对应的 IN 或分组集改写 |
+
+  后两行不会配置 Worker，也不控制 Catalyst 或分布式策略。旧的 `distributed-grouping-sets`、`closed-input-pushdown`、`runtime-filter` 对 on 和 off 均报错，升级时请从启动参数删除。若仅需控制 DuckDB 分组集改写，直接指定 `grouping-sets`。动态分区裁剪仍按自身配置执行。未知名称或非法值拒绝。
 - `--query-join-strategy auto|shuffle|broadcast-right` 指定初始 Join 策略请求。显式策略优先于自动选择和 Join hint：`shuffle` 使用合格 SHJ／SMJ，非等值 InnerLike 使用分区配对；`broadcast-right` 固定右侧构建并跳过自动字节及行数门槛。无合法实现的组合明确拒绝。查询统一经过 C++ Spark 规划与能力校验；策略适用条件及历史证据边界见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - `--query-aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--query-aqe-rule non-equi-split=off` 单独关闭。`--query-aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。

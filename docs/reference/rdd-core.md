@@ -701,6 +701,8 @@ Sample接入单列COUNT(DISTINCT)的首个Hash LocalKeys复用上述实际phase/
 <a id="native-limit-rdd"></a>
 ## BaseLimit 的真实窄依赖
 
+关闭分布式 TopN 后，中间 Sort 和 Limit 仍可经过 AQE。创建 Limit 绑定前，[limit 后端](../../modules/query/spark_task/src/native_rdd.cpp)沿用 Sort 的 `actual_input_regions` 校验。物理子节点与实际输入区域不同时，仅在其执行返回同一 RDD 且输出属性一致时替换子节点。绑定与窄依赖使用同一实际区域，继续检查分布、布局和顺序。
+
 原`BaseLimitExec.do_execute`消费真实child.execute并交typed limit backend，`NativeNarrowRDD`保OneToOne依赖和实际分片对象；RDD不逐行take/drop。`NativeLimitBinding`保存actual PP、Local/Global角色、原upper bound/offset、共享`native_limit_bounds`规范化的count/skip、actual parent input layout和原child ordering。Global同时要求原AllTuples与真实parent RDD恰一分区，既可接受原EnsureRequirements Single Shuffle，也可接受已有实际Single，不自行增加Exchange或按任务数猜分布。LocalLimit 的零 bound 保留原 parent partition 域；默认 EliminateLimits 选择的空 LocalTableScan、CollectLimit 的独立空分区分支及真实零 map 执行统一见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。内部零业务列 Limit 沿真实 owner/layout 与私有行数载体保持行数；公开零列结果仍保持拒绝。
 
 固定Spark 4.0.1 `limit.scala:199–201,244–268` 的mapPartitions take/slice/drop是依据：Global的limit字段是slice的until，count为`max(upper-offset,0)`；offset-only为无限count。Task仍调用原`compile_native_limit`交DuckDB LogicalLimit，不额外减offset或引入C++行计算。固定`InsertSortForLimitAndOffsetSuite:91–125`的中间LIMIT/OFFSET顺序合同由原准备链承接；排序事实与比较资格仍归实际Sort证书。

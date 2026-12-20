@@ -1367,7 +1367,8 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
     const auto row_cap = native_options.non_equi_broadcast_max_rows;
     const auto states = native_options.state_aggregates;
     const auto reuse_hash = native_options.reuse_hash_partitioning;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
+    const bool disable_topn = native_options.optimizer.disabled(NativeOptimizerRule::DistributedTopN);
+    return [disable_topn, count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         configuration.source_preparation_aqe = true;
@@ -1380,6 +1381,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         }
         options.planner.join_selection.non_equi_broadcast_max_rows = row_cap;
         options.planner.state_aggregates = states;
+        if (disable_topn) options.planner.top_k_sort_fallback_threshold = 0;
         options.preparations.requirements.reuse_hash_partitioning = reuse_hash;
         // This query's explicit native partition budget also
         // supplies the Session-owned Range/LocalTable leaf policy.
@@ -1425,6 +1427,21 @@ NativeReadQueryPreparation prepare_native_read_query(
     if (partitions == 0 || partitions > 4096)
         throw std::invalid_argument("Spark read partition count must be 1..4096");
     auto conf = sql::internal::SQLConf::create_native_safe();
+    // Exclude optional rules across every batch of this query only.
+    using Rule = NativeOptimizerRule;
+    auto excluded = conf->optimizer_excluded_rules().value_or("");
+    const auto exclude = [&](Rule rule, const char *name) {
+        if (!options.optimizer.disabled(rule)) return;
+        if (!excluded.empty()) excluded += ',';
+        excluded += "org.apache.spark.sql.catalyst.optimizer.";
+        excluded += name;
+    };
+    exclude(Rule::FilterPushdown, "PushDownPredicates");
+    exclude(Rule::UnusedColumns, "ColumnPruning");
+    exclude(Rule::JoinOrder, "ReorderJoin");
+    exclude(Rule::JoinOrder, "CostBasedJoinReorder");
+    exclude(Rule::WindowGroupLimit, "InferWindowGroupLimit");
+    if (!excluded.empty()) conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
     // The CLI's initial broadcast policy is independent of adaptive broadcast.
     // Freeze the existing runtime fallback before changing the initial threshold.
     const auto adaptive_broadcast = conf->adaptive_auto_broadcast_join_threshold()

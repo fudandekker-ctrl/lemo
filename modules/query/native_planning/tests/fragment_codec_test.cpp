@@ -932,6 +932,25 @@ void join_key_capability_contracts() {
     }
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
+    // The existing extended format must preserve residuals, including a
+    // rejecting predicate. A legacy envelope cannot acquire that capability.
+    auto computed = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT a.k AS ak,b.k AS bk FROM lemo_fragment_input_1() a "
+        "JOIN lemo_fragment_input_2() b ON a.k = b.k + 0.0::DOUBLE"));
+    auto *root = computed.root.get();
+    while (root->type == d::LogicalOperatorType::LOGICAL_PROJECTION)
+        root = root->children.at(0).get();
+    auto &join = root->Cast<d::LogicalComparisonJoin>();
+    const auto roles = *broadcast.partitioning->broadcast;
+    join.conditions.emplace_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+    auto mixed = serialize_native_partitioned_nested_loop_fragment(owner, computed, roles);
+    require(mixed.extended_nested_loop && execute_fragment(mixed).empty(),
+        "extended Inner Join lost its rejecting residual");
+    mixed.extended_nested_loop = false;
+    fails([&] { (void)execute_fragment(mixed); }, "non-equi Join has equality or arbitrary condition");
+    join.conditions.erase(join.conditions.begin());
+    fails([&] { (void)serialize_native_partitioned_nested_loop_fragment(owner, computed, roles); },
+        "nested-loop Join residual requires an Inner equality key");
 }
 void codec_topn_contracts() {
     using namespace lemo;
@@ -2439,8 +2458,7 @@ void optimizer_contract(){
         config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
         !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
     const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
-        {"filter-pushdown",duckdb::OptimizerType::FILTER_PUSHDOWN},{"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
-        {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
+        {"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
         {"top-n",duckdb::OptimizerType::TOP_N},
         {"in-clause",duckdb::OptimizerType::IN_CLAUSE},{"grouping-sets",duckdb::OptimizerType::GROUPING_SETS}};
     for(const auto &[name,type]:rules){
@@ -2449,11 +2467,23 @@ void optimizer_contract(){
         lemo::set_native_optimizer_rule(options,name,true);lemo::apply_native_optimizer_options(config,options);
         require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
     }
-    for(bool enabled:{false,true}) {
-        lemo::set_native_optimizer_rule(options,"closed-input-pushdown",enabled);
-        lemo::apply_native_optimizer_options(config,options);
-        require(options.rules.at(lemo::NativeOptimizerRule::ClosedInputPushdown)==enabled,
-            "closed input control was not retained separately from kernel rules");
+    for (const auto *name : {"filter-pushdown", "unused-columns", "join-order", "distributed-topn", "window-group-limit"})
+        lemo::set_native_optimizer_rule(options, name, false);
+    lemo::apply_native_optimizer_options(config, options);
+    require(lemo::disabled_native_optimizer_rules(options).empty() &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::FILTER_PUSHDOWN) &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::UNUSED_COLUMNS) &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),
+        "global planning switches leaked into the DuckDB kernel");
+    for (const auto *name : {"closed-input-pushdown", "distributed-grouping-sets", "runtime-filter"}) {
+        for (bool enabled : {false, true}) {
+            bool unsupported = false;
+            try { lemo::set_native_optimizer_rule(options, name, enabled); }
+            catch (const std::invalid_argument &error) {
+                unsupported = std::string(error.what()).find("unsupported optimizer rule") == 0;
+            }
+            require(unsupported, std::string("accepted inactive optimizer control: ") + name);
+        }
     }
     bool rejected=false;try{lemo::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");

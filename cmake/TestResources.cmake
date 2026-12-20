@@ -537,6 +537,7 @@ lemo_label_tests(resource_2
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   native_read_planning
+  native_optimizer_rules
   spark_native_rdd
   pg_iceberg_master_scan pg_iceberg_master_scan_typed_partitions pg_iceberg_master_scan_join_pruning
   pg_iceberg_partition_key_operations

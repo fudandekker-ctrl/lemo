@@ -786,11 +786,10 @@ class Deployment:
                       if key.startswith(('LEMO_',))}
         container_env = {key: value for key, value in env.items()
                          if not key.startswith(('LEMO_',))}
-        runtime_filter = config.get('runtime_filter')
-        options = {'--query-aqe-enabled': 'off' if runtime_filter is not None else 'on',
+        if config.get('runtime_filter') is not None:
+            raise ValueError('runtime-filter is unsupported in Spark planning')
+        options = {'--query-aqe-enabled': 'on',
                    '--task-execution-timeout-ms': 300000, '--task-admission-timeout-ms': 300000}
-        if runtime_filter is not None:
-            options['--query-optimizer-rule'] = 'runtime-filter=' + runtime_filter
         catalog = f'{host}:{site["ports"]["metadata"]}'
         tables = read(self.directory/'run.json')['manifest']['tables']
         if source and site.get('extensions'):
@@ -1095,8 +1094,8 @@ def workflow(root=ROOT, *, downloads_dir=None, check_only=False, prepare_only=Fa
     """
     if check_only:
         raise ValueError('No separate nightly precheck; use the three stage scripts')
-    if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on', 'off')):
-        raise ValueError('Runtime filter override requires trace mode and on/off')
+    if runtime_filter is not None:
+        raise ValueError('Runtime filter override is unsupported in Spark planning')
     from run_tests import parser
     from nightly_stages import build_package, test_deployment
     args = parser().parse_args([])
@@ -1109,7 +1108,7 @@ def workflow(root=ROOT, *, downloads_dir=None, check_only=False, prepare_only=Fa
     args.downloads_dir = Path(downloads_dir) if downloads_dir else None
     args.spark_baseline = Path(spark_baseline) if spark_baseline else None
     args.trace_shuffle_memory_bytes, args.trace_shuffle_disk_bytes = shuffle_memory_bytes, shuffle_disk_bytes
-    args.trace_runtime_filter, args.nightly_exclusive = runtime_filter, exclusive
+    args.nightly_exclusive = exclusive
     args.duckdb_parquet_diagnostics, args.trace_shuffle_parquet = parquet_diagnostics, parquet_experiment
     args.trace_skip_oracle, args.build_keep_going = trace_skip_oracle, build_keep_going
     args.build_type, args.prepare_timeout = 'Release', 14400

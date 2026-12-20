@@ -38,9 +38,7 @@ bool NativePlanningRuntime::is_native_safe(const std::shared_ptr<NativePlanningR
 }
 NativeOptimizerOptions physical_kernel_options(NativeOptimizerOptions options) {
     options.rules.emplace(NativeOptimizerRule::InClause, false);
-    const auto grouping = options.rules.find(NativeOptimizerRule::DistributedGroupingSets);
-    if (grouping == options.rules.end() || grouping->second)
-        options.rules[NativeOptimizerRule::GroupingSets] = false;
+    options.rules.emplace(NativeOptimizerRule::GroupingSets, false);
     return options;
 }
 struct NativePlanningRuntime::Impl {

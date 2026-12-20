@@ -52,14 +52,11 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
             assert rows == native_ordered_expected(body), (name, rows)
 
-    def assert_global_gather(options, *, expect_topn=False):
-        physical = explain_native(options)
-        assert_native_explain(physical)
-        lines = physical.splitlines()
-        assert any(line.startswith('exchange ') and ' kind 2 buckets 1 ' in line for line in lines), physical
-        if expect_topn:
-            assert 'topn global limit 4 offset 0' in lines, physical
-        assert not any(line.startswith('topn local ') for line in lines), physical
+    def assert_sort_fallback(options, output):
+        physical = observed_native_plan(options, output)
+        assert not re.search(r'(?m)^(?:region_topn node \d+|topn) (?:local|global) ', physical), physical
+        assert any(line.startswith('exchange ') and (' kind 2 buckets 1 ' in line or ' kind 3 buckets ' in line)
+                   for line in physical.splitlines()), physical
 
     def check_distributed_topn_candidates():
         cli_wire=root/'native-explain.bound'
@@ -77,9 +74,9 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
                 continue
             cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
             options = topn_options + [f'distributed-topn={mode}']
-            if name == 'topn-global-gather':
-                assert_global_gather(options, expect_topn=True)
             output = execute_native(root / name, options)
+            if name == 'topn-global-gather':
+                assert_sort_fallback(options, output)
             result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                           if line.startswith('result='))
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
@@ -113,9 +110,9 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
             if not selected(name.replace('-', '_')):
                 continue
             cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-            if name == 'cte-topn-global-gather':
-                assert_global_gather(options)
             output = execute_native(root / name, options)
+            if name == 'cte-topn-global-gather':
+                assert_sort_fallback(options, output)
             if name in ('cte-single-bucket-gather-sort', 'cte-two-target-range-sort'):
                 physical = observed_native_plan(options, output)
                 (root / f'{name}-observed-plan.txt').write_text(physical)

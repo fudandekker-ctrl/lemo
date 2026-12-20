@@ -589,8 +589,11 @@ class NightlyReport(unittest.TestCase):
                 if has_extensions:
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
-                config = {'runtime_filter': 'on'} if has_extensions else {}
+                config = {}
                 env = {'HOME': '/home/bench', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000'}
+                with self.assertRaisesRegex(ValueError, 'runtime-filter is unsupported'):
+                    deployment.start_compute({'runtime_filter': 'on'}, mounts, env, object_source)
+                deployment.launch.assert_not_called()
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
                 self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 4 + ['launch'] * 3)
@@ -620,7 +623,7 @@ class NightlyReport(unittest.TestCase):
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_MEMORY_BYTES'], '123456789')
                     else:
                         option = lambda name: NAMES['cli']['master'].get(name, name)
-                        self.assertEqual(args[args.index(option('--aqe'))+1], 'off' if has_extensions else 'on')
+                        self.assertEqual(args[args.index(option('--aqe'))+1], 'on')
                         self.assertEqual(args[args.index(option('--task-timeout-ms'))+1], '300000')
                         self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], '300000')
                         self.assertEqual(args[args.index('--master-metadata-endpoint')+1],'192.0.2.10:33193')
@@ -628,7 +631,7 @@ class NightlyReport(unittest.TestCase):
                         self.assertNotIn('--master-shared-table',args)
                         self.assertNotIn('--master-object-table',args)
                         if has_extensions:
-                            self.assertIn('runtime-filter=on', args)
+                            self.assertNotIn('--query-optimizer-rule', args)
                             self.assertEqual(args[args.index(option('--extensions'))+1], '/extensions')
                         else:
                             self.assertNotIn(option('--extensions'), args)
@@ -937,9 +940,9 @@ class SelectedTrace(unittest.TestCase):
             self.assertEqual(deployment.docker.call_count, 1)
 
 class RuntimeFilterTraceOptions(unittest.TestCase):
-    def test_runtime_filter_override_is_trace_only(self):
+    def test_runtime_filter_override_is_rejected(self):
         from nightly_remote import workflow
-        for value,queries in [('on',None),('invalid',[72])]:
+        for value,queries in [('on',None),('invalid',[72]),('on',[72]),('off',[72])]:
             with self.assertRaisesRegex(ValueError,'Runtime filter override'):
                 workflow(runtime_filter=value,trace_queries=queries)
 

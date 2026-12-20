@@ -18,6 +18,13 @@ from run_tests import parser
 
 
 class StageContracts(unittest.TestCase):
+    def test_retired_filter_trace_rejected_before_installation(self):
+        from run_tests import main
+        for value in ('on', 'off'):
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(['--tpcds-trace', '2', '--trace-runtime-filter', value]), 2)
+            self.assertIn('--trace-runtime-filter is unsupported', error.getvalue())
+
     def test_trace_rounds_are_positive_and_trace_only(self):
         from run_tests import main
         for selection in (['--trace-rounds','3'], ['--tpcds-trace','2','--trace-rounds','0']):
@@ -378,12 +385,17 @@ class StageContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode': 'lemo-trace', 'queries': [2], 'runtime_filter': 'off'})
+            trace = parser().parse_args(['--tpcds-trace', '2', '--nightly-deployment', str(directory)])
             args = parser().parse_args(['--nightly', '--nightly-deployment', str(directory), '--cleanup-deployment'])
             deployment, lease = Mock(), Mock()
             deployment.cleanup.side_effect = [False, True]
             with patch.object(stages, 'Deployment', return_value=deployment), \
                  patch.object(stages, 'ResourceLease', return_value=lease), \
                  patch.object(stages, 'read_container', side_effect=AssertionError('cleanup handles absent containers')):
+                with self.assertRaisesRegex(ValueError, 'runtime-filter is unsupported'):
+                    stages.test_deployment(root, trace)
+                deployment.cleanup.assert_not_called()
                 with self.assertRaisesRegex(RuntimeError, 'could not be cleaned'):
                     stages.test_deployment(root, args)
                 self.assertEqual(read(directory / 'deployment.json')['status'], 'cleanup-failed')

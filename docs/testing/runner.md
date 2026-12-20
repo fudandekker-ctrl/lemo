@@ -733,7 +733,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 ### 跨 Stage 多跳过滤对照
 
-选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。沿用[选定 SQL 的 RPC trace 诊断](#选定-sql-的-rpc-trace-诊断)的三阶段流程。用 `build_package.py` 生成基础包，或复用匹配的基础包。用 `install_deploy.py` 从同一基础包分别安装两组部署，在原有 trace 参数上分别加 `--trace-runtime-filter on` 和 `--trace-runtime-filter off`。用 `run_tests.py --tpcds-trace <查询 ID> --nightly-deployment <部署目录>` 分别执行两组。执行时可省略过滤开关，显式传入时必须与安装配置一致。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
+当前 C++ Spark 规划没有与旧多跳过滤等价的生产实现。`--trace-runtime-filter on|off` 均拒绝，带此覆盖的历史部署不能用于新对照。常规[选定 SQL trace](#选定-sql-的-rpc-trace-诊断)保持 AQE 默认开启。
 
 选定 SQL 的 Parquet 内部诊断沿用三阶段 trace 流程。用 `build_package.py --duckdb-parquet-diagnostics` 构建诊断包，在 `install_deploy.py` 中为选定 trace 指定该包及 `--duckdb-parquet-diagnostics`，安装阶段会拒绝普通包。执行时由 `run_tests.py --tpcds-trace <查询 ID> --nightly-deployment <部署目录>` 消费安装配置。Shuffle Parquet 对照组通过安装阶段的 `--trace-shuffle-parquet` 固定；执行阶段若显式重复指定组别，必须与安装一致，并同时传入诊断开关。制品差异和计时定义见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。
 

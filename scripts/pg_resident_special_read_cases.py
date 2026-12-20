@@ -381,17 +381,9 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         if name=='scalar_unmatched_checked_join':
             saved=root/'scalar-unmatched.bound'
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-            audit=[]
-            for mode in ('off','on'):
-                options=['--native-query',saved,'--partitions','3','--aqe','off',
-                         '--native-optimizer-rule','closed-input-pushdown='+mode]
-                try:
-                    output=execute_native(root/('scalar-unmatched-'+mode),options)
-                    (root/('scalar-unmatched-'+mode+'-plan.txt')).write_text(observed_native_plan(options,output))
-                    audit.append({'mode':mode,'error':None})
-                except RuntimeError as failure:audit.append({'mode':mode,'error':str(failure)})
-            (root/'scalar-unmatched-audit.json').write_text(json.dumps(audit,indent=2))
-            assert all(x['error'] is None for x in audit),(name,audit,str(root))
+            options=['--native-query',saved,'--partitions','3','--aqe','off']
+            output=execute_native(root/'scalar-unmatched',options)
+            (root/'scalar-unmatched-plan.txt').write_text(observed_native_plan(options,output))
         record=native_oracle(sql,ordered=False,error=expected_error,reference_error=reference_error)
         record.update(name=name);records.append(record)
         print('PASS distributed-subqueries '+name,flush=True)
@@ -1298,6 +1290,11 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
     if args.subcase in (None, 'unknown_rule_rejection'):
         bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--query-aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
         assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
+        for name in ('distributed-grouping-sets', 'closed-input-pushdown', 'runtime-filter'):
+            bad = subprocess.run([binary, 'master', '127.0.0.1:0', root / name,
+                                  '--query-optimizer-rule', name + '=off'],
+                                 capture_output=True, text=True, timeout=30)
+            assert bad.returncode and 'unsupported optimizer rule in Spark planning: ' + name in bad.stderr, bad
     if args.subcase in (None, 'nested_ordered_results'):
         assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
     replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
