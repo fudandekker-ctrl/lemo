@@ -547,6 +547,12 @@ void current_frames_and_mixin_views() {
         PlanningBorrow<const MixinView> empty_view = nullptr;
         check(empty_view == nullptr && nullptr == empty_view && view != nullptr,
             "nullptr is only an empty borrow sentinel");
+        check(!access.cast<const MixinNode>(empty_view) && !access.cast<const Node>(implicit_view),
+            "empty and unrelated mixin views cannot yield a final node");
+        auto base = access.cast<const PlanningHeapObject>(implicit_view);
+        check(access.cast<const MixinView>(base) == implicit_view &&
+            access.cast<const MixinNode>(implicit_view) == concrete,
+            "cross-casts and final downcasts must preserve the offset view's canonical pin");
         auto member = access.member(view);
         auto local = access.local(member);
         check(local->value() == 101 && access.same_identity(local, concrete), "mixin Member local promotion preserves identity");
@@ -887,6 +893,7 @@ void copyable_frame_protocol() {
         auto current = access.borrow(fresh);
         const auto member = access.member(current);
         check(access.local(member) == current, "fresh Member resolves in the new frame");
+        rejects([&] { (void)access.cast<PreparedNode>(*escaped); });
         rejects([&] { (void)escaped_access->local(member); });
         rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
         rejects([&] { current = *escaped; });

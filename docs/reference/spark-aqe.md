@@ -462,7 +462,7 @@ Expression私有canonical缓存的空态使用`optional<Member<const Expression>
 | 操作 | 必须保留的行为 |
 |---|---|
 | `Access.borrow(Root)` / `Access.local(Member)` / `self()` | 核同heap，在当前owner帧登记临时pin；self取得同一对象，不创建外部Root、不clone。节点方法所用current Access仅能来自实际Host入口的受检帧，不能有无owner fallback |
-| `Access.cast<U>(Borrow)` / `same_identity` | 类型转换保留同一对象/pin，动态不匹配返回空；const视图只增加只读限制。身份比较在有效pin下比较对象身份，不比较root/slot token，不用地址复用或结构相等替代引用身份 |
+| `Access.cast<U>(Borrow)` / `same_identity` | 先校验当前帧和 pin。空借用返回空。对目标为 C++ `final` 类且不能隐式转换的指针，动态类型不符时直接返回空。其余情况仍由 `dynamic_cast` 检查可访问性并调整多继承视图偏移。转换成功保留同一对象和 pin，const 视图只增加只读限制。身份比较在有效pin下比较对象身份，不比较root/slot token，不用地址复用或结构相等替代引用身份 |
 | `Access.member(Borrow)` / 受限字段发布 | 仅同heap内部强语义边，不能隐式接受Root或任意raw pointer；用cppgc Member/visitor，不注册外部根 |
 | `Access.export_root(Borrow)` / Host与Dispatcher的`retain_root/cast_root/export_root`入口 | 显式登记独立外部Root，完成发布后才能撤帧pin；返回既有对象而非clone。继续保留generic invoke的reviewed native结果边界，Root发布需显式接口，不能把任意图类型加进通用结果白名单 |
 | `children()` / 字段读取 | 优先以持父pin的owner-bound不可变view代替内部Member容器的const引用；index/迭代/转换均核帧。view仅用于不可变孩子存储，可变tag/cache读取交付受检值而非容器引用。`get()`用途逐项改为受检cast/identity或实现内短暂访问，不导出可跨调用使用的裸指针 |

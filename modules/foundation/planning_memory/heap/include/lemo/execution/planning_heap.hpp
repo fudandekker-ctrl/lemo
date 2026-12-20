@@ -14,7 +14,9 @@
 #include <stdexcept>
 #include <tuple>
 #include <string>
+#include <type_traits>
 #include <typeindex>
+#include <typeinfo>
 #include <vector>
 
 namespace lemo::execution {
@@ -320,6 +322,12 @@ public:
     PlanningBorrow<U> cast(const PlanningBorrow<T> &value) {
         heap_detail::check_pin_in(frame_, value.pin_);
         if (!value.pin_) return {};
+        // A final target cannot be a base of another dynamic type. Reject
+        // misses before searching the hierarchy, but keep dynamic_cast for
+        // access checks and pointer adjustment through mixins.
+        if constexpr (std::is_final_v<U> && !std::is_convertible_v<T *, U *>) {
+            if (typeid(*value.pointer_) != typeid(U)) return {};
+        }
         auto *object = dynamic_cast<U *>(value.pointer_);
         return object ? PlanningBorrow<U>(value.pin_, object) : PlanningBorrow<U>();
     }
