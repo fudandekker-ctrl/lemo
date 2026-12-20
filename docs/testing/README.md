@@ -801,7 +801,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 |---|---|
 | 片段跨实例编解码、绑定/重复值、分批输入、聚合状态、损坏/身份拒绝、分布证明、原生规则开关 | `native_fragment_codec`，保留独立内核合同；Inner 左右广播均合法，非法端口组合仍拒绝 |
 | 旧 `lower_native_query/aggregate/order` 直接 Stage 数量和旧开关断言 | 删除旧路径断言；生产结构、冻结计算及真实执行由 `native_rdd_execution`、`native_physical_contract` 负责，不把旧 Stage 数量迁成新链要求 |
-| 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 由现行 `native_batch_execution`、`native_range_rdd_execution`、`native_window_rdd_execution`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
+| 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 宽整数和 STRUCT 的值、缓冲区与拒绝合同归 `native_fragment_input_contract`。Parquet 损坏页、元数据与过滤投影归 `native_batch_execution`。其余由 `native_batch_execution`、`native_range_rdd_execution`、`native_window_rdd_execution`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
 | Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | 按下方 Worker 场景所有权分配；计时回复使用当前 typed Worker RPC，不保留文本协议夹具 |
 | 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `modules/cluster/worker/tests/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
 | 服务消费/固定来源分区 | 生产查询通过 Spark 规划应用固定来源并编译。旧 `plan_service` 和依赖旧全查询规划器的分区、消费测试已删除，历史报告只证明对应基线；当前行为以仍注册的 Spark、调度及结果消费测试和最终制品报告为准。 |

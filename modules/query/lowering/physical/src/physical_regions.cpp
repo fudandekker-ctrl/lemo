@@ -251,8 +251,6 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     result.outputs = std::move(computations.outputs);
     result.inline_outputs = std::move(computations.inline_outputs);
     result.traces = std::move(computations.traces);
-    result.reused_exchanges = std::move(computations.reused_exchanges);
-    result.pruned_nodes = std::move(computations.pruned_nodes);
     struct CompiledComputation : PhysicalComputation {
         NativeTaskFragment fragment;
         std::shared_ptr<const TaskComputationBase> checked;

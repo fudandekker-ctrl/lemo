@@ -195,7 +195,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 | TYPE-PUBLIC-EXTENSION / 未实现目标 / 目标与原则明确、具体范围待核 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 原编号保留，按Spark方言目标核实类型映射、Parquet精度和类型身份，保留公共类型扩展选型及INTERVAL候选但不预定首包；具体缺口确认后形成独立实现范围，无损表示/公共Schema/前端边界/操作准入及版本由执行者调查，共用机制关联基础能力 |
 | DIALECT-PG-TYPES / 证据缺口 / 待核实 | 已有PG类型映射和兼容例外，不等于全部PG类型与计算语义兼容；本项未新增产品验证结论 | 归PG方言，核实类型、numeric精度、OID/typmod、参数/CAST、Describe/Portal和实际返回，区分既有DuckDB基准与PG例外，明确保留或迁移范围；保留原成果，确认缺口另列实现或补证任务 |
 
-已有 [state_codec_contracts](../../modules/query/native_planning/tests/state_codec_contracts.hpp) 断言覆盖宽整数极值/NULL往返、原始身份错配和缺元数据拒绝，以及NULL STRUCT隐藏子字段Hash一致性；读取断言不是本次运行证据。取得上述最终行为与必要验证后在本owner更新或移除活动项，能力页只保留导航。
+[原生边界单元测试](../../modules/query/native_fragment/tests/buffer_contract_test.cpp)检查宽整数极值与 NULL 往返、原始身份错配与缺失元数据拒绝、嵌套值的存储和路由资格，以及 NULL STRUCT 隐藏子字段的 Hash 一致性。[批次执行集成测试](../../modules/query/native_planning/tests/batch_execution_test.cpp)通过[文件读取夹具](../../modules/query/native_planning/tests/state_codec_contracts.hpp)检查损坏页、文件元数据和过滤投影。这些用例不覆盖所有 Writer、Range 和跨阶段分区复用路径。
 
 ## 函数扩展的前置契约（目标，尚未实现）
 

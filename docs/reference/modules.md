@@ -331,7 +331,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 |---|---|---|
 | frontend | `modules/frontend/postgres/src/`、`modules/frontend/postgres/include/lemo/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `modules/cluster/membership/src/`、`cluster/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `modules/query/runtime/master/src/planning/`、`adaptive/native_planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 临时选择 Join/聚合策略；已有 Exchange 的代表引用由物理准备层独立选择并验证 |
+| compute-master：规划 | `modules/query/integration/src/`、`modules/query/lowering/physical/src/` | 查询应用交接已准备的 RDD 图，区域编译生成 Stage 和 Task。Join、聚合策略与可选 Exchange 复用在上游规划时确定 |
 | compute-master：调度 | `modules/query/runtime/master/src/scheduling/` | TaskSchedulerImpl 唯一推进宿主、TaskSetManager、SchedulerBackend 与共享 FIFO；无独立查询轮询调度模式 |
 | compute-master：查询 | `modules/query/runtime/master/src/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `modules/query/runtime/master/src/recovery/`、`master/adaptive_plan_state.hpp` | 内存 AQE 计划状态；查询取消和表输出交接由 Coordinator 内存终态裁决，持久表提交归 transaction/Catalog |
@@ -373,20 +373,20 @@ V2 connector 的可选统计值快照归原 Catalyst connector/read 描述；Dat
 
 2026-10-29 新增独立的 `native_planning/` / `lemo_native_query_analysis`，
 
-AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别原生 Join/RowLocal 区域资格、映射外部输入键，并返回持有查询局部 session/区域封装的重编码能力；`plan/physical_lowering.hpp::AdaptiveFragmentTemplate` 是不含 DuckDB 对象的编译期回调合同，不编码进 Task。`lowering/physical/src/adaptive_compilation.cpp` 按 Stage、lowering trace 和计算身份匹配唯一 Hash Join 请求，核对原样重编码后才登记模板；CLI 只注入桥接与广播策略回调并组合流水线，不解码或重组原生区域。可选规则关闭、候选不合格和重编码不一致仍保留原计划，运行时物化选择与安装围栏不变。
+[自适应编译](../../modules/query/lowering/physical/src/adaptive_compilation.cpp)的 `prepare_adaptive_physical_plan` 接收展开结果、按节点索引的请求和 `AdaptiveCompilationCallbacks`。它按 Stage、lowering trace 和计算身份核对请求与可重编码模板。`AdaptiveFragmentTemplate` 是编译期合同，回调不写入 Task。
 
 该职责整理对照 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AdaptiveSparkPlanExec.scala::createQueryStages/createNonResultQueryStages` 及 `AdaptiveQueryExecSuite.scala::runAdaptiveAndVerifyResult`、SPARK-30291/47148；保留规划、物化和失败取消的边界，不迁移 JVM Stage 对象或新增 AQE 算法，未执行上游测试。
 
-`native_planning/exchange_reuse.cpp` 在同一原生桥接模块内产生 owned Exchange 等价候选及字段映射；入口层独立开关调用；`optimizer/exchange_reuse.cpp` 经 plan 合同校验后选择代表引用，强制校验归 `plan/physical_reuse.cpp`，Stage 展开沿选中引用裁剪重复独占分支，不增加桥接层到角色库的依赖，见[候选证明](optimizer-framework.md#exchange-复用候选证明)。
+可选 Exchange 复用由[物理准备](../../modules/query/execution/src/native_preparations.cpp)调用 [ReuseExchangeAndSubquery](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)。[物理计划证明校验](../../modules/query/plan/src/physical_reuse.cpp)独立检查候选身份、来源、布局与代表映射。它不选择代表，也不改变 Stage 图。详见[编译接口](../design/planning/compilation.md#52-接口与调用顺序)。
 
 分支/兼容输入 coalesce 由 `physical_stages.cpp` 的执行区域结果统一声明读取域、`adaptive/native/src/shuffle_reads.cpp` 形成连续桶修订，Coordinator 按独立开关核验安装，边界见[物理读取修订](../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)；扫描分区使用固定范围 provider。独立任务仅保留原生片段/ExecutionPlan 编解码和执行合同。详见[物理计划当前边界](../design/physical-plan.md)。
 
 现行 coalesce 的分区/源身份、选中 Attempt、generation 和 live 安装围栏保持原合同。 单输入与多输入 coalesce 统一处理已声明 shuffle_reads 的原生图；分区字节核对和连续边界构造继续在当前物理读取路径完成。
 它依赖 `lemo_plan` 及值协议、基础辅助库，
 不依赖角色服务、`lemo_storage` 或 `lemo_executor`。
-`native_planning/range.cpp` 持有无状态的原生列批次范围路由适配，供 Worker 的
+`native_fragment/src/range.cpp` 持有无状态的原生列批次范围路由适配，供 Worker 的
 `DuckDBShuffleWriter::append_range` 在计算输出边界调用；不注册标量函数、不构造桶表达式。
-当前采样边界由 `range_sample.cpp` 构造和核验原生采样、加权边界及比较键；`physical_range.cpp` 连接 Partial/Final、广播和路由。原生本地排序及旧 MIN/MAX 协议的兼容证明分别保留。
+`native_fragment/src/range_sample.cpp` 负责原生采样、加权边界与比较键。`lowering/physical/src/physical_fragment.cpp` 按已选节点构造并核验 Range 阶段的片段请求。
 桥接仍不依赖 executor 或角色服务，Worker 使用已有桥接依赖；不增加反向依赖。
 当前范围合同见[顺序与范围辅助](../design/planning/operators.md#364-顺序窗口与范围辅助)，早期实现过程见 [RangeSort 工作项](../work-items/native-range-sort.md)。全局窗口的当前 Spark 执行准入见[Spark 物理计划参考](spark-plan.md)。
 
@@ -593,13 +593,13 @@ Sample 的永久 LP/PP 与准入归 Catalyst/execution，实际输入/分区资�
 `execution/joins/full_outer_stage_exec.*` 拥有 Full BNLJ 的两个限定完整输入描述，`spark_task/full_outer_join.cpp` 拥有实际 build 方向的组合 PP 与原生 Window/去NULL分组构图；`native_fragment/src/fragment_full_outer_join.cpp` 独立重证格式95/96的原生树。application 按实际编号 RDD 共享 producer 并登记完整域，plan 的 Window/Distinct 专用角色与 master 精确编码对应，Task106资格归 protocol；计算/内存/spill 仍归 DuckDB，不新增模块依赖或 Stage 类型。状态及边界见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
 
-`native_planning/physical.hpp` / `physical.cpp` 在既有 `lemo_native_query_analysis` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `lemo_plan`；`lowering/physical/src/physical.cpp` 在 `lemo_physical_compilation` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
+生产编译入口与职责见[执行编译的内部边界](../design/planning/compilation.md#执行编译的内部边界)。公共模型与纯属性合同归 `lemo_plan`。底层物理计划接口由 `lowering/physical/src/physical.cpp` 满足输入要求并产生 Prepared。前端使用的 query_plan 和 query_protocol 保持无 DuckDB 依赖，编码边界见[类型设计](../design/types.md)。
 
-PP 的 `NativeEvaluationDependency` 只表达须保持同一原生求值区域的生产者/消费者路径；由 native_planning 生成，plan 的 clone/替换与 master 的 Exchange 准备保留，master 的 region 选择在编码/派发前校验。入口只对专用可选证明拒绝重建保守候选；该证明不引入 DuckDB→master 依赖、Worker 字段或新的运行状态权威。合同见[闭合子查询](../design/planning/operators.md#闭合子查询的外层分区域执行)。
+`NativeEvaluationDependency` 表达须保留在同一原生求值区域的生产者与消费者路径。`plan_execution_regions` 在编码前核对调用方交接的依赖。该证明不进入 Worker 协议。见[闭合子查询](../design/planning/operators.md#闭合子查询的外层分区域执行)。
 
 `plan/rdd.hpp` 定义 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述。`lowering/physical/src/physical_rdd.cpp` 把 Prepared 的已选节点具体化为分区及窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。ExecutionPlan/Stage/Task 用于派发和固定任务夹具，合同见[物理计划设计](../design/physical-plan.md)。
 
-`plan/physical_lowering.hpp` 保存 owned 编码请求/返回及物理输出到任务坐标映射。静态物理编译私有 `lowering/physical/src/physical_compilation.hpp` 定义计算/分区记录与 ExecutionRegionPlan；`physical_stages.cpp` 具体化已选计算及 Exchange 输出布局，`physical_fragment.cpp` 构造原生请求并校验返回合同，`physical_regions.cpp` 先选 Region、再编译模板并展开最终 Stage/Task。编译记录不进入调度或 wire，最终图由 typed_execution 完整校验。Union 的 BranchProjection/Concatenate 保留独立分支 Schema、出现次数和 read-group。`native_planning/physical.cpp::encode_native_region` 仍负责复制/重绑/编码，不调用 master；Range、聚合状态阶段与闭合域构建分别由 `physical_range.cpp`、`physical_aggregate.cpp`、`physical_closed.cpp` 通过私有受限能力接口实现；共享 CTE 的单一生产者/读取 occurrence 归 `physical_shared.cpp` 的不可复制组件，WindowGroupLimit 的只读选择及未冻结 Region 编辑归 `physical_window.cpp`。Session 保留身份与冻结 Region 的唯一所有权；公共类型、角色依赖、Worker 协议与运行权威不变。合同与源码依据归[物理计划设计](../design/planning/compilation.md#执行编译的内部边界)。
+`plan/physical_lowering.hpp` 定义片段请求、编码结果和物理输出到任务坐标的映射。[execution_regions.hpp](../../modules/query/compilation/include/lemo/compilation/execution_regions.hpp) 定义计算和分区记录。`lowering/physical/src/physical_compilation.hpp` 定义私有的 `ExecutionRegionPlan`。生产 RDD 图经 [encode_selected_region](../../modules/query/integration/src/native_rdd_execution_encode.cpp) 编码选中的计算。底层物理计划接口由 `physical_stages.cpp` 具体化节点与输出布局。两者共用 `physical_fragment.cpp` 的编码校验和 `physical_regions.cpp` 的区域选择、模板编译与任务展开。Union 的 BranchProjection 和 Concatenate 保留独立分支 Schema、出现次数和读取组。最终图由 `typed_execution.cpp` 校验，编译记录不进入调度或 wire。
 
 共享类型与校验不承担服务决策。物化输出的选择、generation 和失效状态属于 master/query；任务执行函数声明归 Worker。
 
@@ -810,20 +810,17 @@ Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` �
 
 物理节点目录仅维护 kind、名称及输入元数。实际构造、校验、展开和编码继续由各自节点实现裁决，不以静态列表代替能力检查或运行证据。
 
-`plan/rdd.hpp` 定义 PhysicalRDDGraph、固定来源切片、逐端口读取及依赖域；DatasetId 是物理输出身份。PG 导出 NativeQuery，经 DuckDB LP、PhysicalPlan，由 master 展开 PhysicalRDD/Stage/Task；SourceBinding 承载来源元数据。
+PG 交接 `NativeQuery`，由 `SourceBinding` 承载来源元数据。查询应用经 C++ Spark 规划和 RDD 展开生成执行图，见[编译流程](../design/planning/compilation.md#5-构建校验与-lowering-顺序)。
 
 原生片段经固定输入重绑定后交 DuckDB 执行；`task_execution.cpp` 负责完整输出和原子发布。`PlanInputPort::read_group`保留，Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。
 
-生产固定范围 provider 归 `physical_rdd.cpp`；运行中 AQE 变换归 `adaptive/native/src/shuffle_reads.cpp`，ExecutionPlan 校验归 `plan/typed_execution.cpp`。见[物理计划设计](../design/physical-plan.md)。
-已有 Exchange 的代表选择与强制校验归属见[公共基础](#公共基础)，任务展开沿选中引用裁剪重复独占分支。
+运行中 AQE 变换归 `adaptive/native/src/shuffle_reads.cpp`，ExecutionPlan 校验归 `plan/typed_execution.cpp`。见[物理计划设计](../design/physical-plan.md)。
 
 table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 
 `query/compiled_query.hpp` 保存非 wire 的查询编译附件；`adaptive/native/src/physical_candidates.cpp` 使用冻结物理节点、既有编码/组合回调和当前物化生成候选，不保存输出选择。
 
-`compilation/adaptive_options.hpp`（旧 master 头兼容转发）仅维护规则提交策略，NetworkOptions 携带它；`adaptive/native/src/selection.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。当前 Join 策略由原生规划器选择，来源统计层不决策。见[优化器边界](../design/planning.md)。
-
-当前 NativeQuery 的 Join 策略入口见 `adaptive/native_planning.hpp` 与 `native_planning/query.hpp`。
+`compilation/adaptive_options.hpp`（旧 master 头兼容转发）仅维护规则提交策略，NetworkOptions 携带它；`adaptive/native/src/selection.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。初始 Join 策略由 [JoinSelection](../../modules/query/execution/src/join_selection.cpp) 选择，来源统计层不决策。见[优化器边界](../design/planning.md)。
 
 `compilation/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；AQE telemetry 与控制计时也只保留现行记录阶段。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
 

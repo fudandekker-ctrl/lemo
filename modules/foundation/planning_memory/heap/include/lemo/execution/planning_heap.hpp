@@ -439,11 +439,6 @@ struct PlanningBorrowIdentityHash {
         return CurrentAccess::get().identity_hash(value);
     }
 };
-struct PlanningBorrowIdentityEqual {
-    template<class A, class B> bool operator()(const PlanningBorrow<A> &left, const PlanningBorrow<B> &right) const {
-        return CurrentAccess::get().same_identity(left, right);
-    }
-};
 template<class T> PlanningBorrow<const T> PlanningHeapObject::local_self() const {
     return CurrentAccess::local_self(*static_cast<const T *>(this));
 }

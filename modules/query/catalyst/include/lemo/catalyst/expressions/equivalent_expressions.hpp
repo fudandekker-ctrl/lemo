@@ -22,22 +22,6 @@
 #include <unordered_map>
 
 namespace lemo::catalyst {
-class ExpressionEquals {
-public:
-    explicit ExpressionEquals(Expression::Ptr expression) : expression_(std::move(expression)) {}
-    Expression::Ptr expression() const { return expression_; }
-    size_t height() const { return expression_->height(); }
-    bool operator==(const ExpressionEquals &other) const {
-        return height() == other.height() && expression_->semantic_equals(*other.expression_);
-    }
-private:
-    Expression::Ptr expression_;
-};
-struct ExpressionEqualsHash {
-    size_t operator()(const ExpressionEquals &key) const {
-        return (31U + key.expression()->semantic_hash()) * 31U + key.height();
-    }
-};
 class EquivalentExpressions;
 class ExpressionStats final : public execution::PlanningHeapObject {
     using Fields = PlanningFields<cppgc::Member<const Expression>, int32_t>;

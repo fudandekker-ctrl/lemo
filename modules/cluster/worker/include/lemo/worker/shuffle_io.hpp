@@ -70,7 +70,6 @@ public:
     // wait only for the original bounded window; never hold a partial upgrade.
     ShuffleStagingReservation reserve_task_staging(uint64_t total, uint64_t largest, uint64_t disk_available,
         const CancellationContext &check_cancelled, const LogContext &context = {});
-    uint64_t staging_limit() const {return staging_limit_;}
     std::shared_ptr<void> reserve_read(const CancellationContext &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const CancellationContext &check_cancelled);
 private:

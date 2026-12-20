@@ -480,41 +480,22 @@ public:
 } // namespace
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         const PartitionedPhysicalPlan &partitioned, const NativeFragmentFactory &factory,
-        const PhysicalStageLoweringOptions &options,
-        const PhysicalExchangeReusePlan *reuse, const ExchangeReuseProofVerifier &verify) {
+        const PhysicalStageLoweringOptions &options) {
     return lemo::diagnose_compilation("ep.stages",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(prepared.plan().identity().plan.value)+" revision="+std::to_string(prepared.plan().identity().revision); },[&]() -> LoweringResult {
     require(bool(factory), "missing native fragment factory"); validate_physical_rdd_graph(prepared, partitioned.graph());
-    if(reuse)validate_physical_exchange_reuse(prepared,partitioned,*reuse,verify);
     ComputationContext context(prepared, partitioned); PhysicalLoweringVisitor visitor;
     std::set<NodeId> done;
     std::vector<std::pair<NodeId, bool>> stack{{prepared.plan().result().root.node, false}};
     while (!stack.empty()) {
         auto item = stack.back(); stack.pop_back(); if (done.count(item.first)) continue;
         const auto &node = prepared.plan().node(item.first);
-        const OutputRef ref{node.id(),node.outputs().front().port};
-        const auto alias=reuse ? reuse->references().find(ref) : std::map<OutputRef,OutputRef>::const_iterator{};
-        if(reuse && alias!=reuse->references().end()) {
-            if(!item.second) {
-                stack.push_back({item.first,true});
-                if(!done.count(alias->second.node))stack.push_back({alias->second.node,false});
-            } else {
-                auto output=context.result.outputs.at(alias->second);
-                output.rdd=partitioned.output(ref).id; // Logical occurrence retains its own Dataset/RDD identity.
-                context.result.outputs.emplace(ref,std::move(output));
-                context.result.reused_exchanges.emplace(ref,alias->second);
-                PhysicalStageTrace trace;trace.node=node.id();trace.stage=context.result.outputs.at(ref).stage;
-                context.result.traces.push_back(std::move(trace));
-                done.insert(item.first);
-            }
-            continue; // Do not expand the duplicate producer's original ancestors.
-        }
         if (!item.second) {
             stack.push_back({item.first, true});
             for (auto input = node.inputs().rbegin(); input != node.inputs().rend(); ++input)
                 if (!done.count(input->producer.node)) stack.push_back({input->producer.node, false});
         } else { node.accept(visitor, context); done.insert(item.first); }
     }
-    for(const auto &entry:prepared.plan().nodes())if(!done.count(entry.first))context.result.pruned_nodes.insert(entry.first);
+
     const auto &root = context.result.outputs.at(prepared.plan().result().root);
     if (root.read_kind != PartitionReadKind::Narrow)
         throw PhysicalCapabilityUnavailable("terminal Exchange requires an explicit physical result computation");
@@ -528,9 +509,6 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
             stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
         }
     }
-    if (options.describe_exchange_reuse) result.execution.strategy_reason += *options.describe_exchange_reuse ?
-        " / exchange-reuse applied=" + std::to_string(result.reused_exchanges.size()) +
-            " pruned-nodes=" + std::to_string(result.pruned_nodes.size()) : " / exchange-reuse disabled";
     PlanValidationReuse validation_reuse;
     { StartupTrace timing("master","stages.plan_validate");
         (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse); }

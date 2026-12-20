@@ -63,7 +63,6 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
     const auto &keyed_outputs = inputs.keyed_outputs;
     auto &encodings = descriptions.encodings;
     auto &outputs = descriptions.outputs;
-    auto &exchanges = descriptions.exchanges;
     auto &job_shuffles = descriptions.job_shuffles;
     auto &job_broadcasts = descriptions.job_broadcasts;
     auto &graph = descriptions.graph; graph.identity = identity; graph.session = session;

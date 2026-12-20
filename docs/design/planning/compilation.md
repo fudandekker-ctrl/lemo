@@ -51,7 +51,7 @@ region 输入同时保留实际 owner、独立存储声明及可选的生产者�
 
 ### 执行编译的内部边界
 
-`query/lowering/physical/src/physical_compilation.hpp` 是静态物理编译私有合同，不进入 Task wire，也不建立新的关系或运行状态权威。`PhysicalComputationPlan` 持有已选节点的 `FragmentRequest`、物理端口、逐分区读取及输出布局；其 `ComputationPartition` 不携带原生片段或 Attempt。RDD 仍是分区域和父分区映射的来源，编译记录只将其绑定到明确生产者坐标。
+`query/lowering/physical/src/physical_compilation.hpp` 是静态物理编译私有合同，不进入 Task wire，也不建立新的关系或运行状态权威。[execution_regions.hpp](../../../modules/query/compilation/include/lemo/compilation/execution_regions.hpp) 中的 `PhysicalComputationPlan` 持有已选节点的 `FragmentRequest`、物理端口、逐分区读取及输出布局；其 `ComputationPartition` 不携带原生片段或 Attempt。RDD 仍是分区域和父分区映射的来源，编译记录只将其绑定到明确生产者坐标。
 
 `plan_execution_regions` 在调用原生编码器之前选择完整计算组。显式 Exchange、结果、SharedBoundary 和多消费者保持边界；跨边必须是完整的一一消费，或经认证的有序多父窄依赖消费；每个父分区只归属一个目标 Task，不能重复求值或遗漏分区。多父先按各自原分片定义完成计算，再按端口保存的父发生次序拼接，不将父侧 Limit/Sort 等移动到合并后的行域。窄依赖编译按上游 Task ID 绑定父分区；分片配方另保原 partition_id 与全域证明，不以外层 TaskContext 代替。Coalesce 通用路径设置 require_inline_inputs，无法在同一 Task 内融合时明确拒绝，不退化中间落盘；协议及容量约束见 [Region V4 / Task99](../../reference/protocols/task.md#native-many-to-one-region)。连续域可按槽位确认，其他编号仍按实际 ID 查找。`ExecutionRegionPlan` 仅由该函数建立，独占持有通过身份、端口、分区引用和无环检查的计算图及组合选择，只允许移动；后续编译不能另传一份可能错配的图，不持有原生逻辑树、连接或运行回调。原生算法的阻塞/pipeline 由 DuckDB 决定，不以本地 pipeline 数量生成调度 Stage。
 
@@ -63,16 +63,7 @@ region 输入同时保留实际 owner、独立存储声明及可选的生产者�
 
 原生输入表函数的定义归 DuckDB 当前数据库。注册时在当前事务按 `system.main` 和端口函数名查询，缺失时才构造并注册重载，随后核对实际绑定回调。已有函数不免除连接级检查，来源身份、列名和类型、行数估计、值域以及读取器仍归各自连接。注册不在 DuckDB 目录外维护函数存在性记录。
 
-<a id="native-region-cut-copy-cost"></a>
-区域切割只复制保留节点：`cut_region()` 在当前查询的同步编译期间临时移出直接子树，使用 DuckDB 2.0.0 的 `LogicalOperator::Copy` 复制节点自己的字段、表达式和内部载荷，并通过作用域恢复原树（包括复制异常）。私有骨架中的直接子节点仅保留各边界子树的最大 `GetTableIndex()`，供原生 `Binder::Bind(LogicalPlanStatement)` 延续原有表编号范围；这些占位节点必须在 Resolve/Verify、冻结或执行前全部替换为真实代理输入，不代表业务空输入或真实扫描。重映射的旧 ColumnBinding 来自恢复后的原始子树，后续代理绑定、`ColumnBindingRewrite::ApplyToChild`、类型恢复、完整 Verify 和输出类型一致性检查保持不变。不能共享随后会重绑的可变树、跳过校验或改用仍含全树复制的 `LogicalOperatorDeepCopy`。
-
-固定上游依据：DuckDB `v2.0.0` 的 `src/planner/logical_operator.cpp`（Copy 通过原生序列化保留节点字段）、`modules/storage/files/src/serialization/serialize_logical_operator.cpp`（children 独立字段）、`src/planner/binder/statement/bind_logical_plan.cpp`（遍历节点表编号建立新绑定起点），以及 `test/api/test_plan_serialization.cpp` 的 Copy 后继续规划断言。本项目只缩小 Copy 的子树范围，不修改 DuckDB 依赖、执行阶段或公共协议。边界测试额外验证禁止子树序列化、深层表编号保留及异常后的原树所有权恢复；CTE/共享、特殊算子和结果语义继续由原片段合同和执行场景验收。
-
-历史 Q4 单次共享诊断中，原物理图构建约 68.2ms，其中 73 次切割复制合计约 31.5ms；相邻绑定/键与顺序阶段分别低于 1ms，现场为 `runs/nightly/20261109t065324z-6ad94957`。这些是修改前的含观测结果，不能作为本实现的稳定收益或端到端加速结论。准备产物复用、Worker 计算定义复用及全局/本地编译交接是独立后续范围，本次不改变其合同。
-
-
-
-原生构建的 Range、聚合状态阶段、闭合域、共享 CTE 和窗口候选分别位于独立 `.cpp`，不再通过类内 `.inc` 访问整个 Session。共享 CTE 组件不可复制，只维护自己查询内的生产者/读取 occurrence 和共享身份；窗口候选只允许通过受控回调编辑指定的未冻结 Region，不能修改已经冻结的计算。Session 统一拥有 Connection、身份、来源和冻结 Region；构建器只通过 `RegionBuildServices` 申请身份、注册/冻结 Region、递归构建子树。Range 的顺序登记、聚合的状态签名、闭合域的共享身份查询/代理注册各通过专用合同交接。闭合域通过互斥的 `ClosedRegionKind` 选择语义，不接受多组布尔模式组合；求值需求与公开分组绑定只读，不向构建器暴露 Session 的任意可变映射，也不复制一套身份或 Region 所有权。新增策略和节点沿现有 typed Spec、Visitor 与显式规则入口接入，不要求动态插件系统。
+原生片段复制与重绑定见 [fragment_plan_copy.cpp](../../../modules/query/native_fragment/src/fragment_plan_copy.cpp)。编译时不得共享随后会被重绑的可变树。共享来源的生产者和读取位置仍由查询图固定，后续编码不得改写已冻结的计算。
 
 源码对照及保留差异见[执行编译分层依据](../../work-items/execution-object-sharing.md#执行编译分层的源码依据)。
 
@@ -81,52 +72,22 @@ region 输入同时保留实际 owner、独立存储声明及可选的生产者�
 
 必须保留输入域、共同分区兼容、字段/类型、状态阶段和全局顺序的校验；这些属于正确性。可以先多做合法 Shuffle，不能因为“不优化”而少读输入。属性用于说明/验证已选执行方案，通用属性推理、自动消除 Exchange/Sort、自动复用和成本搜索不作为首期完成条件。
 
-可选物理决策沿下述独立优化器边界扩展；已有规则的具体阶段和准入由[当前参考](../../reference/optimizer-framework.md)维护。成本搜索是扩展目标，任何规则或搜索输出仍须经过同一校验和 lowering；不借模块独立改变 AQE、输入域或恢复权威。
-
-生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
-
-
-完整查询入口继续注入现有 `select_equi_join/select_non_equi_join`。底层便利 API 未传选择器时，组合层保留等值 Join 的保守 Hash（显式 BroadcastRight 除外）、非等值 Inner/Cross 的完整右侧 build，以及 Right 非等值 Join 的完整左侧 build；Outer/Semi/Anti 不调用可选 Inner/Cross 选择器。自定义回调优先级、调用次数及原诊断记录范围保持。该收口对照 Spark v4.0.1 `SparkStrategies.JoinSelection` 的选择/节点构造分工，以及 `JoinSuite` 的 Join 选型和 BNLJ build 侧断言；保留本项目既有默认值、能力拒绝、文件 Shuffle 与 DuckDB 局部计算，不迁移新的选择策略、运行时回退或恢复机制；上游测试仅阅读。
-
-`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 归编译组合层，显式调用 LP、PP 两阶段，并用 LP 返回的有效配置构造原关联和等值边优先的有限候选。原生会话通过 `join_order_statistics()` 提供逐 Join 的输入/输出估计行数、投影列数和已证明的 Hash 键资格，无法证明的形态返回不可用。`optimizer/join_order.cpp` 根据这些值计算既有行对与传输列量代价，构造 owned Query 候选并比较严格优胜；同价保留已有方案。组合层持有各候选的 PP 与会话，按比较结果转移所有权。仅能力不适用保留原候选，合同和系统错误继续传播。
-
-现有代价启发式保持原公式及 JoinOrder 开关，传输列量用估计行数乘投影列数，不描述实际编码字节或内存。源码对照另实际读取 Spark v4.0.1 `QueryPlanner.plan/prunePlans` 的候选组合、`CostBasedJoinReorder` 的独立准入与代价比较，以及 `JoinReorderSuite` 的输出顺序、非属性投影拒绝和 SPARK-33935 严格比较场景。采用候选编译、事实与策略各自归属的边界；本项目继续使用原有有限候选及求和代价，完整动态规划搜索和上游代价模型仍是扩展目标。未运行上游测试。
+初始 Join 候选由 [JoinSelection](../../../modules/query/execution/src/join_selection.cpp) 生成。规划策略和可选优化见[优化器框架](../../reference/optimizer-framework.md)。候选仍须经过相同的输入要求检查和任务展开，不能改变 AQE 的状态归属或恢复规则。
 
 <a id="52-接口与调用顺序"></a>
 ### 接口与调用顺序
 
-公共 master 接口只使用 owned 值。以下为签名合同草案，辅助容器、错误载体和命名空间可按仓库约定实现，输入输出所有权及层间方向不得改变：
+生产入口由 [NativeRDDGraphCompiler::assemble](../../../modules/query/integration/src/rdd_graph/attachments.cpp) 将计算图、查询身份和编码工厂交给 `lower_execution_regions`。工厂调用 [encode_selected_region](../../../modules/query/integration/src/native_rdd_execution_encode.cpp)，先核对计划、会话、节点种类和选中节点，再按计算类型编码。编译回调只在本次调用中借用，交付的计划持有编码结果。
 
-```cpp
-// native_planning：消费已接线的选择合同，拥有原生树及会话。
-NativeLogicalBuild bind_native_logical_query(
-    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &,
-生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
-EncodedPhysicalFragment encode_native_region(
+底层物理计划接口保留 `prepare_physical_plan`、`lower_physical_partitions` 和 [lower_physical_stages](../../../modules/query/lowering/physical/src/physical_stages.cpp)。最后一步按依赖顺序访问已准备的节点，使用与生产入口相同的区域选择、模板编译与任务展开过程。`PhysicalStageLoweringOptions::adaptive_coalesce` 控制后续 Shuffle 读取组分析。
 
-// cli/query_planning：适配请求策略，组合 LP、PP 和优化库的候选选择。
-NativeLogicalBuild build_native_logical_query(
-    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
-生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
-    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
+可选 Exchange 复用在 [Spark 物理准备](../../../modules/query/execution/src/native_preparations.cpp)中由 [ReuseExchangeAndSubquery](../../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp) 处理。静态 Stage 展开按图中的生产者读取，不另选代表或裁剪重复分支。[validate_physical_exchange_reuse_analysis](../../../modules/query/plan/src/physical_reuse.cpp) 保留独立的候选证明校验，验证场景见[物理计划合同测试](../../../modules/query/lowering/physical/tests/exchange_reuse_test.cpp)。
 
-// master/planning：使用 DuckDB 类型值，不持有原生算子/连接。
-PreparedPhysicalPlan prepare_physical_plan(
-    DraftPhysicalPlan, const PhysicalPreparationOptions &);
-PartitionedPhysicalPlan lower_physical_partitions(
-    const PreparedPhysicalPlan &, const SourceSplitProvider &);
-LoweringResult lower_physical_stages(
-    const PreparedPhysicalPlan &, const PartitionedPhysicalPlan &,
-    const NativeFragmentFactory &);
-```
-
-生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
-
-`SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。 默认 NativeQuery 编译以已有 Parquet row group 元信息选择单文件内连续范围，并按已知存储大小与打开成本将完整小文件装入同一Task；独立关闭、预算与无元信息回退、完整覆盖和不可变来源合同见[扫描规划](../../reference/scan-planning.md)。固定 `SourceRange.row_groups/file_bytes` 只描述页脚/文件事实，不能自行要求 Worker 读取；实际读取范围由经校验的 SourceSlice 冻结。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
+`SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。 文件分片、预算与不可变来源约束见[扫描规划](../../reference/scan-planning.md)。固定 `SourceRange.row_groups/file_bytes` 只描述页脚/文件事实，不能自行要求 Worker 读取；实际读取范围由经校验的 SourceSlice 冻结。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 
 普通 Scan → Filter → Project 中，Draft PP 的 `SourceNode` 与 `FixedSource` 持有已绑定的来源、文件 occurrence 和输出列，`PartitionLocalNode` 冻结谓词或投影及槽位绑定。Prepared PP 按可追溯的值身份核验可传递的分布和排序。RDD 校验真实分片完整覆盖固定来源，Filter/Project 沿同一分区窄读。EP 使用 Source RDD 已选分片为每个 Task 绑定来源，连续窄链在现有条件下合为同一执行区域。Spark v4.0.1 的文件扫描生成 FileScanRDD 分区，ProjectExec 和 FilterExec 逐子分区计算。Lemo 沿用文件分片与逐分区计算的边界，继续使用 DuckDB 原生区域表达式和列绑定。核对了 Spark 文件切分及分区分配的测试源码。[DataSourceScanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala) · [FileScanRDD](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala) · [ProjectExec 和 FilterExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala) · [FileSourceStrategySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala)
 
-`FragmentRequest` 必须包含 PlanId/Revision、已选节点与拓扑、RegionId 集合、逐入口 Source/Shuffle/Gather 绑定、值到片段位置映射、输出端口/Schema 和布局合同。工厂只做原生区域组合、字段重绑定、资格核验与编码；不能返回新物理方案、增加 Exchange 或决定 Task 数。不能组合的片段报错，不靠工厂调用旧 `lower_native_query` 修复。
+`FragmentRequest` 必须包含 PlanId/Revision、已选节点与拓扑、RegionId 集合、逐入口 Source/Shuffle/Gather 绑定、值到片段位置映射、输出端口/Schema 和布局合同。工厂只做原生区域组合、字段重绑定、资格核验与编码；不能返回新物理方案、增加 Exchange 或决定 Task 数。不能组合的片段必须报错。
 
 <a id="53-lower-合同与保守行为"></a>
 ### lower 合同与保守行为
@@ -139,7 +100,7 @@ LoweringResult lower_physical_stages(
 | HashExchange→complete 分组 | 每个组键同值的完整输入进入一个桶 | 单桶局部完整 DuckDB 聚合；不要求 partial 状态、自动消除第二次交换 |
 | 窄依赖局部链 | 父子分区映射固定，禁止跨域复制/遗漏 | 公共 StagePlanner 可合并局部区域；FragmentRequest 显式列出组合，不能跨 Exchange/共享发布边界融合 |
 
-Exchange 复用是独立可选规则，其证明见[复用合同](../../reference/optimizer-framework.md#exchange-复用候选证明)，不扩展改分区数或倾斜策略。不同合法路径的冗余交换仍允许存在。Narrow 不等于任意可融合，缺少原生组合能力时明确报告未支持，不能临时引入另一套生产 SQL 生成链。
+不同合法路径允许存在冗余交换。Narrow 不等于任意可融合，缺少原生组合能力时明确报告未支持，不能临时引入另一套生产 SQL 生成链。
 
 <a id="54-计划状态错误与不变量"></a>
 ### 计划状态、错误与不变量
@@ -210,27 +171,17 @@ Broadcast probe 的 PP 要求保持 Any，RDD 输出域精确沿用 probe；Stag
 
 已知独立限制：显式 BroadcastRight 仍固定选择优化后逻辑 Join 的右侧。DuckDB 关系优化可能将 Left Join 调成 Right Join，导致固定 build 侧不能保留未匹配行而被拒绝；该设计保留这项安全拒绝，不修改原生优化配置或自动选择 build 侧。它与 probe 读取方式无关，归入后续显式策略与 Join 方向接线。
 
-合同验证覆盖直接接在 Broadcast probe 前的 Hash/Gather/Broadcast Exchange：RDD 域不变、build 固定完整域、Stage 读取方式保持所选合同，缺块/重复块/错误 Exchange 读取种类均拒绝；三种输入均经双 Worker 执行与 DuckDB 对照。`native_physical_contract`、`native_physical_pipeline` 通过；`physical-input-reads` 的 7 个真实 SQL 正例及上述 2 个已知拒绝边界通过，`physical-operators-first-batch` 的 23 个既有场景（含预期错误）通过。
+合同验证覆盖直接接在 Broadcast probe 前的 Hash/Gather/Broadcast Exchange：RDD 域不变、build 固定完整域、Stage 读取方式保持所选合同，缺块/重复块/错误 Exchange 读取种类均拒绝。历史双 Worker 对照与 SQL 场景记录仅适用于当时的规划入口。
 
 追加的旧 `typed_execution` 测试未通过：停在旧 Dataset/RDD 自动 Exchange 复用断言，未完成整项验证；其所检验的自动复用路径未在该设计修改，不为通过该断言恢复优化。未运行全库或上游测试，未外推任意 SQL/布局组合或恢复行为。
 
 ### 物理规格与原生片段的一致性
 
-Sort、Limit、Window 在原生区域构造时保存 owned、只读的具体节点快照；Stage 请求另携带所选节点快照。encoder 在生成可执行片段前比较两者，输入键经各自 SlotBinding 归一到端口及 ValueId/类型/nullable/role/comparison，不比较可合法改变的 producer 身份与源列序。Sort 比较完整有序键序列、方向、NULL 与作用范围；Limit 比较可选数量、offset、角色与 required_order；Window 比较分组/排序、函数 RegionRef、帧模式、两端种类和 offset RegionRef、排除方式。函数和 offset 表达式归不可变原生区域所有，不额外复制 AST 或把表达式降成数值摘要。合成 Sort 没有原始 Region，故核对所选快照与实际构造参数；Range 的最终 Sort 采用同一冻结路径。
+[生产编码入口](../../../modules/query/integration/src/native_rdd_execution_encode.cpp)核对请求的计划身份、会话、计算种类和所选节点与对应编码记录一致。区域选择先固定输入域和计算边界，随后由 [compile_fragment](../../../modules/query/lowering/physical/src/physical_fragment.cpp) 核对编码结果的输出 Schema、来源端口与阶段专用合同。不能组合或合同不一致时在编译期拒绝，不交付部分执行计划。详见[接口与调用顺序](#52-接口与调用顺序)。
 
-PartitionLocal 同样保存只读快照，并核对完整 LocalStep 列表及 input_order。改 Filter/Project 类型、增减步骤、换计算区域或改变必要输入顺序均不能继续编码旧模板；缺失 selected snapshot 明确拒绝。单步冻结合同继续保留；编码后的执行区域可由[窄链组合](#窄依赖与-mapreduce-执行区域)进一步组合。
+重绑可以改变生产者坐标和物理槽位，必须保留字段身份、类型、可空性、比较语义和输入顺序要求。Sort 和 Window 仍须保持排序方向、NULL 顺序和分区范围，Window 还须保持帧与排除条件。Limit 要保留数量、偏移和作用阶段。Join 的键、谓词、NULL 匹配和两侧角色，聚合的分组键、阶段和状态签名，子查询的关联与基数约束，以及 Range 的边界身份均由[相应算子合同](operators.md)约束。区域组合不得改变求值次数或共享输入的读取范围。
 
-Join 快照核对类型、完整谓词 RegionRef、有序左右键及 NULL 等值模式，Broadcast 另核对 build/probe 角色；普通及显式状态聚合核对完整有序分组列表、计算区域和完整有序状态签名。阶段由具体类固定。Values 核对 expression/seed/template_rows，Generator 核对 function/parameters/seed/result_type/inclusive_end/ordinality，SingleRegion 核对原因、计算区域和闭合描述。现有 Generator 仅准入固定 BIGINT generate_series，因此 inclusive_end=true；不据此开放 range 或一般表函数。
-
-编码先保留已有阶段/状态签名诊断，再核对冻结计算；缺少 selected snapshot 不能绕过。seed 模式切换引起的输入数变化仍在结构校验拒绝，不能将此当作快照覆盖证据。计算核对允许合法 producer/槽位重绑；桶数/Hash、物理 Exchange 和 Task 布局继续由原有合同验证。
-
-ClosedSubquery 冻结 mode/computation/correlation/null_aware/reject_multiple_rows/independent_evaluation/stream_port，保留原生 MARK 三值、SINGLE/Scalar 基数错误和完整 build 域。Range Bounds/Route 冻结 BoundsId、桶数、算法、完整排序合同及 bucket_output；这些字段参与固定 Range 模板，不能当成任意可变布局。独立 request.range 的角色、端口、键、桶数和桶列另与所选 Spec 核对。
-
-Shared 没有原生计算 Region，故采用 session 的 NodeId→owned 节点快照表。冻结共享生产/读取身份、完整生产要求、occurrence、输入/输出端口、DatasetId、列身份及槽映射；encoder 核对 selected_node、node 描述和 FragmentInput 三份视图。prepare 可更换 schema 保持的 producer，不允许通过更换列身份或片段输入 Schema 偷换 SharedRead 的逐槽含义，也不伪造 Region。当前 Shared 输入仍要求完整列宽，未由此开放任意共享读取子集。
-
-该快照仅存在于编译期，不新增 Worker 协议或执行策略。已有 TopN 精确 codec 合同、聚合状态阶段/签名与 GroupingSets 校验保留。差异在编译期明确拒绝，不返回部分执行计划，不新增重试/恢复、优化规则或 AQE。
-
-合同测试 `native_physical_pipeline` 已覆盖合法 prepare producer 重绑、缺失快照、PartitionLocal 步骤替换/重复/计算区域及必要顺序方向/NULL/删除反例、Sort 键/方向/NULL/范围、Limit 数量/offset/角色/required_order、Window 分组/排序/帧/排除的编码反例；非法函数/offset RegionRef 在 typed 构造时拒绝。`native_physical_contract` 同时通过。SQL 验证复用 `physical-order-demand` 的 15 个 PG/双 Worker 场景和 `physical-multi-window` 的 10 个场景，均通过，覆盖隐藏键、嵌套切片、后续关系域以及不同窗口分组/排序/offset/帧模式/exclusion、交错输出和空输入。上述证据限本地固定依赖与所选形状，不代表任意 SQL 或全族规格审计已完成。
+旧物理流水线曾使用会话内的节点快照表检查重绑与规格替换。该实现及其专用测试已移除，历史结果不能作为现行编译链的验证证据。
 
 ### 公共结果边界：可空性与名称对齐
 
@@ -238,7 +189,7 @@ Shared 没有原生计算 Region，故采用 session 的 NodeId→owned 节点�
 
 来源证据为固定 PostgreSQL 17.4 `execTuples.c::ExecTypeFromTLInternal` 与 `tupdesc.c::TupleDescInitEntry`（表达式结果描述保守初始化 attnotnull=false）、`printtup.c` 的 RowDescription，以及固定 DuckDB v2.0.0 `count.cpp` 的 COUNT/COUNT_STAR BIGINT 非空结果和 `test/sql/aggregate/aggregates/test_count.test`。PG 还核对了 `src/test/regress/sql/aggregates.sql` 的 COUNT/分组场景。保留差异是 Lemo 显式区分公开视图与分布式内部证明，不改变两引擎的计算或引入新类型；未运行上游测试。
 
-闭合原生区域中的 COUNT/COUNT_STAR 也保留其非空证明：按原生列绑定穿过直接投影和 Filter/Limit/Order/TopN，不凭公共 Schema 收窄，也不跨越可能补 NULL 的 Join 或任意计算表达式。此适配另核对固定 DuckDB v2.0.0 的 `propagate_projection.cpp`、`propagate_columnref.cpp` 与 `test_count_star.test`；只传递已知 COUNT 语义，不复制统计优化器或改变聚合执行。`native_physical_pipeline` 增补普通、空及全 NULL 输入上的全局/分组 COUNT、COUNT_STAR 与宽 SUM 混合结果，以及伪造 SUM 非空声明的拒绝断言。
+闭合原生区域中的 COUNT/COUNT_STAR 也保留其非空证明：按原生列绑定穿过直接投影和 Filter/Limit/Order/TopN，不凭公共 Schema 收窄，也不跨越可能补 NULL 的 Join 或任意计算表达式。此适配另核对固定 DuckDB v2.0.0 的 `propagate_projection.cpp`、`propagate_columnref.cpp` 与 `test_count_star.test`；只传递已知 COUNT 语义，不复制统计优化器或改变聚合执行。
 
 ### 显式列槽映射的实现边界
 

@@ -20,6 +20,41 @@ void check(bool value, const std::string &message) {
 #include "range_batch_contracts.hpp"
 #include "shared_region_contracts.hpp"
 
+namespace codec = lemo::test::state_codec_contracts;
+
+class NativeFileReads : public ::testing::TestWithParam<codec::InputKind> {};
+
+TEST_P(NativeFileReads, RejectsCorruptPagesAndMetadataWithoutPoisoningLaterReads) {
+    lemo::test::FixtureDirectory root("lemo-native-file-read-");
+    codec::file_read_error_contracts(root.path, GetParam());
+    root.remove();
+}
+
+INSTANTIATE_TEST_SUITE_P(Boundary, NativeFileReads,
+    ::testing::Values(codec::InputKind::CountState, codec::InputKind::HugeInt,
+                      codec::InputKind::UHugeInt, codec::InputKind::NestedStruct),
+    [](const ::testing::TestParamInfo<codec::InputKind> &info) {
+        switch (info.param) {
+        case codec::InputKind::CountState: return "CountState";
+        case codec::InputKind::HugeInt: return "HugeInt";
+        case codec::InputKind::UHugeInt: return "UHugeInt";
+        case codec::InputKind::NestedStruct: return "NestedStruct";
+        }
+        throw std::logic_error("unknown native file input");
+    });
+
+TEST(NativeBatchExecution, FilterProjectionPreservesLeadingPrivateColumn) {
+    lemo::test::FixtureDirectory root("lemo-private-first-");
+    codec::filter_projection_contracts(root.path, true);
+    root.remove();
+}
+
+TEST(NativeBatchExecution, FilterProjectionPreservesTrailingPrivateColumn) {
+    lemo::test::FixtureDirectory root("lemo-private-last-");
+    codec::filter_projection_contracts(root.path, false);
+    root.remove();
+}
+
 TEST(NativeBatchExecution, RangeOrderingAcrossVectorRepresentations) {
     lemo::test::FixtureDirectory root("lemo-range-order-");
     {

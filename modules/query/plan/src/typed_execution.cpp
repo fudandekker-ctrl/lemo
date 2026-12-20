@@ -1256,9 +1256,6 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             }
             return result;
         };
-        const auto native_layout=[&](const TaskView &task,uint32_t port,uint32_t field,unsigned depth) {
-            return native_tuple_layout(task,port,{field},depth);
-        };
 
         for (const auto &stage : plan.stages) {
             if (reused.count(stage.id)) continue;
