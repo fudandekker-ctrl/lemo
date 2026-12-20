@@ -876,9 +876,10 @@ def main():
         timings.switch('data_preparation')
         schema = root / 'schema.txt'
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
-        if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
-            run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
-        first = location()
+        if not local_auto_rewrite:
+            if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
+                run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
+            first = location()
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
@@ -913,7 +914,12 @@ def main():
             # Bootstrap and immutable fixture reads use the real service without
             # consuming faults aimed at the table under test.
             table = getattr(request.message, 'table', None)
-            if input_initializing or (table is not None and table.ns == 'fixture'):
+            # A slow bootstrap can overlap the selector's first namespace sweep.
+            discovery = local_auto_rewrite and request.service == 'Metadata' and request.method == 'ListTables'
+            if input_initializing and not discovery:
+                return forward(connection, request, timeout=30)
+            if table is not None and (table.ns == 'fixture' or
+                                      (local_auto_rewrite and table.ns == 'dates' and table.name == 'input')):
                 return forward(connection, request, timeout=30)
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite') or request.message.HasField('cow_delete'))):
@@ -1084,12 +1090,11 @@ def main():
         coordinator_args = [binary, 'master', '127.0.0.1:0', root / 'master',
                             '--master-metadata-endpoint', proxy.endpoint,
                             '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
-        # Automatic-rewrite layouts create orders and managed dates tables, not
-        # the GC/cancellation/schema fixtures used by other scenario families.
-        registered_tables = ['orders'] if local_auto_rewrite else [
-            'orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders']
-        for name in registered_tables:
-            coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
+        # The selector polls one catalog namespace per turn. Local layout
+        # checks use only dates, including their single-file input.
+        if not local_auto_rewrite:
+            for name in ('orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders'):
+                coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
         use_default_auto_budget = (auto_rewrite_case and not
                                    (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
         if use_default_auto_budget:
@@ -1103,8 +1108,9 @@ def main():
                 rewrite_source = 'native_crash,1' if worker_restart_proof else 'native_crash'
                 coordinator_args += ['--master-auto-rewrite-target', f'{rewrite_source},{getpass.getuser()}',
                                      '--master-auto-rewrite-resource-percent', '100']
-        run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'fixture', 'fixture-namespace'])
-        coordinator_args += ['--master-managed-namespace', 'fixture=local.fixture']
+        if not local_auto_rewrite:
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'fixture', 'fixture-namespace'])
+            coordinator_args += ['--master-managed-namespace', 'fixture=local.fixture']
         if worker_restart_proof:
             coordinator_args += ['--master-worker-lease-ms', '2000']
         if overwrite_case:
@@ -1246,8 +1252,9 @@ def main():
         timings.switch('source_binding')
         from test_pg_resident import bind_test_source
         client = new_ddl_client()
-        query('CREATE SCHEMA fixture')
-        query('CREATE TABLE fixture.input (user_id BIGINT, amount NUMERIC(38,6))')
+        input_schema = 'dates' if local_auto_rewrite else 'fixture'
+        query(f'CREATE SCHEMA {input_schema}')
+        query(f'CREATE TABLE {input_schema}.input (user_id BIGINT, amount NUMERIC(38,6))')
         first_row = 'SELECT 1::BIGINT,12345678901234567890123456789012.123456::NUMERIC(38,6)'
         remaining_rows = ('SELECT 2::BIGINT,NULL::NUMERIC(38,6) '
                           'UNION ALL SELECT NULL::BIGINT,(-0.000001)::NUMERIC(38,6)')
@@ -1261,7 +1268,7 @@ def main():
             # scenarios; empty and incremental seed writes belong to DDL.
             query('SET lemo.query_partitions=1')
             try:
-                query('INSERT INTO fixture.input SELECT '
+                query(f'INSERT INTO {input_schema}.input SELECT '
                       'CASE WHEN i = 3 THEN NULL ELSE i END::BIGINT,'
                       'CASE i WHEN 1 THEN 12345678901234567890123456789012.123456::NUMERIC(38,6) '
                       'WHEN 3 THEN (-0.000001)::NUMERIC(38,6) END::NUMERIC(38,6) '
@@ -1270,10 +1277,11 @@ def main():
                 query('RESET lemo.query_partitions')
         initialized_rows = Counter((None if key is None else int(key),
                                     None if value is None else Decimal(value))
-                                   for key, value in query('SELECT user_id,amount FROM fixture.input'))
+                                   for key, value in query(f'SELECT user_id,amount FROM {input_schema}.input'))
         assert initialized_rows == bag, (initialized_rows, bag)
         if not sql_only:
-            assert len(list(StaticTable.from_metadata(location('input', 'fixture')).scan().plan_files())) == 1
+            input_head = location('input', input_schema)
+            assert len(list(StaticTable.from_metadata(input_head).scan().plan_files())) == 1
         if master_scan_contract and not real_hdfs:
             bind_test_source(sockets / '.s.PGSQL.55442', 'dpp_probe',
                              'managed:fixture:dpp_probe', schema='fixture',
@@ -1291,8 +1299,16 @@ def main():
                                    for row in query('SELECT part_key,v FROM fixture.dpp_probe'))
             assert actual_probe == Counter(probe_rows), (actual_probe, Counter(probe_rows))
         input_initializing = False
-        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
-            bound_source = ('managed:fixture:input' if name == 'input' else
+        if local_auto_rewrite:
+            source_names = ['input']
+        elif overwrite_case:
+            source_names = ['input', 'native_crash', 'orders']
+        elif native_crash or partition_rewrite or auto_rewrite_case:
+            source_names = ['input', 'native_crash']
+        else:
+            source_names = ['orders', 'input']
+        for name in source_names:
+            bound_source = (f'managed:{input_schema}:input' if name == 'input' else
                             'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name)
             bind_test_source(sockets / '.s.PGSQL.55442', name, bound_source,
                              retry_metadata_busy=True, timeout=45)
@@ -2160,6 +2176,7 @@ def main():
                 query, location, root / 'master' / 'auto-rewrite-checked', rewrite_checks,
                 restart_selector if restart_expected else None, case=auto_layout_case,
             )
+            assert location('input', input_schema) == input_head, 'automatic rewrite changed the seed table'
             expected_processes = int(not embedded_auto_rewrite) + int(restart_expected)
             assert len(selector_pids()) == expected_processes, 'unexpected compaction process lifecycle'
             # Queue-driven rewrites can finish before the selector reaches its
