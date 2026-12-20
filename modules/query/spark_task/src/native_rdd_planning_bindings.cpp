@@ -750,10 +750,6 @@ e::aggregate::AggregateExecRequest aggregate_request(const e::SparkPlan &node) {
     return aggregate_request_fields(static_cast<const e::aggregate::SortAggregateExec &>(node));
 }
 
-bool distinct_integer_key(const c::Attribute &key) {
-    return !key.data_type().HasAlias() && !key.type_annotations() &&
-        (key.data_type() == d::LogicalType::INTEGER || key.data_type() == d::LogicalType::BIGINT);
-}
 e::PlanningBorrow<const NativeBatchPlanningRDD> ordering_only_input(
         e::PlanningBorrow<const NativeBatchPlanningRDD> input) {
     auto access=e::CurrentAccess::get();

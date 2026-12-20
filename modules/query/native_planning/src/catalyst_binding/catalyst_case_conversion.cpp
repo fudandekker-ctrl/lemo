@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
@@ -23,11 +24,6 @@ bool builtin(const d::Expression &expression,c::CaseConversionKind kind,const c:
     const auto expected=kind==c::CaseConversionKind::Upper?d::UpperFun::GetFunction():d::LowerFun::GetFunction();
     return reference && reference->Index()==0 && reference->GetReturnType().EqualsIncludingCollation(argument.native_type) &&
         function->Function().GetCallbacks()==expected.GetCallbacks() && function->Function().GetProperties()==expected.GetProperties();
-}
-bool same_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b){
-    return a.version==b.version && a.build==b.build && a.payload==b.payload && a.dialect_compatibility_mode==b.dialect_compatibility_mode &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent &&
-        a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
 }
 class Definition final:public c::NativeCaseConversionDefinition{
     using Fields = c::PlanningFields<c::CaseConversionKind, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, bool, std::string>;
@@ -58,12 +54,12 @@ public:
     const c::AnnotatedType &argument()const{return stored_argument();}
     bool equals(const c::NativeScalarFunction &other)const override{
         const auto *node=dynamic_cast<const Definition *>(&other);
-        return node&&stored_kind()==node->stored_kind()&&stored_argument()==node->stored_argument()&&stored_result()==node->stored_result()&&stored_fixed()==node->stored_fixed()&&stored_null_intolerant()==node->stored_null_intolerant()&&same_snapshot(stored_snapshot(),node->stored_snapshot());
+        return node&&stored_kind()==node->stored_kind()&&stored_argument()==node->stored_argument()&&stored_result()==node->stored_result()&&stored_fixed()==node->stored_fixed()&&stored_null_intolerant()==node->stored_null_intolerant()&&binding_detail::same_snapshot(stored_snapshot(),node->stored_snapshot());
     }
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind());}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
         auto current=bind_template(connection,stored_kind(),stored_argument());
-        if(builtin(*current,stored_kind(),stored_argument())!=stored_fixed() || current->PropagatesNullValues()!=stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
+        if(builtin(*current,stored_kind(),stored_argument())!=stored_fixed() || current->PropagatesNullValues()!=stored_null_intolerant() || !binding_detail::same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
             throw std::invalid_argument("Native case conversion binding environment changed; rebind the expression");
         return restore_native_expression(connection,stored_snapshot());
     }

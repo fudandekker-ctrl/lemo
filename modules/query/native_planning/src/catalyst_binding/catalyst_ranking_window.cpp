@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
@@ -86,12 +87,6 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
     });
     return result;
 }
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode &&
-        a.payload==b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) &&
-        a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent &&
-        a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
-}
 class Definition final : public c::NativeRankingWindowDefinition {
     using Fields = c::PlanningFields<c::RankingWindowKind, c::QualifiedNative<NativeExpressionSnapshot>, int32_t>;
     struct GCArgs { Fields fields; };
@@ -118,12 +113,12 @@ public:
     bool throwable() const override { return true; }
     bool equals(const c::NativeRankingWindowDefinition &other) const override {
         const auto *definition = dynamic_cast<const Definition *>(&other);
-        return definition && stored_kind()==definition->stored_kind() && fields_.get<2>()==definition->fields_.get<2>() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
+        return definition && stored_kind()==definition->stored_kind() && fields_.get<2>()==definition->fields_.get<2>() && binding_detail::same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::BoundWindowExpression> restore(d::Connection &connection) const {
         auto current = bind_template(connection,stored_kind(),fields_.get<2>(),uses_runtime_buckets());
-        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))
+        if (!binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("native ranking binding environment changed; rebind the function");
         auto restored = restore_native_expression(connection,stored_snapshot());
         auto *window = dynamic_cast<d::BoundWindowExpression *>(restored.get());

@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
@@ -773,12 +774,6 @@ duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connec
     }
     return bind_trunc_arguments(connection,std::move(args));
 }
-bool same_extract_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b) {
-    return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable &&
-        a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression &&
-        a.properties.can_throw==b.properties.can_throw;
-}
 bool round_value_type(const duckdb::LogicalType &type) {
     using Id=duckdb::LogicalTypeId;
     switch(type.id()) {
@@ -918,12 +913,12 @@ public:
         const auto *node=dynamic_cast<const TruncDefinition *>(&other);
         return node && input_types()==node->input_types() && bool(precision())==bool(node->precision()) &&
             (!precision() || (precision()->fast_equals(*node->precision()) && duckdb::Value::NotDistinctFrom(precision_value(),node->precision_value()))) &&
-            same_extract_snapshot(snapshot(),node->snapshot());
+            binding_detail::same_snapshot(snapshot(),node->snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(snapshot().payload) ^ (precision()?precision()->hash_code():0); }
     duckdb::unique_ptr<duckdb::Expression> restore(duckdb::Connection &connection) const {
         auto current=trunc_template(connection,input_types(),precision()?&precision_value():nullptr);
-        if(!same_extract_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
+        if(!binding_detail::same_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("TRUNC native binding environment changed");
         return current;
     }
@@ -952,12 +947,12 @@ public:
     bool throwable() const override { return snapshot().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *node=dynamic_cast<const ExtractDefinition *>(&other);
-        return node && fields_.get<0>()==node->fields_.get<0>() && input_types()==node->input_types() && same_extract_snapshot(snapshot(),node->snapshot());
+        return node && fields_.get<0>()==node->fields_.get<0>() && input_types()==node->input_types() && binding_detail::same_snapshot(snapshot(),node->snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<0>()) ^ std::hash<std::string>{}(snapshot().payload); }
     duckdb::unique_ptr<duckdb::Expression> restore(duckdb::Connection &connection) const {
         auto current=extract_template(connection,fields_.get<0>(),fields_.get<3>().get().native_type);
-        if(!same_extract_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
+        if(!binding_detail::same_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("Extract native binding environment changed");
         return current;
     }

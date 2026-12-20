@@ -45,15 +45,6 @@ d::unique_ptr<d::Expression> bind_columns(d::unique_ptr<d::Expression> expressio
     });
     return expression;
 }
-d::unique_ptr<d::Expression> positional(d::unique_ptr<d::Expression> expression,
-        const d::vector<d::ColumnBinding> &bindings) {
-    d::ExpressionIterator::VisitExpressionMutable<d::BoundColumnRefExpression>(expression, [&](auto &ref, auto &node) {
-        auto found = std::find(bindings.begin(), bindings.end(), ref.Binding());
-        require(found != bindings.end(), "metric definition references a foreign input");
-        node = d::make_uniq<d::BoundReferenceExpression>(ref.GetReturnType(), d::idx_t(found - bindings.begin()));
-    });
-    return expression;
-}
 Schema metric_storage_schema(const d::vector<d::LogicalType> &types) {
     d::vector<d::LogicalType> storage;
     storage.reserve(types.size());

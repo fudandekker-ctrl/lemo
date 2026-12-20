@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
@@ -50,10 +51,6 @@ bool plain_tree(const d::Expression &expression,c::NativeConcatKind kind,const s
     for(const auto &child:function->GetChildren())if(!plain_tree(*child,kind,arguments))return false;
     return true;
 }
-bool same_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b){
-    return a.version==b.version&&a.build==b.build&&a.payload==b.payload&&a.dialect_compatibility_mode==b.dialect_compatibility_mode&&
-        a.properties.type.EqualsIncludingCollation(b.properties.type)&&a.properties.foldable==b.properties.foldable&&a.properties.consistent==b.properties.consistent&&a.properties.volatile_expression==b.properties.volatile_expression&&a.properties.can_throw==b.properties.can_throw;
-}
 c::TypeAnnotationsPtr result_annotations(const d::LogicalType &result,const std::vector<c::AnnotatedType> &arguments){
     if(arguments.empty())return {};
     std::vector<c::AnnotatedType> normalized;
@@ -91,11 +88,11 @@ public:
     bool throwable()const override{return stored_snapshot().properties.can_throw;}
     bool plain()const{return stored_plain();}
     const std::vector<c::AnnotatedType> &arguments()const{return stored_arguments();}
-    bool equals(const c::NativeScalarFunction &other)const override{const auto *node=dynamic_cast<const Definition *>(&other);return node&&stored_kind()==node->stored_kind()&&stored_arguments()==node->stored_arguments()&&stored_result()==node->stored_result()&&stored_plain()==node->stored_plain()&&same_snapshot(stored_snapshot(),node->stored_snapshot());}
+    bool equals(const c::NativeScalarFunction &other)const override{const auto *node=dynamic_cast<const Definition *>(&other);return node&&stored_kind()==node->stored_kind()&&stored_arguments()==node->stored_arguments()&&stored_result()==node->stored_result()&&stored_plain()==node->stored_plain()&&binding_detail::same_snapshot(stored_snapshot(),node->stored_snapshot());}
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind());}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
         auto current=bind_template(connection,stored_kind(),stored_arguments());
-        if(plain_tree(*current,stored_kind(),stored_arguments())!=stored_plain()||!same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
+        if(plain_tree(*current,stored_kind(),stored_arguments())!=stored_plain()||!binding_detail::same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
         auto restored=restore_native_expression(connection,stored_snapshot());
         if(stored_plain()&&!plain_tree(*restored,stored_kind(),stored_arguments()))throw std::invalid_argument("Native Concat restored kernel differs from fixed builtin");
         return restored;

@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -45,12 +46,6 @@ d::unique_ptr<d::Expression> builtin(d::Connection &connection, const std::strin
         if (!result) error.Throw();
     });
     return result;
-}
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version == b.version && a.build == b.build && a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
-        a.payload == b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) &&
-        a.properties.foldable == b.properties.foldable && a.properties.consistent == b.properties.consistent &&
-        a.properties.volatile_expression == b.properties.volatile_expression && a.properties.can_throw == b.properties.can_throw;
 }
 d::unique_ptr<d::Expression> program(d::Connection &connection, Kind kind, const std::vector<c::AnnotatedType> &types) {
     Args args;
@@ -116,12 +111,12 @@ public:
     bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *o = dynamic_cast<const Definition *>(&other);
-        return o && stored_kind() == o->stored_kind() && stored_inputs() == o->stored_inputs() && stored_result() == o->stored_result() && same_snapshot(stored_snapshot(), o->stored_snapshot());
+        return o && stored_kind() == o->stored_kind() && stored_inputs() == o->stored_inputs() && stored_result() == o->stored_result() && binding_detail::same_snapshot(stored_snapshot(), o->stored_snapshot());
     }
     size_t hash_code() const override { return static_cast<size_t>(stored_kind()) ^ std::hash<std::string>{}(stored_snapshot().payload); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current = program(connection, stored_kind(), stored_inputs());
-        if (!same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
+        if (!binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native MAP binding environment changed; rebind expression");
         return restore_native_expression(connection, stored_snapshot());
     }

@@ -25,10 +25,6 @@ def protocol_sources(root):
     return result
 
 
-def protocol_text(root, schema):
-    return ''.join(path.read_text() for path in protocol_sources(root)[schema])
-
-
 def assemble(root, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)

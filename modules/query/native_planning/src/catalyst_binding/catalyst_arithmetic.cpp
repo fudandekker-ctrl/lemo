@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/function/scalar/operator_functions.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -29,13 +30,6 @@ d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryAr
     if (literal) slots.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
     else slots.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
     return bind_native_scalar(connection, "main", name(kind), std::move(slots));
-}
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version == b.version && a.build == b.build && a.payload == b.payload &&
-        a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable == b.properties.foldable &&
-        a.properties.consistent == b.properties.consistent && a.properties.volatile_expression == b.properties.volatile_expression &&
-        a.properties.can_throw == b.properties.can_throw;
 }
 class Definition final : public c::NativeUnaryArithmeticDefinition {
     using Fields = c::PlanningFields<c::UnaryArithmeticKind, c::QualifiedNative<c::AnnotatedType>,
@@ -74,12 +68,12 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const Definition *>(&other);
         return value && stored_kind() == value->stored_kind() && stored_argument() == value->stored_argument() && stored_result() == value->stored_result() &&
-            stored_null_intolerant() == value->stored_null_intolerant() && same_snapshot(stored_snapshot(), value->stored_snapshot());
+            stored_null_intolerant() == value->stored_null_intolerant() && binding_detail::same_snapshot(stored_snapshot(), value->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current = bind_template(connection, stored_kind(), stored_argument());
-        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native unary arithmetic binding environment changed; rebind the expression");
         return restore_native_expression(connection, stored_snapshot());
     }
@@ -266,8 +260,8 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const BinaryDefinition *>(&other);
         if (!value || fields_.get<10>()!=value->fields_.get<10>() || fields_.get<11>()!=value->fields_.get<11>() || stored_kind() != value->stored_kind() || stored_mode() != value->stored_mode() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
-            stored_null_intolerant() != value->stored_null_intolerant() || !same_snapshot(stored_snapshot(), value->stored_snapshot()) || stored_probes().size() != value->stored_probes().size()) return false;
-        for (size_t i = 0; i < stored_probes().size(); ++i) if (!same_snapshot(stored_probes()[i], value->stored_probes()[i])) return false;
+            stored_null_intolerant() != value->stored_null_intolerant() || !binding_detail::same_snapshot(stored_snapshot(), value->stored_snapshot()) || stored_probes().size() != value->stored_probes().size()) return false;
+        for (size_t i = 0; i < stored_probes().size(); ++i) if (!binding_detail::same_snapshot(stored_probes()[i], value->stored_probes()[i])) return false;
         return true;
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8) ^ (static_cast<size_t>(fields_.get<10>())<<16) ^ (static_cast<size_t>(fields_.get<11>())<<17); }
@@ -281,7 +275,7 @@ public:
         for (const auto &snapshot : stored_probes()) probes.push_back(restore_native_expression(connection, snapshot));
         auto current = bind_binary_template(connection, stored_kind(), std::move(probes));
         normalize_binary(*current, stored_arguments());
-        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native binary arithmetic binding environment changed; rebind the expression");
         auto restored = restore_native_expression(connection, stored_snapshot());
         auto &a = binary_function(*current), &b = binary_function(*restored);
