@@ -344,6 +344,14 @@ public:
             "Range preparation requires the actual complete child result computation");
         if(!general_)require_range(query_.stages.size()==1 && result->native_variants.empty(),
             "standalone Range preparation cannot acquire another computation domain");
+        // Sampling replaces only the Result. Dropping the entire read policy
+        // would expose source-only producers to generic coalescing under the
+        // same Stage IDs used by resampling and the final Job.
+        if (query_.adaptive && query_.adaptive->shuffle_read_policy) {
+            read_policy_ = *query_.adaptive->shuffle_read_policy;
+            read_policy_->groups.erase(query_.result_stage);
+            read_policy_->source_groups.erase(query_.result_stage);
+        }
         query_.adaptive.reset();query_.preparation={};query_.result_action_factory.reset();
     }
     int32_t rdd_id() const override { return source_->id(); }
@@ -406,6 +414,13 @@ private:
         auto sampled=std::make_shared<NativeRangeSampleRDD>(std::move(parent),source_,stage.checked_computations.front(),selected,inputs_,general_);
         auto sql_rdd=std::make_shared<e::SQLExecutionRDD>(sampled,*conf_);
         PlanValidationReuse reuse;validate_plan_reusing(job,query_.validation,job.validation,reuse);
+        if (read_policy_ && (!read_policy_->groups.empty() || !read_policy_->source_groups.empty())) {
+            auto adaptive = std::make_shared<AdaptivePhysicalPlan>();
+            adaptive->shuffle_read_policy = *read_policy_;
+            adaptive->shuffle_read_policy->definition = job.validation;
+            validate_adaptive_shuffle_read_policy(job, *adaptive->shuffle_read_policy);
+            job.adaptive = std::move(adaptive);
+        }
         job.native_job=capture_native_job_compilation(sql_rdd,job,captures_.shuffles,captures_.broadcasts);
         auto result=jobs_.run_job(std::move(job));check_();
         require_range(!result.sealed_empty && !result.artifact.empty(),"nonzero Range sample domain has no result artifact");
@@ -438,6 +453,7 @@ private:
     const NativeJobCaptures captures_;
     const bool general_;
     NativeJobStageIds *stage_ids_;
+    std::optional<AdaptiveShuffleReadPolicy> read_policy_;
     native_preparation_detail::ResultReaderPool &reader_pool_;
     const PlanningCheck &cancellation_;
 };

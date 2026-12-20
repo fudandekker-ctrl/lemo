@@ -321,6 +321,9 @@ def main():
         print('artifacts='+str(root), flush=True)
         tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'on')
         assert tpcds_aqe in ('on', 'off'), 'LEMO_TPCDS_AQE must be on or off'
+        require_match = os.environ.get('LEMO_TPCDS_REQUIRE_MATCH', '0')
+        if require_match not in ('0', '1'):
+            raise ValueError('LEMO_TPCDS_REQUIRE_MATCH must be 0 or 1')
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
@@ -347,7 +350,16 @@ def main():
         subprocess.run(command, check=True)
         report = json.loads((root/'observation/report.json').read_text())
         assert report['status'] == 'completed' and [row['query'] for row in report['queries']] == selected, report['status']
-        print('PASS TPC-DS observation complete: '+str(len(selected))+' queries (query failures are recorded, not passes)', flush=True)
+        if require_match == '1':
+            failures = [(row['query'], row['compile'], row['execution'], row['oracle'], row['comparison'])
+                        for row in report['queries']
+                        if row['compile'] != 'accepted' or row['execution'] != 'succeeded'
+                        or row['oracle'] != 'succeeded' or row['comparison'] not in ('ordered_equal', 'bag_equal')]
+            if failures:
+                raise AssertionError(f'TPC-DS result check failed (query, compile, execution, oracle, comparison): {failures}')
+            print(f'PASS TPC-DS: {len(selected)} queries matched DuckDB', flush=True)
+        else:
+            print('PASS TPC-DS observation complete: '+str(len(selected))+' queries (query failures are recorded, not passes)', flush=True)
         return
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -687,9 +699,10 @@ def main():
         if args.case=='optimizer':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
-        # Exercise the SMJ chain in both execution and EXPLAIN even when the
-        # fixture tables are small enough for automatic broadcast.
-        if args.case == 'native-query-inner-join-lineage':
+        # The lineage and branch-switch assertions require initial SMJ inputs
+        # even when the fixture tables are small enough for automatic broadcast.
+        if args.case in ('native-query-inner-join-lineage', 'spark-shared-branches-aqe-off',
+                         'spark-shared-branches-reuse-off'):
             master_args.extend(['--query-auto-broadcast-enabled', 'off'])
         for name,path in native_files.items():fixture_sources[name]=[path]
         if seed_tables is not None:

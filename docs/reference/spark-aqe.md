@@ -25,6 +25,8 @@
 
 普通 QueryStage 执行后可能返回输入对齐后的原生 RDD 视图。 已登记原生 reader 的 ShuffleQueryStage 普通和列式入口复用同一个缓存视图；无登记 reader 时，列式入口仍委托原 plan。固定 Spark QueryStage 的两种入口均委托 plan，本项目在已有原生 reader 分支保留 Stage 身份和复用别名，不新增物化或转换。Stage／reuse 两种入口的顺序断言已补，未编译或运行。Range 绑定保留原 Exchange 身份；结构不同时验证原 child 返回精确同一 parent RDD，并继续核对输出、排序、Schema、依赖及原桶域。最终 source Result 候选保留 QueryStages，原生视图独立通过 lowering 身份和计算等价认证，不能把编译视图写回 source 候选而破坏完成事件中的 Shuffle ID 交接。Result 注册认证实际 Submission outcome，Handler Stage 的空固定 outcome 不作为来源。普通 Stage 的原生视图经过输入对齐时，AQE reader 另核原 Exchange 返回精确同一 reader；已物化 Stage、read_source、dependency、handle、Schema 及原 reducer 域仍须逐项匹配。
 
+Range 采样与重采样替换 Result 时，移除原 Result 的读取域，按采样 Job 的验证凭据重新绑定其余读取权限。中间 Hash 生产者的 source-only 读取域仍只允许源计划控制，不能因采样没有原 Result 观察器就改用通用合并规则。后续 Job 复用同一 Stage 身份仍须通过完整定义检查。广播输入处的 Exchange 与实际生产其数据的 RDD 可属于不同物理节点；只有对应的双输入 Join 节点可按左右侧匹配计算输入。
+
 当前所选验证分开保留制品边界：`runs/test-runner/q2-aqe-aligned-final-execute-20261204` 的 Exchange 回执、Gather、Hash、计算键 Broadcast、source graph、普通 Shuffle Join、Broadcast 缓存和转发八项通过；其 Range 新夹具当时未通过。后续仅修改相关夹具并补齐 Range 输入适配后，`q2-aqe-empty-pruning-execute-20261204` 的 Range 全场景通过，`q2-aqe-grouped-range-port-execute-20261204` 的独立 `native_range_key_ports` 通过。早期 `q2-aqe-final-seven-execute-20261204` 为前一实现的七项证据，不外推为最终整仓或完整 AQE 通过。以上运行均核对所属容器清理成功。最新边界补验见下文，早期报告整体失败时只引用其实际通过子项。
 
 新增 Broadcast 转发保留认证包装：QueryStage、ReusedExchange 与 Debug 通过同一 `execute_broadcast_payload` 缓存传递封闭原生值，兼容裸值读取只在最终 API 解包；不扩大 `from_any` 白名单。原生 Broadcast Join 只在原 child 返回精确同一 stream RDD 且输出一致时对齐编译视图；原 build Exchange、mode 和 payload 保留。构建侧亦核原 child 返回精确 parent、同输出、context/services 及 payload core/Schema；零分区 Coalesce(1) 核其原零分区 parent。Cartesian 的两侧亦在同 query/context/services 认证后，沿同一 exact-return 与同输出证明对齐，再保留原 map 准备、分区对、容量与空输入校验，不改其执行算法。当前 PreparedRuntime 的普通 Shuffle Stage 和 AQEShuffleRead 均支持位置 Alias 视图：先核原 read_source、Exchange 精确返回、handle/dependency、mapper/reducer 域，再保留类型/注释及保守 nullable。普通执行通过既有四参 reader hook 的空 specs 分支取得视图，SparkPlan 缓存结果；不重写原 read_source。generic provider 仍转发经 Stage/shuffle/source 身份核对的同一 RDD。
@@ -95,7 +97,7 @@ Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。�
 
 `pg_resident_shared_aqe_sibling_forward` 和 `pg_resident_shared_aqe_sibling_reverse` 使用同一条 PG SQL。夹具暂存一个新分支的真实 Worker 成功通知，等另一分支在 Master 完成才转发。两种顺序分别检查 Result 的 AQE 准备只能在两个分支的物化齐备后进入、各 Stage 完成一次、两台 Worker 无重复执行，以及与 DuckDB 的完整行袋一致。
 
-`pg_resident_shared_branches_aqe_off` 与 `pg_resident_shared_branches_reuse_off` 使用相同的 PG 双分支 SQL，分别设置 AQE 关闭且 Exchange 复用开启、AQE 开启且 Exchange 复用关闭。用例区分两个 Join 共同读取一个 Hash Shuffle 生产者和各自绑定独立 Shuffle 生产者，检查实际选中物化与 DuckDB 完整行袋，并在 AQE 关闭时核对无自适应修订及原图全部任务。仅关闭复用时，独立 source producer 仍须完整执行；AQE 可以退役并替换初始 Join Stage，不能要求这些旧消费者也执行。
+`pg_resident_shared_branches_aqe_off` 与 `pg_resident_shared_branches_reuse_off` 使用相同的 PG 双分支 SQL，显式关闭初始自动广播以固定 Shuffle 输入，分别设置 AQE 关闭且 Exchange 复用开启、AQE 开启且 Exchange 复用关闭。用例区分两个 Join 共同读取一个 Hash Shuffle 生产者和各自绑定独立 Shuffle 生产者，检查实际选中物化与 DuckDB 完整行袋，并在 AQE 关闭时核对无自适应修订及原图全部任务。仅关闭复用时，独立 source producer 仍须完整执行；AQE 可以退役并替换初始 Join Stage，不能要求这些旧消费者也执行。
 
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 

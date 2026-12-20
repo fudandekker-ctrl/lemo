@@ -140,12 +140,17 @@ NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd) { ret
 namespace native_rdd_compile_detail {
 e::PlanningBorrow<const NativeJoinPlanningRDD> computed_join_input_owner(const Correspondence &allowed,
         e::SparkPlan::Ptr boundary, NativeBatchPlanningRDD::Ptr owner, size_t *matched_side) {
-    for(const auto &candidate:allowed)if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(candidate.owner))
+    for(const auto &candidate:allowed)if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(candidate.owner)) {
+        // A cutoff can pair a BroadcastExchange with the Join RDD producing
+        // its payload. Only the actual binary Join exposes its input sides.
+        if (!candidate.boundary->fast_equals(*join->region())) continue;
+        require(candidate.boundary->children().size() == 2, "native Join physical child arity differs");
         for(size_t side=0;side<2;++side)if(join->computed_input(side!=0) &&
                 candidate.boundary->children()[side]==boundary && (side?join->right_input():join->left_input())==owner) {
             if (matched_side) *matched_side = side;
             return join;
         }
+    }
     return {};
 }
 void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,

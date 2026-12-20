@@ -350,11 +350,15 @@ def main():
                             oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
                         row['result_type_oids']=oids
                         floating=[t=='DOUBLE' for t in reference_result['types']]
+                        if len(oids) != len(floating):
+                            raise RuntimeError(f'PG returned {len(oids)} columns, DuckDB expected {len(floating)}')
                         if any(f and oid!=701 for f,oid in zip(floating,oids)):
                             raise RuntimeError('DOUBLE oracle column returned a different PG type')
                         def values(rows):
                             converted=[]
                             for values_row in rows:
+                                if len(values_row) != len(floating):
+                                    raise RuntimeError(f'row has {len(values_row)} values, expected {len(floating)}')
                                 result=[]
                                 for value,is_double in zip(values_row,floating):
                                     if value is not None and is_double:
