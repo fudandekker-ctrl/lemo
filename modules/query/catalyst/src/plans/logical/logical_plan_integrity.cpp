@@ -27,6 +27,7 @@ namespace lemo::catalyst {
 bool LogicalPlanIntegrity::can_get_output_attrs(const LogicalPlan &plan) {
     if (!plan.resolved()) return false;
     for (const auto &expression : plan.expressions()) {
+        if (!expression->tree_pattern_bits().contains_pattern(TreePattern::SCALAR_SUBQUERY)) continue;
         if (expression->exists([](const Expression::Ptr &e) {
             const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(e);
             return scalar && scalar->plan()->schema().fields.empty();

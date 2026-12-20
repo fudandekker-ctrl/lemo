@@ -496,18 +496,9 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
     require(node && parent, "native narrow RDD requires its real node and parent");
     execution::SparkPlan::Ptr region;
-    const auto parent_region = parent->region();
-    const bool is_project = bool(access.cast<const execution::ProjectExec>(node));
-    const bool is_filter = bool(access.cast<const execution::FilterExec>(node));
-    if ((is_project || is_filter) &&
-            (access.cast<const execution::ProjectExec>(parent_region) || access.cast<const execution::FilterExec>(parent_region))) {
-        // Prove the original child before replacing it with the actual parent
-        // region; checking only afterwards would compare the parent to itself.
-        require(node->children().size() == 1 &&
-            node->children()[0]->fast_equals(*parent_region) &&
-            same_attributes(node->children()[0]->output(), parent_region->output()),
-            "native narrow RDD parent does not match the planned physical input");
-        region = node->make_copy({parent_region});
+    if (access.cast<const execution::ProjectExec>(node) || access.cast<const execution::FilterExec>(node) ||
+            access.cast<const execution::SortExec>(node)) {
+        region = native_rdd_compile_detail::copy_unary_region(node, *parent);
     } else {
         region = clone_native_region(node);
     }
@@ -890,7 +881,11 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectTailExec>>(&origin)) tail = *value;
     const auto candidate = topk ? access.cast<const NativeTakeOrderedPlanningRDD>(parent) : execution::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
     const bool frozen_topk = candidate && topk == node && candidate->phase_binding()->actual() == topk;
-    auto region = frozen_topk ? node->make_copy(node->children().to_vector()) : clone_native_region(node);
+    execution::SparkPlan::Ptr region;
+    if (frozen_topk) region = node->make_copy(node->children().to_vector());
+    else if (!range && !collect && !topk && !tail && access.cast<const execution::exchange::ShuffleExchangeExec>(node))
+        region = native_rdd_compile_detail::copy_unary_region(node, *parent);
+    else region = clone_native_region(node);
     auto stored_tail = access.member(tail);
     auto stored_hash = access.member(hash);
     auto stored_collect = access.member(collect);

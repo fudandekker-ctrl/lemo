@@ -91,7 +91,9 @@ Renewed deduplicate(ExprIdMap &existing, const Plan &plan) {
     for (const auto &child : plan->children()) {
         auto renewed = renew(existing, child); children.push_back(renewed.first); changed |= renewed.second;
     }
-    auto subqueries = plan->transform_expressions([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    auto subqueries = plan->transform_expressions_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
+    }, unknown_rule_id, [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             auto renewed = renew(existing, subquery->plan()); changed |= renewed.second;
             return subquery->with_new_plan(renewed.first);

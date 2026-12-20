@@ -19,6 +19,18 @@
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/subquery.hpp"
+#include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -104,6 +116,63 @@ c::LogicalPlan::Ptr requirements_occurrence(PlanningOwnerAccess &access, Shuffle
                     physical->with_nullability(bound->nullable())->fast_equals(*bound);
             })) return {};
     return logical;
+}
+
+// SQL equality need not preserve a literal's representation (signed zero,
+// intervals, nested values). Also avoid reordering potentially failing inputs
+// when canonicalizing commutative predicates.
+bool unsafe_scalar_expression(const c::Expression::Ptr &expression) {
+    const auto *expr = &*expression;
+    if (const auto *literal = dynamic_cast<const c::Literal *>(expr)) {
+        const auto type = literal->data_type();
+        using Id = duckdb::LogicalTypeId;
+        return !type.IsIntegral() && type.id() != Id::BOOLEAN && type.id() != Id::DECIMAL &&
+            type.id() != Id::DATE;
+    }
+    if (dynamic_cast<const c::And *>(expr) || dynamic_cast<const c::Or *>(expr) ||
+            dynamic_cast<const c::In *>(expr) || dynamic_cast<const c::BinaryComparison *>(expr)) {
+        for (const auto &child : expr->children()) if (child->throwable()) return true;
+    }
+    return false;
+}
+
+// A canonical match is useful only for a pure computation with a fixed input.
+// In particular, exclude dynamic filters, nested plans, metrics, LIMIT/sample,
+// adaptive stages and opaque leaves. BatchScan equality requires the same Batch.
+bool fixed_scalar_input(const SparkPlan::Ptr &node) {
+    if (const auto *scan = dynamic_cast<const datasources::v2::BatchScanExec *>(&*node))
+        return scan->runtime_filters().empty();
+    if (const auto *range = dynamic_cast<const RangeExec *>(&*node))
+        return !range->range()->is_streaming() && range->range()->num_slices().has_value();
+    const auto *op = &*node;
+    const auto *hash = dynamic_cast<const aggregate::HashAggregateExec *>(op);
+    // HashAggregate includes the result attributes in its canonical input
+    // ordinals. SortAggregate cannot prove that two result slots coincide.
+    if (hash) {
+        if (hash->is_streaming()) return false;
+        for (const auto &call : hash->aggregate_expressions()) {
+            const auto function = c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(call->aggregate_function());
+            if (!function || function->order_dependent()) return false;
+        }
+    } else if (!dynamic_cast<const ProjectExec *>(op) && !dynamic_cast<const FilterExec *>(op) &&
+            !dynamic_cast<const UnionExec *>(op) && !dynamic_cast<const SortExec *>(op) &&
+            !dynamic_cast<const joins::SortMergeJoinExec *>(op) &&
+            !dynamic_cast<const joins::ShuffledHashJoinExec *>(op) &&
+            !dynamic_cast<const joins::BroadcastHashJoinExec *>(op) &&
+            !dynamic_cast<const exchange::ShuffleExchangeExec *>(op) &&
+            !dynamic_cast<const exchange::BroadcastExchangeExec *>(op)) return false;
+    for (const auto &expression : node->expressions())
+        if (expression->exists(unsafe_scalar_expression)) return false;
+    for (const auto &child : node->children()) if (!fixed_scalar_input(child)) return false;
+    return true;
+}
+
+bool reusable_scalar(const BaseSubqueryExec &plan) {
+    const auto *ordinary = dynamic_cast<const SubqueryExec *>(&plan);
+    if (!ordinary || ordinary->max_num_rows() != 2 || ordinary->output().size() != 1) return false;
+    const auto child = ordinary->child();
+    return !child->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION) &&
+        fixed_scalar_input(child) && child->deterministic();
 }
 
 using JoinProducers = std::unordered_map<SparkPlan::Ptr, Shuffle, PlanHash, PlanEqual>;
@@ -247,10 +316,19 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                     if (!sub) return {};
                     auto subquery = c::CurrentAccess::get().cast<const BaseSubqueryExec>(self(self, sub->plan()));
                     if (!subquery) throw std::logic_error("subquery reuse lost BaseSubqueryExec type");
-                    if (subquery_reuse_enabled()) {
+                    if (subquery_reuse_enabled() && (!fields_.get<2>() ||
+                            (access.cast<const ScalarSubquery>(expression) && reusable_scalar(*subquery)))) {
                         auto cached = subqueries.emplace(subquery->canonicalized(), subquery).first->second;
-                        if (cached != subquery) subquery = c::NodeFactory<ReusedSubqueryExec>::make(access, std::move(cached));
-                        else subquery = std::move(cached);
+                        if (cached != subquery) {
+                            if (fields_.get<2>()) {
+                                const auto original = subquery->output().front(), retained = cached->output().front();
+                                if (!original->data_type().EqualsIncludingCollation(retained->data_type()) ||
+                                        original->nullable() != retained->nullable() ||
+                                        !c::same_type_annotations(original->type_annotations(), retained->type_annotations()))
+                                    return sub->with_new_plan(subquery);
+                            }
+                            subquery = c::NodeFactory<ReusedSubqueryExec>::make(access, std::move(cached));
+                        }
                     }
                     return sub->with_new_plan(std::move(subquery));
                 });

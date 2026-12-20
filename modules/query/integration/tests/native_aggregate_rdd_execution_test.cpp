@@ -452,6 +452,9 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
         aggregate_root=narrow->parent();
     const auto final=cast<NativeAggregatePlanningRDD>(aggregate_root);
     check(final && final->phase_binding()->phase()==c::AggregateMode::Final,"root has no selected actual Final aggregate RDD");
+    check(final->phase_binding()->request().child == final->parent()->region() &&
+        final->region()->children()[0] == final->parent()->region(),
+        "aggregate certificate and RDD must reference the validated parent region");
     if (two_distinct) {
         const auto gather = cast<NativeShuffledPlanningRDD>(final->parent());
         const auto partial = gather ? cast<NativeAggregatePlanningRDD>(gather->parent()) : cast<NativeAggregatePlanningRDD>(final->parent());

@@ -46,19 +46,21 @@ LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expr
         std::vector<AttributeSet> references;
         references.reserve(conditions.size());
         for (const auto &condition : conditions) references.push_back(condition->references());
-        std::vector<bool> left_only;
-        left_only.reserve(references.size());
-        for (const auto &refs : references) left_only.push_back(!refs.empty() && refs.subset_of(left_output));
+        // R subsetOf (L union C) iff (R minus L) subsetOf C. Compute the
+        // missing references once per predicate instead of building a wide
+        // union per candidate. Empty predicates still connect every pair.
+        std::vector<AttributeSet> missing;
+        missing.reserve(references.size());
+        for (const auto &refs : references) missing.push_back(refs.difference(left_output));
 
         size_t chosen = 1;
         for (size_t i = 1; i < input.size(); ++i) {
             const auto right_output = input[i].first->output_set();
-            const auto joined_output = left_output.united(right_output);
             bool found = false;
             for (size_t j = 0; j < references.size(); ++j) {
                 const auto &refs = references[j];
-                if (left_only[j] || (!refs.empty() && refs.subset_of(right_output))) continue;
-                if (refs.subset_of(joined_output)) {
+                if (!refs.empty() && (missing[j].empty() || refs.subset_of(right_output))) continue;
+                if (missing[j].subset_of(right_output)) {
                     found = true;
                     break;
                 }
@@ -69,11 +71,11 @@ LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expr
             }
         }
         const auto right = input[chosen].first;
-        const auto joined_output = left_output.united(right->output_set());
+        const auto right_output = right->output_set();
         Expression::Children join_conditions, others;
         for (size_t i = 0; i < conditions.size(); ++i) {
             const auto &condition = conditions[i];
-            (references[i].subset_of(joined_output) && can_evaluate_within_join(condition) ? join_conditions : others)
+            (missing[i].subset_of(right_output) && can_evaluate_within_join(condition) ? join_conditions : others)
                 .push_back(condition);
         }
         auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, input[chosen].second, and_conditions(join_conditions), JoinHint::NONE); }();

@@ -28,6 +28,11 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/optimizer/recursive_cte_scope.hpp"
 #include <iostream>
 #include <utility>
 namespace {
@@ -186,6 +191,138 @@ void invariants_and_failures() {
     try { failure->execute(project_expr(marked)); throw std::logic_error("failure swallowed"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "recursive optimizer failure", "recursive exception propagates unchanged"); }
 }
+}
+
+class ScalarSource final : public Table {
+    struct GCArgs {};
+    friend struct lemo::catalyst::NodeFactory<ScalarSource>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    ScalarSource(PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
+    std::string name() const override { return "fixed"; }
+    PlanSchema schema() const override { return {}; }
+    std::set<TableCapability> capabilities() const override { return {TableCapability::BATCH_READ}; }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); }
+};
+
+class ScalarChecks final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs {};
+    friend struct lemo::catalyst::NodeFactory<ScalarChecks>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+    mutable PlanningFields<int, int> counts_;
+public:
+    ScalarChecks(PlanningOwnerAccess &access, GCArgs &&) noexcept
+        : PlanningHeapObject(access), counts_(std::make_tuple(0, 0)) {}
+    void Trace(cppgc::Visitor *visitor) const override { counts_.Trace(visitor); }
+    int &before() const { return counts_.get<0>(); }
+    int &after() const { return counts_.get<1>(); }
+};
+
+void fixed_scalars(PlanningOwnerAccess &access, bool enabled, bool different, bool fail) {
+    auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+    conf->set_conf_string("spark.sql.execution.reuseSubquery", enabled ? "true" : "false");
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    auto checks = make_node<ScalarChecks>();
+    OptimizerSettings settings;
+    using Captures = std::tuple<PlanningBorrow<const ScalarChecks>, bool>;
+    settings.validate_read_plan = decltype(settings.validate_read_plan)::make(access, Captures{checks, fail},
+        [](PlanningOwnerAccess &, const Captures &captures, const Plan &plan, OptimizerReadPhase phase) {
+            if (!dynamic_cast<const Subquery *>(&*plan)) return;
+            const auto &calls = std::get<0>(captures);
+            if (phase == OptimizerReadPhase::Before) ++calls->before();
+            else if (++calls->after() == 2 && std::get<1>(captures)) throw std::runtime_error("second scalar rejected");
+        });
+    auto optimizer = make_node<ProbeOptimizer>(std::move(settings));
+    auto first = make_node<ScalarSource>();
+    const auto second = different ? make_node<ScalarSource>() : first;
+    const auto scalar = [](const Table::Ptr &table) {
+        auto relation = make_node<DataSourceRelation>(table, LogicalPlan::Attributes{});
+        // Force a real rewrite so OptimizeSubqueries cannot prune the
+        // unchanged first occurrence as ineffective on retry.
+        auto value = make_node<Alias>(make_node<And>(Literal::true_literal(), Literal::true_literal()), "answer");
+        return make_node<ScalarSubquery>(make_node<Aggregate>(Expression::Children{},
+            Aggregate::AggregateList{value}, relation));
+    };
+    auto left = scalar(first), right = scalar(second);
+    auto host = make_node<Project>(Project::ProjectList{make_node<Alias>(left, "l"), make_node<Alias>(right, "r")},
+        make_node<OneRowRelation>());
+    const auto run = [&] { return make_node<Optimizer::OptimizeSubqueries>(*optimizer)->apply(host); };
+    if (fail) {
+        try {
+            run();
+            throw std::runtime_error("accepted rejected scalar");
+        } catch (const std::runtime_error &error) {
+            check(std::string(error.what()) == "second scalar rejected", "per-occurrence validation failure propagates");
+        }
+    }
+    const auto result = access.cast<const Project>(run());
+    const int rounds = fail ? 2 : 1;
+    check(checks->before() == 2 * rounds && checks->after() == 2 * rounds, "validate each scalar input and output");
+    check(optimizer->recursive_inputs().size() == static_cast<size_t>(rounds * (enabled && !different ? 1 : 2)),
+        "reuse stays within this invocation, fixed table and SQLConf");
+    for (size_t i = 0; i < 2; ++i) {
+        const auto alias = access.cast<const Alias>(result->project_list()[i]);
+        const auto actual = access.cast<const ScalarSubquery>(alias->child());
+        const auto expected = i == 0 ? left : right;
+        const auto aggregate = access.cast<const Aggregate>(actual->plan());
+        const auto answer = access.cast<const Alias>(aggregate->aggregate_expressions().front());
+        check(answer->child()->fast_equals(*Literal::true_literal()), "both scalar plans contain the optimized result");
+        check(actual && actual->expr_id() == expected->expr_id() &&
+            actual->plan()->output().front()->fast_equals(*expected->plan()->output().front()),
+            "each occurrence keeps its scalar and output identities");
+    }
+}
+
+TEST(CatalystOptimizeSubqueries, FixedScalarOutputAndValidation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &access) { fixed_scalars(access, true, false, false); });
+}
+
+TEST(CatalystOptimizeSubqueries, FixedScalarFallbackAndRetry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &access) {
+        fixed_scalars(access, true, true, false);
+        fixed_scalars(access, false, false, false);
+        fixed_scalars(access, true, false, true);
+    });
+}
+
+TEST(CatalystOptimizeSubqueries, ScalarPredicateOrderAndInheritedScope) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &access) {
+        auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+        conf->set_conf_string("spark.sql.execution.reuseSubquery", "true");
+        lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+        const auto table = make_node<ScalarSource>();
+        const auto scalar = [&](bool reverse) {
+            using T = duckdb::LogicalType;
+            const auto input = make_node<AttributeReference>("value", T::VARCHAR, true);
+            const auto source = make_node<DataSourceRelation>(table, LogicalPlan::Attributes{input});
+            const auto cast = make_node<Cast>(input, T::BOOLEAN, CastMode::Native)
+                ->with_native_binding({T::VARCHAR, T::BOOLEAN, CastMode::Native, true, false, true});
+            check(cast->throwable() && cast->deterministic(), "typed predicate can fail");
+            const auto guard = Literal::false_literal();
+            const auto predicate = reverse ? make_node<And>(cast, guard) : make_node<And>(guard, cast);
+            const auto filter = make_node<Filter>(predicate, source);
+            auto value = make_node<Alias>(Literal::true_literal(), "answer");
+            return make_node<ScalarSubquery>(make_node<Aggregate>(Expression::Children{},
+                Aggregate::AggregateList{value}, filter));
+        };
+        for (int scenario = 0; scenario < 3; ++scenario) {
+            OptimizerSettings settings;
+            settings.validate_read_plan = decltype(settings.validate_read_plan)::make(access, std::tuple<>{},
+                [](PlanningOwnerAccess &, const std::tuple<> &, const Plan &, OptimizerReadPhase) {});
+            const auto optimizer = make_node<ProbeOptimizer>(std::move(settings));
+            const auto left = scalar(false), right = scalar(scenario == 1);
+            const auto query = make_node<Project>(Project::ProjectList{
+                make_node<Alias>(left, "left"), make_node<Alias>(right, "right")}, make_node<OneRowRelation>());
+            if (scenario == 2) query->set_tag_value(recursive_cte_scope,
+                LogicalPlan::Children{make_node<CTERelationDef>(make_node<OneRowRelation>())});
+            make_node<Optimizer::OptimizeSubqueries>(*optimizer)->apply(query);
+            check(optimizer->recursive_inputs().size() == (scenario == 0 ? 1u : 2u),
+                "only identical predicate order outside inherited CTE scope may reuse optimization");
+        }
+    });
 }
 
 TEST(CatalystOptimizeSubqueries, OrdinaryAndNested) {

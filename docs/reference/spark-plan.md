@@ -139,7 +139,7 @@ PosExplode 位置沿既有原生生成路径保留零基 INTEGER；Map 的 key/v
 <a id="project-filter-native-contract"></a>
 ### Project/Filter 的源角色与原生执行边界
 
-Project/Filter → Project/Filter 四种组合的 native narrow 准备保留独立当前根，复用实际父 RDD 已准备的区域；替换前先验证原孩子的结构和完整输出属性，现有查询依赖、布局及构造后校验仍保留。父区域及其后代仍由实际父 RDD 持有，不为当前算子再递归复制；不合并表达式或改变求值阶段。仅匹配真实 ProjectExec/FilterExec，不包括其他 native projection 适配节点。当前 Filter 根仍通过原复制上下文创建，保留 Session 关联，延迟指标缓存从空态开始，不复制原根的 metric cell。父 Filter 保留实际区域及指标/Session 身份，不重新复制父根；Filter → Filter 的两层根和指标缓存仍独立，条件不合并、NULL 性逐层推导。其他未列出的算子组合仍走原递归复制路径；父区域中的后代不因此转交执行或关闭责任。该整理尚未编译或运行验证，未证明性能收益。
+Project/Filter → Project/Filter 四种组合的 native narrow 准备保留独立当前根，复用实际父 RDD 已准备的区域；替换前先验证原孩子的结构和完整输出属性，现有查询依赖、布局及构造后校验仍保留。父区域及其后代仍由实际父 RDD 持有，不为当前算子再递归复制；不合并表达式或改变求值阶段。仅匹配真实 ProjectExec/FilterExec，不包括其他 native projection 适配节点。当前 Filter 根仍通过原复制上下文创建，保留 Session 关联，延迟指标缓存从空态开始，不复制原根的 metric cell。父 Filter 保留实际区域及指标/Session 身份，不重新复制父根；Filter → Filter 的两层根和指标缓存仍独立，条件不合并、NULL 性逐层推导。其他单输入算子和 Range 例外见 [RDD 区域复制合同](rdd-core.md)。父区域中的后代不转交执行或关闭责任。
 
 
 ProjectExec 直接使用 PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>，FilterExec 使用 UnaryExecNode。输出 NULL 性、分布、排序及实际槽位 NULL 证明保留；EXPLAIN 展示实际表达式和输入。代码生成混入角色、inputRDDs/produce/consume 协议已删除。
@@ -251,7 +251,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 037 | 方案成型 | UnionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:686 | SparkPlan | **源码已接，逐输入域验收。** 位置类型/nullable 输出、真实 union_all backend、RangeDependency 与 BranchProjection/Concatenate 已实现；当前源码补空/单孩子、零分区域、嵌套及已认证原生计算父、零业务列。扩展未编译或运行；direct compute、partitioner-aware、columnar、取消恢复/AQE 仍未闭合。；根 Union 与上方 P/F 有具名历史证据；当前合法 Worker 路径保位置和每次分支身份，direct compute 仍保实际父分区身份门禁。 OPERATOR-UnionExec |
 | 038 | 方案成型 | CoalesceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:731 | UnaryExecNode | **源码已接，逐输入域验收。** 真实多父窄依赖、连续分组与固定源 P/F 首域已有实现和历史限定证据；当前补零父 Single 特例、零列及通用计算父同 Task 组合，详见 RDD owner。新增扩展未编译或运行；locality、direct compute、完整恢复仍未闭合。；Worker 路径保实际分组合并，零父输入 Coalesce(1) 保留一个空分区；direct compute 与通用父恢复按原边界。 OPERATOR-CoalesceExec |
 | 039 | 待讨论 | SubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:818 | BaseSubqueryExec, UnaryExecNode | **源码已接，逐输入域验收。** **普通标量限定链已接，未运行**；显式Spark读入口沿[B01/B04](catalyst-rules.md#optimizer-basic-sql-closure)装PlanSubqueries、实际SubqueryExec/CollectLimit(2)、准备Job与原生完成结果；0/1/>1基数合同保持。通用/广播key provider、DPP及复用包装不据此放开，Worker整链结果与失败证据待授权验证。；实际 native preparation 收集原生结果，限定标量保留最多两行作基数检查；普通 RDD execute 继续拒绝。 OPERATOR-SubqueryExec |
-| 040 | 方案成型 | ReusedSubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:901 | BaseSubqueryExec, LeafExecNode | **源码已接，逐输入域验收。** 永久复用包装、canonical/属性身份映射和委托、ReuseExchangeAndSubquery 实际规则消费者存在；最新限定复用规则测试通过。 确认缺口：普通具体 Subquery/Broadcast-key 收集和默认完整 AQE 不能由包装节点或规则通过推定接通。 待核：真实多消费者数据执行、缓存共享生命周期与失败取消尚未逐项核实。；复用节点继续委托原子查询完成结果；原生默认配置中的 subquery reuse 关闭，不能由包装存在推定默认生产复用。 OPERATOR-ReusedSubqueryExec |
+| 040 | 方案成型 | ReusedSubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:901 | BaseSubqueryExec, LeafExecNode | **源码已接，逐输入域验收。** 永久复用包装、canonical/属性身份映射和委托、ReuseExchangeAndSubquery 实际规则消费者存在；最新限定复用规则测试通过。 确认缺口：普通具体 Subquery/Broadcast-key 收集和默认完整 AQE 不能由包装节点或规则通过推定接通。 待核：真实多消费者数据执行、缓存共享生命周期与失败取消尚未逐项核实。；复用节点继续委托原子查询完成结果；固定源读取仅启用[受限标量复用](#reuse-exchange-and-subquery)。 OPERATOR-ReusedSubqueryExec |
 | 041 | 方案成型 | InMemoryTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:53 | InMemoryTableScanLike | **缓存运行宿主待接。** **源码节点与策略已接，生产缓存runtime未供给**；保实际relation/builder、属性映射、统计、原生编码/裁剪/扫描角色及全部剩余行谓词；持久化与跨query输入仍缺。见[缓存生命周期](#sql-cache-lifecycle)。本包未编译/测试/新增测试/review。；缓存节点已选出，持久化及跨查询/cache RDD 实际运行宿主仍是下一处阻塞。 OPERATOR-InMemoryTableScanExec |
 | 042 | 方案成型 | ExecutedCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64 | LeafExecNode | **源码已接，逐输入域验收。** **源码主链已接，未编译/未运行**；BasicOperators 将实现 RunnableCommandRole 的逻辑命令交给 ExecutedCommandExec，包括已分析的 CreateViewCommand 和 AlterViewAsCommand；未分析的分析型命令由工厂拒绝。真实run成功及Schema校验后才发布普通lazy结果，失败可重试；QueryExecution.commandExecuted另按LazyTry缓存失败。具体生产命令provider仍须装配，见[命令执行与结果](#sql-command-execution)。；RDD 入口先取已绑定后端，再执行有副作用的命令；直接收集仍可使用原 Session。新增断言未运行。 OPERATOR-ExecutedCommandExec |
 | 043 | 方案成型 | DataWritingCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:110 | UnaryExecNode | **写入／事务 provider 与策略待接。** **公共命令编排已接，具体生产写入仍缺**；DataWritingCommand/Exec、真实child传递、输出重命名、指标/写统计与根目录检查已有源码；BasicOperators已选择本Exec。既有PG写入→Worker→metadata commit仍沿原路径，未由此切换Spark写入；完整planned-write、writer/commit消费者未补齐，见[命令执行与结果](#sql-command-execution)。该实现尚无编译或运行证据。RDD 入口先取已绑定后端，再执行写入命令；未接具体生产 V2 writer。新增断言未运行。 OPERATOR-DataWritingCommandExec |
@@ -562,9 +562,9 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 ## 原生批处理的必要物理准备
 
-[接口](../../modules/query/execution/include/lemo/execution/native_preparations.hpp)及[实现](../../modules/query/execution/src/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→必需原生表达式键槽→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。键槽在普通与AQE准备入口共用，范围见[NULL-safe集合键 owner](#native-null-safe-set-keys)。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；未安装AQE/subquery reuse请求明确拒绝，main既有可选Hash Exchange复用按原资格执行。公开低层build仅供装配检查，不是替代安全准备入口。
+[接口](../../modules/query/execution/include/lemo/execution/native_preparations.hpp)及[实现](../../modules/query/execution/src/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→必需原生表达式键槽→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。键槽在普通与AQE准备入口共用，范围见[NULL-safe集合键 owner](#native-null-safe-set-keys)。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；本入口拒绝直接安装 AQE，已有 Hash Exchange 和[有界标量复用](#reuse-exchange-and-subquery)各按资格执行。公开低层build仅供装配检查，不是替代安全准备入口。
 
-预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage/reused及未知内部节点；仅允许已降低的单列ScalarSubquery/SubqueryExec(maxNumRows=2)，并递归核验其真实子树；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
+预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage、ReusedExchangeExec 及未知内部节点。普通标量仅允许已降低的单列 ScalarSubquery，底层必须是 SubqueryExec(maxNumRows=2)，可经 ReusedSubqueryExec 引用同一生产者。正常准备先递归核验独立生产者的真实子树，复用叶自身不沿保留字段再次遍历；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
 
 [专属测试](../../modules/query/execution/tests/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批专属组合及相邻规则/Planner/QueryExecution/模块共七项已通过集中检查，该报告另有历史证据缺失导致的documentation失败。独立审查发现的streaming Range防线漏检已补实际字段门禁及正反例；不把本批结果外推为生产接线完成。
 
@@ -943,7 +943,7 @@ BuildRight keyless Existence/LeftSingle 虽可按流式分区独立判断，固�
 <a id="broadcast-hash-join"></a>
 ## BroadcastHashJoinExec 与 HashedRelationBroadcastMode
 
-[永久节点](../../modules/query/execution/include/lemo/execution/joins/broadcast_hash_join_exec.hpp)及[实现](../../modules/query/execution/src/joins/broadcast_hash_join_exec.cpp)按固定 Spark 4.0.1 `BroadcastHashJoinExec.scala:40–121` 保留八个字段与 HashJoin 继承角色。NULL-aware 分支严格要求单 key、LeftAnti、BuildRight、无附加 condition。输出和排序沿 HashJoin；outputPartitioning 按 BHJ override 直接取 streamed 属性。只有 InnerLike 且展开上限大于零时，对 HashPartitioningLike 使用原 multiTransformDown 的有界惰性组合；canonical streamed key 到 build keys 是保留重复项的一对多映射。PartitioningCollection 中 Hash 展开项平铺、嵌套集合保留层级、其他属性原样保留。关闭展开只保留 streamed 属性，不关闭必要的输入准备。
+[永久节点](../../modules/query/execution/include/lemo/execution/joins/broadcast_hash_join_exec.hpp)及[实现](../../modules/query/execution/src/joins/broadcast_hash_join_exec.cpp)按固定 Spark 4.0.1 `BroadcastHashJoinExec.scala:40–121` 保留八个字段与 HashJoin 继承角色。NULL-aware 分支严格要求单 key、LeftAnti、BuildRight、无附加 condition。输出和排序沿 HashJoin；outputPartitioning 首次读取时取 streamed 属性并按需展开，成功后由该节点通过受追踪的 Member 保留。复制或替换子计划产生的新节点独立计算，失败不发布结果。只有 InnerLike 且展开上限大于零时，对 HashPartitioningLike 使用原 multiTransformDown 的有界惰性组合；canonical streamed key 到 build keys 是保留重复项的一对多映射。PartitioningCollection 中 Hash 展开项平铺、嵌套集合保留层级、其他属性原样保留。关闭展开只保留 streamed 属性，不关闭必要的输入准备。
 
 [HashedRelationBroadcastMode](../../modules/query/execution/include/lemo/execution/joins/hashed_relation_broadcast_mode.hpp)对应固定 `HashedRelation.scala:1150–1170` 的 keys、isNullAware、canonicalized 身份；requiredChildDistribution 将 build keys 绑定到 build output 的槽位，以该 mode 要求 build 侧广播，streamed 侧仍为 Unspecified。EnsureRequirements 消费同一 mode，仅为 build 侧补 BroadcastExchange；没有增加 Gather。mode 是非 Expression 的规划对象，其 canonicalized 由 BroadcastExchange 显式调用，不冒充 QueryPlan 可遍历的普通表达式字段。
 
@@ -1357,11 +1357,15 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 | 源合同 | 本批采用与适配 |
 |---|---|
-| 两个独立SQLConf开关 | 构造时捕获exchange_reuse_enabled与subquery_reuse_enabled，均按SQLConf.scala:2164–2176默认为true；二者关闭直接返回同一根，不触发canonical化。未接真实PG会话配置 |
+| 两个独立SQLConf开关 | 构造时捕获exchange_reuse_enabled与subquery_reuse_enabled，均按SQLConf.scala:2164–2176默认为true；普通规则二者关闭直接返回同一根。原生路径仍处理必需的 CTE 共享，不增加 PG 配置入口 |
 | 一次全图自底向上处理 | 每次apply独立创建两张canonical PP键表，同一递归函数进入ExecSubqueryExpression所持BaseSubqueryExec；主计划、兄弟及嵌套子查询共享本次表，不为每个子查询另起规则实例 |
 | canonical键、原对象代表 | unordered_map以hash_code分桶、fast_equals确认结构相等，不仅比较哈希。第一个真实Exchange/Subquery保留原身份，后续才包装；Exchange wrapper使用当前输出并保留缓存代表，复用属性映射仍由既有ReusedExchangeExec负责 |
 | 两个开关组合 | 关闭subquery复用时仍进入子查询找Exchange；关闭Exchange复用时仍可复用子查询。Exchange命中且该开关启用时走源Exchange分支，不额外改写其自身表达式；其它节点按PLAN_EXPRESSION剪枝改写 |
 | ReusedSubqueryExec为叶、child是保留字段 | 使用LeafLike<BaseSubqueryExec>维持同一SparkPlan树族，输出/分区/排序/name引用底层，producedAttributes遵循叶合同；canonical化指向原child，prepare/普通execute委托同一child缓存。普通clone保留该child，不克隆或物化其计算 |
+
+固定源读取在现有六条原生准备规则之后执行[物理复用](../../modules/query/execution/src/native_preparations.cpp)。标量复用同时受准备选项和 Session 的 `spark.sql.execution.reuseSubquery` 控制。按 Spark 4.0.1 `SubquerySuite` 的 SPARK-27279，同一轮 apply 保留第一个生产者，后续消费端通过 `ReusedSubqueryExec` 使用原收集路径，保留各自的 ExprId 和运行时。多行仍报基数错误，零行仍产生带类型的 NULL，收集或取值失败不发布标量值。
+
+[原生资格](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)限单列、最多收集两行的普通标量子查询。要求确定性、规范化计划相等，结果类型（含排序规则）、类型注解与可空性相同。固定扫描须无运行时过滤且 Batch 身份相同，Range 须显式指定分片数。允许的中间算子为投影、过滤、Union、排序、受支持的等值 Join、普通 Exchange 和无顺序依赖的原生 Hash 聚合。只准入整数、布尔、定点和日期字面量，避免正负零或区间值被等价比较合并。可重排谓词的子项可能抛错时独立计算。无法证明结果槽身份的 Sort 聚合、嵌套子查询、LIMIT、采样、动态裁剪、独立 AQE 阶段和未识别的输入不参与该复用。没有跨请求结果表。开关、不同输入与受限子树见[原生准备测试](../../modules/query/execution/tests/native_preparations_test.cpp)。
 
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
 
@@ -1369,8 +1373,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 | 所属模块 / 待办 | 影响与完成条件 |
 |---|---|
-| execution/subquery / SubqueryExec与结果收集 | 本批包装不提供源executeCollect的InternalRow数组，也不引入C++行计算/值serde。须随DuckDB原生子查询结果合同和SubqueryExec异步结果、updateResult一起接入；当前仅能验证规划和已有RDD接口委托，不能执行真实Scalar/IN结果路径 |
-| QueryExecution / 默认preparations安装 | 独立规则不放行默认executedPlan；须与其它源准备规则、会话配置和完整Task后端一起按原次序装配。默认入口继续明确拒绝 |
+| execution/subquery / 结果收集 | 有界标量沿现有原生收集合同使用已完成的结果。这里不扩展 IN、相关子查询或通用结果编解码 |
+| QueryExecution / 准备规则 | 仅在上述原生输入域启用。未满足复用条件仍独立准备，各自须符合原有执行资格 |
 | adaptive / reuse阶段与生命周期 | 本规则是普通物理准备的同次apply缓存，不是AdaptiveExecutionContext的跨轮stage/subquery cache，不发布物化完成或接管Attempt/generation。AQE回链保护及待确认公共寿命调整保持原状 |
 
 
@@ -3104,7 +3108,7 @@ AppendDataExec、OverwriteByExpressionExec、OverwritePartitionsDynamicExec、Re
 | 单DISTINCT | AggUtils构造Partial/PartialMerge/合并distinct/Final，原RewriteDistinctAggregates负责其前置形状 | 原夹具验证phase、buffer及拒绝不合格FILTER/参数；多DISTINCT/Expand沿B02和已有测试，不另建聚合算法。 |
 | Complete及分组Final | 阶段声明与native Complete消费者按已有单分区/输入域资格；SMJ后Partial→Final若缺原生输出血缘证明，prepare_native_grouped_final_inputs补真实Hash Exchange并补必要Sort | 普通Inner SMJ现沿已有HashOutput/FinalAggregate证明保local Final；非Inner保原物化，见 [限定源码适配](rdd-core.md#inner-smj-local-final-implementation)。新增真实场景断言未编译未运行，不能宣称布局/结果已验收。 |
 | 必要准备 | native六规则保EnsureRequirements；可选Project/Hash→Sort/冗余Sort/WGL/重分区消除关闭不移除必要分布排序。后置修订或reuse后重新ValidateRequirements | native_preparations_test已有可选全关仍保global Range及合法要求的断言；agg_utils/JoinSelection/EnsureRequirements相邻测试复用。未知/非法计划仍拒绝。 |
-| 可选Exchange复用 | ReuseExchangeAndSubquery按canonical结构及开启配置选代表；native Join Hash复用另查deterministic、实际输入/schema/逻辑身份和限定类型 | 原reuse测试覆盖开关矩阵、碰撞全结构比较、嵌套子查询和调用域；正式应用有复用关闭编译矩阵，PG共享Shuffle场景已有。native profile未安装通用subquery reuse，不能用普通复用规则存在推成默认可用。 |
+| 可选Exchange复用 | ReuseExchangeAndSubquery按canonical结构及开启配置选代表；native Join Hash复用另查deterministic、实际输入/schema/逻辑身份和限定类型 | 原reuse测试覆盖开关矩阵、碰撞全结构比较、嵌套子查询和调用域；正式应用有复用关闭编译矩阵，PG共享Shuffle场景已有。原生子查询复用仅限[有界标量域](#reuse-exchange-and-subquery)。 |
 | 必需CTE共享 | native CTE ID按lexical定义选择实际producer，独立于可选结构Exchange开关；布局/定义身份仍核对 | materialized_cte_execution_contract含开启/关闭及unmaterialized独立occurrence检查；CTE共享与可选公共子计划复用各按原合同，不混算为同一开关。 |
 
 **第三包当前结论。** 聚合阶段、必要准备和已有限定复用机制均有接线及断言，本轮未确认可直接修复的生产缺陷。SMJ computed两条新增网络场景是源码完成待验证；此状态不外推上述全部组合。该对账记录仅核对既有实现、默认配置和测试覆盖。

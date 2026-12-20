@@ -622,7 +622,16 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
         ? access.cast<const NativeTakeOrderedPlanningRDD>(shuffle->parent())
         : e::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
     const bool reuse = candidate && candidate->phase_binding()->actual() == node;
-    auto actual = reuse ? node : access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
+    // The direct parent's region is already detached. Keep a fresh TopK
+    // root, and validate the original node against both this copy and its
+    // parent below. A Final above an internal Shuffle has a different input.
+    auto actual = node;
+    if (!reuse) {
+        const bool internal = scope == NativeTakeOrderedScope::Final && shuffle &&
+            (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin());
+        actual = access.cast<const e::TakeOrderedAndProjectExec>(
+            internal ? clone_native_region(node) : native_rdd_compile_detail::copy_unary_region(node, *parent));
+    }
     const auto bounds = take_ordered_bounds(*node, scope);
     auto layout = prepare_native_rdd_output_layout(parent);
     auto orders = bind_take_ordered(connection, *node);
@@ -1004,12 +1013,12 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(clone_native_region(node)), false, parent, input_layout);
+    return prepare_actual(access, connection, native_rdd_compile_detail::copy_unary_region(node, *parent), false, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(clone_native_region(node)), true, parent, input_layout);
+    return prepare_actual(access, connection, native_rdd_compile_detail::copy_unary_region(node, *parent), true, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
         d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,

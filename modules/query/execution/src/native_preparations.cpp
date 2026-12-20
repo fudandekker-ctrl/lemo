@@ -456,8 +456,6 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan, bool at_shuffle
 void validate_options(const NativeBatchPreparationOptions &options) {
     if (options.adaptive_execution)
         throw UnsupportedNativePreparation("AdaptiveSparkPlan execution is not installed");
-    if (options.subquery_reuse)
-        throw UnsupportedNativePreparation("ReuseExchangeAndSubquery is not installed");
     // Validate the same mandatory configuration before any rule can mutate tags.
     auto access = catalyst::CurrentAccess::get();
     (void)catalyst::NodeFactory<exchange::EnsureRequirements>::make(access,
@@ -636,8 +634,8 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
     // QueryExecution.scala:531-563, preserving the relative order of these six
     // real rules. QueryExecution installs ordinary PlanSubqueries with its
     // actual Session before this bounded installer. Main's optional native Hash
-    // exchange reuse remains after these six rules; Bucket/DPP/AQE/subquery
-    // reuse and JVM codegen are outside this sequence.
+    // exchange and bounded scalar reuse follow these six rules.
+    // Bucket/DPP/AQE and JVM codegen are outside this sequence.
     return {
         catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects),
         catalyst::NodeFactory<exchange::EnsureRequirements>::make(access, options.optimize_out_repartition,
@@ -910,7 +908,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     result = prepare_native_shuffle_join_keys(prepare_native_merge_join_inputs(result));
     {
         auto access = catalyst::CurrentAccess::get();
-        auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);
+        auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, options.subquery_reuse, true);
         auto reused = rule->apply(result);
         // Native reuse represents output remapping with Project/Alias. Finish
         // redundant-view cleanup before RDD lowering signs Exchange identities;

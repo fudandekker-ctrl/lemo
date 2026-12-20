@@ -280,6 +280,30 @@ void subquery_optimizer_boundary(Fixture &f) {
         }
     });
     check(found,"OptimizeSubqueries retains the scalar expression");
+
+    // Same fixed source and output type, different native SUM arguments.
+    const auto sum = [&](c::Expression::Ptr argument) {
+        const auto call = bind_native_sum(*f.connection, argument)->to_aggregate_expression();
+        const auto result = node<c::Alias>(call, "total");
+        return node<c::ScalarSubquery>(node<c::Aggregate>(c::Expression::Children{},
+            c::Aggregate::AggregateList{result}, input));
+    };
+    const auto total = sum(input->output().front());
+    const auto units = sum(node<c::Literal>(d::Value::BIGINT(1)));
+    const auto pair = node<c::Project>(c::Project::ProjectList{
+        node<c::Alias>(total, "total"), node<c::Alias>(units, "units")}, node<c::OneRowRelation>());
+    const auto result = cast_node<const c::Project>(rule->apply(pair));
+    for (size_t i = 0; i < 2; ++i) {
+        const auto alias = cast_node<const c::Alias>(result->project_list()[i]);
+        const auto item = cast_node<const c::ScalarSubquery>(alias->child());
+        check(item && item->expr_id() == (i == 0 ? total : units)->expr_id(), "scalar occurrence retains its ID");
+        const auto aggregate = cast_node<const c::Aggregate>(item->plan());
+        check(aggregate && aggregate->aggregate_expressions().size() == 1, "one optimized global aggregate");
+        const auto output = cast_node<const c::Alias>(aggregate->aggregate_expressions().front());
+        const auto call = cast_node<const c::AggregateExpression>(output->child());
+        check(call && call->aggregate_function()->references().empty() == (i == 1),
+            "native SUM(key) and SUM(1) must not reuse each other's input");
+    }
 }
 // Boundary probes retain the production validator and full Spark batches.
 void scalar_reuse_validation(Fixture &f, int fault) {

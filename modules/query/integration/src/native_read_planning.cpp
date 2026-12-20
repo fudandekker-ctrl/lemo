@@ -1391,7 +1391,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         options.preparations.requirements.default_num_shuffle_partitions = count;
         options.preparations.adaptive_execution = false;
         options.preparations.exchange_reuse = exchange_reuse_enabled;
-        options.preparations.subquery_reuse = false;
+        options.preparations.subquery_reuse = true;
         using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
         configuration.split = NativeFixedSplitProvider::make(access,
             Captures(row_groups, packing, target_bytes, open_cost, partitions, single_source),

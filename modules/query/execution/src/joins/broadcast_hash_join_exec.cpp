@@ -124,8 +124,13 @@ c::PartitioningPtr BroadcastHashJoinExec::expand(const c::PartitioningPtr &parti
     return c::NodeFactory<c::PartitioningCollection>::make(access, std::move(result));
 }
 c::PartitioningPtr BroadcastHashJoinExec::output_partitioning() const {
+    auto access = c::CurrentAccess::get();
+    if (partitioning_) return access.local(partitioning_);
     auto partitioning = streamed_plan()->output_partitioning();
-    if (c::CurrentAccess::get().cast<const c::InnerLike>(join_type()) && options().output_partitioning_expand_limit > 0) return expand(partitioning);
+    if (access.cast<const c::InnerLike>(join_type()) && options().output_partitioning_expand_limit > 0) {
+        partitioning = expand(partitioning);
+    }
+    partitioning_ = access.member(partitioning);
     return partitioning;
 }
 SparkPlan::Expressions BroadcastHashJoinExec::expression_arguments() const {
