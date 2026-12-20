@@ -136,6 +136,14 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         check(source && splits.value()==1,"TakeOrdered changed fixed source partition discovery");
         check(candidate->region()->fast_equals(*node) && shuffle->region()->fast_equals(*node) && final->region()->fast_equals(*node),
             "TakeOrdered forged candidate/Exchange/project physical nodes");
+        const auto frozen = candidate->phase_binding()->actual();
+        check(frozen != node && frozen->child() != scan && shuffle->take_ordered_origin() == frozen &&
+            final->phase_binding()->actual() == frozen, "TakeOrdered did not retain one detached plan per construction");
+        check(candidate->region() != shuffle->region() && shuffle->region() != final->region() &&
+            candidate->region() != final->region(), "TakeOrdered phases shared an execution root");
+        for (const auto &region : {candidate->region(), shuffle->region(), final->region()})
+            check(region != frozen && region->children()[0] == frozen->child(),
+                "TakeOrdered execution root lost the detached child");
         check(candidate->phase_binding()->scope()==NativeTakeOrderedScope::Candidate &&
             candidate->phase_binding()->count()==std::optional<uint64_t>{5} && candidate->phase_binding()->skip()==0 &&
             final->phase_binding()->count()==std::optional<uint64_t>{3} && final->phase_binding()->skip()==2,
@@ -212,6 +220,9 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary->clone(),final,{}}}});},
             "actual owner/physical child occurrence");
         auto other_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(node,source));
+        check(other_final->phase_binding()->actual() != frozen &&
+            other_final->phase_binding()->actual()->child() != frozen->child(),
+            "independent TakeOrdered construction reused another plan");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,other_final,{}}}});},
             "actual owner/physical child occurrence");
         auto foreign_backend=test::native_rdd::backend(Services::create(host));

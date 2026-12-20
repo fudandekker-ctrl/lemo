@@ -615,7 +615,14 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, NativeTakeOrderedScope scope,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
     require_native_metrics_full_input(node->child());
-    auto actual = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
+    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(parent);
+    // Only the exact detached origin of our internal Shuffle can supply
+    // an existing witness. An ordinary single-partition parent cannot.
+    const auto candidate = scope == NativeTakeOrderedScope::Final && shuffle && shuffle->take_ordered_origin() == node
+        ? access.cast<const NativeTakeOrderedPlanningRDD>(shuffle->parent())
+        : e::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
+    const bool reuse = candidate && candidate->phase_binding()->actual() == node;
+    auto actual = reuse ? node : access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
     const auto bounds = take_ordered_bounds(*node, scope);
     auto layout = prepare_native_rdd_output_layout(parent);
     auto orders = bind_take_ordered(connection, *node);

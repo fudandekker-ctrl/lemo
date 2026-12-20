@@ -609,7 +609,9 @@ NativeTakeOrderedBinding::Ptr NativeTakeOrderedPlanningRDD::phase_binding() cons
 NativeTakeOrderedPlanningRDD::GCArgs NativeTakeOrderedPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeTakeOrderedBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = clone_native_region(node);
+    const auto frozen = binding->actual();
+    require(node->fast_equals(*frozen), "native TakeOrdered phase differs from its physical owner");
+    auto region = frozen->make_copy(frozen->children().to_vector());
     auto actual = access.cast<const execution::TakeOrderedAndProjectExec>(region);
     require(bool(actual), "native phase RDD has a different physical owner");
     binding->validate(*actual, *parent);
@@ -880,13 +882,15 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         execution::SparkPlan::Ptr node, Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency,
         NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin, NativeRangeShuffleBinding::Ptr range) {
     require(node && parent, "native Gather requires its actual physical node and parent");
-    auto region = clone_native_region(node);
     execution::PlanningBorrow<const execution::CollectLimitExec> collect;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk;
     execution::PlanningBorrow<const execution::CollectTailExec> tail;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectLimitExec>>(&origin)) collect = *value;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>(&origin)) topk = *value;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectTailExec>>(&origin)) tail = *value;
+    const auto candidate = topk ? access.cast<const NativeTakeOrderedPlanningRDD>(parent) : execution::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
+    const bool frozen_topk = candidate && topk == node && candidate->phase_binding()->actual() == topk;
+    auto region = frozen_topk ? node->make_copy(node->children().to_vector()) : clone_native_region(node);
     auto stored_tail = access.member(tail);
     auto stored_hash = access.member(hash);
     auto stored_collect = access.member(collect);

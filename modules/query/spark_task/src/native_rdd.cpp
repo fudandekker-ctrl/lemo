@@ -605,9 +605,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
+    // One detached physical plan defines this Candidate, internal Single
+    // Shuffle and Final. The RDDs still own distinct execution roots.
+    const auto candidate = access.cast<const NativeTakeOrderedPlanningRDD>(parent);
+    node = candidate->phase_binding()->actual();
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(),
-        NativeHashShuffleBinding::Ptr{}, origin);
+        NativeHashShuffleBinding::Ptr{}, node);
     return phase(NativeTakeOrderedScope::Final, shuffled);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::PlanningBorrow<const e::BaseLimitExec> node, BatchRDDPtr input) const {
