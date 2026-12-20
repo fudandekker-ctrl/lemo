@@ -136,7 +136,10 @@ class HdfsFixture:
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
         self.endpoint = 'http://127.0.0.1:' + str(self.server.server_port)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # shutdown() waits for the accept loop's next poll when the fixture is idle.
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True,
+        )
         self.thread.start()
 
     def path(self, uri):
