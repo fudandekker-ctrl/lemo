@@ -24,6 +24,11 @@
 
 namespace lemo {
 class CatalystExpressionCompiler;
+class NativeQueryTable;
+namespace catalyst {
+class DataSourceRelation;
+class WindowExpression;
+}
 
 namespace native_read_detail {
 struct LambdaReadScope;
@@ -33,13 +38,36 @@ struct SubqueryReadScope {
     bool after_optimization = false;
 };
 
-// The callers own plan traversal and the set of visible attributes. Only the
-// optimizer can admit expressions introduced by relational rewrites.
+// Callers schedule child visits and handle stage-specific rewrites. These
+// checks share input and expression contracts while preserving stage diagnostics.
 class ReadChecks {
 public:
     enum class Stage { Analysis, Optimization };
     constexpr explicit ReadChecks(Stage stage) : stage_(stage) {}
 
+    execution::PlanningBorrow<const NativeQueryTable> check_source(
+        const execution::PlanningBorrow<const catalyst::DataSourceRelation> &) const;
+    // LocalRelation, Range and OneRowRelation declare slots without reading child expressions.
+    bool check_local_leaf(const catalyst::LogicalPlan::Ptr &) const;
+    void check_sample(const catalyst::Sample &) const;
+    void check_lateral(const catalyst::LateralJoin &, duckdb::Connection &, SubqueryReadScope &) const;
+    void check_expand_projections(const catalyst::Expand &, duckdb::Connection &) const;
+    void check_aggregate(const catalyst::Aggregate &, const catalyst::LogicalPlan::Attributes &,
+        const CatalystExpressionCompiler &, duckdb::Connection &) const;
+    void check_window_group_limit(const catalyst::WindowGroupLimit &, duckdb::Connection &) const;
+    execution::PlanningBorrow<const catalyst::WindowGroupLimit> check_window_candidate(
+        const catalyst::Window &, duckdb::Connection &) const;
+    void check_window_keys(const catalyst::Window &, const catalyst::LogicalPlan::Attributes &,
+        const CatalystExpressionCompiler &, duckdb::Connection &) const;
+    execution::PlanningBorrow<const catalyst::WindowExpression> check_window_spec(
+        const catalyst::Window &, const catalyst::LogicalPlan::Named &) const;
+
+    void reject_non_read_nodes(const catalyst::LogicalPlan::Ptr &) const;
+    void check_operator(const catalyst::LogicalPlan::Ptr &) const;
+    catalyst::LogicalPlan::Attributes visible_inputs(const catalyst::LogicalPlan::Ptr &) const;
+    void check_operator_expression(const catalyst::LogicalPlan::Ptr &, const catalyst::Expression::Ptr &,
+        const catalyst::LogicalPlan::Attributes &, const CatalystExpressionCompiler &, duckdb::Connection &,
+        SubqueryReadScope &) const;
     void check_union(const catalyst::Union &) const;
     void check_coalesce(const catalyst::Repartition &) const;
     void check_composition_consumer(const catalyst::LogicalPlan::Ptr &) const;

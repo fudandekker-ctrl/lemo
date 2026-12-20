@@ -39,7 +39,5 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         bool prepare_direct_output = false);
 NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
-void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
-    bool allow_equivalent_attributes = false);
-void metadata(const e::window::WindowExec &node);
+void validate_window_metadata(const e::window::WindowExec &node);
 } // namespace lemo::native_rdd_compile_detail

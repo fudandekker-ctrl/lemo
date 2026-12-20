@@ -157,67 +157,72 @@ std::array<int64_t, 3> native_range_input_bounds(const NativeRangeInputContract 
     return {begin,end,range.step};
 }
 
-namespace native_fragment_detail {
-d::LogicalGet &range_input_scan(d::LogicalOperator &root, const NativeRangeInputContract &range, bool input_pipeline, bool input_limits, bool input_topk, bool input_sort) {
-    if(input_pipeline || input_limits || input_topk || input_sort) {
-        auto *node=&root;
-        if(input_topk) {
-            require(node->type==d::LogicalOperatorType::LOGICAL_TOP_N && node->children.size()==1,
-                "partition TopK requires its actual root TopN");
-            const auto &top=node->Cast<d::LogicalTopN>();auto &child=*node->children[0];
-            require(top.limit>0 && top.limit<=uint64_t(INT64_MAX) && top.offset==0 &&
-                !top.unpruned_offset.IsValid() && !top.dynamic_filter && !top.orders.empty(),
-                "partition TopK requires a positive local bound without offset");
-            const auto bindings=child.GetColumnBindings();
-            for(const auto &order:top.orders) {
-                require(order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
-                    "partition TopK requires a direct input ordering slot");
-                const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
-                const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
-                require(!ref.Depth() && found!=bindings.end() &&
-                    ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
-                    (order.type==d::OrderType::ASCENDING || order.type==d::OrderType::DESCENDING) &&
-                    (order.null_order==d::OrderByNullType::NULLS_FIRST || order.null_order==d::OrderByNullType::NULLS_LAST),
-                    "partition TopK ordering differs from its actual input");
-            }
-            node=node->children[0].get();
-        }
-        size_t local_orders=0;
-        while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION || node->type==d::LogicalOperatorType::LOGICAL_FILTER ||
-                ((input_limits || input_topk || input_sort) && node->type==d::LogicalOperatorType::LOGICAL_LIMIT) ||
-                (input_sort && node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) {
-            require(node->children.size()==1,"input evaluator requires a unary operator");
-            if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {
-                if(node->children[0]->type==d::LogicalOperatorType::LOGICAL_GET)break;
-                const auto &order=node->Cast<d::LogicalOrder>();auto &child=*node->children[0];
-                require(!order.orders.empty() && !order.HasProjectionMap(),"partition Sort requires its complete actual output");
-                const auto bindings=child.GetColumnBindings();
-                for(const auto &key:order.orders) {
-                    require(key.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
-                        "partition Sort requires a direct input ordering slot");
-                    const auto &ref=key.expression->Cast<d::BoundColumnRefExpression>();
-                    const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
-                    require(!ref.Depth() && found!=bindings.end() &&
-                        ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
-                        (key.type==d::OrderType::ASCENDING || key.type==d::OrderType::DESCENDING) &&
-                        (key.null_order==d::OrderByNullType::NULLS_FIRST || key.null_order==d::OrderByNullType::NULLS_LAST),
-                        "partition Sort ordering differs from its actual input");
-                }
-                ++local_orders;
-            }
-            if(node->type==d::LogicalOperatorType::LOGICAL_LIMIT) {
-                const auto &limit=node->Cast<d::LogicalLimit>();
-                require(limit.limit_val.Type()==d::LimitNodeType::CONSTANT_VALUE &&
-                    limit.limit_val.GetConstantValue()<=uint64_t(INT64_MAX) &&
-                    (limit.offset_val.Type()==d::LimitNodeType::UNSET ||
-                     (limit.offset_val.Type()==d::LimitNodeType::CONSTANT_VALUE && limit.offset_val.GetConstantValue()==0)),
-                    "partition input Limit requires a constant bound without offset");
-            }
-            node=node->children[0].get();
-        }
-        require(!input_sort || local_orders>0,"partition Sort is missing its explicit local Order");
-        return range_input_scan(*node,range,false);
+namespace {
+enum class PartitionSource { Range, Collection };
+
+void validate_partition_order(d::LogicalOperator &child, const d::vector<d::BoundOrderByNode> &orders,
+        const char *slot_error, const char *order_error) {
+    const auto bindings = child.GetColumnBindings();
+    for (const auto &key : orders) {
+        require(key.expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF, slot_error);
+        const auto &ref = key.expression->Cast<d::BoundColumnRefExpression>();
+        const auto found = std::find(bindings.begin(), bindings.end(), ref.Binding());
+        require(!ref.Depth() && found != bindings.end() &&
+            ref.GetReturnType().EqualsIncludingCollation(child.types.at(found - bindings.begin())) &&
+            (key.type == d::OrderType::ASCENDING || key.type == d::OrderType::DESCENDING) &&
+            (key.null_order == d::OrderByNullType::NULLS_FIRST || key.null_order == d::OrderByNullType::NULLS_LAST),
+            order_error);
     }
+}
+
+d::LogicalOperator &partition_input_source(d::LogicalOperator &root, PartitionSource source,
+        bool input_pipeline, bool input_limits, bool input_topk, bool input_sort) {
+    if (!input_pipeline && !input_limits && !input_topk && !input_sort) return root;
+    using Op = d::LogicalOperatorType;
+    auto *node = &root;
+    if (input_topk) {
+        require(node->type == Op::LOGICAL_TOP_N && node->children.size() == 1,
+            "partition TopK requires its actual root TopN");
+        const auto &top = node->Cast<d::LogicalTopN>();
+        require(top.limit > 0 && top.limit <= uint64_t(INT64_MAX) && top.offset == 0 &&
+            !top.unpruned_offset.IsValid() && !top.dynamic_filter && !top.orders.empty(),
+            "partition TopK requires a positive local bound without offset");
+        validate_partition_order(*node->children[0], top.orders,
+            "partition TopK requires a direct input ordering slot", "partition TopK ordering differs from its actual input");
+        node = node->children[0].get();
+    }
+    const bool allow_limit = input_limits || input_topk || input_sort;
+    bool saw_local_order = false;
+    while (node->type == Op::LOGICAL_PROJECTION || node->type == Op::LOGICAL_FILTER ||
+           (allow_limit && node->type == Op::LOGICAL_LIMIT) || (input_sort && node->type == Op::LOGICAL_ORDER_BY)) {
+        require(node->children.size() == 1, "input evaluator requires a unary operator");
+        if (node->type == Op::LOGICAL_ORDER_BY) {
+            // Range owns the Order directly above its generator. It cannot satisfy a separate local Sort.
+            if (source == PartitionSource::Range && node->children[0]->type == Op::LOGICAL_GET) break;
+            const auto &order = node->Cast<d::LogicalOrder>();
+            require(!order.orders.empty() && !order.HasProjectionMap(), "partition Sort requires its complete actual output");
+            validate_partition_order(*node->children[0], order.orders,
+                "partition Sort requires a direct input ordering slot", "partition Sort ordering differs from its actual input");
+            saw_local_order = true;
+        } else if (node->type == Op::LOGICAL_LIMIT) {
+            const auto &limit = node->Cast<d::LogicalLimit>();
+            require(limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                limit.limit_val.GetConstantValue() <= uint64_t(INT64_MAX) &&
+                (limit.offset_val.Type() == d::LimitNodeType::UNSET ||
+                 (limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE && limit.offset_val.GetConstantValue() == 0)),
+                "partition input Limit requires a constant bound without offset");
+        }
+        node = node->children[0].get();
+    }
+    require(!input_sort || saw_local_order, "partition Sort is missing its explicit local Order");
+    return *node;
+}
+} // namespace
+
+namespace native_fragment_detail {
+d::LogicalGet &range_input_scan(d::LogicalOperator &plan, const NativeRangeInputContract &range,
+        bool input_pipeline, bool input_limits, bool input_topk, bool input_sort) {
+    auto &root = partition_input_source(plan, PartitionSource::Range, input_pipeline, input_limits, input_topk, input_sort);
     auto *node=&root;
     if(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION) {
         require(node->children.size()==1 && node->expressions.size()==1 &&
@@ -288,65 +293,9 @@ void bind_native_range_partition(d::LogicalOperator &root, const NativeRangeInpu
     root.estimated_cardinality=d::idx_t(rows);root.has_estimated_cardinality=true;
 }
 
-d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, uint32_t partitions, bool input_pipeline, bool input_limits, bool input_topk, bool input_sort) {
-    if(input_pipeline || input_limits || input_topk || input_sort) {
-        auto *node=&root;
-        if(input_topk) {
-            require(node->type==d::LogicalOperatorType::LOGICAL_TOP_N && node->children.size()==1,
-                "partition TopK requires its actual root TopN");
-            const auto &top=node->Cast<d::LogicalTopN>();auto &child=*node->children[0];
-            require(top.limit>0 && top.limit<=uint64_t(INT64_MAX) && top.offset==0 &&
-                !top.unpruned_offset.IsValid() && !top.dynamic_filter && !top.orders.empty(),
-                "partition TopK requires a positive local bound without offset");
-            const auto bindings=child.GetColumnBindings();
-            for(const auto &order:top.orders) {
-                require(order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
-                    "partition TopK requires a direct input ordering slot");
-                const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
-                const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
-                require(!ref.Depth() && found!=bindings.end() &&
-                    ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
-                    (order.type==d::OrderType::ASCENDING || order.type==d::OrderType::DESCENDING) &&
-                    (order.null_order==d::OrderByNullType::NULLS_FIRST || order.null_order==d::OrderByNullType::NULLS_LAST),
-                    "partition TopK ordering differs from its actual input");
-            }
-            node=node->children[0].get();
-        }
-        size_t local_orders=0;
-        while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION || node->type==d::LogicalOperatorType::LOGICAL_FILTER ||
-                ((input_limits || input_topk || input_sort) && node->type==d::LogicalOperatorType::LOGICAL_LIMIT) ||
-                (input_sort && node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) {
-            require(node->children.size()==1,"input evaluator requires a unary operator");
-            if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {
-                const auto &order=node->Cast<d::LogicalOrder>();auto &child=*node->children[0];
-                require(!order.orders.empty() && !order.HasProjectionMap(),"partition Sort requires its complete actual output");
-                const auto bindings=child.GetColumnBindings();
-                for(const auto &key:order.orders) {
-                    require(key.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
-                        "partition Sort requires a direct input ordering slot");
-                    const auto &ref=key.expression->Cast<d::BoundColumnRefExpression>();
-                    const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
-                    require(!ref.Depth() && found!=bindings.end() &&
-                        ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
-                        (key.type==d::OrderType::ASCENDING || key.type==d::OrderType::DESCENDING) &&
-                        (key.null_order==d::OrderByNullType::NULLS_FIRST || key.null_order==d::OrderByNullType::NULLS_LAST),
-                        "partition Sort ordering differs from its actual input");
-                }
-                ++local_orders;
-            }
-            if(node->type==d::LogicalOperatorType::LOGICAL_LIMIT) {
-                const auto &limit=node->Cast<d::LogicalLimit>();
-                require(limit.limit_val.Type()==d::LimitNodeType::CONSTANT_VALUE &&
-                    limit.limit_val.GetConstantValue()<=uint64_t(INT64_MAX) &&
-                    (limit.offset_val.Type()==d::LimitNodeType::UNSET ||
-                     (limit.offset_val.Type()==d::LimitNodeType::CONSTANT_VALUE && limit.offset_val.GetConstantValue()==0)),
-                    "partition input Limit requires a constant bound without offset");
-            }
-            node=node->children[0].get();
-        }
-        require(!input_sort || local_orders>0,"partition Sort is missing its explicit local Order");
-        return native_collection_partition_scan(*node,partitions,false);
-    }
+d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &plan, uint32_t partitions,
+        bool input_pipeline, bool input_limits, bool input_topk, bool input_sort) {
+    auto &root = partition_input_source(plan, PartitionSource::Collection, input_pipeline, input_limits, input_topk, input_sort);
     require(partitions > 1 && partitions <= 10000, "parallel collection has an invalid partition domain");
     auto *node = &root;
     if (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
