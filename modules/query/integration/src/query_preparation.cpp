@@ -7,11 +7,154 @@
 #include "lemo/runtime_filter/program.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/common/startup_trace.hpp"
+#include "lemo/common/environment.hpp"
+#include "native_result_budget.hpp"
+#include "native_result_recipe.hpp"
+#include <algorithm>
+#include <mutex>
+#include <string_view>
 #include <stdexcept>
 #include <utility>
 
 namespace lemo {
 namespace {
+// One cache belongs to one compiler with frozen application options. Match
+// full value inputs after authorization and pinning, including the ordered
+// file bag. Path equality must not normalize repeated separators.
+struct ReadKey {
+    std::string principal, encoded;
+    uint32_t partitions;
+    sql::internal::SQLConf::Entries settings;
+    TableCatalog tables;
+    static bool stats(const TableStatistics &a, const TableStatistics &b) {
+        return a.rows == b.rows && a.data_bytes == b.data_bytes &&
+            a.rows_known == b.rows_known && a.data_bytes_known == b.data_bytes_known &&
+            a.columns.empty() && b.columns.empty() &&
+            a.column_evidence.origin == b.column_evidence.origin &&
+            a.column_evidence.unavailable == b.column_evidence.unavailable;
+    }
+    bool matches(const ReadKey &b) const {
+        if (principal != b.principal || partitions != b.partitions || encoded != b.encoded ||
+                settings != b.settings || tables.size() != b.tables.size()) return false;
+        for (const auto &[name, l] : tables) {
+            auto i = b.tables.find(name);
+            if (i == b.tables.end()) return false;
+            const auto &r = i->second;
+            const auto &x = *l.snapshot, &y = *r.snapshot;
+            if (x.table_id != y.table_id || x.catalog_revision != y.catalog_revision ||
+                    x.metadata_uri != y.metadata_uri || x.snapshot_id != y.snapshot_id ||
+                    l.empty_source != r.empty_source || l.files.size() != r.files.size() ||
+                    !std::equal(l.files.begin(), l.files.end(), r.files.begin(),
+                        [](const auto &p, const auto &q) { return p.native() == q.native(); }) ||
+                    l.object_uris != r.object_uris ||
+                    l.schema != r.schema || l.parquet_read_schema != r.parquet_read_schema ||
+                    l.selected_file_rows != r.selected_file_rows || l.statistics.has_value() != r.statistics.has_value() ||
+                    (l.statistics && !stats(*l.statistics, *r.statistics)) ||
+                    l.file_statistics.size() != r.file_statistics.size()) return false;
+            auto j = r.file_statistics.begin();
+            for (const auto &[key, s] : l.file_statistics) {
+                if (key != j->first || !stats(s, j->second)) return false;
+                ++j;
+            }
+        }
+        return true;
+    }
+    static bool pure(const Expression &expression) {
+        if (!expression) return true;
+        if (expression->kind == ExpressionKind::Scalar)
+            return expression->name == "__lemo_native_aggregate" && expression->integer > 0 &&
+                expression->children.empty() && !expression->relation_id && !expression->column_id;
+        for (const auto &child : expression->children) if (!pure(child)) return false;
+        return true;
+    }
+    static std::optional<ReadKey> capture(const NativeQuery &plan, const TableCatalog &fixed,
+            const std::string &principal, uint32_t partitions, const sql::internal::SQLConf &conf) {
+        if (principal.size() > 1024 || partitions > 64) return {};
+        if (!plan.relational || fixed.empty() || fixed.size() > 32 || plan.native_blocks.size() > 32) return {};
+        for (const auto &b : plan.native_blocks) {
+            if (b.recursive || !b.subqueries.empty() || b.project_set_size() || !b.windows.empty() ||
+                    b.is_cte_definition() || !pure(b.filter) || !pure(b.having) ||
+                    !pure(b.limit_expression) || !pure(b.offset_expression)) return {};
+            for (const auto &join : b.joins) if (!pure(join.condition)) return {};
+            for (const auto &p : b.projections) if (!pure(p.expression)) return {};
+            for (const auto &o : b.order) if (!pure(o.expression)) return {};
+            for (const auto &g : b.groups) if (!pure(g)) return {};
+            for (const auto &d : b.distinct_on) if (!pure(d)) return {};
+            for (const auto &a : b.aggregates) {
+                if (!pure(a.filter)) return {};
+                for (const auto &arg : a.arguments) if (!pure(arg)) return {};
+            }
+            for (const auto &input : b.inputs)
+                if (input.sample || input.lateral || input.kind != NativeQueryInputKind::Existing) return {};
+        }
+        native_result_stage_detail::Budget budget(128 * 1024);
+        auto settings = conf.get_all_confs();
+        if (!budget.charge(settings.size(), sizeof(sql::internal::SQLConf::Entries::value_type)) ||
+                !budget.charge(fixed.size(), sizeof(TableCatalog::value_type))) return {};
+        for (const auto &[name, value] : settings)
+            if (!budget.charge(name.size()) || !budget.charge(value.size())) return {};
+        for (const auto &[name, source] : fixed) {
+            const auto &snapshot = source.snapshot;
+            if (!snapshot || snapshot->table_id.empty() || snapshot->metadata_uri.empty() ||
+                    !source.file_row_groups.empty() || source.files.size() > 256 ||
+                    source.object_uris.size() > 256 - source.files.size() ||
+                    (source.statistics && !source.statistics->columns.empty()) ||
+                    source.file_statistics.size() > 256 || !budget.charge(name.size()) ||
+                    !budget.charge(snapshot->metadata_uri.size()) || !budget.charge(snapshot->table_id.size()) ||
+                    !budget.array(source.files) || !budget.array(source.object_uris) ||
+                    !budget.schema(source.schema) || !budget.schema(source.parquet_read_schema) ||
+                    !budget.charge(source.file_statistics.size(), sizeof(decltype(source.file_statistics)::value_type)))
+                return {};
+            for (const auto &path : source.files)
+                if (!budget.charge(path.native().size())) return {};
+            for (const auto &uri : source.object_uris)
+                if (!budget.charge(uri.size())) return {};
+            for (const auto &[path, statistics] : source.file_statistics)
+                if (!statistics.columns.empty() || !budget.charge(path.size())) return {};
+        }
+        std::string encoded;
+        try {
+            encoded = encode_native_query(plan);
+        } catch (const std::invalid_argument &) {
+            // The optional key must not impose wire limits on local compilation.
+            return {};
+        }
+        if (encoded.size() > 64 * 1024) return {};
+        return ReadKey{principal, std::move(encoded), partitions, std::move(settings), fixed};
+    }
+};
+
+class ReadPlans {
+    struct Entry { ReadKey key; std::shared_ptr<const NativeResultRecipe> recipe; };
+    static constexpr size_t capacity = 16;
+    std::mutex mutex_;
+    std::vector<std::shared_ptr<const Entry>> entries_;
+public:
+    std::shared_ptr<const NativeResultRecipe> find(const ReadKey &key) {
+        std::lock_guard lock(mutex_);
+        for (const auto &entry : entries_)
+            if (entry->key.matches(key)) return entry->recipe;
+        return {};
+    }
+    void insert(ReadKey key, std::shared_ptr<const NativeResultRecipe> recipe) {
+        auto next = std::make_shared<const Entry>(Entry{std::move(key), std::move(recipe)});
+        // Release an evicted definition only after dropping the mutex.
+        std::shared_ptr<const Entry> retired;
+        std::lock_guard lock(mutex_);
+        for (const auto &entry : entries_) if (entry->key.matches(next->key)) return;
+        if (entries_.size() == capacity) {
+            retired = std::move(entries_.front());
+            entries_.erase(entries_.begin());
+        }
+        entries_.push_back(std::move(next));
+    }
+};
+std::shared_ptr<ReadPlans> make_read_plans() {
+    const auto setting = get_environment("LEMO_MASTER_READ_PLAN_REUSE_ENABLED");
+    if (setting && std::string_view(setting) == "0") return {};
+    return std::make_shared<ReadPlans>();
+}
+
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
@@ -128,7 +271,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
     std::shared_ptr<NativePlanningRuntime> planning_runtime,
     std::shared_ptr<NativeReadPlanningApplication> spark_read_application,
     FixedQuerySources fixed_sources, ScopedQueryCompilerOptions options)
-    : compile_([read_manager = std::move(read_manager), catalog_tables = std::move(catalog_tables),
+    : compile_([read_plans = make_read_plans(), read_manager = std::move(read_manager), catalog_tables = std::move(catalog_tables),
             managed_target = std::move(managed_target), planning_runtime = std::move(planning_runtime),
             spark_read_application = std::move(spark_read_application), fixed_sources = std::move(fixed_sources),
             strategy = options.strategy, native_optimizer = std::move(options.native_optimizer),
@@ -162,7 +305,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         TableDefinition input;
                         input.schema = plan.relational->relations.front().definition.schema;
                         if (preserve_import_file) {
-                            require(import_files.size()==1,"preserved import requires one file");
+                            require(import_files.size() == 1,"preserved import requires one file");
                             input.parquet_read_schema=plan.relational->relations.front().definition.parquet_read_schema;
                         }
                         const bool remote = import_files.front().rfind("hdfs://", 0) == 0 || import_files.front().rfind("s3://",0)==0;
@@ -214,9 +357,25 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     if (!table_write && spark_read_application->has_shared_planning_owner())
                         fallback_sources = fixed;
                     bind_independent_partition_pruning(preparation, fixed, selectors);
-                    auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
-                        std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
-                        plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);
+                    std::optional<ReadKey> key;
+                    std::shared_ptr<const NativeResultRecipe> recipe;
+                    const auto conf = preparation.conf;
+                    if (read_plans && !table_write && !master_scan && !delete_equality &&
+                            rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
+                            !fallback_sources && fixed_jobs && scope && selectors.empty()) {
+                        key = ReadKey::capture(plan, fixed, principal, partitions, *conf);
+                        if (key) recipe = read_plans->find(*key);
+                        check_cancelled();
+                    }
+                    auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
+                        std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
+                        preparation.session, check_cancelled, plan.native_blocks.at(plan.native_root - 1).output_schema,
+                        fixed_jobs ? &*fixed_jobs : nullptr, table_write, false, recipe.get());
+                    if (key && !recipe && key->settings == conf->get_all_confs()) {
+                        auto issued = capture_result_recipe(lowered, conf);
+                        if (issued) read_plans->insert(std::move(*key), std::move(issued));
+                        check_cancelled();
+                    }
                     if (!lowered.query.cache_generations.empty()) {
                         require(fallback_sources.has_value(), "cache read requires fixed fallback sources");
                         std::vector<SourceSnapshot> snapshots;

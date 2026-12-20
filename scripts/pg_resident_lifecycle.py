@@ -3634,9 +3634,63 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed('FETCH NEXT FROM partial_cursor', '34000')
             assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
 
+    reuse_enabled = os.environ.get('LEMO_MASTER_READ_PLAN_REUSE_ENABLED') not in ('0', 'off', 'false')
+    coordinator_log = fixture_root / 'coordinator.log'
+
+    def check_reused_since(offset, count):
+        with coordinator_log.open('rb') as stream:
+            stream.seek(offset)
+            observed = [json.loads(line) for line in stream if b'bound_result_reused' in line]
+        hits = [event['trace_parent'] for event in observed if event['event'] == 'bound_result_reused']
+        assert len(hits) == len(set(hits)) == (count if reuse_enabled else 0), hits
+
     if subcase in (None, 'native_execution_path'):
         if subcase is not None:
+            # Observe a hit, eviction and a clean bind on the same connection.
+            # All SELECTs must still traverse the native Portal with reuse off.
+            previous_trace = query('SHOW trace')[0][0]
+
+            def check_read(sql, expected, hit):
+                offset = coordinator_log.stat().st_size
+                assert query(sql) == expected, sql
+                check_reused_since(offset, int(hit))
+
+            try:
+                query('SET trace=on')
+                repeated = 'SELECT user_id,user_id FROM business.orders WHERE user_id=999'
+                check_read(repeated, [['999', '999']], False)
+                check_read(repeated, [['999', '999']], True)
+                for value in range(16):
+                    sql = f'SELECT user_id FROM business.orders WHERE user_id={value}'
+                    check_read(sql, [[str(value)]], False)
+                check_read(repeated, [['999', '999']], False)
+                check_read(repeated, [['999', '999']], True)
+            finally:
+                query('SET trace=' + previous_trace)
+
             assert query(count_orders) == [['1000']]
+            peer = Client(sockets / '.s.PGSQL.55439')
+            try:
+                query('SET trace=on')
+                _, errors, _, _ = peer.query('SET trace=on')
+                assert not errors, errors
+                offset = coordinator_log.stat().st_size
+                identities = set()
+                for _ in range(10):
+                    for connection in (client, peer):
+                        connection.socket.sendall(packet(b'Q', count_orders.encode() + b'\0'))
+                    for connection in (client, peer):
+                        rows, errors, _, _ = connection.read_until(b'Z')
+                        assert not errors and rows == [['1000']], (rows, errors)
+                        ids, errors, _, _ = connection.query('SHOW lemo.session_last_query_id')
+                        assert not errors and ids[0][0], (ids, errors)
+                        identities.add(ids[0][0])
+                assert len(identities) == 20, identities
+                check_reused_since(offset, 20)
+                empty_registry()
+            finally:
+                peer.close()
+                query('SET trace=' + previous_trace)
         path=engine_stats();assert path['portal_starts']>0 and path['portal_runs']>0
         assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
         (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')
@@ -3645,15 +3699,29 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         # Real native cancellation and timeout while an owned test Worker is
         # stopped. No production fault-injection switches are installed.
         query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
+        for _ in range(2):
+            assert query('EXECUTE cancel_bound(0)') == [['1000']]
+        previous_trace = query('SHOW trace')[0][0]
+        query('SET trace=on')
+        offset = coordinator_log.stat().st_size
         os.kill(worker_process.pid,signal.SIGSTOP)
         try:
             client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
             deadline=time.monotonic()+3
             while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+            if reuse_enabled:
+                while b'bound_result_reused' not in coordinator_log.read_bytes()[offset:]:
+                    assert time.monotonic() < deadline, diagnostics()
+                    time.sleep(.01)
             client.cancel();time.sleep(.05)
         finally:os.kill(worker_process.pid,signal.SIGCONT)
         _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+        check_reused_since(offset, 1)
+        query('SET trace=' + previous_trace)
         assert query('SELECT 1')==[['1']];empty_registry()
+
+        assert query('EXECUTE cancel_bound(0)') == [['1000']]
+        empty_registry()
 
     if subcase in (None, 'parameterized_timeout_savepoint'):
         if subcase is not None:
@@ -3671,12 +3739,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
 
     if subcase in (None, 'worker_replacement'):
+        recovery_sql = 'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders'
+        expected = query(recovery_sql)
+        assert expected[0][0] == '1000'
+        assert query(recovery_sql) == expected
+        empty_registry()
         from pg_worker_replacement import check_worker_replacement
+        previous_trace = query('SHOW trace')[0][0]
+        query('SET trace=on')
+        offset = coordinator_log.stat().st_size
         worker_process = check_worker_replacement(
             binary=binary, root=root, endpoint=endpoint, start=start, run=run,
             children=children, client=client, db=db, worker_process=worker_process,
             diagnostics=diagnostics, empty_registry=empty_registry,
             gate_root=worker_replacement_gate)
+
+        check_reused_since(offset, 1)
+        query('SET trace=' + previous_trace)
+        assert query(recovery_sql) == expected
+        empty_registry()
 
     # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
     def suspended():

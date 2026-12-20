@@ -31,6 +31,7 @@
 #include "native_disk_cache_runtime.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/cli/native_result_stage.hpp"
+#include "native_result_recipe.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
@@ -1452,6 +1453,16 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
 
+    return compile_with_recipe(query, std::move(fixed), std::move(query_conf), std::move(configure),
+        identity, session, check_cancelled, storage_output_schema, jobs, table_write, bypass_cache, nullptr);
+}
+
+NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(const NativeQuery &query, TableCatalog fixed,
+        std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
+        physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
+        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache,
+        const NativeResultRecipe *recipe) const {
+
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             lemo::diagnose_compilation("query.compile.admission",__FILE__,__LINE__,[] {return "configuration/source/identity/cancellation admission";},[] {
@@ -1490,6 +1501,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         native_rdd_execution_detail::RangeCompilationReuse range_reuse;
         auto *reuse = !table_write && jobs && !query_conf->adaptive_execution_enabled() ? &range_reuse : nullptr;
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
+        std::optional<NativeReadCompilationResult> restored;
         auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
@@ -1501,6 +1513,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
                 auto connection=native_cancellation.create_connection(std::make_unique<duckdb::Connection>(runtime_->database()));
+                const bool try_restore = recipe && !table_write && !bypass_cache && !planning_heap_ &&
+                    !configuration.session.cache_host && !configuration.session.cache_runtime &&
+                    !configuration.register_disk_cache && !decorate_source_revision &&
+                    configuration.fixed_partition_values.empty();
                 auto split = configuration.split;
                 if (!split)
                     split = NativeFixedSplitProvider::make(access, std::tuple<>{},
@@ -1520,7 +1536,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
                     configuration.split && configuration.session.preparations.exchange_reuse,
                     std::move(configuration.fixed_partition_values));
-                const auto logical=build_catalyst_query(connection,planning_query,std::move(builder));
+                c::LogicalPlan::Ptr logical;
+                if (!try_restore) logical = build_catalyst_query(connection, planning_query, std::move(builder));
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,
                     planning_services_.with_environment(*connection.get(),native_cancellation.cancellation()));
@@ -1535,6 +1552,18 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
                     access.borrow(roots.diagnostics),cache_policy,std::move(configuration.session));
+                if (try_restore) {
+                    // Configuration, runtime validation, cancellation and Session
+                    // ownership are identical on hits and on fallback.
+                    restored = bind_result_recipe(*recipe, access, native_session, context_, request);
+                    check_cancelled();
+                    if (restored) {
+                        log_planning_decision("query_execution", "bound_result_reused", [](LogRecord &) {});
+                        return e::PlanningBorrow<const NativeReadConstruction>{};
+                    }
+                    logical = build_catalyst_query(connection, planning_query, std::move(builder));
+                    check_cancelled();
+                }
                 auto execution=native_session->execute_plan(logical);
                 if (bypass_cache || table_write) execution=execution->without_cache_substitution();
                 validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);
@@ -1552,6 +1581,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     });
                 });
         });
+        if (restored) {
+            check_cancelled();
+            return std::move(*restored);
+        }
         bool cache_bypassed = bypass_cache || table_write;
         const PlanningCheck check_execution=[&] {
             planning_heap->invoke([&](e::PlanningOwnerAccess &) {

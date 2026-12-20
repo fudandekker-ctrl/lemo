@@ -27,6 +27,7 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 namespace lemo {
+class NativeResultRecipe;
 namespace native_preparation_detail { class ResultReaderPool; }
 class NativeRDDPlanningServices;
 struct NativePlanningOptions;
@@ -93,6 +94,13 @@ public:
         bool table_write = false, bool bypass_cache = false) const;
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
+    friend class ScopedQueryCompiler;
+    // Only the scoped compiler has the current authorization and fixed input
+    // proof. General callers cannot attach a previously compiled definition.
+    NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,
+        std::shared_ptr<sql::internal::SQLConf>, Configure, physical::PlanIdentity,
+        physical::SessionId, const PlanningCheck &, const std::optional<Schema> &,
+        PlanningJobExecutor *, bool table_write, bool bypass_cache, const NativeResultRecipe *) const;
     // Present only for explicit advanced composition. The default application
     // owns native services, never a process-wide managed planning domain.
     const std::shared_ptr<execution::PlanningHeapHost> planning_heap_;

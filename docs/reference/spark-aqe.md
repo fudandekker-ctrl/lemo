@@ -869,7 +869,7 @@ Result Stage实际派发的上下文配套已实现：[显式捕获作用域](sp
 
 受管handler仅捕获源工厂发证的native Dispatch，后者只保存弱PP身份、标准控制块weak-self及NativeMaterializationSignal序列，无producer/Root/dispatcher/执行回调。materialize创建实际Outcome并发出请求；外部driver核该请求signal与submission实际Future同源后才创建producer（沿原guard新增显式handle+source检查入口）。owner作用域激活捕获Context/SQLConf及实际Session，然后返回既有执行线程调用原Coordinator handler，结算Future，最后消费同submission的Publication；无新调度器/线程池/Attempt选择或结果物化。正常与错误期间driver本地强持外部state，释放原生执行/worker detach之前不撤graph Root；错误捕获保原PlanningFailure及exception_ptr，不用close marker代换不可表示错误。完整AdaptiveSparkPlanExec的事件循环/重规划仍未实现，该驱动只是同一Result链的生产组合入口，尚未装成默认QueryService。
 
-普通 Result 工厂在准备时完整核对 lowering 证明、实际 source 和 Job definition，随后仅保存私有绑定中的计划身份、原生 Job 与原验证凭据引用，不再按值复制完整 `NativeRDDExecution`、Stage/Task 容器、血缘映射或无关 preparation 附件。每次 `create()` 仍经原 owner 检查 source 计划身份和 Job definition，创建独立 Result Stage；执行时继续核对传入的实际 Job、验证凭据及完整执行定义。source/Session Root、捕获请求上下文和共享 Stage-id controller 按原职责保留，不提前关闭连接，不新增缓存；需要血缘重建的 source AQE 工厂按下一段保留必要证明。
+普通 Result 工厂在准备时完整核对 lowering 证明、实际 source 和 Job definition，随后仅保存私有绑定中的计划身份、原生 Job 与原验证凭据引用，不再按值复制完整 `NativeRDDExecution`、Stage/Task 容器、血缘映射或无关 preparation 附件。每次 `create()` 仍经原 owner 检查 source 计划身份和 Job definition，创建独立 Result Stage；执行时继续核对传入的实际 Job、验证凭据及完整执行定义。source/Session Root、捕获请求上下文和共享 Stage-id controller 按原职责保留，不提前关闭连接。工厂本身不跨请求保存，另见[单阶段只读定义复用](#bound-native-result)。需要血缘重建的 source AQE 工厂按下一段保留必要证明。
 
 source AQE 动作工厂同样不再复制完整 `NativeRDDExecution`：保留 lowering 签发的 `NativeResultPlanBinding`、实际原生 Job 与原 QueryExecution/source/services Root。动作启动消费 Coordinator 传入的已有不可变执行快照，以原证明核对完整定义、真实 source/reader/Exchange 身份及 Shuffle 映射，再创建每执行独立 registry/controller；两次血缘遍历及失败收尾保持。保留接收完整 lowering 的兼容入口，仍先完整校验再交快照入口，不从快照反向重建编译产物。`native_aqe_rdd_execution` 的 source Result driver 夹具补充无关 preparation 附件释放及外来 Job definition 拒绝断言；原重复动作、重规划与取消用例保留。本增量未编译或运行，不证明 GC 时点、内存或耗时收益。
 
@@ -889,7 +889,7 @@ Result生产同链集中r1固定collector e2333c61d，产品native_result_stage.
 QueryStage ID归属核正与首包（已实现，限定验证见下）：本次实际重读固定AdaptiveSparkPlanExec.scala:205、504–535、613–668，currentStageId是单个AdaptiveSparkPlanExec实例字段；Result、Shuffle/Broadcast、TableCache和reuse都沿同一实例递增，重复执行创建新Result Stage仍继续此序列。它不属于共享AdaptiveExecutionContext.stageCache，更不是进程全局或由EP/RDD ID转换。新增owner-local受管QueryStageIdGenerator移植这一角色；原native Shuffle ObserverState以Member持该实例并在fresh分配，删除Runtime局部计数器。默认observer仍每执行创建自身实例，prepare已可注入同owner生成器，尚未与外部Result driver统一，不据此声称共享控制器已实现。保原native no-wrap边界，不新增ID恢复/输出选择或Stage状态账本。Stage夹具补同controller跨frame/GC、4 caller线程向原owner串行分配不重复、另controller独立从0开始，已由下述remote/ID组件里程碑通过；尚未默认统一Result与Shuffle controller来源。
 
 <a id="default-result-action-factory-proposal"></a>
-### 原生读路径 Result factory／控制器上下文（已接线，未编译测试）
+### 原生读路径 Result factory／控制器上下文
 
 本切片已获实现授权。固定源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AdaptiveSparkPlanExec.scala`（`currentStageId`、`createQueryStages` 重复 action 分支、Result/Exchange 创建与终态事件处理）、`QueryStageExec.scala` 的 `ResultQueryStageExec.doMaterialize`；同时核读 `AdaptiveQueryExecSuite.scala` 正常 collect 与非 AQE 独立结果对照入口。未运行 JVM suite。沿用每 action 创建新 Result Stage、单 controller ID 序列、捕获请求上下文及成功/失败原结果传播；线程执行继续使用本项目现有查询调用线程和规划 owner，不新增 Spark JVM 线程池或第二个 Job。
 
@@ -897,16 +897,25 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 **ID 与来源。** 外部 `NativeAQEControllerContext` 拥有原 `QueryStageIdGenerator` Root 和原 lowering 校验证明。每次 factory.create 都在原 owner 及捕获 Session scope 中创建新 ResultQueryStage；observer 工厂显式接收同一个 controller，并检查 native 角色、实际 heap 和 EP 定义，使用该 generator 创建各次 Shuffle metadata Stage。重复 action 延续 controller 序列，observer 的 Outcome/Publication/运行统计仍逐执行独立。诊断和恢复包装传递上下文，不替换原 observer；缺少 Result factory 的独立 observer 沿原每执行 controller 逻辑，不替换已传入的 context，也不使用 TLS、any 或共享缓存计数器传递身份。
 
-**寿命与职责。** factory 为显式外部拥有者，保留原 source RDD/PP、Session 和捕获请求；其 native artifact 副本在安装 factory 前捕获，不形成回指 factory 的环，sealed EP/RDD core 仍不存图 Root。action 保留实际 Result Stage 与必要根至 handler 返回及 observer 排空。QueryService 在结果消费前释放 action/factory 临时所有权，外部 consumer 仍沿原游标和 Worker 租约协议消费原交付结果。原 DAGScheduler、Attempt、OutputTracker、取消、ExecutionLifecycle、结果发布和表提交权威不变，不在规划层新增租约或结果编码。
+**寿命与职责。** factory 为显式外部拥有者，保留本次 source RDD/PP 或[重新绑定的结果节点](#bound-native-result)、Session 和捕获请求；其 native artifact 副本在安装 factory 前捕获，不形成回指 factory 的环，sealed EP/RDD core 仍不存图 Root。action 保留实际 Result Stage 与必要根至 handler 返回及 observer 排空。QueryService 在结果消费前释放 action/factory 临时所有权，外部 consumer 仍沿原游标和 Worker 租约协议消费原交付结果。原 DAGScheduler、Attempt、OutputTracker、取消、ExecutionLifecycle、结果发布和表提交权威不变，不在规划层新增租约或结果编码。
 
 **该首批适配边界（历史）。** 本包最初只接外层 native Result driver，handler 驱动原完整 Coordinator action。后继[阶段创建主体](#adaptive-stage-creation-translation)及串联 Hash native 接线已包含 child 就绪/Result 顺序、事件消费和重规划，不能继续把这些源码整体列为未翻译。当前全图缺口归[Hash DAG 交接包](#native-hash-dag-stage-handoff)；默认全域安装、其余 runtime 资格及运行验收仍不能据首批 Result 证据关闭。
 
-**验证状态。** 按用户要求，未编译、未运行测试或文档检查。配套夹具已增加默认 factory 交接、fresh action、共享 ID 角色、跨 heap 拒绝及重复本地结果行袋；保留原无 factory 的 sealed-artifact Runtime 释放断言以及原显式 Stage 的 local/remote/取消和恢复矩阵。新增 factory 的正式 QueryService/PG、remote 结果及最后持有释放仍需实际运行取证，未将既有 Stage 的历史结果外推为本接线通过。测试源码和静态审查不代表运行验收。
+<a id="bound-native-result"></a>
+#### 单阶段只读定义的重新绑定
+
+[ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 每次先鉴权、固定源和读取版本，再以主体、完整绑定查询编码、分区数、SQLConf 和固定表定义精确匹配。表定义包括快照、列与物理读映射、按原顺序保留重复项的文件和统计值。编译选项随 compiler 固定。变更后的键不会使用旧定义。PG 会话计划命中不能代替这些检查。[Master 进程开关](configuration.md)关闭时跳过查找和登记。
+
+[Result factory](../../modules/query/integration/src/native_result_stage.cpp) 只从实际 lowering 的确定性终端、原 Job 和同一份已校验定义签发不可变值。限无父 Stage、无 Exchange、无额外物化和请求指标绑定的固定源 Result。写入、共享规划域、动态裁剪、子查询、采样、窗口、外部回调、复杂列统计和未覆盖表达式等继续正常编译。每个 compiler 最多 16 项，先进先出。查询编码上限 64 KiB，设置和固定表合计权重 128 KiB，谱系名称和父索引 32 KiB。两份任务定义各按 256 KiB 限制，逐文件计入展开的读列。共享校验计算树另计 1 MiB，逐层按编码长度八倍加对象和子节点引用计费。这些是准入权重，实际内存另受容器、分配器和在途引用影响。超限只放弃登记。
+
+[规划入口](../../modules/query/integration/src/native_read_planning.cpp) 在当前 owner 上运行一次配置回调，创建当次连接、Session 和取消作用域。命中后在当前 heap 上按输出槽重建表达式身份和只供 Result 使用的叶节点，保留重复槽关系。[Job 绑定](../../modules/query/integration/src/native_job_compilation.cpp) 从原窄依赖重建 RDD ID、调用点、属性及指标工厂。属性或资源档案不兼容时沿同一次配置继续编译。执行仍检查实际节点、Job 和校验证明，使用本次读取事务、controller、Result Stage 和 Coordinator。不会沿用上次的连接、规划根、回调、Attempt、数据行或结果租约。会话追踪事件 `bound_result_reused` 标志本次绑定成功。
+
+依据 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `AdaptiveSparkPlanExec.withFinalPlanUpdate`、`ResultQueryStageExec.doMaterialize` 和 `SQLExecution.withThreadLocalCaptured`，每次 action 新建结果处理及上下文，沿原 Future 传播失败。Spark 在同一自适应计划上重复执行。这里独立 SQL 请求只共享已核对的原生定义。对应检查包括 `QueryPreparation.ResultReuseChargesEveryFileSchema`、`native_execution_path` 的淘汰与跨会话身份、`parameterized_cancel` 和 `worker_replacement`。这些检查不涵盖任意多阶段图的跨请求复用。
 
 
-已批准范围内的remote驱动验证补齐（已由下述同链里程碑运行）：原独立Result Stage同链场景扩为local/remote成功和预取消四组，保原全部本地/取消、行袋、54 Attempts和恢复断言。remote成功要求实际Worker descriptors且无Master result文件；核每个descriptor对应原选中source输出，先释放Result owner/GC并确认Session/PP Runtime失效，再由外部consumer续租、下载及核bytes/SHA，完成同一NULL/重复完整行袋，最后沿原RPC释放实际Worker租约。异常路径用test-only RAII回收已取得的remote key；规划层不加入租约管理或新结果编码。此包只扩原fixture，未改默认QueryService；ID生成器首包及remote夹具已由下述同一范围里程碑集中验证，不用前一local绿测替代remote证据。默认 factory 基础接线见上节，当前未编译测试。
+已批准范围内的remote驱动验证补齐（已由下述同链里程碑运行）：原独立Result Stage同链场景扩为local/remote成功和预取消四组，保原全部本地/取消、行袋、54 Attempts和恢复断言。remote成功要求实际Worker descriptors且无Master result文件；核每个descriptor对应原选中source输出，先释放Result owner/GC并确认Session/PP Runtime失效，再由外部consumer续租、下载及核bytes/SHA，完成同一NULL/重复完整行袋，最后沿原RPC释放实际Worker租约。异常路径用test-only RAII回收已取得的remote key；规划层不加入租约管理或新结果编码。此包只扩原fixture，未改默认QueryService；ID生成器首包及remote夹具已由下述同一范围里程碑集中验证，不用前一local绿测替代remote证据。该历史批次未编译测试默认 factory 基础接线，后续适配见上节。
 
-后者保原整项并实际执行local/remote成功与预取消，remote在真实规划owner释放后仍能续租、下载、核SHA及完整行袋，并由原消费者RPC释放租约；原54 Attempts/恢复及sealed-artifact释放断言保持。前者Stage实际核每controller ID跨frame/GC、64 owner排队分配唯一及新controller从0独立开始。该历史证据不认证本节新增的默认 Result factory/observer 上下文接线，也不证明全局事件重规划或跨子查询共享缓存；新旧制品的证据分别判断。无新增独立审查，默认 factory 基础接线状态见上节，其运行验收和完整控制器仍未关闭。
+后者保原整项并实际执行local/remote成功与预取消，remote在真实规划owner释放后仍能续租、下载、核SHA及完整行袋，并由原消费者RPC释放租约；原54 Attempts/恢复及sealed-artifact释放断言保持。前者Stage实际核每controller ID跨frame/GC、64 owner排队分配唯一及新controller从0独立开始。该历史证据不认证本节新增的默认 Result factory/observer 上下文接线，也不证明全局事件重规划或跨子查询共享缓存；新旧制品的证据分别判断。该历史批次未增加独立审查。默认 factory 的后续适配见上节，完整控制器的验收另计。
 
 
 <a id="aqe-propagate-empty-relation"></a>

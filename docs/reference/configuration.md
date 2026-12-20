@@ -237,6 +237,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
+| 无旧名 | `master_read_plan_reuse_enabled` | 默认开启，布尔 | Master 创建 scoped compiler 时读取 `LEMO_MASTER_READ_PLAN_REUSE_ENABLED`，控制[单阶段只读定义复用](spark-aqe.md#bound-native-result)。与 PG 会话的 `lemo.query_plan_reuse` 独立 |
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES` | `master_broadcast_description_bytes` | 67108864；0..17179869184 | Master 广播输入描述总预算 |
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES` | `master_broadcast_description_per_query_bytes` | 33554432；0..17179869184 | 单 Query 广播描述预算 |
 | `LEMO_RESULT_RETENTION_MS` | `query_result_archive_retention_ms` | 28800000；100..604800000 | HDFS 成功结果归档期限；适用的结果交付方式见[结果存储合同](../design/master.md#result-storage-modes) |

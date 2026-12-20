@@ -27,7 +27,7 @@ private:
     static Binding prepare_binding(execution::PlanningOwnerAccess &, const NativeRDDExecution &,
         execution::PlanningRDD::Ptr);
     static NativeResultStageExecution create_bound(execution::PlanningOwnerAccess &, int32_t,
-        const Binding &, execution::PlanningRDD::Ptr,
+        const Binding &, execution::SparkPlan::Ptr,
         execution::PlanningBorrow<const execution::QueryExecutionSession>, PlanningRequestContext);
     explicit NativeResultStageExecution(std::shared_ptr<Impl> value) : impl_(std::move(value)) {}
     std::shared_ptr<Impl> impl_;

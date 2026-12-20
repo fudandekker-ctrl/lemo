@@ -1,7 +1,13 @@
+#include "lemo/cli/native_read_result.hpp"
+#include "native_result_budget.hpp"
+#include "native_result_recipe.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/cli/native_result_stage.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
+#include <algorithm>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -83,7 +89,8 @@ struct NativeResultStageExecution::Impl {
 NativeResultStageExecution NativeResultStageExecution::create(e::PlanningOwnerAccess &access, int32_t stage_id,
         const NativeRDDExecution &execution, e::PlanningRDD::Ptr source,
         e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
-    return create_bound(access, stage_id, prepare_binding(access, execution, source), source, session, std::move(request));
+    const auto binding = prepare_binding(access, execution, source);
+    return create_bound(access, stage_id, binding, source->region(), session, std::move(request));
 }
 NativeResultStageExecution::Binding NativeResultStageExecution::prepare_binding(e::PlanningOwnerAccess &access,
         const NativeRDDExecution &execution, e::PlanningRDD::Ptr source) {
@@ -98,12 +105,11 @@ NativeResultStageExecution::Binding NativeResultStageExecution::prepare_binding(
     return {access.identity_key(plan), execution.query.native_job, execution.result_plan.validation_};
 }
 NativeResultStageExecution NativeResultStageExecution::create_bound(e::PlanningOwnerAccess &access, int32_t stage_id,
-        const Binding &binding, e::PlanningRDD::Ptr source,
+        const Binding &binding, e::SparkPlan::Ptr plan,
         e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
-    if (!source || !session || binding.compilation->definition != binding.validation ||
-            !access.matches_identity(binding.plan, source->region()))
+    if (!plan || !session || binding.compilation->definition != binding.validation ||
+            !access.matches_identity(binding.plan, plan))
         throw std::invalid_argument("native Result stage requires its bound source and Session");
-    const auto plan = source->region();
     (void)access.member(plan); (void)access.member(session);
     auto dispatch = native_result_stage_detail::Dispatch::create(access.identity_key(plan));
     using Capture = std::tuple<c::QualifiedNative<std::shared_ptr<native_result_stage_detail::Dispatch>>>;
@@ -221,7 +227,67 @@ private:
     std::shared_ptr<const NativeAQEControllerContext> controller_;
 };
 } // namespace
+class NativeResultRecipe final {
+public:
+    ExecutionPlan plan;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
+    AdaptiveShuffleReadPolicy policy;
+    std::shared_ptr<const NativeJobShape> shape;
+    c::PlanSchema schema;
+    physical::ResultContract contract;
+    // Preserve repeated output identities without keeping the old ExprIds.
+    std::vector<size_t> first_slots;
+};
 namespace native_result_stage_detail {
+// This owner-local leaf represents the sealed terminal definition, never an
+// input scan. It has no standalone execute path. Its exact identity is checked
+// both when creating the Result action and when the handler submits it.
+class BoundResult final : public e::LeafExecNode {
+    using Stored = typename c::FieldCodec<Attributes>::Stored;
+    struct GCArgs { GCBase base; std::tuple<Stored> fields; };
+    friend struct lemo::catalyst::NodeFactory<BoundResult>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, const NativeResultRecipe &recipe) {
+        Attributes attrs;
+        for (const auto &field : recipe.schema.fields) {
+            const auto first = recipe.first_slots.at(attrs.size());
+            const auto id = first == attrs.size() ? c::ExprId::new_expr_id() : attrs.at(first)->expr_id();
+            attrs.push_back(c::NodeFactory<c::AttributeReference>::make(access, field.name,
+                field.data_type, field.nullable, field.metadata, id,
+                std::vector<std::string>{}, std::optional<c::TypeAnnotationsPtr>{field.type_annotations}));
+        }
+        return {prepare_base(access), {c::FieldCodec<Attributes>::store(access, attrs)}};
+    }
+public:
+    BoundResult(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override {
+        auto access = c::CurrentAccess::get();
+        return c::FieldRead<Stored>::read(access, fields_.get<0>());
+    }
+    std::string node_name() const override { return "BoundNativeResult"; }
+    std::string arg_string(int32_t) const override { return "sealed terminal result"; }
+    std::string code_arguments() const override { return arg_string(0); }
+    JsonFields json_fields() const override { return {{"columns", std::to_string(fields_.get<0>().size())}}; }
+    Expressions expression_arguments() const override {
+        auto values = output();
+        return {values.begin(), values.end()};
+    }
+    Ptr copy_with_expressions(Expressions) const override {
+        throw std::logic_error("bound Result cannot change its expressions");
+    }
+    void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
+protected:
+    e::PlanningRDD::Ptr do_execute() const override {
+        throw std::logic_error("bound Result requires its native action");
+    }
+    Ptr copy_with_children(Children) const override {
+        throw std::logic_error("bound Result cannot change its source identity");
+    }
+    bool same_parameters(const e::SparkPlan &other) const override { return this == &other; }
+    size_t parameter_hash() const override { return std::hash<const void *>{}(this); }
+private:
+    c::PlanningFields<Stored> fields_;
+};
 class Factory final : public ResultActionFactory {
 public:
     Factory(e::PlanningOwnerAccess &access, const NativeRDDExecution &execution,
@@ -234,13 +300,46 @@ public:
         if (!session || execution.query.result_action_factory)
             throw std::invalid_argument("Result factory requires its original lowered source and Session");
     }
+    Factory(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr result,
+            e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request,
+            const CompiledQuery &query)
+        : owner_(access.dispatcher()), binding_({access.identity_key(result), query.native_job, query.validation}),
+          restored_(access.export_root(result)), session_(access.export_root(session)), request_(std::move(request)),
+          controller_(NativeAQEControllerContext::create(access, binding_.validation)) {}
+    std::shared_ptr<const NativeResultRecipe> capture(const NativeReadCompilationResult &result,
+            const std::shared_ptr<sql::internal::SQLConf> &conf) const {
+        const auto &plan = result.query;
+        if (!source_ || !request_.matches_sql_conf(conf) || plan.native_job != binding_.compilation ||
+                plan.validation != binding_.validation || !execution_plan_matches_validation(plan, binding_.validation))
+            return {};
+        auto shape = capture_result_shape(*binding_.compilation);
+        if (!shape) return {};
+        bool stable = false;
+        owner_.invoke([&](e::PlanningOwnerAccess &access) {
+            auto captured = request_.activate_captured();
+            auto session = access.borrow(session_);
+            auto active = session->activate_query();
+            const auto region = access.borrow(source_)->region();
+            stable = session->sql_conf() == conf && access.matches_identity(binding_.plan, region) &&
+                region->deterministic();
+        });
+        const auto &ids = result.output_expr_ids;
+        if (!stable || ids.size() != result.public_schema.fields.size()) return {};
+        std::vector<size_t> first_slots;
+        for (const auto &id : ids)
+            first_slots.push_back(std::find(ids.begin(), ids.end(), id) - ids.begin());
+        return std::make_shared<const NativeResultRecipe>(NativeResultRecipe{plan, binding_.validation,
+            *plan.adaptive->shuffle_read_policy, std::move(shape), result.public_schema, result.result,
+            std::move(first_slots)});
+    }
     std::unique_ptr<ResultAction> create() const override {
         std::unique_ptr<ResultAction> result;
         owner_.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = request_.activate_captured();
             auto active = access.borrow(session_)->activate_query();
             auto stage = NativeResultStageExecution::create_bound(access, controller_->next_id(access), binding_,
-                access.borrow(source_), access.borrow(session_), request_);
+                restored_ ? access.borrow(restored_) : access.borrow(source_)->region(),
+                access.borrow(session_), request_);
             result = std::make_unique<NativeResultAction>(std::move(stage), controller_);
         });
         return result;
@@ -249,6 +348,7 @@ private:
     e::PlanningDispatcher owner_;
     const NativeResultStageExecution::Binding binding_;
     e::PlanningRoot<const e::PlanningRDD> source_;
+    e::PlanningRoot<const e::SparkPlan> restored_;
     e::PlanningRoot<const e::QueryExecutionSession> session_;
     PlanningRequestContext request_;
     std::shared_ptr<const NativeAQEControllerContext> controller_;
@@ -258,5 +358,106 @@ std::shared_ptr<const ResultActionFactory> make_native_result_action_factory(
         e::PlanningOwnerAccess &access, const NativeRDDExecution &execution, e::PlanningRDD::Ptr source,
         e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
     return std::make_shared<native_result_stage_detail::Factory>(access, execution, source, session, std::move(request));
+}
+namespace {
+using native_result_stage_detail::Budget;
+
+bool charge_computation(Budget &budget, const TaskComputationBase &base) {
+    // Encoded bytes include the source and output contracts. Allow for the
+    // decoded region, fragment copies and the retained checked subtree.
+    if (base.range_sample() || base.range_map() || !base.metrics().empty() ||
+            !base.metric_expectations().empty() || !budget.charge(sizeof(base)) ||
+            !budget.charge(base.encoded_fragment().size(), 8) || !budget.array(base.children())) return false;
+    for (const auto &child : base.children())
+        if (!child || !charge_computation(budget, *child)) return false;
+    return true;
+}
+
+bool within_result_budget(const NativeReadCompilationResult &result) {
+    const auto &plan = result.query;
+    const auto &stage = plan.stages.front();
+    // The validation retains a second definition. Limit each copy to
+    // 256 KiB of weighted data before taking ownership of either.
+    Budget budget(256 * 1024);
+    if (!budget.charge(plan.strategy_reason.size()) || !budget.array(plan.snapshots) ||
+            !budget.array(stage.tasks) || stage.checked_computations.size() > 1) return false;
+    for (const auto &snapshot : plan.snapshots)
+        if (!budget.charge(snapshot.table_id.size()) || !budget.charge(snapshot.metadata_uri.size())) return false;
+    for (const auto &task : stage.tasks) {
+        if (!budget.array(task.inputs) || !budget.array(task.input_ports) ||
+                !budget.array(task.output_ports)) return false;
+        for (const auto &input : task.inputs)
+            if (input.producer || input.range || input.cache || input.shuffle ||
+                    !budget.charge(input.uri.size()) || !budget.schema(input.parquet_read_schema)) return false;
+        for (const auto &port : task.input_ports)
+            if (!budget.array(port.inputs)) return false;
+        for (const auto &port : task.output_ports)
+            if (!budget.array(port.key_fields)) return false;
+    }
+    const auto &contract = result.result;
+    if (!budget.array(result.public_schema.fields) || !budget.array(contract.columns) ||
+            !budget.array(contract.bindings) || !budget.array(contract.ordering)) return false;
+    for (const auto &field : result.public_schema.fields)
+        if (!field.metadata.empty() || !budget.charge(field.name.size()) ||
+                (field.type_annotations && (!field.type_annotations->fields().empty() ||
+                    !field.type_annotations->children().empty()))) return false;
+    const auto comparison = [&](const physical::ComparisonSemantics &semantics) {
+        return budget.charge(semantics.domain.size()) && budget.charge(semantics.collation.size());
+    };
+    for (const auto &column : contract.columns)
+        if (!budget.charge(column.name.size()) || !comparison(column.comparison)) return false;
+    for (const auto &key : contract.ordering)
+        if (!comparison(key.comparison)) return false;
+    const auto base = checked_stage_computation(stage, 0);
+    // The immutable checked tree is shared with validation. Account for
+    // it once, separately from the two expanded task definitions.
+    Budget checked(1024 * 1024);
+    return base && charge_computation(checked, *base);
+}
+} // namespace
+std::shared_ptr<const NativeResultRecipe> capture_result_recipe(
+        const NativeReadCompilationResult &result, const std::shared_ptr<sql::internal::SQLConf> &conf) {
+    const auto &plan = result.query;
+    const auto *factory = dynamic_cast<const native_result_stage_detail::Factory *>(plan.result_action_factory.get());
+    if (!factory || !plan.native_job || !plan.validation || plan.lifecycle || plan.preparation ||
+            plan.cache_read_fallback || !plan.cache_generations.empty() || plan.cache_preparation ||
+            plan.subquery_preparation || plan.stages.size() != 1 || !plan.historical_stages.empty()) return {};
+    const auto &job = *plan.native_job;
+    if (job.action != NativeJobCompilation::Action::Result || job.source_plan_selected ||
+            !job.preparation_stages.empty() || job.stages.size() != 1 || job.make_listener ||
+            job.registered || job.action_failed || job.make_result_observer) return {};
+    const auto &stage = plan.stages.front();
+    if (!stage.native_fragment || stage.table_output || !stage.exchanges.empty() ||
+            !stage.native_variants.empty() || !stage.shuffle_reads.empty() || stage.tasks.size() > 256 ||
+            job.stages.front().execution_stage != plan.result_stage ||
+            job.stages.front().output_port != plan.result_port) return {};
+    if (!plan.adaptive || plan.adaptive->materialization_observer || !plan.adaptive->regions.empty() ||
+            plan.adaptive->encode || plan.adaptive->select_equi_join || !plan.adaptive->shuffle_read_policy ||
+            plan.adaptive->shuffle_read_policy->definition != plan.validation ||
+            !plan.adaptive->shuffle_read_policy->groups.empty() ||
+            !plan.adaptive->shuffle_read_policy->source_groups.empty()) return {};
+    if (stage.native_fragment->payload.size() > 32 * 1024 || result.public_schema.fields.size() > 256 ||
+            !result.partition_pruning.empty() || !within_result_budget(result)) return {};
+    return factory->capture(result, conf);
+}
+std::optional<NativeReadCompilationResult> bind_result_recipe(const NativeResultRecipe &recipe,
+        e::PlanningOwnerAccess &access, e::PlanningBorrow<const e::QueryExecutionSession> session,
+        const std::shared_ptr<NativeSparkContext> &context, PlanningRequestContext request) {
+    if (!recipe.shape || !session || !request.matches_sql_conf(session->sql_conf()) ||
+            !execution_plan_matches_validation(recipe.plan, recipe.validation)) return {};
+    auto active = session->activate_query();
+    CompiledQuery query(recipe.plan);
+    query.validation = recipe.validation;
+    auto adaptive = std::make_shared<AdaptivePhysicalPlan>();
+    adaptive->shuffle_read_policy = recipe.policy;
+    query.adaptive = std::move(adaptive);
+    query.native_job = bind_result_shape(*recipe.shape, context, query);
+    if (!query.native_job) return {};
+    const auto bound = c::NodeFactory<native_result_stage_detail::BoundResult>::make(access, recipe);
+    query.result_action_factory = std::make_shared<native_result_stage_detail::Factory>(access,
+        bound, session, std::move(request), query);
+    std::vector<c::ExprId> ids;
+    for (const auto &column : bound->output()) ids.push_back(column->expr_id());
+    return NativeReadCompilationResult{std::move(query), recipe.contract, recipe.schema, std::move(ids), {}};
 }
 } // namespace lemo

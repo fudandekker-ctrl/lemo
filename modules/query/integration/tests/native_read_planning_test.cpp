@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
@@ -1867,6 +1868,33 @@ void mapped_required_read_contract() {
                 has_mapped_input |= input.parquet_read_schema == schema;
     check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
         "planning must preserve the IS NULL scan and its required field mapping");
+    // The same one-column projection must stop qualifying when the actual
+    // mapped read schema is duplicated across enough input files.
+    TableDefinition wide = mapped;
+    for (uint32_t id = 8; id < 39; ++id)
+        wide.schema.push_back({id, "col_" + std::to_string(id), {TypeKind::BigInt}, true});
+    wide.parquet_read_schema = wide.schema;
+    auto projection = test::scan_query_fixture("orders", wide);
+    auto &block = projection.native_blocks.front();
+    block.projections.resize(1);
+    block.output_schema.resize(1);
+    const auto eligible = [&] {
+        auto request_conf = sql::internal::SQLConf::create_native_safe();
+        auto result = application.compile(projection, {{"orders", wide}}, request_conf, configuration,
+            identity(), session_identity(), [] {}, block.output_schema);
+        size_t files = 0;
+        for (const auto &task : result.query.stages.at(0).tasks)
+            for (const auto &input : task.inputs) {
+                check(input.parquet_read_schema == wide.schema, "full physical mapping required per input");
+                ++files;
+            }
+        check(files == wide.files.size() && result.query.stages.size() == 1, "all mapped inputs in one stage");
+        return bool(capture_result_recipe(result, request_conf));
+    };
+    check(eligible(), "small mapped input should qualify for result reuse");
+    for (int i = 1; i < 96; ++i)
+        wide.files.emplace_back("mapped-source-" + std::to_string(i) + ".parquet");
+    check(!eligible(), "expanded per-file schema must exceed result reuse budget");
     auto incompatible = schema;
     incompatible.front().type = {TypeKind::Integer};
     rejects<ClusterQueryError>([&] {
