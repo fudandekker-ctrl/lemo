@@ -99,7 +99,9 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 拒绝及独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
 <a id="iceberg-read-fixtures"></a>
-本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。模式切换恢复另用原有夹具。
+本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。
+
+本地模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
 
 Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。本地具名读写及共享的 COW、普通种子读取和 Range 组在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
 

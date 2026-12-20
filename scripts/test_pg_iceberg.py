@@ -901,6 +901,7 @@ def main():
         rewrite_receipt = None
         rewrite_gate = None
         auto_entered, auto_release = Event(), Event()
+        missing_namespace_seen = Event()
         resume_published, resume_release = Event(), Event()
         auto_commit = None
         begin_entered, begin_release = Event(), Event()
@@ -915,7 +916,8 @@ def main():
             # consuming faults aimed at the table under test.
             table = getattr(request.message, 'table', None)
             # A slow bootstrap can overlap the selector's first namespace sweep.
-            discovery = local_auto_rewrite and request.service == 'Metadata' and request.method == 'ListTables'
+            discovery = ((local_auto_rewrite or local_rewrite_recovery)
+                         and request.service == 'Metadata' and request.method == 'ListTables')
             if input_initializing and not discovery:
                 return forward(connection, request, timeout=30)
             if table is not None and (table.ns == 'fixture' or
@@ -989,6 +991,11 @@ def main():
                 request.message.ClearField('snapshot_only')
             try:
                 reply = forward(connection, request, timeout=30)
+            except grpc.RpcError as error:
+                if (local_rewrite_recovery and discovery and request.message.catalog == 'local'
+                        and request.message.ns == 'missing_namespace' and error.code() == grpc.StatusCode.NOT_FOUND):
+                    missing_namespace_seen.set()
+                raise
             finally:
                 metadata_calls.append({'service': request.service, 'method': request.method,
                                        'elapsed_seconds': time.monotonic() - started, 'started_ns': started_ns,
@@ -1092,7 +1099,11 @@ def main():
                             '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
         # The selector polls one catalog namespace per turn. Local layout
         # checks use only dates, including their single-file input.
-        if not local_auto_rewrite:
+        if local_rewrite_recovery:
+            # The recovery target is discovered through auto=local.default.
+            # Uncreated tables from other cases would consume selector retries.
+            coordinator_args += ['--master-internal-table', 'orders=local.default.orders']
+        elif not local_auto_rewrite:
             for name in ('orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders'):
                 coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
         use_default_auto_budget = (auto_rewrite_case and not
@@ -1855,11 +1866,23 @@ def main():
             query(other_partition_insert)
             unrelated = files_at(current()) - files_at(below)
             assert len(unrelated) == 1
+            commit_budget = 35
+            if local_rewrite_recovery:
+                # Observe the intentional missing mapping before the third
+                # matching append can trigger a rewrite and stop the selector.
+                started = time.monotonic()
+                assert missing_namespace_seen.wait(commit_budget), 'missing namespace was not probed'
+                commit_budget -= time.monotonic() - started
             query(insert)
             base = current()
             try:
-                assert auto_entered.wait(35), 'automatic rewrite did not reach commit'
+                assert auto_entered.wait(commit_budget), 'automatic rewrite did not reach commit'
                 assert journal.exists() and auto_commit.base_metadata == base
+                if local_rewrite_recovery:
+                    header, digest, payload = journal.read_bytes().split(b'\n', 2)
+                    assert header == b'LEMO_RESULT_METADATA 1' and digest == hashlib.sha256(payload).hexdigest().encode()
+                    source, _, operation = shlex.split(payload.split(b'\n', 1)[0].decode())
+                    assert source == 'managed:auto:native_crash' and operation == auto_commit.operation
                 assert set(auto_commit.rewrite_files) == files_at(base) - unrelated and len(auto_commit.rewrite_files) == 3
                 with channel(endpoint) as peer:
                     assert state(peer).state == 'ready'
