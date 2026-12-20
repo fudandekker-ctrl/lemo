@@ -918,6 +918,10 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 序列与生成器 | `pg_native_generators_from`、`pg_native_generators_project_set`、`pg_native_generators_composition`、`pg_native_generators_lateral`、`pg_native_generators_prepared`、`pg_native_generators_errors` |
 | SQL 内联、ACL 与缓存生命周期 | `pg_native_sql_udf*`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
 
+C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress 的类型、分组、窗口控制和序号生成器场景分别由四个专项执行，主入口覆盖其余场景；旧的二进制模式参数改用标准 `--gtest_filter`。Dataset 的快照、输入绑定、Job 重绑定和位置拒绝保留独立入口，主入口排除这四项；计划校验与 generation 检查分别具名，共享夹具只负责构造输入。SparkPlan 的树执行与并发生命周期统一由 `spark_plan` 执行，旧 `spark_broadcast_cache` 选择器已移除。
+
+生成器与分组扩展的组合由 `pg_grouping_series` 统一维护，覆盖 ROLLUP、CUBE、空输入、重复 grouping sets 和 HAVING，并保留 ROLLUP 的显式编译检查。这五个子用例从 `pg_expression_exists_series_grouping` 迁移到该入口，子用例名保持不变；原表达式入口继续覆盖其余九个聚合与 DISTINCT 场景。
+
 旧的 `pg_sql_udf*` 选择器已移除。使用 `--tests` 时将前缀改为 `pg_native_sql_udf`，后缀和子用例名保持不变。直接调用测试脚本时改用 `--case native-sql-udf`。扩展协议的 Describe 检查由 `pg_native_sql_udf_protocol` 单独覆盖。
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。

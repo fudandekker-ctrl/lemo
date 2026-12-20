@@ -1024,7 +1024,7 @@ def run_lag_lead(*, subcase, client, db, failed, floating_file, lag_types, liter
     print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
 
 
-def run_expression_exists(*, subcase, check, client, error_evidence, evidence, grouping_series_ids, grouping_series_sql, literal, native_baseline, oracle, oracle_client, query, root):
+def run_expression_exists(*, subcase, check, client, error_evidence, evidence, literal, native_baseline, oracle, oracle_client, query, root):
     if subcase is not None and subcase not in (
         'coalesced_labels_and_range', 'inner_case_comparison', 'outer_case_equality', 'cast_equality_and_range',
         'outer_only_predicate', 'disjoined_coalesce_and_cast', 'null_and_duplicate_outer_values', 'cte_exists_aggregate_filter',
@@ -1054,8 +1054,7 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
         'series_inline_cte', 'series_materialized_cte', 'series_cte_self_join', 'series_materialized_distinct_on',
         'series_empty_cte', 'series_global_count', 'series_grouped_aggregates', 'series_empty_global_count',
         'series_empty_grouped_count', 'series_grouped_distinct_count', 'series_distinct_on_boolean', 'series_distinct_on_id_order',
-        'series_distinct_boolean', 'series_distinct_constant_tag', 'series_rollup', 'series_cube',
-        'series_empty_rollup', 'series_duplicate_grouping_sets', 'series_having_rollup', 'rollup_outer_coalesce',
+        'series_distinct_boolean', 'series_distinct_constant_tag', 'rollup_outer_coalesce',
         'narrowing_cast_in_key', 'division_by_zero_in_key', 'mixed_scope_arithmetic', 'zero_limit_still_checks_column_permissions',
         'division_by_zero_in_values', 'prepared_coalesce_and_case', 'prepared_boolean_controls', 'prepared_simple_case_controls',
         'prepared_clamp_controls', 'prepared_target_series', 'prepared_target_companion',
@@ -1337,10 +1336,6 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
         check(sql)
     if subcase in (None, 'series_distinct_constant_tag'):
         check('SELECT DISTINCT ON(tag) 7 AS tag,generate_series(1,3) AS value ORDER BY tag')
-    for case_id, sql in zip(grouping_series_ids, grouping_series_sql, strict=True):
-        if subcase in (None, case_id):
-            check(sql)
-
     for case_id, sql in (
         ('series_global_count', 'SELECT COUNT(*),generate_series(1,2) AS value FROM business.items ORDER BY value'),
         ('series_grouped_aggregates', 'SELECT a.active,COUNT(*),MIN(a.amount),generate_series(1,2) AS value FROM business.items a GROUP BY a.active HAVING COUNT(*)>0 ORDER BY a.active NULLS FIRST,value'),

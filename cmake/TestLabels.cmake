@@ -218,7 +218,6 @@ lemo_label_tests(ut
   spark_join_selection
   spark_exchange
   spark_plan
-  spark_broadcast_cache
   catalyst_resolve_lambda_variables
   catalyst_higher_order_functions
   catalyst_lambda_function
@@ -1119,7 +1118,6 @@ lemo_label_tests(plan
   spark_join_selection
   spark_exchange
   spark_plan
-  spark_broadcast_cache
   catalyst_resolve_lambda_variables
   catalyst_higher_order_functions
   catalyst_lambda_function

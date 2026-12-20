@@ -1954,8 +1954,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_expression_exists_series_projection PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_expression_exists_series_grouping --subcases
       series_global_count series_grouped_aggregates series_empty_global_count series_empty_grouped_count series_grouped_distinct_count
-      series_distinct_on_boolean series_distinct_on_id_order series_distinct_boolean series_distinct_constant_tag series_rollup
-      series_cube series_empty_rollup series_duplicate_grouping_sets series_having_rollup
+      series_distinct_on_boolean series_distinct_on_id_order series_distinct_boolean series_distinct_constant_tag
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case expression-exists)
     set_tests_properties(pg_expression_exists_series_grouping PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_expression_exists_admission --subcases

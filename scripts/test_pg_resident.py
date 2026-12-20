@@ -2833,24 +2833,10 @@ print(json.dumps(result))
                 else:
                     execute_read_case(root)
                 return
-            grouping_series_ids = (
-                'series_rollup',
-                'series_cube',
-                'series_empty_rollup',
-                'series_duplicate_grouping_sets',
-                'series_having_rollup',
-            )
-            grouping_series_sql=[
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,label,GROUPING(active,label),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<4 GROUP BY CUBE(active,label) ORDER BY GROUPING(active,label),active NULLS FIRST,label NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<0 GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY GROUPING SETS ((active),(active),()) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<3 GROUP BY ROLLUP(active) HAVING GROUPING(active)=1 OR COUNT(*)>1 ORDER BY GROUPING(active),active NULLS FIRST,value',
-            ]
             if args.case=='grouping-series':
                 from pg_resident_additional_read_cases import run_grouping_series
                 def execute_read_case(case_root):
-                    return run_grouping_series(args=args, check=check, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, query=query, root=case_root)
+                    return run_grouping_series(args=args, check=check, evidence=evidence, literal=literal, query=query, root=case_root)
                 if args.shared_native_cases:
                     run_shared_oracle_cases(execute_read_case)
                 else:
@@ -2867,7 +2853,7 @@ print(json.dumps(result))
                         evidence=[];error_evidence=[]
                         prepare_oracle_session()
                         query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
-                        run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
+                        run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                     finally:
                         try:
                             reference.close()
@@ -2879,7 +2865,7 @@ print(json.dumps(result))
                     run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
                 else:
                     case_root=root
-                    run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
+                    run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                 return
             if args.case=='boolean-exists':
                 from pg_resident_additional_read_cases import run_boolean_exists
