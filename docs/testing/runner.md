@@ -109,6 +109,8 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。上述本地和模拟 HDFS 的具名 identity 分区 DDL、本地独立 SQL DDL 用例、本地具名读写及本地共享的 COW、普通种子读取和 Range 组在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
 
+在 `pg_iceberg` 和 `pg_hdfs_iceberg` 中，`--case prepared_empty_append` 先执行原 `prepared_filtered_append` 的单行追加，再核对空追加的行数、表头和数据。`--case publication_receipt_without_manifest` 先执行原 `publication_receipt_replay` 的回执重放，再临时移走 manifest list，确认能凭回执重放，恢复文件后核对数据。两个原短用例不再单独注册。真实 HDFS 入口 `pg_hdfs_iceberg_real` 的选择保持不变。
+
 `pg_iceberg` 和 `pg_hdfs_iceberg` 默认各为[连续注册的六个读取场景](README.md#共享环境与-case-隔离)启动一次 `basic:seeded` 环境。Range 自连接使用 `--query-join-strategy shuffle` 保留分布式排序准备路径，避免小表广播后改走单分区排序。该策略适用于 `basic:range` 共享组、独立的 `read_range_close_journal_restart` 及关闭共享后的 Range 单例。模拟 HDFS 的普通读写入口不包含 Range 用例。
 
 `read_range_preparation_cancel` 在 Worker 暂停期间核对取消请求与读取身份，恢复后验证 PG 返回 `57014`、原读取已中止、读取日志排空且会话可继续查询。PG 可能在执行退出前用完释放重试。夹具确认同一执行的取消终态后，如尚无释放记录，就用该执行对应的 `request_id` 调用 [ReleaseQuery](../reference/protocols/frontend-master.md#consumer-submit-documentation-drift)。无论由谁释放，原 40 秒预算内都必须观察到同一执行、同一请求的 `query_released`。该用例保留默认消费租约，耗时不代表失联消费者自然到期的回收延迟。
