@@ -476,16 +476,20 @@ def main():
     # Named identity cases write only dates.* from business.input. Keep
     # the full schema for unfiltered DDL, recovery and real Hadoop runs.
     identity_only = ddl_case in IDENTITY_DDL_CASES and not (schema_recovery_only or real_hdfs)
-    # Only the local independent DDL cases can omit both the partition
-    # and search_path fixtures. DROP still needs orders as a permission probe.
-    local_independent_ddl = ddl_case in LOCAL_DDL_INDEPENDENT_CASES and not (hdfs_mode or schema_recovery_only)
-    local_create = local_independent_ddl and ddl_case in CREATE_TABLE_DDL_CASES
-    full_ddl_setup = sql_only and not (identity_only or local_independent_ddl)
-    bind_input_only = identity_only or local_auto_rewrite or local_create
+    # The same independent DDL cases on local storage and simulated HDFS
+    # need neither partition nor search_path fixtures. Keep orders for DROP.
+    independent_ddl = ddl_case in LOCAL_DDL_INDEPENDENT_CASES and not (real_hdfs or schema_recovery_only)
+    independent_create = independent_ddl and ddl_case in CREATE_TABLE_DDL_CASES
+    full_ddl_setup = sql_only and not (identity_only or independent_ddl)
+    bind_input_only = identity_only or local_auto_rewrite or independent_create
     local_reads = not hdfs_mode and (
         read_write_case is not None or
         (shared_reads and shared_family in ('cow', 'basic:seeded', 'basic:range')))
-    overlap_startup = not (master_scan or tpcds_partition) and (identity_only or local_reads or local_independent_ddl)
+    simulated_hdfs_workflow = hdfs_mode and not (real_hdfs or schema_recovery_only) and (
+        ddl_case is not None or read_write_case is not None or
+        (shared_reads and shared_family in ('basic:empty', 'basic:seeded')))
+    overlap_startup = not (master_scan or tpcds_partition) and (
+        identity_only or local_reads or independent_ddl or simulated_hdfs_workflow)
     if not overlap_startup:
         from pyiceberg.table import StaticTable
     webhdfs_read = '--webhdfs-read' in sys.argv
@@ -1149,7 +1153,7 @@ def main():
             coordinator_args += ['--master-frontend-role', 'overwrite_insert_only']
         if not hdfs_mode and not sql_only:
             coordinator_args += ['--master-frontend-role', 'basic_cow_writer']
-        if full_ddl_setup or local_create:
+        if full_ddl_setup or independent_create:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--master-managed-namespace', 'created=local.sql_created']
         if full_ddl_setup:

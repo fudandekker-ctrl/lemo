@@ -105,9 +105,16 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 本地和模拟 HDFS 的七个具名 identity 分区 DDL 用例各自独立启动，只绑定 `business.input`，保留空写入、分批追加和 `dates` 下的分区校验。它们不准备无关的 `orders`、`sql_created` 和 `sql_created_peer`。
 
-本地 `pg_iceberg_sql_ddl` 的独立用例（`LOCAL_DDL_INDEPENDENT_CASES`）各自启动服务，保留空写入、分批追加及三行输入核对。它们跳过分区用的 `dates` 和跨命名空间检查用的 `sql_created_peer`。其中 CREATE 用例准备 `sql_created`，只绑定 `business.input`，其余用例保留 `orders`，包括 DROP 权限检查所需的源。共享 DDL、未按用例筛选的脚本、恢复专项和 HDFS 的这些用例保留原有准备流程。
+本地 `pg_iceberg_sql_ddl` 和模拟 HDFS `pg_hdfs_iceberg_sql_ddl` 中列入 `LOCAL_DDL_INDEPENDENT_CASES` 的用例各自启动服务，保留空写入、分批追加及三行输入核对。它们跳过分区用的 `dates` 和跨命名空间检查用的 `sql_created_peer`。其中 CREATE 用例准备 `sql_created`，只绑定 `business.input`，其余用例保留 `orders`，包括 DROP 权限检查所需的源。共享 DDL 的表和命名空间保持不变。
 
-Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。上述本地和模拟 HDFS 的具名 identity 分区 DDL、本地独立 SQL DDL 用例、本地具名读写及本地共享的 COW、普通种子读取和 Range 组在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
+Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。
+
+以下场景在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。
+
+- 本地 identity 分区 DDL、上述独立 DDL、具名读写及共享的 COW、普通种子读取和 Range 组。
+- 模拟 HDFS 的具名 DDL（含准入组）、具名读写及共享的 `basic:empty` 和 `basic:seeded` 组。夹具仍先验证错误配置被拒绝及同目录重新启动，并在启动 PG 前配置 PyIceberg 的 HDFS 路径映射。
+
+未按用例筛选的完整脚本、恢复专项及真实 HDFS 保持原有准备流程。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
 
 在 `pg_iceberg` 和 `pg_hdfs_iceberg` 中，`--case prepared_empty_append` 先执行原 `prepared_filtered_append` 的单行追加，再核对空追加的行数、表头和数据。`--case publication_receipt_without_manifest` 先执行原 `publication_receipt_replay` 的回执重放，再临时移走 manifest list，确认能凭回执重放，恢复文件后核对数据。两个原短用例不再单独注册。真实 HDFS 入口 `pg_hdfs_iceberg_real` 的选择保持不变。
 
