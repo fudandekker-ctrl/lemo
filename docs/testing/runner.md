@@ -782,6 +782,8 @@ LEMO_SCHEDULER_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests scheduler_p
 
 仅复用本轮自有源码目录时可指定 `LEMO_SCHEDULER_PROCESS_RESUME`，使用新的 `LEMO_SCHEDULER_STATE_SUFFIX`，不得覆盖既有结果或借用其他 checkout 的 build；来源和制品继续通过 runner 校验。`LEMO_SCHEDULER_PIDS_LIMIT` 可显式选择 Worker 组的进程/线程配额，须随报告说明。新源码、制品、逐轮结果、Master 采样及清理状态保存在 `runs/lemo-scheduler-process-*` 和远端独立状态目录；finally 仅停止并移除本轮自有容器，不改宿主资源参数或其他服务。
 
+`worker_shuffle_busy` 和 `worker_shuffle_io_retry` 各自在单条读取通道上重叠两组请求的退避时间。第一组验证文件、内存读取各自重试一次，健康来源在等待期间可读。第二组分别验证重试耗尽后报错和切换备用来源。每组按请求核对主来源调用次数，按共享预算核对 Busy 重试总数和读取通道释放。取消、单次读取租约、永久错误和无进展超时仍分开验证。保留生产重试间隔和次数上限。
+
 Worker Shuffle 事件等待的聚焦覆盖使用 `worker_input_budget`、`worker_shuffle_contract` 和 `transport_rpc`：检查通知早于等待、订阅撤销/回调排空、满额度静默等待与取消、既有 owner/批次公平性、共享广播单需求/末需求取消，以及真实 Download 空闲/部分接收取消和同 channel 隔离。测试中的异步取消必须使用 CancellationSource 发出通知，不以反复调用检查函数的次数模拟运行时取消。既有请求数、额度、故障强度和超时保持不变；外围生命周期/网络恢复按受影响行为另选，后台维护专项不由此扩大。
 
 SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。

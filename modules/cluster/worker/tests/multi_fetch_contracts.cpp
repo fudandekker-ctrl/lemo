@@ -142,7 +142,8 @@ public:
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             return grpc::Status::CANCELLED;
         }
-        if(request->key()=="always" || (request->key().find("once")==0 && call==1)) {
+        if(request->key()=="always" || request->key()=="always-fallback" ||
+           (request->key().find("once")==0 && call==1)) {
             // Exercise whole-block restart after a partial transfer too.
             chunk.set_data(transient_io && request->key()=="once-memory"?"ready":"re");writer->Write(chunk);
             return {transient_io?(request->key()=="once-memory"?grpc::StatusCode::DEADLINE_EXCEEDED:grpc::StatusCode::UNAVAILABLE):grpc::StatusCode::RESOURCE_EXHAUSTED,"artifact transfer temporarily unavailable"};
@@ -167,28 +168,61 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
         while(!condition()) {check(std::chrono::steady_clock::now()<until,"busy fixture progress timed out");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
     };
-    for(bool memory:{false,true}) {
+    const auto check_drained = [&](ShuffleReadBudget &budget, unsigned retries) {
+        const auto stats = budget.execution_stats();
+        check(stats.threads == 1 && stats.running == 0 && stats.batches == 0 && stats.queued == 0,
+            "busy retry retained work or exceeded one reader lane");
+        check(stats.busy_retries == (transient_io ? 0u : retries), "wrong retry classification");
+    };
+    {
+        // Distinct batches have independent backoff deadlines, even on one reader.
         ShuffleReadBudget budget(100,1,1);
-        worker_detail::ShuffleInputStore store(100,"busy-inputs");
-        const std::string key=memory?"once-memory":"once-file";
-        ShuffleReadRequest request{17,{busy,key,5},root/key,digest};
-        if(memory){request.destination.clear();request.memory=store.allocate(5);}
-        ShuffleReadRequest other{18,{healthy.endpoint(),"block",5},root/(key+"-healthy"),digest};
-        std::atomic<unsigned> completed{0},healthy_done{0};
-        auto work=std::async(std::launch::async,[&] {
-            ShuffleReader{}.fetch_many({request,other},budget,[]{},[&](uint32_t input,bool success) {
-                check(success && (input==17 || input==18),"retry emitted a failed or foreign completion");
-                ++completed;if(input==18)++healthy_done;
+        const auto retry_once = [&](bool memory, std::promise<void> healthy_read) {
+            worker_detail::ShuffleInputStore store(100, "busy-inputs");
+            const std::string key = memory ? "once-memory" : "once-file";
+            const uint32_t retry_input = memory ? 19 : 17;
+            const uint32_t healthy_input = retry_input + 1;
+            ShuffleReadRequest request{retry_input, {busy,key,5}, root/key, digest};
+            if (memory) {
+                request.destination.clear();
+                request.memory = store.allocate(5);
+                check(bool(request.memory), "busy retry allocation failed");
+            }
+            ShuffleReadRequest other{healthy_input, {healthy.endpoint(),"block",5}, root/(key+"-healthy"), digest};
+            unsigned completed = 0;
+            ShuffleReader{}.fetch_many({request,other}, budget, []{}, [&](uint32_t input, bool success) {
+                check(success && (input == retry_input || input == healthy_input),
+                    "retry emitted a failed or foreign completion");
+                ++completed;
+                if (input == healthy_input) {
+                    check(service.count(key) == 1, "healthy read did not complete during its batch's backoff");
+                    healthy_read.set_value();
+                }
             });
-        });
-        wait([&]{return healthy_done.load()==1 && service.count(key)==1;});
-        check(work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,
-            "busy retry did not defer the source");
-        // A single read lane must be available to other sources during backoff.
-        work.get();check(completed==2 && service.count(key)==2,"busy completion was duplicated or request was lost");
-        check(memory?std::string(request.memory->memory.get(),5)=="ready":fingerprint_local_file(request.destination).sha256==digest,
-            "partial busy retry changed selected block bytes");
-        check(budget.execution_stats().running==0,"busy retry retained a reader lane");
+            check(completed == 2 && service.count(key) == 2,
+                "busy completion was duplicated or request was lost");
+            check(memory ? std::string(request.memory->memory.get(),5) == "ready"
+                         : fingerprint_local_file(request.destination).sha256 == digest,
+                "partial busy retry changed selected block bytes");
+        };
+        const auto start_deferred_read = [&](bool memory) {
+            std::promise<void> progress;
+            auto ready = progress.get_future();
+            auto work = std::async(std::launch::async, retry_once, memory, std::move(progress));
+            check(ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+                "healthy source did not make progress during backoff");
+            ready.get();
+            check(work.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready,
+                "busy retry did not defer the source");
+            return work;
+        };
+        // If both batches arrive together the owner limit can let the second
+        // healthy read run before its first busy request. Gate only that first turn.
+        auto file_read = start_deferred_read(false);
+        auto memory_read = start_deferred_read(true);
+        file_read.get();
+        memory_read.get();
+        check_drained(budget, 2);
     }
     {
         ShuffleReadBudget budget(100,1,1);CancellationSource cancel;std::atomic<unsigned> callbacks{0};
@@ -210,13 +244,33 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
         check(callbacks==0 && budget.execution_stats().running==0 && !fs::exists(request.destination),"cancelled busy read retained work");
     }
     {
-        ShuffleReadBudget budget(100,1,1);unsigned callbacks=0;const auto before=service.count("always");
-        ShuffleReadRequest request{31,{busy,"always",5},root/"exhausted",digest};bool failed=false;
-        try {ShuffleReader{}.fetch_many({request},budget,[]{},[&](uint32_t input,bool success){check(input==31 && !success,"wrong final busy completion");++callbacks;});}
-        catch(const ShuffleFetchFailure &error){failed=error.input==31;}
-        check(failed && callbacks==1 && service.count("always")==before+4 && budget.execution_stats().busy_retries==(transient_io?0u:3u),
-            "persistent busy did not exhaust its bounded fetch retries");
-        check(!fs::exists(request.destination),"busy exhaustion published partial data");
+        ShuffleReadBudget budget(100,1,1);
+        // Distinct artifact keys keep the two primary attempt counts observable.
+        const auto before = service.count("always");
+        auto exhausted = std::async(std::launch::async, [&] {
+            ShuffleReadRequest request{31,{busy,"always",5},root/"exhausted",digest};
+            unsigned callbacks = 0;
+            bool failed = false;
+            try {
+                ShuffleReader{}.fetch_many({request}, budget, []{}, [&](uint32_t input, bool success) {
+                    check(input == 31 && !success, "wrong final busy completion");
+                    ++callbacks;
+                });
+            } catch (const ShuffleFetchFailure &error) {
+                failed = error.input == 31;
+            }
+            check(failed && callbacks == 1 && service.count("always") == before + 4,
+                "persistent busy did not exhaust its bounded fetch retries");
+            check(!fs::exists(request.destination), "busy exhaustion published partial data");
+        });
+        ShuffleReadRequest request{61,{busy,"always-fallback",5},root/"fallback",digest};
+        request.source.fallback = healthy.endpoint();
+        request.source.fallback_key = "block";
+        ShuffleReader{}.fetch_many({request}, budget, []{}, {});
+        exhausted.get();
+        check(service.count("always-fallback") == 4 && fingerprint_local_file(request.destination).sha256 == digest,
+            "busy exhaustion lost the selected fallback output");
+        check_drained(budget, 6);
     }
     {
         ShuffleReadBudget budget(100,1,1);
@@ -225,13 +279,6 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
             budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
             "single window read did not preserve its successful read lease after busy retry");
         lease.reset();
-    }
-    {
-        ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{61,{busy,"always",5},root/"fallback",digest};
-        request.source.fallback=healthy.endpoint();request.source.fallback_key="block";
-        ShuffleReader{}.fetch_many({request},budget,[]{},{});
-        check(fingerprint_local_file(request.destination).sha256==digest && budget.execution_stats().busy_retries==(transient_io?0u:3u),
-            "busy exhaustion lost the selected fallback output");
     }
     for(const auto &key:{"missing","corrupt"}) {
         ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{41,{busy,key,5},root/key,digest};bool failed=false;
