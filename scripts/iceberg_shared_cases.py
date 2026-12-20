@@ -88,13 +88,15 @@ SHARED_CONDITIONAL_CREATE = frozenset({
 })
 
 
+RANGE_READ_CASES = (
+    'read_range_preparation_holds', 'read_range_end_response_loss',
+    'read_range_preparation_cancel', 'read_range_version_mismatch',
+)
+
 # Seeded read/admission groups. Topology, extension path and flags stay in the full identity.
 SHARED_ICEBERG_READ_GROUPS = {
     'insert_explain_admission': 'basic:empty',
-    'read_range_preparation_holds': 'basic:seeded',
-    'read_range_end_response_loss': 'basic:seeded',
-    'read_range_preparation_cancel': 'basic:seeded',
-    'read_range_version_mismatch': 'basic:seeded',
+    **dict.fromkeys(RANGE_READ_CASES, 'basic:range'),
     'read_execution_abort': 'basic:seeded',
     'read_begin_response_loss': 'basic:seeded',
     'read_end_response_loss': 'basic:seeded',

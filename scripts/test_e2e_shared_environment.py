@@ -107,6 +107,12 @@ class SharedSelection(unittest.TestCase):
                 self.assertEqual(identity, tuple([*base, *flags, '--shared-family', 'basic:seeded']))
                 seeded.append(identity)
             self.assertEqual(len(set(seeded)), 1)
+            for case in ('read_range_preparation_holds', 'read_range_end_response_loss',
+                         'read_range_preparation_cancel', 'read_range_version_mismatch'):
+                identity, selected = shared.shared_command([*base, *flags, '--case', case])
+                self.assertEqual(selected, case)
+                self.assertEqual(identity, (*base, *flags, '--shared-family', 'basic:range'))
+            self.assertIsNone(shared.shared_command([*base, *flags, '--case', 'read_range_close_journal_restart']))
             empty, _ = shared.shared_command([*base, *flags, '--case', 'insert_explain_admission'])
             self.assertNotEqual(empty, seeded[0])
             identities.append(seeded[0])
@@ -1270,6 +1276,25 @@ class TimingRecords(unittest.TestCase):
 
 
 class SeededIcebergSelection(unittest.TestCase):
+    def test_basic_read_cases_use_one_contiguous_group_per_join_strategy(self):
+        import shlex
+        from itertools import groupby
+        from e2e_case_selection import declared_workflow_cases
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        from run_tests import source_tests
+
+        commands, _ = source_tests(ROOT)
+        for entry, expected in (('pg_iceberg', {'basic:range', 'basic:seeded'}),
+                                ('pg_hdfs_iceberg', {'basic:seeded'})):
+            with self.subTest(entry=entry):
+                cases = declared_workflow_cases(shlex.split(commands[entry]))
+                groups = [(key, list(block)) for key, block in groupby(cases, SHARED_ICEBERG_READ_GROUPS.get)
+                          if key in ('basic:range', 'basic:seeded')]
+                self.assertCountEqual([key for key, _ in groups], expected)
+                for key, block in groups:
+                    self.assertCountEqual(block, [case for case, family in SHARED_ICEBERG_READ_GROUPS.items()
+                                                  if family == key])
+
     def test_combined_partition_seeds_require_a_complete_local_selection(self):
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
         base = command('unused')[:6]

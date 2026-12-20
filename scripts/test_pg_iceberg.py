@@ -27,6 +27,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from pyiceberg.table import StaticTable
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
+from iceberg_shared_cases import RANGE_READ_CASES
 from test_fixture_cleanup import cleanup_frontend
 from e2e_shared_environment import FixtureTimings, rejection_session, announce_fixture_root
 from test_pg_custom_scan import packet
@@ -195,10 +196,7 @@ READ_WRITE_CASES = (
     'hdfs_metadata_publish_exists',
     'hdfs_metadata_publish_lost',
     'hdfs_immutable_metadata_validation',
-    'read_range_preparation_holds',
-    'read_range_end_response_loss',
-    'read_range_preparation_cancel',
-    'read_range_version_mismatch',
+    *RANGE_READ_CASES,
     'read_range_close_journal_restart',
     'read_execution_abort',
     'read_begin_response_loss',
@@ -735,7 +733,8 @@ def main():
                 def table(name):
                     return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
                 check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
-            elif shared_family == 'basic:seeded' and case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch', 'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+            elif shared_family == 'basic:range' or (shared_family == 'basic:seeded' and case in (
+                    'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss')):
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
                                       store=store, faults=faults, expected=bag, master_log=current_master_log(), workers=workers)
             elif shared_family == 'join':
@@ -1130,9 +1129,14 @@ def main():
         if timestamptz_hash_join_only:
             # Verify native hash bucket routing before adaptive reducer coalescing.
             coordinator_args += ['--query-aqe-rule', 'coalesce=off']
-        if master_scan_contract:
-            # Isolate static pruning from broadcast file pruning in the on/off comparison.
+        # Automatic broadcast can make the small self-join a single partition,
+        # bypassing the distributed sort preparation these cases exercise.
+        range_read = (shared_reads and shared_family == 'basic:range') or read_write_case in (
+            *RANGE_READ_CASES, 'read_range_close_journal_restart')
+        # Master scan comparisons also isolate static pruning from broadcast pruning.
+        if range_read or master_scan_contract:
             coordinator_args += ['--query-join-strategy', 'shuffle']
+        if master_scan_contract:
             if not real_hdfs:
                 # Keep the matching row and grow only the two eliminated partitions.
                 probe_schema = root / 'probe-schema.txt'
@@ -1262,7 +1266,7 @@ def main():
         if client is None:
             client = new_ddl_client()
         timings.switch('scenario_execution')
-        if shared_reads and shared_family not in ('cow', 'basic:seeded', 'ddl:all'):
+        if shared_reads and shared_family not in ('cow', 'basic:seeded', 'basic:range', 'ddl:all'):
             run_shared_reads()
             return
         if shared_rejections:
@@ -2759,7 +2763,7 @@ def main():
         reads_drained()
         after_first = location()
         if shared_reads:
-            assert shared_family in ('cow', 'basic:seeded')
+            assert shared_family in ('cow', 'basic:seeded', 'basic:range')
             run_shared_reads()
             return
         if read_write_case in (None, 'initial_append_and_snapshot'):
@@ -3283,7 +3287,7 @@ def main():
             if read_write_case is not None:
                 return
 
-        if read_write_case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
+        if read_write_case in RANGE_READ_CASES:
             from iceberg_read_cases import check_read_fault_case
             check_read_fault_case(read_write_case, client=client, query=query, reads_drained=reads_drained,
                                   store=store, faults=faults, expected=expected, master_log=current_master_log(), workers=workers)
