@@ -103,7 +103,9 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 本地模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
 
-Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。本地具名读写及共享的 COW、普通种子读取和 Range 组在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
+本地和模拟 HDFS 的七个具名 identity 分区 DDL 用例各自独立启动，只绑定 `business.input`，保留空写入、分批追加和 `dates` 下的分区校验。它们不准备无关的 `orders`、`sql_created` 和 `sql_created_peer`。未按用例筛选的 DDL、恢复及真实 HDFS 入口保留原有准备流程。
+
+Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。上述本地和模拟 HDFS 的具名 identity 分区 DDL、本地具名读写及本地共享的 COW、普通种子读取和 Range 组在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
 
 `pg_iceberg` 和 `pg_hdfs_iceberg` 默认各为[连续注册的六个读取场景](README.md#共享环境与-case-隔离)启动一次 `basic:seeded` 环境。Range 自连接使用 `--query-join-strategy shuffle` 保留分布式排序准备路径，避免小表广播后改走单分区排序。该策略适用于 `basic:range` 共享组、独立的 `read_range_close_journal_restart` 及关闭共享后的 Range 单例。模拟 HDFS 的普通读写入口不包含 Range 用例。
 

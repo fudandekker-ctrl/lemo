@@ -151,11 +151,7 @@ ADD_COLUMN_DDL_CASES = (
     'add_column_if_exists_missing_table',
     'add_column_reject_transaction',
 )
-SQL_DDL_CASES = (
-    'optional_column_schema_change',
-    *ADD_COLUMN_DDL_CASES,
-    *DROP_TABLE_DDL_CASES,
-    *CREATE_TABLE_DDL_CASES,
+IDENTITY_DDL_CASES = (
     'identity_date',
     'identity_interleaved_append',
     'identity_integer',
@@ -163,6 +159,13 @@ SQL_DDL_CASES = (
     'identity_boolean_decimal',
     'identity_temporal_binary_float',
     'identity_time_uuid_smallint',
+)
+SQL_DDL_CASES = (
+    'optional_column_schema_change',
+    *ADD_COLUMN_DDL_CASES,
+    *DROP_TABLE_DDL_CASES,
+    *CREATE_TABLE_DDL_CASES,
+    *IDENTITY_DDL_CASES,
 )
 
 
@@ -321,6 +324,20 @@ OVERWRITE_CASES = (
     'cow_update_publication_and_restart',
 )
 
+def configure_hdfs_oracle(fixture):
+    from pyiceberg.io.pyarrow import PyArrowFileIO
+    original_parse = PyArrowFileIO.parse_location
+
+    def parse_location(uri, properties={}):
+        if uri.startswith('hdfs://'):
+            return 'file', '', str(fixture.path(uri))
+        return original_parse(uri, properties)
+
+    # Only the test transport mapping changes; PyIceberg parses the actual
+    # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
+    PyArrowFileIO.parse_location = staticmethod(parse_location)
+
+
 def main():
     shared_rejections = '--shared-ddl-admission' in sys.argv
     shared_reads = '--shared-read-cases' in sys.argv
@@ -455,9 +472,14 @@ def main():
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery)
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    overlap_startup = not (hdfs_mode or master_scan or tpcds_partition) and (
+    # Named identity cases write only dates.* from business.input. Keep
+    # the full schema for unfiltered DDL, recovery and real Hadoop runs.
+    identity_only = ddl_case in IDENTITY_DDL_CASES and not (schema_recovery_only or real_hdfs)
+    bind_input_only = identity_only or local_auto_rewrite
+    local_reads = not hdfs_mode and (
         read_write_case is not None or
         (shared_reads and shared_family in ('cow', 'basic:seeded', 'basic:range')))
+    overlap_startup = not (master_scan or tpcds_partition) and (identity_only or local_reads)
     if not overlap_startup:
         from pyiceberg.table import StaticTable
     webhdfs_read = '--webhdfs-read' in sys.argv
@@ -506,7 +528,6 @@ def main():
             from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
         else:
             from hdfs_fixture import HdfsFixture
-        from pyiceberg.io.pyarrow import PyArrowFileIO
         fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
         child_env.update(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
                          LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_AUTHORITY='warehouse',
@@ -519,14 +540,6 @@ def main():
             child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
             scan_backend = 'webhdfs'
         print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
-        original_parse = PyArrowFileIO.parse_location
-        def parse_location(uri, properties={}):
-            if uri.startswith('hdfs://'):
-                return 'file', '', str(fixture.path(uri))
-            return original_parse(uri, properties)
-        # Only the test transport mapping changes; PyIceberg parses the actual
-        # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
-        PyArrowFileIO.parse_location = staticmethod(parse_location)
 
     def object_path(uri):
         return fixture.path(uri) if fixture else Path(uri)
@@ -847,6 +860,8 @@ def main():
                                   admission_runner=shared_admission_runner if os.environ.get("LEMO_DDL_ADMISSION_FD") else None)
 
     try:
+        if hdfs_mode and not overlap_startup:
+            configure_hdfs_oracle(fixture)
         if tpcds_nightly:
             from tpcds_managed_nightly import execute_nightly, execute_pruning_suite, prepare_nightly, prepare_pruning_suite
             if pruning_suite:
@@ -876,7 +891,7 @@ def main():
         timings.switch('data_preparation')
         schema = root / 'schema.txt'
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
-        if not local_auto_rewrite:
+        if not bind_input_only:
             if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
                 run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
             first = location()
@@ -1103,7 +1118,7 @@ def main():
             # The recovery target is discovered through auto=local.default.
             # Uncreated tables from other cases would consume selector retries.
             coordinator_args += ['--master-internal-table', 'orders=local.default.orders']
-        elif not local_auto_rewrite:
+        elif not bind_input_only:
             for name in ('orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders'):
                 coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
         use_default_auto_budget = (auto_rewrite_case and not
@@ -1128,7 +1143,7 @@ def main():
             coordinator_args += ['--master-frontend-role', 'overwrite_insert_only']
         if not hdfs_mode and not sql_only:
             coordinator_args += ['--master-frontend-role', 'basic_cow_writer']
-        if sql_only:
+        if sql_only and not identity_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--master-managed-namespace', 'created=local.sql_created']
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created_peer',
@@ -1252,6 +1267,8 @@ def main():
                 initialized = executor.submit(initialize_frontend)
                 start_workers()
                 from pyiceberg.table import StaticTable
+                if hdfs_mode:
+                    configure_hdfs_oracle(fixture)
                 initialized.result()
         else:
             start_workers()
@@ -1310,7 +1327,7 @@ def main():
                                    for row in query('SELECT part_key,v FROM fixture.dpp_probe'))
             assert actual_probe == Counter(probe_rows), (actual_probe, Counter(probe_rows))
         input_initializing = False
-        if local_auto_rewrite:
+        if bind_input_only:
             source_names = ['input']
         elif overwrite_case:
             source_names = ['input', 'native_crash', 'orders']
@@ -1349,7 +1366,7 @@ def main():
             else:
                 rejection_session(root, store, new_ddl_client, reads_drained, check_shared_health)
             return
-        if sql_only and not schema_recovery_only and not (shared_reads and shared_family == 'ddl:all') and (ddl_case is None or ddl_case.startswith('identity_')):
+        if sql_only and not schema_recovery_only and not (shared_reads and shared_family == 'ddl:all') and (ddl_case is None or ddl_case in IDENTITY_DDL_CASES):
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
                                                       exercise_text, exercise_time_uuid_smallint)
