@@ -2768,7 +2768,13 @@ def main():
             if not create_recovery_only and ddl_case in (None, 'optional_column_schema_change'):
                 query('ALTER TABLE business.orders ADD COLUMN empty_note text')
                 assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
-                schema_case(True)
+                # Local recovery has its own registered workflow. HDFS and the
+                # unfiltered workflow still exercise the entire fault sequence.
+                if ddl_case == 'optional_column_schema_change' and not hdfs_mode and not schema_recovery_only:
+                    from metadata_schema_cases import check_optional_column_values
+                    check_optional_column_values(query, client, location, reads_drained, root)
+                else:
+                    schema_case(True)
             if ddl_case in ADD_COLUMN_DDL_CASES:
                 schema_case(True, case=ddl_case)
             if not schema_recovery_only and ddl_case in (None, *DROP_TABLE_DDL_CASES):
@@ -2791,7 +2797,8 @@ def main():
             (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True, 'case': ddl_case,
                 'schema_recovery_only': schema_recovery_only, 'create_recovery_only': create_recovery_only,
                 'real_hadoop': real_hdfs, 'identity_partition': partition}, indent=2) + '\n')
-            print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')
+            print('PASS SQL DDL', ddl_case or ('CREATE recovery' if create_recovery_only else
+                                             'Schema recovery' if schema_recovery_only else 'full workflow'))
             return
         insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
         assert query('SELECT COUNT(*) FROM business.orders') == [['0']]

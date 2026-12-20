@@ -113,7 +113,11 @@ Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、�
 
 本地完整 SQL DDL 入口使用 `python3 scripts/run_tests.py --tests pg_iceberg_sql_ddl --build-type Release`。除准入拒绝外，显式纳入的正常 CREATE、局部 ALTER 和发布冲突 case 也复用同一服务基座；准备、对象回收、终态历史与失败退出遵循上述共享夹具合同。注册中先连续运行共享 case，再关闭宿主执行独立恢复流程；`--case ID` 仍可只运行其中一项，报告保留其独立结果及分项耗时。HDFS DDL 保留原有入口和分组。
 
-`pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。两个专项入口不再夹带其他 DDL 家族；DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。专项耗时下降属于消除重复覆盖，不表示产品恢复机制加速。完整 DDL 入口的 case、断言与资源预算不变。
+<a id="iceberg-schema-recovery"></a>
+
+`pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。
+
+本地 `--tests pg_iceberg_sql_ddl --case optional_column_schema_change` 验证空表和已有数据时的可空列变更，检查原字段及快照保持不变，并用 SQL 和 PyIceberg 核对旧行补 NULL、新行显式 NULL、空字符串和普通文本。需要完整的 Schema 故障恢复覆盖时，运行 `--tests pg_iceberg_schema_recovery`。本地具名加列用例不再重复执行这条故障链。模拟和真实 HDFS 的同名用例、未指定 DDL case 的完整脚本流程仍执行原故障链。用例注册及资源预算不变。
 
 `pg_resident_protocol_recovery --case worker_replacement` 与 `pg_native_lifecycle_recovery --case replace_killed_worker_during_query` 共用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；上述两个具名 Worker 替换用例将测试 Master 成员租约设为 3000 ms（原生生命周期仍支持整族选择时使用该配置；resident-lifecycle 整族选择保留默认租约），Worker 按注册回执自动调整心跳；其他用例及生产默认租约不变，Task 超时不变。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
 
