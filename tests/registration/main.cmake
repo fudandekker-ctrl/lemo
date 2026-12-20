@@ -1588,6 +1588,8 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-lifecycle)
     lemo_add_e2e_workflows(pg_resident_session_objects --subcases
       prepared_session_isolation discard_sequences discard_temporary_objects
+      simple_plan_repeated_select simple_plan_view_fallback simple_plan_query_id
+      simple_plan_binding_changes simple_plan_revoke simple_plan_concurrent_ddl
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-lifecycle)
     lemo_add_e2e_workflows(pg_resident_portal_schema --subcases
       portal_schema_distinct_count_stddev portal_schema_stddev_distinct_count portal_schema_decimal_round portal_schema_division_round

@@ -334,7 +334,18 @@ static void check_business_admission(LemoPgAdmissionPhase phase, Query *query, P
     ExecCheckPermissions(query->rtable, query->rteperminfos, true);
 }
 
+static List *simple_plan(RawStmt *raw, const char *text) {
+    /* Never elide another extension's analysis or planning hook. */
+    if (old_analyze || old_planner || post_parse_analyze_hook != analyze ||
+        planner_hook != plan_business) return NIL;
+    return lemo_pg_simple_plan(raw, text);
+}
+
+static List *(*simple_plan_hook)(RawStmt *, const char *) = simple_plan;
+
 void _PG_init(void){
+    lemo_pg_register_plan_reuse();
+    *find_rendezvous_variable("lemo.simple_plan_v1") = &simple_plan_hook;
     lemo_pg_admission_hook = check_business_admission;
     /* Reject obsolete placeholders before they can silently fall back to defaults. */
     if (GetConfigOptionByName("lemo.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));

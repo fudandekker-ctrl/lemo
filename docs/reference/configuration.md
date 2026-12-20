@@ -299,12 +299,13 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## PG 会话参数
 
-当前注册 11 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
+当前注册 12 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
 
 | 旧名称（已移除） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `lemo.master_endpoint` | `frontend_pg_master_endpoint` | 空；PGC_SUSET | 可信 Master 地址，由管理角色设置 |
 | `lemo.partitions` | `query_partitions` | 2；1..10000；PGC_USERSET | 业务查询分区数 |
+| 无 | `query_plan_reuse` | 布尔，默认 on，PGC_USERSET | 当前会话后续单条 SELECT 可使用[会话计划复用](../design/frontend.md#简单查询的会话计划复用)。SET 为 off 时停止查找和新增，已有 Portal 不受影响。无别名。 |
 | `lemo.batch_rows` | `query_result_batch_rows` | 256；1..1024；PGC_USERSET | 结果 wire 批次最大行数，非 DuckDB chunk 大小 |
 | `lemo.batch_bytes` | `query_result_batch_bytes` | 262144；256..1048576；PGC_USERSET | 结果 wire 批次最大编码字节数 |
 | `lemo.write_operation` | `query_write_operation_id` | NULL；PGC_USERSET；32 位小写十六进制 | 客户端管理写操作 ID |

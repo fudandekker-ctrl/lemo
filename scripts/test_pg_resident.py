@@ -1210,7 +1210,7 @@ def main():
                     stats={key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
                     assert stats['backend_pid']==client.key[0]
                     if args.subcase in SHARED_SESSION_CASES:
-                        check_session_behavior(subcase=args.subcase, sockets=sockets, client=client,
+                        check_session_behavior(frontend=frontend, subcase=args.subcase, sockets=sockets, client=client,
                             query=query, failed=failed, literal=literal, empty_registry=empty_session_registry)
                     else:
                         permission_case = args.subcase in SHARED_PERMISSION_PROTOCOL_CASES

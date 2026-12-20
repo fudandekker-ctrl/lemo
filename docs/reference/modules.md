@@ -752,7 +752,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 
 ## PG 常驻入口与运行状态
 
-`modules/frontend/postgres/src/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
+`modules/frontend/postgres/src/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；[pg/simple_plan.c](../../modules/frontend/postgres/src/pg/simple_plan.c) 使用 PG 原生计划缓存管理[简单查询的会话计划复用](../design/frontend.md#简单查询的会话计划复用)；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
 
 PG Portal 经 gateway 取批和关闭消费。PG 错误、事务和子事务回调及上下文回调负责清理本地句柄。批次重放归 `lemo_result`，Worker 的 `ResultStore` 管理结果文件与租约。源码归属见[共用结果读取适配](#共用结果读取适配)，当前能力与验证见[常驻 frontend](../guides/deployment/frontend.md)。
 
