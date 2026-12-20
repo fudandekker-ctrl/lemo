@@ -8,6 +8,7 @@ import socket
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 import os
 import re
@@ -23,9 +24,6 @@ import time
 from threading import Barrier, Event
 
 import grpc
-import pyarrow as pa
-import pyarrow.parquet as pq
-from pyiceberg.table import StaticTable
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
 from iceberg_shared_cases import RANGE_READ_CASES
 from test_fixture_cleanup import cleanup_frontend
@@ -457,6 +455,11 @@ def main():
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery)
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
+    overlap_startup = not (hdfs_mode or master_scan or tpcds_partition) and (
+        read_write_case is not None or
+        (shared_reads and shared_family in ('cow', 'basic:seeded', 'basic:range')))
+    if not overlap_startup:
+        from pyiceberg.table import StaticTable
     webhdfs_read = '--webhdfs-read' in sys.argv
     if webhdfs_read:
         assert hdfs_mode
@@ -821,9 +824,23 @@ def main():
         from iceberg_ddl_admission_fixture import serve_admission
         serve_admission(int(os.environ["LEMO_DDL_ADMISSION_FD"]), check)
 
+    @lru_cache(maxsize=1)
+    def independent_source():
+        # The managed input is seeded through SQL. Only the file-based
+        # checks need this independent Arrow input, once per fixture.
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        source = root / 'source.parquet'
+        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
+                                 'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
+                                                     None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
+        return source
+
     def schema_case(enable_sql, *, case=None):
         nonlocal service
         from metadata_schema_cases import exercise as exercise_schema
+        if case is None:
+            independent_source()
         service = exercise_schema(binary, metadata, endpoint, store, root, schema, child_env, service,
                                   start, run, object_path, query, client, frontend, reads_drained,
                                   new_ddl_client, faults, restart_ddl_frontend, enable_sql, case=case,
@@ -862,12 +879,6 @@ def main():
         if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
             run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
         first = location()
-        source = root / 'source.parquet'
-        # Retain the independent Arrow input consumed by GC/format fixtures;
-        # This file is never registered as the input table with Master.
-        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
-                                'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
-                                                    None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
@@ -1176,7 +1187,7 @@ def main():
         coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
         timings.switch('master_start')
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
-        timings.switch('worker_start')
+        timings.switch('worker_start_frontend_init_oracle' if overlap_startup else 'worker_start')
         workers, worker_endpoints = [], []
         worker_env = dict(child_env, LEMO_WORKER_SLOTS='10' if use_default_auto_budget else '1',
                           LEMO_STORAGE_HDFS_USER='worker-reader')
@@ -1190,24 +1201,45 @@ def main():
             worker_env.update(LEMO_WORKER_SLOTS='2', LEMO_WORKER_ENGINE_MEMORY_BYTES=str(3 * 1024**3))
         if benchmark_source or pruning_suite or master_scan_contract:
             worker_env['LEMO_QUERY_TRACE_ENABLED'] = '1'
-        for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
-            worker, worker_endpoint = start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
-                  'worker', worker_env)
-            workers.append(worker)
-            worker_endpoints.append(worker_endpoint)
-        if import_sources and not reuse_seed:
-            from managed_table_fixture import initialize_parquet_table,parquet_columns
-            for name,paths in import_sources.items():
-                initialize_parquet_table(binary,endpoint,master_ep,getpass.getuser(),name,
-                    'local.seed.'+name,'seed-'+name,paths,parquet_columns(paths[0]),root,
-                    partitions=max(1,len(paths)),timeout=1800)
-        timings.switch('frontend_init')
-        password = root / 'password'
-        password.write_text('iceberg-test\n')
-        password.chmod(0o600)
-        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', deps,
-             '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', master_ep, '--frontend-pg-port', '55442', '--frontend-pg-socket-directory', sockets,
-             '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
+
+        def start_workers():
+            for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
+                worker, worker_endpoint = start(
+                    [binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'], 'worker', worker_env)
+                workers.append(worker)
+                worker_endpoints.append(worker_endpoint)
+            if import_sources and not reuse_seed:
+                from managed_table_fixture import initialize_parquet_table, parquet_columns
+                for name, paths in import_sources.items():
+                    initialize_parquet_table(
+                        binary, endpoint, master_ep, getpass.getuser(), name,
+                        'local.seed.' + name, 'seed-' + name, paths, parquet_columns(paths[0]), root,
+                        partitions=max(1, len(paths)), timeout=1800)
+
+        def initialize_frontend():
+            password = root / 'password'
+            password.write_text('iceberg-test\n')
+            password.chmod(0o600)
+            init = [sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend,
+                    '--frontend-pg-dependency-directory', deps, '--frontend-pg-module-path', module,
+                    '--frontend-pg-master-endpoint', master_ep, '--frontend-pg-port', '55442',
+                    '--frontend-pg-socket-directory', sockets, '--frontend-pg-listen-address', '',
+                    '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust']
+            run(init)
+
+        if overlap_startup:
+            # init provisions only the private PG directory. Keep worker
+            # registration on the main thread and join init before PG start
+            # or cleanup, even if a worker or the oracle import fails.
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                initialized = executor.submit(initialize_frontend)
+                start_workers()
+                from pyiceberg.table import StaticTable
+                initialized.result()
+        else:
+            start_workers()
+            timings.switch('frontend_init')
+            initialize_frontend()
         timings.switch('frontend_start_bootstrap')
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
@@ -1506,6 +1538,8 @@ def main():
             return
         if auto_rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
+            worker, = workers
+            worker_endpoint, = worker_endpoints
             table = dict(catalog='local', ns='default', name='native_crash')
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
             other_partition_insert = insert + 'user_id = 2'
@@ -2693,6 +2727,7 @@ def main():
             partition = None
             if real_hdfs and ddl_case in (None, 'real_partition_recovery'):
                 from metadata_partition_sql_cases import exercise as exercise_partition
+                independent_source()
                 partition = exercise_partition(binary, endpoint, store, root, fixture, run, query, client,
                                                new_ddl_client, faults, restart_metadata,
                                                dict(zip(worker_endpoints, workers)), replace_worker)
@@ -3410,7 +3445,7 @@ def main():
                 query("ALTER FOREIGN TABLE business.gc_orders OPTIONS (SET table_id '" + new_id + "')")
                 assert query('SELECT COUNT(*) FROM business.gc_orders') == [['0']]
                 reads_drained(('drop-held', 'drop-new-reader'))
-            service = exercise(binary, metadata, endpoint, store, root, source, schema, fixture, child_env,
+            service = exercise(binary, metadata, endpoint, store, root, independent_source(), schema, fixture, child_env,
                                service, start, run, object_path, bag, before_drop, after_recreate,
                                read_recovery=read_recovery if read_gc_restart else None, case=read_write_case)
             if read_write_case is not None:
@@ -3424,7 +3459,7 @@ def main():
         if real_hdfs and (read_write_case is None or read_write_case.startswith('manifest_rewrite_')):
             from metadata_manifest_rewrite_cases import exercise as exercise_rewrite
             rewrite = exercise_rewrite(
-                binary, metadata, root, schema, source, fixture, child_env, start, run, case=read_write_case,
+                binary, metadata, root, schema, independent_source(), fixture, child_env, start, run, case=read_write_case,
             )
             if read_write_case is not None:
                 return

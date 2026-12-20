@@ -38,7 +38,7 @@ class FixtureTimings:
         try:
             temporary.write_text(json.dumps({'version': 1, 'status': status,
                 'total_seconds': time.monotonic() - self.started, 'phases': self.records,
-                'scope': 'fixture creation through cleanup; excludes Python startup/imports'}, indent=2) + '\n')
+                'scope': 'fixture creation through cleanup; excludes Python startup and pre-fixture imports'}, indent=2) + '\n')
             temporary.replace(self.path)
         except OSError as error:
             print('Fixture timing unavailable: ' + str(error), file=sys.stderr, flush=True)

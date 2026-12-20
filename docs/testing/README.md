@@ -264,7 +264,7 @@ Spark INSERT 的 23 项准入拒绝及 8 项成功写入通过 [共享 writer �
 
 环境按完整启动命令区分，只在本轮夹具中复用，不接管其他任务或历史运行的服务。根据实际收集的下一项判断最后一次使用，在该 case 的预算内关闭环境；进入独立场景或不同配置前也确认旧环境已关闭，避免额外占用未计账的服务资源。case 失败后退出该环境；只有原夹具确认清理完成才能重新创建，清理未知时阻止后续复用或替代启动，并保留现场。pytest session 结束负责兜底关闭；关闭失败仍作为失败报告。每项保留原 case ID、断言及单一超时预算，启动和执行不能各获得一份完整超时。
 
-`LEMO_E2E_SHARED_ENVIRONMENTS=0` 可显式选择原独立环境路径，用于同制品、同参数的对照。共享路径的启动和关闭记录于 pytest 证据目录内的 `e2e-shared-*/environment.json`，工作进程输出保存为同目录 `worker.log`。Iceberg、共享 resident 和 Catalog 场景目录的 `timing.json` 记录准备、服务启动、PG 初始化与 bootstrap、来源绑定、执行及清理区间；共享 case 的准备、断言和清理分项另存 Iceberg 的 `shared-cases/<case>.json` 或 resident 的 `shared-cases/<case>/timing.json`。报告通过 case properties 链接这些记录。首次 case 的 pytest 墙钟包含环境获取成本，共享组启动时间和逐 case 时间存在包含关系，不直接相加；子脚本阶段计时不含 Python 启动和模块导入。源码接入不等于实际收益已经验证。
+`LEMO_E2E_SHARED_ENVIRONMENTS=0` 可显式选择原独立环境路径，用于同制品、同参数的对照。共享路径的启动和关闭记录于 pytest 证据目录内的 `e2e-shared-*/environment.json`，工作进程输出保存为同目录 `worker.log`。Iceberg、共享 resident 和 Catalog 场景目录的 `timing.json` 记录准备、服务启动、PG 初始化与 bootstrap、来源绑定、执行及清理区间；共享 case 的准备、断言和清理分项另存 Iceberg 的 `shared-cases/<case>.json` 或 resident 的 `shared-cases/<case>/timing.json`。报告通过 case properties 链接这些记录。首次 case 的 pytest 墙钟包含环境获取成本，共享组启动时间和逐 case 时间存在包含关系，不直接相加。子脚本阶段计时不含 Python 启动和夹具创建前的模块导入。夹具内的按需导入计入对应阶段，见 [Iceberg 夹具计时](runner.md#iceberg-read-fixtures)。源码接入不等于实际收益已经验证。
 
 ### 断言所有权与夹具原则
 
