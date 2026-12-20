@@ -101,6 +101,8 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="iceberg-read-fixtures"></a>
 `pg_iceberg` 和 `pg_hdfs_iceberg` 默认各为[连续注册的六个读取场景](README.md#共享环境与-case-隔离)启动一次 `basic:seeded` 环境。Range 自连接使用 `--query-join-strategy shuffle` 保留分布式排序准备路径，避免小表广播后改走单分区排序。该策略适用于 `basic:range` 共享组、独立的 `read_range_close_journal_restart` 及关闭共享后的 Range 单例。模拟 HDFS 的普通读写入口不包含 Range 用例。
 
+`read_range_preparation_cancel` 在 Worker 暂停期间核对取消请求与读取身份，恢复后验证 PG 返回 `57014`、原读取已中止、读取日志排空且会话可继续查询。PG 可能在执行退出前用完释放重试。夹具确认同一执行的取消终态后，如尚无释放记录，就用该执行对应的 `request_id` 调用 [ReleaseQuery](../reference/protocols/frontend-master.md#consumer-submit-documentation-drift)。无论由谁释放，原 40 秒预算内都必须观察到同一执行、同一请求的 `query_released`。该用例保留默认消费租约，耗时不代表失联消费者自然到期的回收延迟。
+
 本地完整 SQL DDL 入口使用 `python3 scripts/run_tests.py --tests pg_iceberg_sql_ddl --build-type Release`。除准入拒绝外，显式纳入的正常 CREATE、局部 ALTER 和发布冲突 case 也复用同一服务基座；准备、对象回收、终态历史与失败退出遵循上述共享夹具合同。注册中先连续运行共享 case，再关闭宿主执行独立恢复流程；`--case ID` 仍可只运行其中一项，报告保留其独立结果及分项耗时。HDFS DDL 保留原有入口和分组。
 
 `pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。两个专项入口不再夹带其他 DDL 家族；DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。专项耗时下降属于消除重复覆盖，不表示产品恢复机制加速。完整 DDL 入口的 case、断言与资源预算不变。

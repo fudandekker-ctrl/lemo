@@ -1,6 +1,8 @@
 """Original Iceberg seed selection and read/COW assertions for both fixture paths."""
 from collections import Counter
 from decimal import Decimal
+import json
+import time
 
 def prepare_typed_pruning(query, location, client, case=None):
     from metadata_partition_sql_cases import (
@@ -313,7 +315,66 @@ def range_read_rows(expected):
     return [[str(key)] for key in sorted(counts) for _ in range(counts[key] ** 2)]
 
 
-def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected, master_log=None, workers=()):
+def _range_events(path):
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        try:
+            yield json.loads(line[line.index('{'):])
+        except ValueError:
+            continue  # Non-JSON diagnostics or an incomplete final log line.
+
+
+def _release_range_request(endpoint, request_id, timeout):
+    import grpc
+    from grpc_transport import call, channel, message_class, method_descriptor
+
+    request_type = message_class(method_descriptor('Cluster', 'ReleaseQuery').input_type)
+    with channel(endpoint) as peer:
+        try:
+            reply = call(peer, 'Cluster', 'ReleaseQuery', request_type(request_id=request_id), timeout=timeout)
+        except grpc.RpcError as error:
+            if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                return False  # Admission was busy. Retry only the same request.
+            # A timed-out call may own cleanup, or PG may have won the race.
+            # Stop issuing RPCs and require the matching release record.
+            if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+                return True
+            if error.code() == grpc.StatusCode.INVALID_ARGUMENT and error.details() in (
+                    'query cleanup already in progress', 'unknown query (released or expired)'):
+                return True
+            raise
+    assert reply.state == 'released', reply
+    return True
+
+
+def _finish_cancelled_range(master_log, master_endpoint, query_id):
+    # PG can exhaust its release attempts while the Workers are stopped. After
+    # terminal cancellation the fixture can release the exact consumer handle.
+    deadline = time.monotonic() + 40
+    awaiting_receipt = False
+    while True:
+        records = [r for r in _range_events(master_log) if r.get('query_id') == query_id
+                   and r.get('event') in ('planning_job_started', 'query_cancel_requested',
+                                          'query_state', 'query_released')]
+        requests = {r['request_id'] for r in records}
+        assert len(requests) == 1, ('ambiguous Range request', query_id, requests)
+        request_id, = requests
+        events = {r['event'] for r in records}
+        assert request_id and {'planning_job_started', 'query_cancel_requested'} <= events, records
+        terminal = any(r['event'] == 'query_state' and r['state'] == 'cancelled' for r in records)
+        if 'query_released' in events:
+            assert terminal and all(r['state'] == 'cancelled' for r in records if r['event'] == 'query_released'), records
+            return
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, ('cancelled query retained', query_id, request_id, events)
+        if terminal and not awaiting_receipt:
+            awaiting_receipt = _release_range_request(master_endpoint, request_id, min(5, remaining))
+        time.sleep(.1)
+
+
+def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected, master_log=None,
+                          workers=(), master_endpoint=None):
     """Original terminal read failure assertions; unknown cleanup retires the host."""
     import sqlite3
     if case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
@@ -328,21 +389,9 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
                     "FROM ice_read_transactions t JOIN ice_read_identity i "
                     "ON i.catalog=t.catalog AND i.transaction_id=t.transaction_id "
                     "WHERE t.ns='default' AND t.name='orders'")}
-        import json
-        import time
         assert master_log is not None, 'Range evidence requires the real QueryService log'
         def event_ids(event, path=master_log):
-            identities = set()
-            if not path.exists():
-                return identities
-            for line in path.read_text().splitlines():
-                try:
-                    record = json.loads(line[line.index('{'):])
-                except (ValueError, json.JSONDecodeError):
-                    continue
-                if record.get('event') == event:
-                    identities.add(record['query_id'])
-            return identities
+            return {r['query_id'] for r in _range_events(path) if r.get('event') == event}
         def preparation_ids():
             return event_ids('planning_job_started')
         before_jobs = preparation_ids()
@@ -435,14 +484,10 @@ def check_read_fault_case(case, *, client, query, reads_drained, store, faults, 
             assert not faults['drop_read_end'], 'read end response loss was not reached'
         if cancelled:
             assert acquired.keys() == acquired_inflight.keys(), acquired
-            # PG may cancel before a terminal release is accepted. Keep the
-            # original consumer lease and observe the same execution retire.
             cancelled_ids = event_ids('query_cancel_requested') & (preparation_ids() - before_jobs)
             assert len(cancelled_ids) == 1, cancelled_ids
-            deadline = time.monotonic() + 40
-            while not cancelled_ids <= event_ids('query_released'):
-                assert time.monotonic() < deadline, ('cancelled query retained', cancelled_ids)
-                time.sleep(.1)
+            assert master_endpoint, 'Range cancellation requires the fixture Master'
+            _finish_cancelled_range(master_log, master_endpoint, cancelled_ids.pop())
     elif case == 'read_execution_abort':
         reads_drained()
         with sqlite3.connect(store / 'catalog.db') as db:

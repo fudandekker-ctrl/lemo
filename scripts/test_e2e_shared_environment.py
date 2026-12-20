@@ -1275,6 +1275,100 @@ class TimingRecords(unittest.TestCase):
                 {'phase': 'data_preparation', 'seconds': 2}, {'phase': 'case_execution', 'seconds': 3}])
 
 
+class RangeReleaseRpc(unittest.TestCase):
+    def test_only_busy_admission_retries_and_uncertain_release_requires_evidence(self):
+        from contextlib import nullcontext
+        from iceberg_read_cases import _release_range_request
+
+        class RpcError(Exception):
+            def code(self):
+                return self.args[0]
+
+            def details(self):
+                return self.args[1]
+
+        codes = Mock()
+        transport = Mock()
+        transport.channel.return_value = nullcontext()
+        transport.message_class.return_value = SimpleNamespace
+        grpc = SimpleNamespace(RpcError=RpcError, StatusCode=codes)
+        with patch.dict(sys.modules, grpc=grpc, grpc_transport=transport):
+            for code, detail, wait in (
+                (codes.RESOURCE_EXHAUSTED, 'query release registry busy; retry the same query', False),
+                (codes.DEADLINE_EXCEEDED, 'deadline exceeded', True),
+                (codes.INVALID_ARGUMENT, 'query cleanup already in progress', True),
+                (codes.INVALID_ARGUMENT, 'unknown query (released or expired)', True),
+            ):
+                with self.subTest(detail=detail):
+                    transport.call.side_effect = RpcError(code, detail)
+                    self.assertIs(_release_range_request('master', 'handle', 5), wait)
+                    self.assertEqual(transport.call.call_args.args[3].request_id, 'handle')
+            transport.call.side_effect = RpcError(codes.INVALID_ARGUMENT, 'query is not terminal')
+            with self.assertRaises(RpcError):
+                _release_range_request('master', 'handle', 5)
+
+
+class CancelledRangeCleanup(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.log = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'master.log'
+        self.release = stack.enter_context(patch('iceberg_read_cases._release_range_request'))
+        self.clock = stack.enter_context(patch('iceberg_read_cases.time'))
+        self.clock.monotonic.side_effect = range(0, 50, 5)
+        self.record('planning_job_started', state='running')
+        self.record('query_cancel_requested', state='running')
+
+    def finish(self):
+        from iceberg_read_cases import _finish_cancelled_range
+        _finish_cancelled_range(self.log, 'master', 'execution')
+
+    def record(self, event, *, state='cancelled', query='execution', request='handle'):
+        with self.log.open('a') as log:
+            log.write(json.dumps(dict(event=event, state=state, query_id=query, request_id=request)) + '\n')
+
+    def test_waits_for_terminal_then_retries_only_the_same_handle(self):
+        self.record('query_released', query='other', request='other-handle')
+        self.release.side_effect = [False, True]
+
+        def advance(_):
+            if self.clock.sleep.call_count == 1:
+                self.release.assert_not_called()
+                self.record('query_state')
+            elif self.clock.sleep.call_count == 3:
+                self.record('query_released')
+            else:
+                self.assertLess(self.clock.sleep.call_count, 4)
+
+        self.clock.sleep.side_effect = advance
+        self.finish()
+        self.assertEqual(self.release.call_count, 2)
+        for attempt in self.release.call_args_list:
+            self.assertEqual(attempt.args, ('master', 'handle', 5))
+
+    def test_pg_release_needs_no_second_release(self):
+        self.record('query_state')
+        self.record('query_released')
+        self.finish()
+        self.release.assert_not_called()
+
+    def test_conflicting_handle_does_not_release_either_request(self):
+        self.record('query_state', request='another')
+        with self.assertRaisesRegex(AssertionError, 'ambiguous Range request'):
+            self.finish()
+        self.release.assert_not_called()
+
+    def test_rpc_completion_cannot_replace_the_matching_release_record(self):
+        self.record('query_state')
+        self.record('query_released', query='other', request='other-handle')
+        self.release.return_value = True
+        self.clock.monotonic.side_effect = [0, 1, 2, 41]
+        with self.assertRaisesRegex(AssertionError, 'cancelled query retained'):
+            self.finish()
+        self.release.assert_called_once()
+
+
 class SeededIcebergSelection(unittest.TestCase):
     def test_basic_read_cases_use_one_contiguous_group_per_join_strategy(self):
         import shlex

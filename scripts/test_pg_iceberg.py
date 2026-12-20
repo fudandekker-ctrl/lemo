@@ -736,7 +736,8 @@ def main():
             elif shared_family == 'basic:range' or (shared_family == 'basic:seeded' and case in (
                     'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss')):
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
-                                      store=store, faults=faults, expected=bag, master_log=current_master_log(), workers=workers)
+                                      store=store, faults=faults, expected=bag, master_log=current_master_log(),
+                                      workers=workers, master_endpoint=master_ep)
             elif shared_family == 'join':
                 join_partition_cases(root, join_log, query, reads_drained,
                     join_heads['events'], enabled=join_enabled, case=case)
@@ -3290,7 +3291,8 @@ def main():
         if read_write_case in RANGE_READ_CASES:
             from iceberg_read_cases import check_read_fault_case
             check_read_fault_case(read_write_case, client=client, query=query, reads_drained=reads_drained,
-                                  store=store, faults=faults, expected=expected, master_log=current_master_log(), workers=workers)
+                                  store=store, faults=faults, expected=expected, master_log=current_master_log(),
+                                  workers=workers, master_endpoint=master_ep)
             return
 
         if read_write_case in (None, 'read_execution_abort'):
