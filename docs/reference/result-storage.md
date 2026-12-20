@@ -61,7 +61,7 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 ## 验证入口与限制
 
-结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、`hdfs_result_contract`、`s3_write`、`hdfs_transport` 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
+结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
 
 <a id="sealed-empty-result"></a>
 ## 封存的终端空结果

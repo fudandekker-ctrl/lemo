@@ -1996,3 +1996,12 @@ cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 
 新增 dataset_location_rejections、dataset_input_snapshot、dataset_job_rebinding 三个具名入口，扩展既有 dataset_test.cpp，新增测试文件/class 均为 0。分别检查身份/摘要/位置拒绝后的 epoch 和选择不变；输入快照跨失效、替换、release 的不可变所有权；begin_job 非法域拒绝后的状态保留与合法同域重绑的 generation 推进。业务源码不修改。正式 runner 最终 23 个主入口和文档检查通过，证据为 runs/test-runner/20261213T015000Z-47f7897e；独立隔离快照静态复审未发现可操作问题。基线为 runs/test-runner/20261212T171728Z-a8181dec 的 OutputTracker 行 48.1%、分支 35.1%，本次相同测试集合加新增入口后，行覆盖率为 203/320（63.4%），分支为 116/228（50.9%）。规划替换边界已有 native_job_test.cpp 对已选输出拒绝重写及 source graph 安装/失败边界的断言，本轮未执行该完整 native Job 专项；未将该部分写为本轮验证通过。未覆盖的准备/压缩空桶和重规划分支仍需后续专项，不将本轮增量写为整个类完成。
 
 上述三个后续入口现已适配为 Dataset 的具名 GoogleTest TEST；旧覆盖率报告属于迁移前制品，迁移后 dataset 全套、四个独立入口和文档检查均通过，证据为 runs/test-runner/20261213T021750Z-aede71c5；独立复审核对 TEST/filter/注册及旧用例保留，未发现可操作问题。
+
+
+### 退役测试入口与待核对场景
+
+旧 DuckDB 分布式规划入口退役时，`hdfs_transport`、`hdfs_scan`、`hdfs_result_contract`、`hdfs_native`、`iceberg_scan`、`s3_scan`、`s3_write` 的驱动及注册已删除。残留启动脚本和未引用的 `catalog_fault_proxy.py` 随后清理。历史章节中的这些名称只标识当时制品，当前选择必须核对正式 runner 注册。
+
+当前存储合同入口包括 `storage_hdfs_contract`、`storage_native_hdfs_contract`、`storage_hdfs_writer_contract`、`storage_s3_contract`、`storage_s3_engine_contract` 和 `storage_s3_metadata_contract`。它们不能直接替代旧测试的全部覆盖声明。旧 HDFS TCP 跨块读取、Worker RPC 取消/槽位围栏及 S3 完整扫描故障场景的迁移尚未逐项核对。
+
+未注册的 `sql_group_capture_cases.py` 与 `sql_join_predicate_cases.py` 已清理。前者的单/多计算分组键捕获、ROLLUP/重复 GROUPING SETS、PG 字段类型断言，后者的 Join 匹配后标量多行错误与未匹配行求值需求，尚未确认现行入口具有等价覆盖。恢复这些场景应扩展现有常驻 PG 测试并独立注册，不能将旧辅助文件存在视为已运行覆盖。

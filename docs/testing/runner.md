@@ -2,7 +2,7 @@
 
 远端打包测试按本文的编译打包、安装部署、执行测试三个脚本运行；各阶段内部完成其检查，不另跑独立预检。日常开发构建用 `prepare_dev.py`，本地测试与工程检查用 `run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、绕过依赖来源校验作为准备捷径；编译等级、缓存策略和规模可用正式参数选择；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
-HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。默认从统一独立组件缓存消费只读安装；首次缺包时，固定来源、锁定的 Rust 依赖及工具链由 `bootstrap_hdfs_extension.py` 在当前工作区准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。默认从统一独立组件缓存消费只读安装；首次缺包时，固定来源、锁定的 Rust 依赖及工具链由 `bootstrap_hdfs_extension.py` 在当前工作区准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。已退役的 HDFS 结果夹具 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
 生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/lemo/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_spark_read_application` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
@@ -717,7 +717,7 @@ Java Hudi/metadata oracle 仍按 checkout 内来源与输出回执复用；其�
 
 `python3 scripts/prepare_dev.py --with-hdfspp` 默认取得固定 Hadoop 3.4.2 C++ SDK 组件包，缺包时才在当前 checkout 构建并密封发布；非 HDFS 开发构建可不带该 SDK；使用默认 HDFS 读取的制品必须包含它，缺失时不会自动回退 WebHDFS。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。
 
-先预览 `python3 scripts/run_tests.py --tests hdfspp_contract hdfs_native --with-hdfspp --list`，再用相同选择执行。两项是显式 opt-in，不因默认 all/it 选择而安装原生 SDK。`hdfspp_contract` 运行固定上游 RPC/块读取夹具及项目新增的待连接取消断言；`hdfs_native` 使用该 SDK 生成的固定 Hadoop protobuf，验证真实 TCP 的跨块成功读取、持有读者销毁会话、持续停顿下的状态/打开/读取取消、Task 隔离及 Worker 槽位和关闭边界。SDK 构建失败属于准备失败；夹具或产品断言失败保留独立日志。真实 SF10 对比单独授权、使用独立实例，不属于普通回归的隐式负载。
+原生 HDFS SDK 验证使用 `python3 scripts/run_tests.py --tests hdfspp_contract --with-hdfspp`。当前受管存储合同可选择 `storage_hdfs_contract storage_native_hdfs_contract storage_hdfs_writer_contract storage_s3_contract storage_s3_engine_contract storage_s3_metadata_contract`。这些入口各自覆盖所命名的合同，不能合并推断真实服务验收。旧 `hdfs_native` TCP/Worker 夹具已随 C++ 驱动退役，其跨块读取、Worker RPC 取消与槽位围栏尚未逐项确认迁移。真实服务验证见环境指南。
 
 nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远端资源，默认共享；`--nightly-exclusive` 等待已有登记任务及其他 `lemo-` 容器退出，持有期间不接纳新的共享任务。旧 runner 的整机独占锁仍兼容：新共享任务持同名共享锁，性能任务持排他锁；只有登记和容器创建短暂持有资源登记锁。默认等待 600 秒，受站点 `resource_wait_seconds` 控制；等待期间显示进度，不降低数据规模、轮次或超时换取通过，也不提供 FIFO 公平性保证。
 
@@ -795,7 +795,7 @@ Worker Shuffle 事件等待的聚焦覆盖使用 `worker_input_budget`、`worker
 
 SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。
 
-结果保留的直接合同由 `scheduler_lifecycle_contract` 覆盖，`master_task_handoff` 使用受控 gRPC 服务验证窗口 1/4、单 Worker 单在途、取消、失败和 RPC 超时排空、准备期和最终逐 key 续租。`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
+结果保留的直接合同由 `scheduler_lifecycle_contract` 覆盖，`master_task_handoff` 使用受控 gRPC 服务验证窗口 1/4、单 Worker 单在途、取消、失败和 RPC 超时排空、准备期和最终逐 key 续租。旧 S3/WebHDFS 夹具曾在生产 Coordinator 上使用窗口 1/4 核对顺序、NULL 与释放、上传取消及未知写入责任，驱动现已退役，当前等价覆盖待逐项核对。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
 
 `shuffle_batch` 聚焦真实 gRPC 批量获取：逐块完成、部分失败/损坏的备用位置、取消及真实无进展超时排空、原输入失败索引、内存/文件载荷、旧方法拒绝及独立关闭路径；`worker_input_budget` 保留原 A/B/C 轮转与额度断言（恢复默认批量模式后执行）。其多块执行上下文夹具及既有局部计量明确关闭批量，保留每块独立阻塞回调的原断言；批量回调在调用线程顺序通知，不要求每块独立线程，开启路径的回调抛错/不重复/排空及全部许可归还另由 `shuffle_batch` 覆盖，`worker_shuffle_contract` 保留原摘要和主备合同。DAG 交接选 `network_concurrent_recovery` / `network_managed_recovery`。这些是行为验证，不等于已证明多机或端到端加速。
 

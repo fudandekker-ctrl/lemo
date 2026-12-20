@@ -1208,8 +1208,8 @@ def run_statistics_contract(*, args, binary, explain_native, literal, query, roo
             command=['--native-query',bound,'--shared-table',name+'='+str(path)]
             text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
             assert 'native_fragment' in text and ' local_plan' not in text and ('source_snapshot '+json.dumps(table_ids[name])) in text,text
-            # Collection provenance is covered by scan_test; native Explain
-            # exposes execution stages, without retired width estimates.
+            # Native Explain exposes execution stages. Collection provenance
+            # is not established by this footer assertion.
             import pyarrow.parquet as pq
             footer=pq.read_metadata(path);assert footer.num_rows==4 and footer.num_row_groups==2,footer
             if name=='footer_complete':

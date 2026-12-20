@@ -463,14 +463,12 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
     NativeBroadcastBuild value(parent->native_core(),prepare_native_rdd_output_schema(*parent));
     return e::NativeBroadcastPayload::make(c::qualify_native(std::move(value)));
 }
-NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nested_loop_join(
-        e::PlanningBorrow<const e::joins::BroadcastNestedLoopJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
-    auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
-    require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
-    const e::joins::NativeBroadcastJoinSides sides(node->build_side());
-    node=actual_broadcast_stream(node,stream,sides.stream_index);
-    const auto exchange=native_broadcast_exchange(node->children()[sides.build_index]);
-    require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::finish_broadcast_join(
+        const execution::SparkPlan::Ptr &node, NativeBatchPlanningRDD::Ptr stream,
+        execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec> exchange,
+        const std::any &payload) const {
+    auto access=e::CurrentAccess::get();
+    // execute recovers the cached owner-local build without evaluating a second source.
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
     require(build && declaration.parent()==build->native_core() &&
@@ -489,6 +487,16 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
         std::move(declaration),services_attachment());
     result->validate();return result;
 }
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nested_loop_join(
+        e::PlanningBorrow<const e::joins::BroadcastNestedLoopJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
+    auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
+    require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
+    const e::joins::NativeBroadcastJoinSides sides(node->build_side());
+    node=actual_broadcast_stream(node,stream,sides.stream_index);
+    const auto exchange=native_broadcast_exchange(node->children()[sides.build_index]);
+    require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
+    return finish_broadcast_join(node, stream, exchange, payload);
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash_join(
         e::PlanningBorrow<const e::joins::BroadcastHashJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
@@ -497,25 +505,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     node=actual_broadcast_stream(node,stream,sides.stream_index);
     const auto exchange=native_broadcast_exchange(node->children()[sides.build_index]);
     require(bool(exchange),"native BHJ requires the actual BroadcastExchange");
-    // execute is lazy/cached on this same child: recover its owner-local view,
-    // never a new source plan or another build evaluation.
-    const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
-    auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
-    require(build && declaration.parent()==build->native_core() &&
-        declaration.schema()==prepare_native_rdd_output_schema(*build),"native broadcast declaration changed its actual build");
-    NativeBatchPlanningRDD::Ptr complete=build;
-    if(build->get_num_partitions()==0) {
-        // Existing Coalesce(1) supplies one typed empty partition for an empty
-        // RDD. No source row is invented and the ordinary Broadcast consumer
-        // still receives a positive complete build domain.
-        auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
-        auto groups=coalescer()->coalesce(1,*build->partitions());
-        complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
-        declaration=NativeBroadcastBuild(complete->native_core(),prepare_native_rdd_output_schema(*complete));
-    }
-    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
-        std::move(declaration),services_attachment());
-    result->validate();return result;
+    return finish_broadcast_join(node, stream, exchange, payload);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_merge_join(
         e::PlanningBorrow<const e::joins::SortMergeJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {
