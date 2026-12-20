@@ -429,6 +429,8 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 
 同一帧的类型视图索引只追加，随帧销毁。索引按候选地址和类型匹配函数共同查找，哈希仅选择起始槽，冲突必须继续核对完整键。连续槽位和递增步长探测参考 Spark 4.0.1 的 [AppendOnlyMap](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/collection/AppendOnlyMap.scala) 与 [AppendOnlyMapSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/collection/AppendOnlyMapSuite.scala)，地址混合参考 DuckDB 2.0.0 的 `common/types/hash.hpp`。本地以空 pin 表示空槽，按需分配，装载率上限为 3/4。扩容先分配新表再迁移引用，不移动真实根。首次认证失败不发布视图，原有有效项不受影响。帧内保留峰值容量，扩容期间短暂同时持有新旧槽数组。
 
+同一回调内用 256 个非持有指针提示最近访问的槽位。参考 V8 12.4.254.21 的 `src/objects/lookup-cache-inl.h` 中 DescriptorLookupCache 的定长索引与完整键比较，以及 `test/cctest/test-descriptor-array.cc` 的哈希冲突用例。Lemo 只提示现有原生槽位的位置，命中仍比对地址与匹配函数并检查 pin 槽位和令牌。冲突回到完整索引，扩容换表前清空全部提示。提示仅在活帧内有效，每帧在 64 位平台增加 2 KiB，不保留额外根。
+
 
 [PlanningHeap](../../modules/foundation/planning_memory/heap/include/lemo/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 

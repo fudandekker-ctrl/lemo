@@ -322,8 +322,15 @@ void indexed_mixin_lookup_and_collection() {
         const auto frame = heap_detail::current_access_frame();
         std::vector<std::shared_ptr<heap_detail::BorrowPin>> pins;
         lookup_probes = 0;
-        for (const auto &view : views)
+        for (const auto &view : views) {
             pins.push_back(heap_detail::pin_view(frame, view.Get(), match_mixin));
+            // Warm the same indexed view before and after growth. An old
+            // hint must never outlive the backing slots it points into.
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                check(heap_detail::pin_view(frame, views.front().Get(), match_mixin) == pins.front(),
+                    "a recent view survives intervening insertions and index growth");
+            }
+        }
         check(lookup_probes == views.size(), "each distinct offset view must be authenticated");
         for (size_t i = views.size(); i > 0; --i) {
             const auto &view = views[i - 1];
@@ -342,7 +349,9 @@ void indexed_mixin_lookup_and_collection() {
     host.collect();
     check(facts->destroyed == 512, "native lookup index does not keep managed allocations alive");
     host.invoke([&](PlanningOwnerAccess &) {
-        rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), retired_view, match_mixin); });
+        const auto current = heap_detail::current_access_frame();
+        rejects([&] { heap_detail::canonical(current, retired_view, match_mixin); });
+        rejects([&] { heap_detail::pin_view(current, retired_view, match_mixin); });
     });
     host.close();
 }

@@ -5,6 +5,7 @@
 #include <cppgc/heap.h>
 #include <cppgc/heap-state.h>
 #include <cppgc/persistent.h>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <limits>
@@ -160,6 +161,10 @@ class ViewIndex {
         ViewKey key{};
         std::shared_ptr<BorrowPin> pin;
     };
+    // Like V8's DescriptorLookupCache, check both parts of the key even
+    // for recent hits. These are hints into the append-only native table,
+    // never owners of pins, managed objects, or frame lifetimes.
+    std::array<const Slot *, 256> recent_{};
     std::vector<Slot> slots_;
     size_t count_ = 0;
 
@@ -191,11 +196,20 @@ class ViewIndex {
         for (auto &slot : slots_) {
             if (slot.pin) locate(next, slot.key) = std::move(slot);
         }
+        recent_.fill(nullptr);
         slots_.swap(next);
     }
 public:
-    std::shared_ptr<BorrowPin> find(const ViewKey &key) {
-        return slots_.empty() ? nullptr : locate(slots_, key).pin;
+    const std::shared_ptr<BorrowPin> *find(const ViewKey &key) {
+        const auto index = (reinterpret_cast<uintptr_t>(key.candidate) >> 4) ^
+            (reinterpret_cast<uintptr_t>(key.matches) >> 2);
+        auto &hint = recent_[index & (recent_.size() - 1)];
+        if (hint && hint->key == key) return &hint->pin;
+        if (slots_.empty()) return {};
+        auto &slot = locate(slots_, key);
+        if (!slot.pin) return nullptr;
+        hint = &slot;
+        return &slot.pin;
     }
     void insert(const ViewKey &key, const std::shared_ptr<BorrowPin> &pin) {
         // Leave at least a quarter empty. Re-probe after authentication:
@@ -499,10 +513,14 @@ FrameScope::~FrameScope() noexcept {
     frame->control->clear_frame_pins(*frame);
 }
 
+[[noreturn, gnu::cold]] void reject_borrow(const char *reason) {
+    throw std::logic_error(reason);
+}
+
 const std::shared_ptr<AccessFrame> &checked_current_frame() {
     const auto *scope = current_frame;
     if (!scope || !scope->frame->active.load(std::memory_order_acquire))
-        throw std::logic_error("planning borrow requires its live owner callback scope");
+        reject_borrow("planning borrow requires its live owner callback scope");
     const auto &frame = scope->frame;
     // TLS proves thread ownership, but GC and cleanup can start mid-callback.
     frame->state->assert_mutator_state(scope->handle);
@@ -512,13 +530,13 @@ void check_frame_slot(const AccessFrame &frame, const BorrowPin &pin) {
     // Borrow roots are registered once and only withdrawn at frame exit,
     // after active=false. Vector growth preserves these numeric slot indices.
     if (!pin.token || pin.slot >= frame.pins.size() || frame.pins[pin.slot].token != pin.token)
-        throw std::logic_error("planning borrow pin is no longer registered");
+        reject_borrow("planning borrow pin is no longer registered");
 }
 void check_registered_pin(const std::shared_ptr<AccessFrame> &frame, const BorrowPin &pin) {
     // Only the checked callback's strong reference is needed. Weak ownership
     // distinguishes exited frames even if addresses, slots and tokens recur.
     if (pin.frame.owner_before(frame) || frame.owner_before(pin.frame))
-        throw std::logic_error("planning borrow requires its live owner callback scope");
+        reject_borrow("planning borrow requires its live owner callback scope");
     check_frame_slot(*frame, pin);
 }
 const AccessFrame *checked_pin_pair(const std::shared_ptr<BorrowPin> &left,
@@ -533,7 +551,7 @@ const AccessFrame *checked_pin_pair(const std::shared_ptr<BorrowPin> &left,
 void check_frame(const std::shared_ptr<AccessFrame> &frame) {
     const auto &current = checked_current_frame();
     if (frame != current || current.owner_before(frame) || frame.owner_before(current))
-        throw std::logic_error("planning borrow requires its live owner callback scope");
+        reject_borrow("planning borrow requires its live owner callback scope");
 }
 namespace {
 ObjectRecord *canonical_record(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
@@ -575,21 +593,24 @@ std::shared_ptr<BorrowPin> pin_record(const std::shared_ptr<AccessFrame> &frame,
 }
 }
 namespace {
-std::shared_ptr<BorrowPin> lookup_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
-        bool (*matches)(PlanningHeapObject *, const void *)) {
-    const ViewKey key{candidate, matches};
-    if (auto cached = frame->views.find(key)) {
-        check_frame_slot(*frame, *cached);
-        // First use authenticated this exact typed address. Its canonical
-        // object stays pinned until frame exit, so neither type nor address
-        // can be recycled while this native cache hint remains usable.
-        return cached;
-    }
-    auto *record = canonical_record(frame, candidate, matches);
+// Keep allocation and publication off the typed-view hit path.
+[[gnu::noinline]] std::shared_ptr<BorrowPin> register_view(const std::shared_ptr<AccessFrame> &frame, ViewKey key) {
+    auto *record = canonical_record(frame, key.candidate, key.matches);
     if (!record) throw std::logic_error("cannot pin a null planning view");
     auto pin = pin_record(frame, *record);
     frame->views.insert(key, pin);
     return pin;
+}
+std::shared_ptr<BorrowPin> lookup_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
+        bool (*matches)(PlanningHeapObject *, const void *)) {
+    const ViewKey key{candidate, matches};
+    if (const auto *cached = frame->views.find(key)) {
+        // No matcher, allocation or callback between lookup and copying
+        // the pin. The canonical object remains rooted until frame exit.
+        check_frame_slot(*frame, **cached);
+        return *cached;
+    }
+    return register_view(frame, key);
 }
 }
 std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
@@ -598,7 +619,7 @@ std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, c
     return lookup_view(frame, candidate, matches);
 }
 void check_pin(const std::shared_ptr<BorrowPin> &pin) {
-    if (!pin) throw std::logic_error("empty planning borrow pin");
+    if (!pin) reject_borrow("empty planning borrow pin");
     check_registered_pin(checked_current_frame(), *pin);
 }
 void check_pin_in(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
