@@ -64,8 +64,6 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
     const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
     std::map<d::TableIndex,uint32_t> *shared_references = nullptr,
     const native_task_detail::RestoreInputs *inputs = nullptr);
-void require_engine_version();
-void validate_planned_fragment(duckdb::LogicalOperator &root);
 bool row_local(d::LogicalOperator &op, std::vector<uint32_t> &ports, bool ordered_source=false);
 std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding binding,bool ordered_source=false);
 std::optional<NativeHashKey> local_sort_source_key(d::LogicalOperator &node, d::ColumnBinding binding);

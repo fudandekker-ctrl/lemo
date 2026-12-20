@@ -4,7 +4,6 @@
 // borrowed native buffers, including dictionary and constant representations.
 void verify_range_batch_contracts(DuckDBExecutor &executor) {
     namespace d=duckdb;
-    uint64_t routing_rows=0,routing_ns=0;
     const std::vector<std::string> expressions{
         "(i%101-50)::TINYINT","(i%101-50)::SMALLINT","(i%101-50)::INTEGER","(i%101-50)::BIGINT",
         "(i%101)::UTINYINT","(i%101)::USMALLINT","(i%101)::UINTEGER",
@@ -24,10 +23,7 @@ void verify_range_batch_contracts(DuckDBExecutor &executor) {
             (nulls_first?" NULLS FIRST":" NULLS LAST"),[&](duckdb_data_chunk handle) {
             auto &chunk=*reinterpret_cast<d::DataChunk *>(handle);
             d::Vector partitions(d::LogicalType::BIGINT,chunk.size());
-            const auto started=std::chrono::steady_clock::now();
             route_native_range_batch(chunk,0,1,7,descending,nulls_first,partitions);
-            routing_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
-            routing_rows+=chunk.size();
             const auto values=d::FlatVector::GetData<int64_t>(partitions);
             for(d::idx_t row=0;row<chunk.size();++row) {
                 const auto key=chunk.GetValue(0,row);
@@ -57,7 +53,6 @@ void verify_range_batch_contracts(DuckDBExecutor &executor) {
         });
         check(rows==6001,"Range batch fixture lost rows");
     }
-    std::cout<<"Range batch routing: "<<routing_rows<<" keys, "<<routing_ns<<" ns (routing only, no SQL/IO)"<<std::endl;
     // Equal bounds and the all-NULL domain keep one legal bucket, including
     // a single-bucket layout; empty native batches do not inspect row zero.
     executor.query("SELECT NULL::BIGINT v,NULL::BIGINT lo,NULL::BIGINT hi",[&](duckdb_data_chunk handle) {
@@ -76,16 +71,14 @@ void verify_sampled_range_batch_contracts(DuckDBExecutor &executor) {
     const auto first=key("9007199254741000::BIGINT","'long-common-prefix-z'"),
         second=key("9007199254745000::BIGINT","'long-common-prefix-m'"),
         third=key("9007199254750000::BIGINT","'long-common-prefix-a'");
-    uint64_t count=0,elapsed=0;
+    uint64_t count=0;
     executor.query("SELECT i,CASE WHEN sk<=b.b1 THEN 0 WHEN sk<=b.b2 THEN 1 WHEN sk<=b.b3 THEN 2 ELSE 3 END::BIGINT expected,sk,b FROM "
         "(SELECT i,"+key("CASE WHEN i%17=0 THEN NULL ELSE 9007199254740992::BIGINT+i END",
             "'long-common-prefix-'||(i%31)::VARCHAR")+" sk FROM range(12003) t(i)) d CROSS JOIN "
         "(SELECT struct_pack(b1:="+first+",b2:="+second+",b3:="+third+") b) bounds",[&](duckdb_data_chunk handle) {
         auto &chunk=*reinterpret_cast<d::DataChunk *>(handle);
         d::Vector routed(d::LogicalType::BIGINT,chunk.size());
-        const auto started=std::chrono::steady_clock::now();
         route_native_sampled_range_batch(chunk,2,4,routed);
-        elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
         const auto *ids=d::FlatVector::GetData<int64_t>(routed);
         for(d::idx_t row=0;row<chunk.size();++row)
             check(ids[row]==chunk.GetValue(1,row).GetValue<int64_t>(),"sampled Range routing differs from native comparison");
@@ -105,10 +98,12 @@ void verify_sampled_range_batch_contracts(DuckDBExecutor &executor) {
         try {executor.query("SELECT 'a'::BLOB sk,"+std::string(bounds)+" b",[&](duckdb_data_chunk handle) {
             auto &chunk=*reinterpret_cast<d::DataChunk *>(handle);d::Vector out(d::LogicalType::BIGINT,chunk.size());
             route_native_sampled_range_batch(chunk,0,4,out);return true;
-        });}catch(const std::exception &){rejected=true;}
+        });} catch (const std::exception &error) {
+            rejected = std::string(error.what()).find("sampled Range boundaries are not strictly ordered") != std::string::npos;
+            if (!rejected) throw;
+        }
         check(rejected,"sampled Range accepted malformed boundaries");
     }
-    std::cout<<"Sampled Range batch routing: "<<count<<" keys, "<<elapsed<<" ns (routing only)"<<std::endl;
 }
 
 void verify_sampled_range_phases() {
@@ -135,7 +130,6 @@ void verify_sampled_range_phases() {
         bool rejected=false;try{(void)serialize_native_range_fragment(connection,wrong,partial);}catch(const std::exception &){rejected=true;}
         require(rejected,"sampled Range accepted a forged sampling capacity");
     }
-    uint64_t sampled=0;
     const auto run=[&](const NativeRangeContract &contract,const std::vector<NativeFragmentSource> &sources,
             const std::vector<std::string> &queries) {
         auto body=native_sampled_range_plan(connection,contract,sources);
@@ -161,7 +155,7 @@ void verify_sampled_range_phases() {
         append.Close();
         require(count<=native_range_sample_size,"local sample exceeded bounded capacity");
         const auto expected=part==0?40000:part==1?20:3;
-        require(std::abs(weight-expected)<0.001,"sample weights lost input population");sampled+=count;
+        require(std::abs(weight-expected)<0.001,"sample weights lost input population");
     }
     NativeFragmentSource samples{72,"sampled-range-summaries",{"k","w"},{d::LogicalType::BLOB,d::LogicalType::DOUBLE}};
     register_native_fragment_source(connection,samples);
@@ -170,7 +164,6 @@ void verify_sampled_range_phases() {
         auto edge=final;edge.buckets=buckets;
         auto body=native_sampled_range_plan(connection,edge,{samples});
         auto fragment=serialize_native_range_fragment(connection,body,edge);
-        std::cout<<"Sampled Range metadata budget: "<<buckets<<" buckets, "<<fragment.payload.size()<<" payload bytes"<<std::endl;
         auto input_schema=native_intermediate_schema(d::vector<d::LogicalType>(samples.types.begin(),samples.types.end()));
         for(size_t i=0;i<input_schema.size();++i)input_schema[i].name=samples.names[i];
         auto output_schema=native_intermediate_schema(body.types);
@@ -201,5 +194,4 @@ void verify_sampled_range_phases() {
     require(buckets[0]+buckets[1]+buckets[2]==40023,"sampled Range lost rows");
     require(*std::max_element(buckets,buckets+3)<24000 && *std::min_element(buckets,buckets+3)>6000,
         "weighted sampling collapsed skewed numeric input");
-    std::cout<<"Sampled Range phases: "<<sampled<<" samples; bucket rows "<<buckets[0]<<","<<buckets[1]<<","<<buckets[2]<<std::endl;
 }

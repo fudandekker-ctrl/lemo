@@ -134,7 +134,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--master-frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --query-native-plan-file query.native --query-principal reader
 # 将输出 accepted query_id= 后面的值设为 QUERY_ID
 ./build/test-runner/lemo cluster-status 127.0.0.1:19090 "$QUERY_ID"
 ./build/test-runner/lemo cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
@@ -264,7 +264,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 本地业务表也由 metastore 管理；先通过[标准创建与导入](../tables/internal.md#批量-parquet-初始化)初始化内表，Master 只配置表或 namespace 定位。Worker 直接读取表拥有的文件，本地 warehouse 要求各候选 Worker 可访问同一路径；跨主机采用 HDFS 或受限 S3 warehouse。原始导入清单只属于该次导入作业。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+调试固定计划也可使用 `cluster-submit ENDPOINT --query-native-plan-file FILE --query-principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --query-native-plan-file FILE --query-principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
 HDFS/S3 原始文件通过同一标准导入作业初始化内表，不注册给 Master。来源固定读取和格式解析见[扫描参考](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试数据仍使用专属目录。
 

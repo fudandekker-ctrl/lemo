@@ -7,7 +7,7 @@
 namespace {
 class BudgetEnvironment {
     const std::vector<std::string> names_{"LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES",
-        "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES", "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES"};
+        "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES"};
     std::vector<std::optional<std::string>> previous_;
 public:
     BudgetEnvironment(const std::string &total, const std::string &query) {
@@ -158,6 +158,17 @@ lemo::PlanTask selected_broadcast_plan() {
     planned.inputs = {{"", lemo::ProducerPartition{7, 0, 0, 0}, false, {}}};
     planned.input_ports = {{1, {0}, lemo::PartitionReadKind::Broadcast, 11}};
     return planned;
+}
+TEST(BroadcastBudgetContracts, InsufficientCreditsSkipDescriptionForEligibleInput) {
+    const auto task = selected_broadcast_request();
+    auto selection = std::make_shared<const lemo::OutputTracker::InputSnapshot>(selected_snapshot(task));
+    const auto planned = selected_broadcast_plan();
+    for (const auto *limit : {"0", "100", "67108864"}) {
+        SCOPED_TRACE(limit);
+        BudgetEnvironment environment("67108864", limit);
+        lemo::master_detail::StageBroadcastDescriptions descriptions(std::make_shared<Budget>(), selection);
+        EXPECT_EQ(descriptions.prepare(planned, task.spec) != nullptr, std::string(limit) == "67108864");
+    }
 }
 TEST(BroadcastBudgetContracts, SharedSelectionRetainsReadsWithoutRetainingFactoryCredits) {
     using Descriptions = lemo::master_detail::StageBroadcastDescriptions;

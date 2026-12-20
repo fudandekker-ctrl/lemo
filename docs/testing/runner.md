@@ -355,13 +355,13 @@ Source 候选图重新 lowering 与安装的聚焦选择为 `--tests native_aqe_
 AQE 崩溃夹具的 Exchange 闸门同时识别普通任务及定义缓存任务提交。共享 Shuffle 输入通过只读 `Cluster.ShuffleMetadata` 解析固定快照，核对两侧各三个实际块、端口覆盖和生产者身份后阻止消费任务提交；不关闭生产缓存、不转发消费任务、不把诊断计划作为恢复权威。
 
 
-`pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
+`pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关。
 
-`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec`、`native_physical_boundaries` 承接。
+`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec` 承接。
 
-`pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 的合法路径比较行袋与浮点容差；非空多分区的全局聚合及含空分组集合的 ROLLUP/CUBE/重复集合在 off 路径检查精确的原始行 Gather 能力拒绝，空输入及重复空集合仍验证结果。内部阶段、原始输入先缩减再交换及关闭路径由 `native_physical_aggregate_states` 验证；有限错误需求、codec/协议篡改归各自现有合同入口。
+`pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 的合法路径比较行袋与浮点容差；非空多分区的全局聚合及含空分组集合的 ROLLUP/CUBE/重复集合在 off 路径检查精确的原始行 Gather 能力拒绝，空输入及重复空集合仍验证结果。有限错误需求、codec/协议篡改归各自现有合同入口。
 
-`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；各可执行路径对照完整有序结果。关闭 `distributed-topn` 后，能够确认 `TopN(GlobalFinal)` 会汇集多分区原始行的用例，检查 `ExplainPlan` 在 Stage 生成前拒绝。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉验证内核 TopN 与分布式 Top-N 开关。能执行的路径继续检查排序键和选中行的必要转换错误。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
+`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；各可执行路径对照完整有序结果。关闭 `distributed-topn` 后，能够确认 `TopN(GlobalFinal)` 会汇集多分区原始行的用例，检查 `ExplainPlan` 在 Stage 生成前拒绝。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉验证内核 TopN 与分布式 Top-N 开关。能执行的路径继续检查排序键和选中行的必要转换错误。codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
 
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
@@ -412,11 +412,9 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 `pg_resident --case physical-chain-audit` 是四条主干组合与消费需求的观测入口，分别记录 oracle、原生 EXPLAIN、产品结果/错误和提交基线。`observation_complete` 只说明采集完成，必须读取 `product_pass` 及逐项 `matched` / `execution_error` / `mismatch` / `explicit_capability` / `type_blocker`；oracle 场景前提不成立会在采集结束后失败。晚错误场景沿固定 DuckDB 2.0.0 上游测试的 1000 万/500 万行边界，不能通过删错误、缩规模或改超时获得通过。
 
-`pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
+`pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。物理合同另见 `native_physical_contract`。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
 
-C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，历史验证边界见[源码记录](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。当前各入口是否通过须读取所测制品的实际报告，不能把迁出前某个组合入口的通过外推为所有新入口验收。
-
-`LEMO_AQE_SNAPSHOT_PLAN=/absolute/path/execution.plan` 可配合 `--tests native_physical_adaptive` 对已有计划做快照专项计时：先核对原始文本与显式导出逐字节一致，再交替比较七组直接对象快照和编码→完整解码，打印各自中位毫秒数，并另测整图复制、移动冻结、完整图校验和带基版本的未变图复用（`reuse_snapshot_median_ms`）。未变图指标不代表真实改写成本。它不派发保存计划、不重跑原 SQL，也没有性能通过阈值；仍执行该入口原有功能断言。Debug/Release、机器负载及计划制品必须随计时说明，不将快照时间等同于完整 AQE 或查询耗时。
+原生 RDD、批次执行和恢复场景按[夹具职责](README.md#已拆分场景的断言所有权)选择。旧分布式规划器已退役，旧管线的优化器输入审计和 AQE 快照计时参数不再对应可执行入口。
 
 `--tests native_optimizer_scan_description` 复用原 native_optimizer_read_test 的固定来源 fixture，只选 scan 描述与实际准入边界，在两个 ANSI 配置验证实际固定 scan 身份、普通 scan 接纳、非空 reported key/order 和 schema 不匹配拒绝，split provider 保持零调用；不执行源文件读取或整个默认 optimizer profile。沿用60秒与 resource_1，原默认入口仍包含同一合同。
 
@@ -441,8 +439,6 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 `--case tpcds-cardinality-audit` 通过相同入口只读核算固定数据中 Q64/Q72 热点 LP 的中间基数及等值绑定后再检查不等条件的关系前缀基数；大关系以频数乘积求和代替写出展开行，记录所用 SQL 和精确计数。它不改变生产查询，也不证明分布式查询完整执行正确。
 
 入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
-
-`native_physical_pipeline` 可在 `LEMO_NATIVE_OPTIMIZER_AUDIT=/absolute/manifest.txt` 下运行仅规划的输入统计诊断，替代该次默认 Worker 场景，不能把此模式的通过计为普通管线回归。manifest 使用 `dataset "绝对路径"`、`source "表名" 行数`、`query "标签" "owned-plan绝对路径"`；输出同目录未知统计/仅行数两组计划、Join 与 Filter 摘录及回调命中数，拒绝覆盖已有输出。当前诊断通过 TableDefinition 的行数可用性，对照真实来源注册路径；保留原 Query、Schema 和优化规则，不执行代理来源、不修改默认生产配置。原先仅替换测试回调的隔离实验另以其历史报告为准。
 
 原生规划优化专项夹具显式启用 `LEMO_QUERY_TRACE_ENABLED`，将诊断根配置为本次夹具目录，结束后恢复原环境；读取 AQE 诊断前检查文件存在，不把缺少诊断当作规则未触发。计算键专项检查安全表达式物化为隐藏 Join 键及公开输出不扩列，并保留 NULL、重复行和完整结果袋对照，不再要求已退役的完整 Single Join 形状。
 
@@ -556,7 +552,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 源码依据为固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `BUILDING.md`、CMake 包导出和 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh`；PG 17.4 的 `src/bin/pg_config/pg_config.c`、`src/port/path.c::make_relative_path`、`src/Makefile.shlib` 及安装 PGXS 的 `Makefile.global`。采用安装后消费和 PG 原有路径重定位，新增包锁、回执、归档及平台动态库修正；未改变运行时协议。未运行上游发行测试，也未检查出上游覆盖本项目整包生命周期的测试；包迁移/损坏/并发/恢复由本项目 `build_cache` 契约检查，真实运行边界按实际所选测试报告。
 
-当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
+当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
 
 ## standalone 同进程宿主准备
 
@@ -776,9 +772,9 @@ LEMO_SCHEDULER_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests scheduler_p
 
 Worker Shuffle 事件等待的聚焦覆盖使用 `worker_input_budget`、`worker_shuffle_contract` 和 `transport_rpc`：检查通知早于等待、订阅撤销/回调排空、满额度静默等待与取消、既有 owner/批次公平性、共享广播单需求/末需求取消，以及真实 Download 空闲/部分接收取消和同 channel 隔离。测试中的异步取消必须使用 CancellationSource 发出通知，不以反复调用检查函数的次数模拟运行时取消。既有请求数、额度、故障强度和超时保持不变；外围生命周期/网络恢复按受影响行为另选，后台维护专项不由此扩大。
 
-SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、consumption（公共Fetch延期、同序号重试/容量及显式Close中断）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。
+SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。
 
-结果保留事件调度的聚焦入口为 `result_retention`（窗口 1/4、单 Worker 单在途、完成/取消通知、失败及 RPC 超时归属和客户端排空、准备期及最终逐 key 续租）。`consumption` 检查原消费合同；`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
+结果保留的直接合同由 `scheduler_lifecycle_contract` 覆盖，`master_task_handoff` 使用受控 gRPC 服务验证窗口 1/4、单 Worker 单在途、取消、失败和 RPC 超时排空、准备期和最终逐 key 续租。`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
 
 `shuffle_batch` 聚焦真实 gRPC 批量获取：逐块完成、部分失败/损坏的备用位置、取消及真实无进展超时排空、原输入失败索引、内存/文件载荷、旧方法拒绝及独立关闭路径；`worker_input_budget` 保留原 A/B/C 轮转与额度断言（恢复默认批量模式后执行）。其多块执行上下文夹具及既有局部计量明确关闭批量，保留每块独立阻塞回调的原断言；批量回调在调用线程顺序通知，不要求每块独立线程，开启路径的回调抛错/不重复/排空及全部许可归还另由 `shuffle_batch` 覆盖，`worker_shuffle_contract` 保留原摘要和主备合同。DAG 交接选 `network_concurrent_recovery` / `network_managed_recovery`。这些是行为验证，不等于已证明多机或端到端加速。
 
@@ -787,11 +783,9 @@ SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、�
 
 Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通知链路开启时逐 Task 一次合并读取、关闭时原两步 RPC；真实 Worker 与旧检查一致、身份/摘要拒绝、取消/超时、文件存在性及退役；独立大信封边界和受控旧路径标记）、`master_result_progress`（新读取两份额度/FIFO、一次读取、旧路径回退、取消排空和坏回复拒绝）。`master_control_status` / `master_control_recovery` 与两项 network recovery 保留状态及 DAG 交接；`membership_wire` / `cluster_registry` 核对能力的注册代与兼容；`worker_publication_cleanup` 保留读者保护回收合同。源码/夹具断言与实际执行结果分别报告，不将受控大响应模型称为真实万分区生产验收。
 
-`task_definition` 还覆盖分段重放与旧canonical的逐字节等价、引号/反斜杠及不同分段边界、完整/引用双向重放、共享字节淘汰持有/额度归还、不同计算/输入拒绝、2MiB合法动态字段和零共享额度真实Worker回退。取消、执行退出与删除失败/重试的回执寿命由原`worker_publication_cleanup`及其TaskRuntime/ArtifactLifecycle夹具共同验证。
+调度与任务交接使用 `master_task_handoff`。受控 gRPC 服务检查提交丢回复后的请求一致性、归档 Busy 重试与未知结果退出。计算定义和 Broadcast 元信息夹具核对重放字节、输入顺序及计费持有期。共享 Exchange 场景用受控 Worker 检查丢失输出重算、迟到失败和取消。该入口没有覆盖真实 Worker 重启或整个旧 `task_definition` 入口的场景。
 
-`task_definition` 同时覆盖 Broadcast 元信息包的精确恢复、位置与内容身份区分、空块/重复出现、坏覆盖、首发合并、旧能力和 miss/额度回退，以及真实 Worker 输入读取、规范重放、注册替换和重启；已安装能力下删除 Broadcast 生产输出的 DAG 补算核对结果42。
-
-`task_definition` 聚焦 Stage 公共定义：真实注册查询开关及缓存拒绝、已安装定义能力下删除选中输出的 DAG 重算并核对结果42、真实 Worker 完整/引用规范重放、身份/绑定拒绝、同地址重启与注册替换；受控 gRPC peer 断言首发合并、引用 miss 回退、未知后 Busy/回退、大信封保留完整请求域、等待取消与异期限及实际 TaskSet 期限事件；私有缓存夹具断言持有者计费和迟到装载拒绝。恢复与公平策略沿 `master_control_recovery`、`network_concurrent_recovery`、`network_managed_recovery`、`master_dispatch_pipeline`、`master_scheduler_events` 补验。夹具不证明真实多机容量或端到端加速。
+`native_batch_execution` 检查 Range 批次路由、采样边界及权重、共享区域多端口结果和失败清理。两项集成测试均可用 `python3 scripts/run_tests.py --tests master_task_handoff native_batch_execution` 运行。
 
 ### 模块构建输入
 

@@ -283,12 +283,12 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 ## 共享原生片段与完整规划的构建边界
 
-`modules/query/native_planning/src/` 按现有目标组织实现。固定来源与计算语义分析在 `query/`，Catalyst 绑定与入口分别在 `catalyst_binding/` 和 `catalyst_ingress/`，聚合状态绑定和固定来源分别在 `state_binding/` 和 `fixed_source/`。固定来源的内部实现契约仍位于 `shared/fixed_source.hpp`；完整规划和片段层共用的行域、窗口边界及运行时函数声明归 `query/native_fragment/include/lemo/native_planning/detail/`，使用方显式包含 owner 的头。公共头继续使用 `lemo/native_planning/...`。任务文件输入的 Parquet 绑定、范围校验和私有载体读取位于 `modules/query/native_fragment/src/task_file_inputs.cpp`，任务图恢复由同目录 `task.cpp` 负责。 片段来源注册与扫描回调、片段准入校验、计划复制与重绑定分别位于 `fragment_sources.cpp`、`fragment_admission.cpp`、`fragment_plan_copy.cpp`。 原生查询的固定来源注册和投影归 `query/query_sources.cpp`，分区覆盖字面量绑定和编码归 `query/query_partition_values.cpp`，DISTINCT 聚合准入归 `catalyst_binding/catalyst_distinct_qualification.cpp`，Catalyst 类型转换证明归 `catalyst_binding/catalyst_cast_proofs.cpp`，COUNT 分组集转换归 `catalyst_ingress/catalyst_grouping_sets.cpp`。 Catalyst 接入的共享构造状态由私有 `catalyst_query_builder.hpp` 持有。普通 SELECT 与集合查询共用的查询块装配、输出对齐、排序和分页归 `catalyst_query_blocks.cpp`；来源输入、窗口聚合槽位及标量表达式转换分别归对应实现。 分区执行与片段请求的校验分别在 `query/physical_partition_validation.cpp` 和 `query/physical_session_fragment_checks.cpp`；窗口排名与 NTILE、有界窗口、累计聚合状态分别由 `physical_session_window_rank.cpp`、`physical_session_window_bounded.cpp`、`physical_session_window_state.cpp` 实现。
+`modules/query/native_planning/src/` 按现有目标组织实现。固定来源与计算语义分析在 `query/`，Catalyst 绑定与入口分别在 `catalyst_binding/` 和 `catalyst_ingress/`，聚合状态绑定和固定来源分别在 `state_binding/` 和 `fixed_source/`。固定来源的内部实现契约仍位于 `shared/fixed_source.hpp`；完整规划和片段层共用的行域、窗口边界及运行时函数声明归 `query/native_fragment/include/lemo/native_planning/detail/`，使用方显式包含 owner 的头。公共头继续使用 `lemo/native_planning/...`。任务文件输入的 Parquet 绑定、范围校验和私有载体读取位于 `modules/query/native_fragment/src/task_file_inputs.cpp`，任务图恢复由同目录 `task.cpp` 负责。 片段来源注册与扫描回调、片段准入校验、计划复制与重绑定分别位于 `fragment_sources.cpp`、`fragment_admission.cpp`、`fragment_plan_copy.cpp`。 原生查询的固定来源注册和投影归 `query/query_sources.cpp`，分区覆盖字面量绑定和编码归 `query/query_partition_values.cpp`，DISTINCT 聚合准入归 `catalyst_binding/catalyst_distinct_qualification.cpp`，Catalyst 类型转换证明归 `catalyst_binding/catalyst_cast_proofs.cpp`，COUNT 分组集转换归 `catalyst_ingress/catalyst_grouping_sets.cpp`。 Catalyst 接入的共享构造状态由私有 `catalyst_query_builder.hpp` 持有。普通 SELECT 与集合查询共用的查询块装配、输出对齐、排序和分页归 `catalyst_query_blocks.cpp`；来源输入、窗口聚合槽位及标量表达式转换分别归对应实现。 Analyzer 和 Optimizer 在 `catalyst_ingress/` 共用 Union、Coalesce、属性和表达式校验，分别控制阶段准入、子查询约束和拒绝诊断。
 
 
 纯 DuckDB NthValue/LastValue/Lead/Lag 内核身份校验归 engine 的 `duckdb/semantic.hpp` 与 `semantic.cpp`。Catalyst 绑定和 Worker 片段准入调用同一份引擎校验；共享片段层不包含 Catalyst 窗口绑定头，不重复实现内核身份规则。
 
-共享 `fragment_compilation.hpp` 不声明全局查询规划；该声明归 `query_binding.hpp`，实现归 `query_binding.cpp`，沿用共享片段的同一版本和图校验。旧 `fragment.hpp` 保留兼容包含。共享 Runtime 的函数注册与私有绑定回调归 `runtime_functions.cpp`，不再从 query.cpp 取得初始化实现；原 Hash/比较事实归 `hash_contract.cpp`，不再从完整物理 builder 取得实现。函数名、校验顺序、格式字节、实例配置及状态所有权保持原合同。
+全局查询规划由 `ScopedQueryCompiler` 调用 Spark 读取规划入口。片段序列化和恢复在共享片段层直接调用 `check_version` 和 `validate_fragment`。共享 Runtime 的函数注册与私有绑定回调归 `runtime_functions.cpp`，不再从 query.cpp 取得初始化实现；原 Hash/比较事实归 `hash_contract.cpp`，不再从完整物理 builder 取得实现。函数名、校验顺序、格式字节、实例配置及状态所有权保持原合同。
 
 CMake 检查纯原生共享层、证书适配与 Spark Task 都不能反向链接完整规划库。`native_fragment_shared` 仅链接共享库，覆盖实际引擎初始化/注册、原有参数拒绝、Hash 合同和 Task 位置 Schema，并直接引用三个窗口校验符号以约束其独立链接；其注册不代表已运行。本次结构调整尚待统一编译、运行验证与独立审查，未宣称编译耗时改善。目录、构建库、类职责三者分别核对，不能以拆文件代替依赖隔离。
 
@@ -742,7 +742,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 
 ## 当前保留的实现形态
 
-- 常驻 PG frontend 与默认计划型 Coordinator 已接通；Coordinator 从 CLI 注入固定来源解析器，不重新编译自有计划。旧 SQL 回调仅显式兼容模式安装，历史私有 PG 仅 debug fixture。
+- 常驻 PG frontend 与默认计划型 Coordinator 已接通；Coordinator 从 CLI 注入固定来源解析器，不重新编译自有计划。SELECT 和写入输入共用 `ScopedQueryCompiler`，未支持的业务查询不会回退到旧规划器。
 - master Query 管理幂等计划提交、消费租约、类型化结果游标与清理；结果读取使用 master 独立 DuckDB 连接，frontend 仅消费有界批次。
 - 正常阶段推进归 [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)，资源竞争归 [TaskScheduler](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)，TaskSet 内运行处理归 [TaskSetManager](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)，RPC 交接归 [SchedulerBackend](../../modules/query/runtime/master/src/scheduling/scheduler_backend.cpp)。依赖恢复决策在 DAGScheduler，StageOutputTracker 管理输出事实，Coordinator 衔接 Worker 元信息恢复核验及最终文件交付；没有新增独立服务进程。
 - 中间输出由 Worker 直传，Coordinator 保存原 Worker、Manifest 和摘要；输出丢失交 DAG 重算，不创建 Master 中间镜像。普通 PG 结果走远端分区保留、按需完整分区暂存及 DuckDB 有界读取；普通合并 Parquet 导出入口保留。`NetworkServer` 提供通用文件服务，尚无独立 Shuffle 服务。
@@ -856,11 +856,11 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 `worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围描述。Task 派发通过 `plan_task_spec`，Worker 执行原生能力核对；版本、保留字段和历史载荷拒绝规则由[Task 协议](protocols/task.md)维护。
 
-Describe、Explain 和 Fetch 使用 protobuf 错误字段及 `ResultFetchError`。StageOutputTracker 与 OutputTracker 读取 MaterializationState 独立持有并经 codec 校验的当前计划。生产 QueryService 消费 live Coordinator 返回的选中文件列表；保存计划和远端结果清单的磁盘解析分别位于 `tests/saved_artifact_fixture.hpp` 与 `tests/remote_result_fixture.hpp`。诊断文件不参与查询恢复。
+Describe、Explain 和 Fetch 使用 protobuf 错误字段及 `ResultFetchError`。StageOutputTracker 与 OutputTracker 读取 MaterializationState 独立持有并经 codec 校验的当前计划。生产 QueryService 消费 live Coordinator 返回的选中文件列表；保存计划的测试解析见 `tests/saved_artifact_fixture.hpp`，`scripts/pg_spark_aqe.py` 的 `_check_result_read_loss` 在故障夹具中读取远端结果诊断清单。诊断文件不参与查询恢复。
 
 ### 查询提交与执行
 
-ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。CLI 的 cluster-submit/cluster-sql 要求 `--native-query` 和 `--principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
+ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。CLI 的 cluster-submit/cluster-sql 要求 `--query-native-plan-file` 和 `--query-principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
 
 LogicalPlan 保存全局来源描述；查询结果 Schema 由根 NativeQueryBlock 拥有。查询载荷使用单一当前布局，始终校验全部字段且不读取旧布局；native_analysis_only 禁止分析模板进入执行，PlanHandle 直接读取其查询的分析标志。
 

@@ -72,7 +72,7 @@ TEST_P(ApplicationMasterAdmission, RefusesBeforeStartingServicesOrCreatingRoleSt
     EXPECT_TRUE(std::filesystem::is_empty(root));
 }
 INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
-    MasterCase{"Boolean", "--query-exchange-reuse-enabled", "maybe", "requires on|off"},
+    MasterCase{"Boolean", "--query-exchange-reuse-enabled", "maybe", "--query-exchange-reuse-enabled requires on|off"},
     MasterCase{"KnownBooleanWithoutSources", "--query-exchange-reuse-enabled", "true", "missing registered sources"},
     MasterCase{"Mode", "--master-auto-rewrite-mode", "unknown", "independent|embedded"},
     MasterCase{"Percentage", "--master-auto-rewrite-resource-percent", "101", "0..100"},
@@ -80,7 +80,8 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"Rate", "--master-auto-rewrite-bytes-per-second", "0", "bytes per second"},
     MasterCase{"Interval", "--master-auto-rewrite-interval-ms", "999", "1000..3600000"},
     MasterCase{"FileCount", "--master-auto-rewrite-min-files", "33", "2..32"},
-    MasterCase{"Join", "--query-join-strategy", "hash", "auto|shuffle|broadcast-right"},
+    MasterCase{"Join", "--query-join-strategy", "hash", "--query-join-strategy requires auto|shuffle|broadcast-right"},
+    MasterCase{"NoEndpoint", "--master-catalog-table", "orders=sales.orders", "--master-metadata-endpoint or --master-legacy-catalog-endpoint"},
     MasterCase{"Source", "--master-internal-table", "orders=", "NAME=SOURCE"},
     MasterCase{"ReservedSource", "--master-internal-table", "managed:orders=/unused", "reserved managed source"},
     MasterCase{"RemovedObject", "--master-object-table", "orders=s3://unused/data", "registration is retired"},
@@ -101,6 +102,10 @@ TEST(ApplicationCli, MetadataLocalActionsValidateBeforeRpc) {
     rejects(lemo::run_metadata_cli, {"lemo", "metadata-rpc", "127.0.0.1:1", "begin-read \"cat\" \"ns\" \"table\" \"operation\" not-a-revision"}, "missing revision");
 }
 TEST(ApplicationCli, SubmitOptionsRejectBeforeOpeningPlanFilesOrMakingRpc) {
+    rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--native-query", "/does-not-exist", "--query-principal", "reader"},
+        "retired parameter --native-query; use --query-native-plan-file");
+    rejects(run_cluster_cli, {"lemo", "cluster-sql", "127.0.0.1:1", "new-job", "--query-native-plan-file", "/does-not-exist", "--principal", "reader"},
+        "retired parameter --principal; use --query-principal");
     rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist", "--query-principal", "reader", "--query-partitions", "0"}, "invalid partitions");
     rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist", "--query-principal", "reader", "--query-principal", "another"}, "duplicate parameter");
 }

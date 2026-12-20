@@ -1,0 +1,53 @@
+#include "gtest_runner.hpp"
+#include "shared_worker_fixture.hpp"
+#include "state_codec_contracts.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include <duckdb/main/appender.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
+#include "validation_view_contracts.hpp"
+
+namespace {
+using namespace lemo;
+
+void check(bool value, const std::string &message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+#include "range_batch_contracts.hpp"
+#include "shared_region_contracts.hpp"
+
+TEST(NativeBatchExecution, RangeOrderingAcrossVectorRepresentations) {
+    lemo::test::FixtureDirectory root("lemo-range-order-");
+    {
+        DuckDBExecutor executor((root.path / "spill").string());
+        verify_range_batch_contracts(executor);
+    }
+    root.remove();
+}
+
+TEST(NativeBatchExecution, SampledRangeMatchesNativeComparisonAndRejectsInvalidBounds) {
+    lemo::test::FixtureDirectory root("lemo-range-bounds-");
+    {
+        DuckDBExecutor executor((root.path / "spill").string());
+        verify_sampled_range_batch_contracts(executor);
+    }
+    root.remove();
+}
+
+TEST(NativeBatchExecution, SamplingPreservesWeightsAndPartitionDomain) { verify_sampled_range_phases(); }
+
+TEST(NativeBatchExecution, SharedRegionsValidateBindingsAndPublishAllPortsTogether) {
+    lemo::test::FixtureDirectory root("lemo-shared-region-");
+    verify_shared_region_execution(root.path);
+    root.remove();
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

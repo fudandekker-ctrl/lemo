@@ -1,6 +1,6 @@
 void computation_replay_cases() {
     using Bytes=TaskReplayProof::Bytes;
-    auto task=task_value();const auto wire=protobuf::definition_to_wire(*task.spec.computation_base);
+    auto task=task_value(test::resource_query_fixture(), {});const auto wire=protobuf::definition_to_wire(*task.spec.computation_base);
     auto checked=protobuf::make_checked_task_definition(wire,task.spec.identity,task.registration);
     task.spec.computation_base=checked->computation();unsigned builds=0;
     const TaskReplayShare share=[&](const std::string &raw,bool quoted)->Bytes {
@@ -32,7 +32,7 @@ void computation_replay_cases() {
     auto cold_task=task;cold_task.spec.computation_base=cold->computation();
     std::promise<void> entered,resume;auto gate=resume.get_future().share();
     auto leader=std::async(std::launch::async,[&] {return cold->replay_computation(cold_task,[&] {
-        entered.set_value();gate.wait();return std::make_shared<const std::string>("body");
+        entered.set_value();check(gate.wait_for(5s)==std::future_status::ready,"test release deadline expired");return std::make_shared<const std::string>("body");
     });});
     check(entered.get_future().wait_for(2s)==std::future_status::ready,"computation loader not started");
     auto follower=std::async(std::launch::async,[&] {return cold->replay_computation(cold_task,[]()->Bytes {

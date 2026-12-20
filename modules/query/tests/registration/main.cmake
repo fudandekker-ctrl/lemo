@@ -2127,6 +2127,19 @@ endmacro()
 macro(lemo_register_query_tests_part_080)
 # Included in the root source scope; original ordering/conditions are preserved.
 
+  add_executable(master_task_handoff_test
+    modules/query/runtime/master/tests/task_handoff_test.cpp
+    modules/query/runtime/master/tests/archive_retry_test.cpp
+    modules/query/runtime/master/tests/exchange_reuse_recovery_test.cpp)
+  target_link_libraries(master_task_handoff_test PRIVATE lemo_task_wire lemo_master lemo_worker lemo_native_query_analysis lemo_test_expression_builders)
+  add_test(NAME master_task_handoff COMMAND master_task_handoff_test)
+  lemo_use_googletest(master_task_handoff_test master_task_handoff)
+
+  add_executable(native_batch_execution_test modules/query/native_planning/tests/batch_execution_test.cpp)
+  target_link_libraries(native_batch_execution_test PRIVATE lemo_worker lemo_native_query_analysis lemo_query_plan lemo_storage_base)
+  add_test(NAME native_batch_execution COMMAND native_batch_execution_test)
+  lemo_use_googletest(native_batch_execution_test native_batch_execution)
+
   add_executable(master_control_test modules/query/runtime/master/tests/control_test.cpp
     modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp
     modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp modules/query/runtime/master/tests/busy_admission_contracts.cpp modules/query/runtime/master/tests/result_prepublication_contracts.cpp modules/query/runtime/master/tests/offer_alignment_contracts.cpp

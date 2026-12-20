@@ -147,7 +147,7 @@ bool run_cluster_cli(int argc,char **argv) {
             if(option=="--master-advertise-host")advertise=value;
 
             else if (option == "--master-auto-rewrite-enabled") {
-                require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
+                require(value == "on" || value == "off","--master-auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
             } else if (option == "--master-auto-rewrite-mode") {
                 require(value == "independent" || value == "embedded", "automatic rewrite mode requires independent|embedded");
@@ -156,7 +156,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto first = value.find(',');
                 const auto last = value.rfind(',');
                 require(auto_rewrite.source.empty() && first != value.npos && first > 0 && last + 1 < value.size(),
-                    "--auto-rewrite requires SOURCE,PRINCIPAL");
+                    "--master-auto-rewrite-target requires SOURCE,PRINCIPAL");
                 if (first != last) {
                     const auto key = std::string_view(value).substr(first + 1,last - first - 1);
                     const auto parsed = std::from_chars(key.data(),key.data()+key.size(),auto_rewrite.partition.emplace());
@@ -192,45 +192,45 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
             }
             else if(option=="--query-exchange-reuse-enabled") {
-                require(value=="on" || value=="off","--exchange-reuse requires on|off");
+                require(value=="on" || value=="off","--query-exchange-reuse-enabled requires on|off");
                 exchange_reuse=value=="on";
             }
             else if(option=="--query-hash-partition-reuse-enabled") {
-                require(value=="on" || value=="off","--reuse-hash-partitioning requires on|off");
+                require(value=="on" || value=="off","--query-hash-partition-reuse-enabled requires on|off");
                 reuse_hash_partitioning=value=="on";
             }
             else if(option=="--query-state-aggregates-enabled") {
-                require(value=="on" || value=="off","--state-aggregates requires on|off");
+                require(value=="on" || value=="off","--query-state-aggregates-enabled requires on|off");
                 state_aggregates=value=="on";
             }
             else if(option=="--query-auto-broadcast-enabled") {
-                require(value=="on" || value=="off","--auto-broadcast requires on|off");
+                require(value=="on" || value=="off","--query-auto-broadcast-enabled requires on|off");
                 auto_broadcast=value=="on";
             }
             else if(option=="--query-broadcast-threshold-bytes") {
                 size_t parsed=0;
                 auto_broadcast_threshold_bytes=std::stoll(value,&parsed);
-                require(parsed==value.size(),"--auto-broadcast-threshold-bytes requires an integer byte count");
+                require(parsed==value.size(),"--query-broadcast-threshold-bytes requires an integer byte count");
             }
             else if(option=="--query-non-equi-broadcast-max-rows") {
                 const auto end = value.data() + value.size();
                 const auto parsed = std::from_chars(value.data(), end, non_equi_broadcast_max_rows);
                 require(parsed.ec == std::errc{} && parsed.ptr == end,
-                    "--non-equi-broadcast-max-rows requires a nonnegative integer");
+                    "--query-non-equi-broadcast-max-rows requires a nonnegative integer");
             }
             else if(option=="--query-optimizer-rule") {
-                const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
-                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--native-optimizer-rule requires NAME=on|off");
+                const auto equal=value.find('=');require(equal!=std::string::npos,"--query-optimizer-rule requires NAME=on|off");
+                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--query-optimizer-rule requires NAME=on|off");
                 lemo::set_native_optimizer_rule(native_optimizer,value.substr(0,equal),state=="on");
             }
             else if(option=="--query-join-strategy") {
-                require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--join-strategy requires auto|shuffle|broadcast-right and may occur once");
+                require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--query-join-strategy requires auto|shuffle|broadcast-right and may occur once");
                 strategy_set=true;strategy=value=="shuffle"?lemo::JoinStrategy::Shuffle:value=="broadcast-right"?lemo::JoinStrategy::BroadcastRight:lemo::JoinStrategy::Auto;
             }
         else if (option == "--query-aqe-rule") {
             const auto equal = value.find('=');
             if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
-                throw std::invalid_argument("--aqe-rule requires NAME=on|off");
+                throw std::invalid_argument("--query-aqe-rule requires NAME=on|off");
             lemo::set_adaptive_rule(execution_options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
         }
             else if(option=="--query-aqe-non-equi-target-pairs") {
@@ -238,23 +238,23 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto end = value.data() + value.size();
                 const auto parsed = std::from_chars(value.data(), end, target);
                 require(parsed.ec == std::errc{} && parsed.ptr == end && target,
-                    "--aqe-non-equi-target-pairs requires a positive integer");
+                    "--query-aqe-non-equi-target-pairs requires a positive integer");
             }
-            else if(option=="--query-aqe-enabled"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
+            else if(option=="--query-aqe-enabled"){require(value=="on" || value=="off","--query-aqe-enabled requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--master-legacy-catalog-endpoint" || option=="--master-metadata-endpoint") {
-                require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");
+                require(!catalog_endpoint, "choose either --master-legacy-catalog-endpoint or --master-metadata-endpoint");
                 catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--master-metadata-endpoint";
             }
             else if(option=="--query-iceberg-scan-planner") {
-                require(value=="master" || value=="metadata","--managed-iceberg-scan requires master|metadata");
+                require(value=="master" || value=="metadata","--query-iceberg-scan-planner requires master|metadata");
                 master_iceberg_scan=value=="master";
             }
             else if(option=="--query-iceberg-partition-pruning-enabled") {
-                require(value=="on" || value=="off","--iceberg-partition-pruning requires on|off");
+                require(value=="on" || value=="off","--query-iceberg-partition-pruning-enabled requires on|off");
                 iceberg_partition_pruning=value=="on";
             }
             else if(option=="--query-iceberg-join-partition-pruning-enabled") {
-                require(value=="on" || value=="off","--iceberg-join-partition-pruning requires on|off");
+                require(value=="on" || value=="off","--query-iceberg-join-partition-pruning-enabled requires on|off");
                 iceberg_join_partition_pruning=value=="on";
             }
             else if(option=="--query-dpp-reuse-broadcast-only") {
@@ -320,15 +320,15 @@ bool run_cluster_cli(int argc,char **argv) {
         }
 #endif
         require(!catalog_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
-        require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --catalog");
+        require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --master-metadata-endpoint or --master-legacy-catalog-endpoint");
         if (master_iceberg_scan) {
-            require(iceberg_metadata, "--managed-iceberg-scan master requires --metadata");
+            require(iceberg_metadata, "--query-iceberg-scan-planner master requires --master-metadata-endpoint");
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
-                    "--managed-iceberg-scan master requires the Avro extension");
+                    "--query-iceberg-scan-planner master requires the Avro extension");
         }
-        require(internal_tables.empty() || iceberg_metadata,"internal tables require --metadata");
+        require(internal_tables.empty() || iceberg_metadata,"internal tables require --master-metadata-endpoint");
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        require(managed_namespaces.empty() || (iceberg_metadata && (catalog_endpoint || standalone)),"managed namespaces require --metadata");
+        require(managed_namespaces.empty() || (iceberg_metadata && (catalog_endpoint || standalone)),"managed namespaces require --master-metadata-endpoint");
 #ifdef LEMO_WITH_STANDALONE_HOST
         if(standalone) {
             require(!catalog_endpoint,"standalone owns its metastore; do not supply another catalog endpoint");
@@ -372,7 +372,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 registered_rewrite_tables.emplace(auto_rewrite.source,internal_target(auto_rewrite.source));
             }
         } else {
-            require(auto_rewrite.source.empty(),"automatic rewrite requires --metadata");
+            require(auto_rewrite.source.empty(),"automatic rewrite requires --master-metadata-endpoint");
         }
         const bool discover_rewrite_namespaces = auto_rewrite.source.empty();
         const lemo::MetadataRewriteSelector::Discover discover_rewrites =

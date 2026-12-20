@@ -75,7 +75,7 @@ void broadcast_replay_body_cases() {
     // No control caller waits for the body loader, and exceptions release it.
     auto cold=describe(task);std::promise<void> entered,resume;auto gate=resume.get_future().share();
     auto leader=std::async(std::launch::async,[&] {return cold->replay_body(task,0,false,[&] {
-        entered.set_value();gate.wait();return std::make_shared<const std::string>(old_body);
+        entered.set_value();check(gate.wait_for(5s)==std::future_status::ready,"test release deadline expired");return std::make_shared<const std::string>(old_body);
     });});
     check(entered.get_future().wait_for(2s)==std::future_status::ready,"body loader did not start");
     auto follower=std::async(std::launch::async,[&] {return cold->replay_body(task,0,false,[]()->Bytes {

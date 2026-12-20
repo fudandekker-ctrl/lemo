@@ -126,8 +126,4 @@ NativeFragmentLayout &native_task_detail::TaskFragmentReader::read_layout() {
     return layout_;
 }
 
-namespace native_fragment_detail {
-void require_engine_version() { check_version(); }
-}
-
 } // namespace lemo
