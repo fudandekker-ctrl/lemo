@@ -916,7 +916,9 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 排名、偏移/取值函数及有限前缀 | `pg_fractional_ranking`、`pg_lag_lead`、`pg_lazy_offset`、`pg_window_values`、`pg_window_prefix` |
 | 帧、日历表达式及初始化 | `pg_window_frames`、`pg_window_frames_rows_range`、`pg_window_frames_prepared`、`pg_calendar_expression`、`pg_window_initialization` |
 | 序列与生成器 | `pg_native_generators_from`、`pg_native_generators_project_set`、`pg_native_generators_composition`、`pg_native_generators_lateral`、`pg_native_generators_prepared`、`pg_native_generators_errors` |
-| SQL 内联、ACL 与缓存生命周期 | `pg_sql_udf*`、`pg_native_sql_udf*`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
+| SQL 内联、ACL 与缓存生命周期 | `pg_native_sql_udf*`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
+
+旧的 `pg_sql_udf*` 选择器已移除。使用 `--tests` 时将前缀改为 `pg_native_sql_udf`，后缀和子用例名保持不变。直接调用测试脚本时改用 `--case native-sql-udf`。扩展协议的 Describe 检查由 `pg_native_sql_udf_protocol` 单独覆盖。
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。
 
@@ -1960,8 +1962,8 @@ PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... s
 显式计时不改变注册、断言或隔离，默认关闭：
 
 ```sh
-LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization --list
-LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_native_sql_udf pg_window_initialization --list
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_native_sql_udf pg_window_initialization
 ```
 
 每个入口在自身输出目录写 `timing.json`；正常返回及可捕获异常在清理后记录，SIGKILL/强制超时不保证生成。data_preparation、服务启动、frontend 初始化/启动、source_binding、oracle_start、scenario_execution 与 cleanup 分开计时；同阶段多次进入累计，正文包含准备、SQL 和校验，不是纯引擎时间。

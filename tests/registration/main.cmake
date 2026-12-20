@@ -2137,28 +2137,6 @@ macro(lemo_register_integration_tests_part_088)
       row_locking_rejection_key_share row_locking_rejection_update_nowait row_locking_rejection_update_skip_locked
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case network-frontend-boundaries)
     set_tests_properties(pg_network_frontend_read_only PROPERTIES TIMEOUT 120)
-    lemo_add_e2e_workflows(pg_sql_udf --subcases
-      strict_input strict_null nullable_input nullable_null
-      explicit_nullable_null explicit_strict_null explicit_null_policy_nonnull local_strict_call
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case sql-udf-contract)
-    set_tests_properties(pg_sql_udf PROPERTIES TIMEOUT 240)
-    lemo_add_e2e_workflows(pg_sql_udf_arguments --subcases
-      default_argument explicit_argument named_arrow_arguments named_assignment_arguments
-      mixed_argument_notation default_nested_call
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case sql-udf-contract)
-    set_tests_properties(pg_sql_udf_arguments PROPERTIES TIMEOUT 240)
-    lemo_add_e2e_workflows(pg_sql_udf_lifecycle --subcases
-      dropped_function_and_if_exists overload_resolution_and_drop cached_nested_definition_replacement
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case sql-udf-contract)
-    set_tests_properties(pg_sql_udf_lifecycle PROPERTIES TIMEOUT 240)
-    lemo_add_e2e_workflows(pg_sql_udf_permissions --subcases
-      cached_nested_permission_revocation
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case sql-udf-contract)
-    set_tests_properties(pg_sql_udf_permissions PROPERTIES TIMEOUT 240)
-    lemo_add_e2e_workflows(pg_sql_udf_admission --subcases
-      volatile_function_rejected_without_side_effect
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case sql-udf-contract)
-    set_tests_properties(pg_sql_udf_admission PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_native_sql_udf --subcases
       strict_input strict_null nullable_input nullable_null
       explicit_nullable_null explicit_strict_null explicit_null_policy_nonnull local_strict_call
