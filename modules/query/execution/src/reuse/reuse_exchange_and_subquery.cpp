@@ -180,14 +180,37 @@ bool reusable_scalar(const BaseSubqueryExec &plan) {
 using Broadcast = PlanningBorrow<const exchange::BroadcastExchangeExec>;
 using BroadcastProducers = std::unordered_map<SparkPlan::Ptr, Broadcast, PlanHash, PlanEqual>;
 
+// Only ordinary broadcast filters may admit a direct binary string equality.
+// Literal::same_parameters compares the stored VARCHAR bytes, including their
+// length. A collation, alias or an intervening expression needs a separate proof.
+bool safe_broadcast_filter(PlanningOwnerAccess &access, const c::Expression::Ptr &expr) {
+    if (const auto both = access.cast<const c::And>(expr))
+        return !unsafe_scalar_expression(expr) && safe_broadcast_filter(access, both->left()) &&
+            safe_broadcast_filter(access, both->right());
+    if (const auto equal = access.cast<const c::EqualTo>(expr)) {
+        const auto column = access.cast<const c::AttributeReference>(equal->left());
+        const auto literal = access.cast<const c::Literal>(equal->right());
+        if (column && literal && literal->data_type().id() == duckdb::LogicalTypeId::VARCHAR) {
+            const auto plain = [](const duckdb::LogicalType &type) {
+                return type.id() == duckdb::LogicalTypeId::VARCHAR && !type.HasAlias() &&
+                    duckdb::StringType::GetCollation(type).empty();
+            };
+            return !literal->nullable() && equal->binding_matches_input() &&
+                plain(column->data_type()) && plain(literal->data_type()) && plain(equal->native_binding()->input_type);
+        }
+    }
+    return !expr->exists(unsafe_scalar_expression);
+}
+
 // Limit ordinary native broadcast reuse to row-local, fixed scan builds.
 // BatchScanExec equality requires the very same Batch, not just a table name.
-bool fixed_scan_input(PlanningOwnerAccess &access, SparkPlan::Ptr input) {
+bool fixed_scan_input(PlanningOwnerAccess &access, SparkPlan::Ptr input, bool ordinary_broadcast = false) {
     while (access.cast<const ProjectExec>(input) || access.cast<const FilterExec>(input)) {
+        const bool filter = ordinary_broadcast && access.cast<const FilterExec>(input);
         for (const auto &expr : input->expressions()) {
             if (!expr->deterministic() || expr->throwable() ||
                     expr->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION) ||
-                    expr->exists(unsafe_scalar_expression)) return false;
+                    (filter ? !safe_broadcast_filter(access, expr) : expr->exists(unsafe_scalar_expression))) return false;
         }
         input = input->children().front();
     }
@@ -228,7 +251,7 @@ SparkPlan::Ptr reuse_native_broadcast(PlanningOwnerAccess &access, SparkPlan::Pt
             return {};
     }
     const auto shared = shared_semi_input(access, exchange->child());
-    if (!shared && !fixed_scan_input(access, exchange->child())) return {};
+    if (!shared && !fixed_scan_input(access, exchange->child(), true)) return {};
     const auto producer = producers.emplace(exchange->canonicalized(), exchange).first->second;
     // BroadcastPartitioning satisfies a consumer by the actual bound
     // mode. Canonicalization alone can normalize distinct comparisons.

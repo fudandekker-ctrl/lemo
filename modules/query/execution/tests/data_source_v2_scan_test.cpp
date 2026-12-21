@@ -529,6 +529,74 @@ TEST(SparkDataSourceV2Scan, DataSourceScanLazyValuesAndResultIdentity) {
 }
 
 
+static void verify_broadcast_filter(const d::LogicalType &type, const std::string &left, const std::string &right,
+        bool enabled, bool expect_shared) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([&] {
+        using Plan = e::SparkPlan;
+        using Broadcast = e::exchange::BroadcastExchangeExec;
+        using View = e::exchange::ReusedExchangeExec;
+        const auto state = make<State>();
+        state->set_schema(c::PlanSchema{{{"key", d::LogicalType::INTEGER, true, {}, {}},
+            {"category", type, true, {}, {}}}});
+        const auto first = build_scan(state);
+        const auto second = make<v::BatchScanExec>(relation(state)->output(), first->scan(),
+            Plan::Expressions{}, std::nullopt, first->table());
+        const auto join = [&](const Plan::Ptr &build, const std::string &text) {
+            const auto stream = build_scan(make<State>());
+            c::NativeComparisonBinding binding;
+            binding.input_type = type;
+            binding.consistent = binding.null_intolerant = true;
+            binding.can_throw = binding.volatile_expression = false;
+            const auto value = make<c::Literal>(d::Value(text).WithType(type));
+            const auto condition = make<c::EqualTo>(build->output()[1], value, binding);
+            return make<e::joins::BroadcastHashJoinExec>(Plan::Expressions{stream->output()[0]},
+                Plan::Expressions{build->output()[0]}, make<c::Inner>(), c::BuildRight, std::nullopt,
+                stream, make<e::FilterExec>(condition, build));
+        };
+        const auto plan = make<e::UnionExec>(Plan::Children{join(first, left), join(second, right)});
+        e::NativeBatchPreparationOptions options;
+        options.exchange_reuse = enabled;
+        const auto result = e::prepare_native_batch_plan(plan, options);
+        const auto writer = result->children()[0]->children()[1];
+        const auto reader = result->children()[1]->children()[1];
+        ASSERT_TRUE(cast<Broadcast>(writer));
+        if (expect_shared) {
+            const auto view = cast<View>(reader);
+            ASSERT_TRUE(view);
+            EXPECT_EQ(view->child(), writer);
+            EXPECT_EQ(view->output()[1]->expr_id(), second->output()[1]->expr_id());
+        } else {
+            EXPECT_TRUE(cast<Broadcast>(reader));
+            EXPECT_NE(reader, writer);
+        }
+    });
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterRequiresIdenticalPlainStringBytes) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR, "Books", "Books", true, true);
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterDistinguishesCase) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR, "Books", "books", true, false);
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterDistinguishesTrailingSpace) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR, "Books", "Books ", true, false);
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterDistinguishesBytesAfterNul) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR, std::string("x\0a", 3), std::string("x\0b", 3), true, false);
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterRejectsCollation) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR_COLLATION("nocase"), "Books", "Books", true, false);
+}
+
+TEST(SparkDataSourceV2Scan, BroadcastFilterRespectsDisabledReuse) {
+    verify_broadcast_filter(d::LogicalType::VARCHAR, "Books", "Books", false, false);
+}
+
 TEST(SparkDataSourceV2Scan, BroadcastReuseKeepsOneFixedBatchAndLocalOutputs) {
     lemo::test::initialize_planner_conf();
     lemo::test::physical::owner_run([] {

@@ -1390,6 +1390,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 [ReuseExchangeAndSubquery](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp) 参照 Spark 4.0.1 的同名规则、Exchange.scala 和 ReuseExchangeAndSubquerySuite 的 SPARK-32041。原生路径在 Shuffle 引用投影清理之后按物理节点身份遍历一次，在本树内对照规范化广播模式和完整构建计划。要求绑定的构建键确定且无子计划，还须核对实际绑定模式相等，避免规范化等价的键破坏原分布要求。限开启 Exchange 复用的普通 Inner BroadcastHashJoin。构建端必须是同一 Batch 的无运行时过滤扫描，可带确定且不可抛错的投影或过滤。另允许这样的扫描通过非 skew、无额外条件的 LeftSemi SortMergeJoin 筛选，要求右侧是同一已共享的 Shuffle 生产者且两侧为直接列键。有 Range Shuffle 的外层计划留给原 AQE 准备路径。
 
+普通固定扫描构建端的 FilterExec 还可接受单独或由 AND 连接的 `直接列 = 非 NULL 字符串字面量`。列、字面量和原生比较绑定的输入类型均须为无类型别名、无排序规则的 VARCHAR，且绑定须与操作数匹配。完整规范化计划比较沿用 DuckDB 2.0.0 的 BoundConstantExpression::Equals 中的 SameRepresentation 检查，要求字节和长度一致，包括内嵌零字节之后的内容。投影、半连接输入和标量子查询不适用这项放宽。边界见 [BroadcastFilterRequiresIdenticalPlainStringBytes](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
+
 首个实际 BroadcastExchange 保留在树上。后续 ReusedExchangeExec 按位置保留消费者的输出身份，并核对类型、排序规则、可空性和类型注解。关闭复用或资格不符时独立构建。准备校验逐边检查视图仅作为允许的构建端，拒绝未标记或丢失生产者的广播视图。与 Spark 通用包装的差异在于原生 RDD 快照还须分离隐藏的物理生产者。[区域发现](../../modules/query/integration/src/native_rdd_execution_regions.cpp) 只为指向同一实际构建 RDD 的复用视图使用已访问的构建范围。[计算图](../../modules/query/integration/src/rdd_graph/computations.cpp) 沿用原广播输出和读取端口，独立空输入包装不合并。物化、失败及重试仍归已有 Stage 和 Task，未引入跨请求缓存。具名用例见 [BroadcastReuseKeepsOneFixedBatchAndLocalOutputs](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
