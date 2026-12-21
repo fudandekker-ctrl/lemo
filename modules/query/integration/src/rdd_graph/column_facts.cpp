@@ -164,8 +164,13 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
-        if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
-            record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(candidate->parent()));
+        if (const auto candidate = e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary)) {
+            // EnsureRequirements can keep an already ordered child, e.g. a Filter.
+            // Its producer owns the order facts. Only an actual Sort has a certificate.
+            const auto parent = candidate->parent();
+            if (e::CurrentAccess::get().cast<const e::SortExec>(parent->region()))
+                record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent));
+        }
     }
     // Window's local DuckDB evaluator owns its sort, including when the
     // immediate child already satisfies PP ordering without a SortExec.

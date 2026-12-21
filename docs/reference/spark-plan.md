@@ -1485,9 +1485,11 @@ Final → Window 父级重绑定已由原生窗口执行用例覆盖。`855a1447
 
 ### 单键 ROW_NUMBER 有序候选执行
 
-本批为源码接线，未编译、未运行测试。范围限定正分区域的固定 Source/确定性 Project/Filter、一个直接分组键、直接列排序和 `1 <= N <= 1000` 的 ROW_NUMBER（沿现有候选预算）。保留实际 WindowGroupLimitExec 的 Partial/Final 身份、输入/输出属性和真实 RDD 依赖；Partial 在各来源分区选候选，原 Hash Shuffle 将完整组交给 Final，后续普通 Window/Filter 仍按原输出布局计算排名与筛选，不暴露内部候选排名列。闭合范围不扩为 Rank/DenseRank、多键、无分组全局域、任意父算子或故障恢复验收。
+首批源码接线范围限定正分区域的固定 Source/确定性 Project/Filter、一个直接分组键、直接列排序和 `1 <= N <= 1000` 的 ROW_NUMBER（沿现有候选预算）。保留实际 WindowGroupLimitExec 的 Partial/Final 身份、输入/输出属性和真实 RDD 依赖；Partial 在各来源分区选候选，原 Hash Shuffle 将完整组交给 Final，后续普通 Window/Filter 仍按原输出布局计算排名与筛选，不暴露内部候选排名列。闭合范围不扩为 Rank/DenseRank、多键、无分组全局域、任意父算子或故障恢复验收。
 
 机制依据为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `WindowGroupLimitExec.scala`、`WindowGroupLimitEvaluatorFactory.scala` 和 `RemoveRedundantWindowGroupLimitsSuite.scala`：Partial 不要求完整分组，Final 要求 Clustered/AllTuples，两者均消费分组键前缀与原 orderSpec 的有序输入。保留其候选/完整组阶段约束及冗余规则关闭时合法的执行链；不迁入 JVM 的 SimpleLimitIterator/GroupedLimitIterator。
+
+有序输入可以来自保序的 Filter。固定 Spark 4.0.1 的 `EnsureRequirements.ensureDistributionAndOrdering` 只在子节点输出顺序不满足要求时插入 Sort，`WindowGroupLimitExec` 继承子节点的顺序和分区。Lemo 在构建执行图时仅向实际 Sort 索取排序证书。若多分区 Final 从计算结果继承完整 Hash 分组，沿实际输入追踪分组键到原生产者，仍由执行计划校验字段和分桶。关闭冗余候选清理时，追踪穿过保留的 Partial，不能凭候选输出认定分组完整。直接读取 Shuffle 的要求不变。双 Worker 用例 `native_window_rdd_execution` 对照 DuckDB 检查保留 Partial 时的重复行和 NULL。回归入口为 `pg_parameter_acl` 的 `cached_column_revoke`，用同一预备语句对照 PostgreSQL 的相关子查询结果，检查列撤权和重新授权。
 
 核读 DuckDB 2.0.0 `src/function/window/window_rownumber_function.cpp` 与 `test/sql/window/test_rownumber_orderby.test`；后者的参数内排序及其它 frame 只作边界参考，本首域未开放。排名、NULL/并列、原生批次与内存均由 DuckDB 执行，现有 `compile_native_ranking_window_expression` 只构造原生表达式。候选 native body 为 Window → `rank <= N` → 原列 Projection → 完整输出 Order；临时排名只存在 native tree 中，不进入 Shuffle schema。输出排序恢复采用 DuckDB Order，不能从分组 Window 的 NO_ORDER 结果推断 Spark 的保序承诺。有序候选资格的协议与两端重证归[Task 合同](protocols/task.md#ordered-window-group-limit)，不放宽旧 format25，不新增 C++ 行循环、状态合并或第二套中间传输。
 

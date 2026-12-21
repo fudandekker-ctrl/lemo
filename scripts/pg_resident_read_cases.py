@@ -2744,6 +2744,9 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
                 rows,errors,_,_=client.query('EXECUTE reader_slice(0,1)');assert errors and errors[0]['C']=='42501',(rows,errors)
                 errors_checked.append({'sql':'EXECUTE reader_slice(0,1)','cpp':'42501','kind':'cached source column revoke'})
                 query('RESET ROLE; GRANT SELECT(amount) ON business.items TO lemo_reader; SET ROLE lemo_reader')
+                # The same prepared statement must respect the new offset after regrant.
+                # Each correlated key has one row, so the scalar is now NULL.
+                check('EXECUTE reader_slice(1,1)')
                 check('EXECUTE reader_slice(1,0)')
             finally:
                 query('RESET ROLE; SET plan_cache_mode=auto')

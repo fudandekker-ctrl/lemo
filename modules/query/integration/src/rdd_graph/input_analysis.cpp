@@ -135,6 +135,12 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
             }
             return;
         }
+        if (const auto candidate = e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input)) {
+            // Both Final and a retained Partial preserve the input fields. Neither
+            // proves bucket ownership without the actual upstream Hash read.
+            if (!candidate->hash_reader()) retain_window_input(candidate->parent());
+            return;
+        }
         if(const auto previous=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(input)) {
             if(!previous->window_binding()->direct_hash_input())retain_window_input(previous->parent());
             return; // Its own Window lineage is authenticated by the compiler.
@@ -153,8 +159,7 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
     };
     for(const auto &region:lineage)if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary))
         if(window->get_num_partitions()>1 && window->window_binding()->hash_binding() &&
-                !window->window_binding()->direct_hash_input() &&
-                !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
+                !window->window_binding()->direct_hash_input())
             retain_window_input(window->parent());
     // A local state Final consumes its actual Partial partitions. Seal the
     // inherited grouping fields along the prefix back to the real Hash source,

@@ -772,7 +772,7 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase & scenario,bo
         execution.public_schema.fields[i].nullable==output[i]->nullable(),"Hash Window final public metadata differs from actual root");
     return {std::move(execution),false,runtime,scenario};
 }
-struct GroupLimitCase { int32_t limit; bool descending=false, nulls_first=true, empty=false, enabled=true; };
+struct GroupLimitCase { int32_t limit; bool descending=false, nulls_first=true, empty=false, enabled=true, inherited=false; };
 struct GroupLimitBuilt {
     NativeRDDExecution execution;
     std::weak_ptr<NativePlanningRuntime> runtime;
@@ -795,6 +795,7 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
         NativeReadSessionOptions options;
+        if (scenario.inherited) options.preparations.remove_redundant_window_group_limits = false;
         options.planner.join_selection.join_selection.num_shuffle_partitions=4;
         options.preparations.requirements.num_shuffle_partitions=4;
         options.preparations.requirements.default_num_shuffle_partitions=4;
@@ -819,9 +820,20 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
                 scenario.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())),
             compiler.bind_order(make<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last()))};
         auto rank=function(*connection,Kind::RowNumber);
-        if(scenario.enabled)input=make<c::WindowGroupLimit>(partitions,orders,rank,scenario.limit,input);
         auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
         auto specification=make<c::WindowSpecDefinition>(partitions,orders,frame);
+        if (scenario.inherited) {
+            // Retain a real ordered, filtered Hash input under Partial and Final.
+            // Ranking the same prefix twice keeps the original SQL oracle valid.
+            c::Window::WindowExpressions first{make<c::Alias>(make<c::WindowExpression>(rank,specification),"first_rn")};
+            const auto ranked = make<c::Window>(first,partitions,orders,input);
+            const auto fields = ranked->output();
+            const auto keep = CatalystExpressionCompiler(*connection,c::AttributeSeq(fields)).bind_comparison(
+                make<c::LessThanOrEqual>(fields.back(),make<c::Literal>(d::Value::BIGINT(scenario.limit))));
+            c::Project::ProjectList original(attributes.begin(),attributes.end());
+            input = make<c::Project>(std::move(original),make<c::Filter>(keep,ranked));
+        }
+        if(scenario.enabled)input=make<c::WindowGroupLimit>(partitions,orders,rank,scenario.limit,input);
         c::Window::WindowExpressions windows{make<c::Alias>(make<c::WindowExpression>(rank,specification),"rn")};
         auto window=make<c::Window>(windows,partitions,orders,input);
         const auto output=window->output();
@@ -841,7 +853,15 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
         check(scenario.enabled?(partial==1 && final==1):(partial==0 && final==0),
             "WindowGroupLimit strategy omitted a phase or changed the disabled fallback");
         auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
-        if(scenario.enabled) {
+        if (scenario.inherited) {
+            const auto ordinary = native_window_input(*native);
+            const auto complete = cast<NativeWindowGroupLimitPlanningRDD>(ordinary->parent());
+            const auto retained = complete ? cast<NativeWindowGroupLimitPlanningRDD>(complete->parent()) : nullptr;
+            check(retained && complete->hash_binding() && !complete->hash_reader() && !retained->hash_binding() &&
+                retained->actual()->mode() == e::window::WindowGroupLimitMode::Partial &&
+                !cast<e::SortExec>(retained->parent()->region()),
+                "inherited WindowGroupLimit lost its retained Partial or added a redundant Sort");
+        } else if(scenario.enabled) {
             const auto ordinary=native_window_input(*native);
             const auto candidate=ordinary?cast<NativeWindowGroupLimitPlanningRDD>(ordinary->parent()):Borrow<NativeWindowGroupLimitPlanningRDD>{};
             check(bool(candidate),"ordinary Window bypassed its actual Final candidate output");candidate->validate();
@@ -972,7 +992,7 @@ void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const End
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     inferred_group_limit(directory, oracle, first, second, fixed, source);
     const std::vector<GroupLimitCase> cases{{1},{3,true,false},{100,false,false},{1000},{3,false,true,true},
-        {3,false,true,false,false},{3,false,true,true,false}};
+        {3,false,true,false,false},{3,false,true,true,false},{3,false,true,false,true,true}};
     std::vector<GroupLimitBuilt> plans;
     for (const auto &scenario : cases) {
         try {
