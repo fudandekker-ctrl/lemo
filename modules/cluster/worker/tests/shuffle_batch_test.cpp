@@ -1,5 +1,8 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "log_capture.hpp"
+#include "gtest_runner.hpp"
+#include <cstdlib>
+#include <optional>
 #include "lemo/common/query_trace.h"
 #include "lemo/worker/shuffle_io.hpp"
 #include "../src/shuffle_inputs.hpp"
@@ -8,6 +11,8 @@
 #include "lemo/common/fingerprint.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <fstream>
 #include <future>
@@ -26,14 +31,20 @@ const std::string payload="verified-small-block";
 class Peer final:public wire::Transport::Service {
 public:
     enum Mode {Good,Partial,Missing,Corrupt,Stall,Deadline,Exhausted,Malformed,Old,Busy};
-    explicit Peer(Mode value):mode(value) {
+    explicit Peer(Mode value, const std::array<std::string,2> *blocks=nullptr,
+                  const char *only_key=nullptr):mode(value),blocks_(blocks),only_key_(only_key) {
         grpc::ServerBuilder builder;int port=0;
         builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);builder.RegisterService(this);
         server=builder.BuildAndStart();check(bool(server),"batch peer start");address={"127.0.0.1",static_cast<uint16_t>(port)};
     }
     ~Peer(){server->Shutdown();server->Wait();}
     Endpoint address;Mode mode;std::atomic<unsigned> batches{0},singles{0},cancelled{0};
-    grpc::Status Download(grpc::ServerContext *,const wire::ArtifactRequest *,grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+    grpc::Status Download(grpc::ServerContext *,const wire::ArtifactRequest *request,grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+        if (blocks_) {
+            ++singles;
+            wire::ArtifactChunk chunk;
+            return send(*request,chunk,writer) ? grpc::Status::OK : grpc::Status::CANCELLED;
+        }
         ++singles;wire::ArtifactChunk chunk;chunk.set_data(payload);writer->Write(chunk);return grpc::Status::OK;
     }
     grpc::Status DownloadBatch(grpc::ServerContext *context,const wire::ArtifactBatchRequest *request,
@@ -51,14 +62,116 @@ public:
                 chunk.set_end(true);chunk.set_status_code(static_cast<int>(grpc::StatusCode::NOT_FOUND));chunk.set_error("missing");
                 if(!writer->Write(chunk))return grpc::Status::CANCELLED;continue;
             }
-            chunk.set_data(i==1 && mode==Corrupt?std::string(payload.size(),'!'):payload);
-            if(!writer->Write(chunk))return grpc::Status::CANCELLED;
+            if (blocks_) {
+                if (!send(request->artifacts(i),chunk,writer)) return grpc::Status::CANCELLED;
+            } else {
+                chunk.set_data(i==1 && mode==Corrupt?std::string(payload.size(),'!'):payload);
+                if(!writer->Write(chunk))return grpc::Status::CANCELLED;
+            }
             chunk.clear_data();chunk.set_end(true);if(!writer->Write(chunk))return grpc::Status::CANCELLED;
         }
         return grpc::Status::OK;
     }
-private:std::unique_ptr<grpc::Server> server;
+private:
+    template<class Chunk>
+    bool send(const wire::ArtifactRequest &request, Chunk &chunk, grpc::ServerWriter<Chunk> *writer) {
+        if (request.key() != "first" && request.key() != "second") return false;
+        if (only_key_ && request.key() != only_key_) return false;
+        const auto &data = blocks_->at(request.key() == "first" ? 0 : 1);
+        if (data.size() != request.expected_bytes()) return false;
+        for (size_t offset = 0; offset < data.size(); offset += 65536) {
+            chunk.set_data(data.data() + offset, std::min<size_t>(65536, data.size() - offset));
+            if (!writer->Write(chunk)) return false;
+        }
+        return true;
+    }
+    const std::array<std::string,2> *blocks_;
+    const char *only_key_;
+    std::unique_ptr<grpc::Server> server;
 };
+
+void check_permit_return(ShuffleReadBudget &budget, const Endpoint &owner) {
+    CancellationSource stop;
+    auto reuse = std::async(std::launch::async, [&] {
+        const auto context = CancellationContext{}.with(stop.token());
+        std::vector<std::shared_ptr<void>> holds;
+        for (unsigned i = 0; i < 2; ++i) holds.push_back(budget.reserve_read(owner, context));
+        for (unsigned i = 0; i < 2; ++i) holds.push_back(budget.reserve_read(context));
+        return holds.size();
+    });
+    const auto ready = reuse.wait_for(2s) == std::future_status::ready;
+    stop.cancel();
+    check(ready && reuse.get() == 4, "batch retained an owner or global read permit");
+}
+
+class BatchPolicyGuard {
+public:
+    explicit BatchPolicyGuard(const char *value) {
+        if (const auto *old = std::getenv(key)) previous_ = old;
+        check(setenv(key, value, 1) == 0, "cannot set batch policy");
+    }
+    ~BatchPolicyGuard() {
+        if (previous_) setenv(key, previous_->c_str(), 1);
+        else unsetenv(key);
+    }
+private:
+    static constexpr const char *key = "LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED";
+    std::optional<std::string> previous_;
+};
+
+enum class Policy { Enabled, Disabled, CrossOwner, HoldOwner, HoldGlobal };
+constexpr size_t half = 512 * 1024;
+void check_boundary(const char *name, Policy policy, bool paired,
+                    size_t first_bytes = 4096, size_t second_bytes = 8192) {
+    BatchPolicyGuard guard(policy == Policy::Disabled ? "0" : "1");
+    const bool cross_owner = policy == Policy::CrossOwner;
+    const std::array<std::string,2> blocks{std::string(first_bytes,'a'), std::string(second_bytes,'b')};
+    Peer first(Peer::Good, &blocks, cross_owner ? "first" : nullptr), second(Peer::Good, &blocks, "second");
+    ShuffleReadBudget budget(2 * half);
+    std::vector<std::shared_ptr<void>> held;
+    if (policy == Policy::HoldOwner) held.push_back(budget.reserve_read(first.address, {}));
+    if (policy == Policy::HoldGlobal) for (int i = 0; i < 3; ++i) held.push_back(budget.reserve_read({}));
+    const auto capacity = first_bytes + second_bytes;
+    worker_detail::ShuffleInputStore store(capacity, name);
+    std::vector<ShuffleReadRequest> requests;
+    for (uint32_t i = 0; i < 2; ++i) {
+        const auto &owner = i && cross_owner ? second.address : first.address;
+        requests.push_back({i, {owner, i ? "second" : "first", blocks[i].size()}, {},
+            fingerprint_bytes(blocks[i]).sha256, store.allocate(blocks[i].size())});
+        check(bool(requests.back().memory), "input buffer admission failed");
+    }
+    const auto peak = store.used();
+    check(peak == capacity && !store.allocate(1), "input store exceeded its capacity");
+    std::atomic<unsigned> completed[2]{{0},{0}};
+    ShuffleReader{}.fetch_many(requests, budget, {}, [&](uint32_t input, bool ok) {
+        check(ok && input < 2 && ++completed[input] == 1, "wrong batch completion");
+    });
+    for (size_t i = 0; i < 2; ++i) {
+        check(completed[i] == 1 && blocks[i].compare(0, blocks[i].size(),
+            requests[i].memory->memory.get(), blocks[i].size()) == 0, "batch changed a block");
+    }
+    check(first.batches == unsigned(paired) && !second.batches &&
+        first.singles == (paired ? 0U : cross_owner ? 1U : 2U) &&
+        second.singles == unsigned(cross_owner), std::string("unexpected RPCs: ") + name);
+    requests.clear();
+    held.clear();
+    const auto stats = budget.execution_stats();
+    check(!store.used() && !stats.batches && !stats.running && !stats.queued, "batch did not drain");
+    check_permit_return(budget, first.address);
+    if (cross_owner) check_permit_return(budget, second.address);
+    std::cout << "BATCH_FETCH case=" << name << " batches=" << first.batches
+              << " singles=" << first.singles + second.singles << " input_peak=" << peak
+              << " input_after=" << store.used() << '\n';
+}
+
+TEST(ShuffleBatch, SameOwnerDisabled) { check_boundary("disabled", Policy::Disabled, false); }
+TEST(ShuffleBatch, SameOwnerEnabled) { check_boundary("enabled", Policy::Enabled, true); }
+TEST(ShuffleBatch, ExactByteLimit) { check_boundary("limit", Policy::Enabled, true, half, half); }
+TEST(ShuffleBatch, OverByteLimit) { check_boundary("over", Policy::Enabled, false, half, half + 1); }
+TEST(ShuffleBatch, CrossOwner) { check_boundary("cross", Policy::CrossOwner, false); }
+TEST(ShuffleBatch, OneOwnerPermitLeft) { check_boundary("owner", Policy::HoldOwner, false); }
+TEST(ShuffleBatch, OneGlobalPermitLeft) { check_boundary("global", Policy::HoldGlobal, false); }
+
 void worker_cases(const fs::path &root) {
     for(const auto mode:{Peer::Good,Peer::Partial,Peer::Missing,Peer::Corrupt,Peer::Stall,Peer::Deadline,Peer::Exhausted,Peer::Malformed,Peer::Old,Peer::Busy}) {
         const auto directory=root/std::to_string(mode);fs::create_directories(directory);
@@ -71,10 +184,10 @@ void worker_cases(const fs::path &root) {
         if(mode==Peer::Good){requests[1].memory=std::make_shared<worker_detail::ShuffleInputBlock>();requests[1].memory->bytes=payload.size();requests[1].memory->memory=std::shared_ptr<char[]>(new char[payload.size()]);}
         if(mode==Peer::Exhausted)requests[0].source.fallback_key="absent";
         if(mode==Peer::Stall || mode==Peer::Deadline || mode==Peer::Malformed)for(auto &request:requests)request.source.fallback_key.clear();
-        std::atomic<unsigned> success{0},failure{0};std::atomic<bool> first{false};
+        std::atomic<unsigned> success{0},failure{0},failed_tail{0};std::atomic<bool> first{false};
         auto call=std::async(std::launch::async,[&] {
             ShuffleReader{}.fetch_many(requests,budget,CancellationContext{}.with(stop.token()),[&](uint32_t input,bool ok) {
-                if(ok){++success;if(input==20)first=true;}else ++failure;
+                if(ok){++success;if(input==20)first=true;}else {++failure;if(input==21)++failed_tail;}
             });
         });
         struct Stop {CancellationSource &source;~Stop(){source.cancel();}} stopping{stop};
@@ -98,10 +211,11 @@ void worker_cases(const fs::path &root) {
         const bool recovered=mode==Peer::Partial || mode==Peer::Deadline || mode==Peer::Busy;
         check(peer.batches==1 && peer.singles==(mode==Peer::Old?2u:recovered?1u:0u),"batch bypassed grouping or repeated a completed block");
         const auto stats=budget.execution_stats();check(!stats.queued && !stats.running && !stats.batches,"batch retained admission state");
+        check_permit_return(budget, peer.address);
         check(stats.busy_retries==(mode==Peer::Busy?1u:0u),"batch changed its structured Busy classification");
         for(const auto &entry:fs::directory_iterator(directory))check(entry.path().filename().string().find(".lemo-download-")!=0,"batch retained temporary file");
         if(mode==Peer::Stall || mode==Peer::Deadline){await([&]{return peer.cancelled==1;});
-            check(mode==Peer::Deadline?(success==2 && failure==0):(success==1 && failure==1),"cancelled batch repeated a completion");}
+            check(mode==Peer::Deadline?(success==2 && failure==0):(success==1 && failure==1 && failed_tail==1),"cancelled batch repeated a completion");}
         mirror.stop();mirror.join();
     }
     setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","invalid",1);
@@ -134,14 +248,7 @@ void callback_failure(const fs::path &root) {
     const auto stats=budget.execution_stats();
     check(rejected && calls[0]==1 && calls[1]==1 && peer.batches==1 && !stats.batches && !stats.running && !stats.queued,
         "batch callback failure lost its exception or did not drain");
-    CancellationSource stop;
-    auto reuse=std::async(std::launch::async,[&] {
-        std::vector<std::shared_ptr<void>> holds;
-        for(unsigned i=0;i<4;++i)holds.push_back(budget.reserve_read(CancellationContext{}.with(stop.token())));
-        return holds.size();
-    });
-    const auto ready=reuse.wait_for(2s)==std::future_status::ready;stop.cancel();
-    check(ready && reuse.get()==4,"batch callback failure retained a logical read permit");
+    check_permit_return(budget, peer.address);
 }
 void production_transport(const fs::path &root) {
     const auto file=root/"payload";{std::ofstream out(file);out<<payload;}
@@ -160,7 +267,20 @@ void production_transport(const fs::path &root) {
     check(completed==2 && values[0]==payload && values[1]==payload,"buffer/file batch changed bytes");
     server.stop();server.join();
 }
+
+TEST(ShuffleBatch, FaultsAndTransport) {
+    BatchPolicyGuard guard("1");
+    const auto root = fs::temp_directory_path() / ("lemo-shuffle-batch-" + std::to_string(getpid()));
+    try {
+        fs::create_directories(root);
+        worker_cases(root);
+        callback_failure(root);
+        production_transport(root);
+    } catch (...) {
+        fs::remove_all(root);
+        throw;
+    }
+    fs::remove_all(root);
 }
-int main(){const auto root=fs::temp_directory_path()/("lemo-shuffle-batch-"+std::to_string(getpid()));
-    try{fs::create_directories(root);worker_cases(root);callback_failure(root);production_transport(root);fs::remove_all(root);std::cout<<"PASS bounded Shuffle batches\n";return 0;}
-    catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}
+}
+int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

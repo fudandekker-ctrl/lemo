@@ -27266,7 +27266,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "单一入口已顺序覆盖worker_cases/callback_failure/production_transport；各子组使用不同mock或真实网络，batch-fetch开关和失败排空必须保留，无跨selector相同部署。",
       "evidence": [
@@ -27276,17 +27276,17 @@
       "validation": "not_run_by_user_instruction",
       "name": "shuffle_batch",
       "namespace": "main",
-      "command": "lemo_it_scenario_test shuffle_batch -1 -- $<TARGET_FILE:shuffle_batch_test>",
+      "command": "shuffle_batch_test",
       "sources": [
         "modules/cluster/worker/tests/shuffle_batch_test.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/shuffle_batch_test.cpp": "c3c929433948b24fc089f756e34f3e27c6eccae7c7bc0f581b866197ffefc01c"
+        "modules/cluster/worker/tests/shuffle_batch_test.cpp": "23e42114af6c14adee1834d0291a08a91d482af9de05b504635be763b59f8be4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明性能收益",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -34034,11 +34034,11 @@
     }
   ],
   "progress": {
-    "total": 362,
-    "reviewed": 299,
+    "total": 361,
+    "reviewed": 297,
     "implemented": 79,
-    "keep_independent_or_no_merge": 220,
-    "remaining_review": 63,
+    "keep_independent_or_no_merge": 218,
+    "remaining_review": 64,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
@@ -34061,11 +34061,11 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 362,
+    "total_entries": 361,
     "pending": 0,
     "partial": 0,
-    "static_reviewed": 362,
-    "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 1441
+    "static_reviewed": 360,
+    "needs_recheck": 1,
+    "distinct_reviewed_scenarios": 1439
   }
 }

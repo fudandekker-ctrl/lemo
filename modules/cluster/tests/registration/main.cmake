@@ -115,8 +115,8 @@ macro(lemo_register_cluster_tests_part_077)
 
   add_executable(shuffle_batch_test modules/cluster/worker/tests/shuffle_batch_test.cpp)
   target_link_libraries(shuffle_batch_test PRIVATE lemo_worker)
-  add_test(NAME shuffle_batch COMMAND lemo_it_scenario_test shuffle_batch -1 -- $<TARGET_FILE:shuffle_batch_test>)
-  lemo_label_googletest(shuffle_batch)
+  add_test(NAME shuffle_batch COMMAND shuffle_batch_test)
+  lemo_use_googletest(shuffle_batch_test shuffle_batch)
   set_tests_properties(shuffle_batch PROPERTIES TIMEOUT 30)
   add_executable(worker_execution_test modules/cluster/worker/tests/execution_contract_test.cpp
     modules/cluster/worker/tests/execution_native_contracts.cpp modules/cluster/worker/tests/execution_input_contracts.cpp
