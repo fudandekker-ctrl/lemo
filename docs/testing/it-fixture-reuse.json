@@ -20047,12 +20047,12 @@
         "modules/query/integration/tests/native_read_planning_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
+        "modules/query/integration/tests/native_read_planning_test.cpp": "25a2f834359c98b93a06e156e078233f7682e4ebe438f46a0db318adc7dd1ea3"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -22242,12 +22242,12 @@
         "modules/query/integration/tests/native_read_planning_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
+        "modules/query/integration/tests/native_read_planning_test.cpp": "25a2f834359c98b93a06e156e078233f7682e4ebe438f46a0db318adc7dd1ea3"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -22664,12 +22664,12 @@
         "modules/query/integration/tests/native_read_planning_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
+        "modules/query/integration/tests/native_read_planning_test.cpp": "25a2f834359c98b93a06e156e078233f7682e4ebe438f46a0db318adc7dd1ea3"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -24666,12 +24666,12 @@
         "modules/query/integration/tests/native_read_planning_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
+        "modules/query/integration/tests/native_read_planning_test.cpp": "25a2f834359c98b93a06e156e078233f7682e4ebe438f46a0db318adc7dd1ea3"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -34108,8 +34108,8 @@
     "total_entries": 363,
     "pending": 2,
     "partial": 0,
-    "static_reviewed": 355,
-    "needs_recheck": 6,
+    "static_reviewed": 351,
+    "needs_recheck": 10,
     "distinct_reviewed_scenarios": 1439
   }
 }

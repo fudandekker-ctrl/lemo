@@ -669,10 +669,10 @@ void default_batch_assembly() {
         auto optimizer=session->optimizer();
         const auto batches=optimizer->default_batches();
         // Fixed Optimizer.scala:173-275 and SparkOptimizer.scala:52-100,
-        // plus the read adapter's mandatory native preparation batches at
+        // plus the read adapter's native preparation and optional count merge at
         // the start and end of the source optimizer sequence.
         const std::vector<std::string> expected{
-            "Native Window frame constants","Native Round scales",
+            "Native Window frame constants","Native Round scales","Merge native count branches",
             "Finish Analysis","Rewrite With expression","Eliminate Distinct","Inline CTE","Union",
             "LocalRelation early","Pullup Correlated Expressions","Subquery","Replace Operators","Aggregate",
             "Operator Optimization before Inferring Filters","Infer Filters","Operator Optimization after Inferring Filters",
