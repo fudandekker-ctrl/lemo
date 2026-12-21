@@ -479,6 +479,12 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 每项按键计数求和，先预热一次、计时四次，再单独检查计划和 trace，最后对全表行做含重复次数的无序比较。计时仅含客户端发送聚合请求到取完结果。用例 `artifacts` 下的 `row-groups.json` 保存各组压缩字节、资源回执、请求时间、诊断 Task 时间和六次生产阶段事件，`scan-plan.txt` 保存初始计划。耗时不作为通过条件。见[判定与限制](../reference/adaptive-decisions.md#row-groups)。
 
+## Shuffle 读分区合并对照
+
+`python3 scripts/run_tests.py --tests pg_shuffle_coalescing` 显式选择本地 PG、旧 Catalog、Iceberg 和双 Worker 串行实验，可加 `--case expanded_on`。四个文件各 65,536 行，每个文件包含所有分组键。按键计算 COUNT(*)、SUM、MIN 和 MAX。`compact`、`medium` 和 `expanded` 分别为 256、16,384 和 65,536 组。固定 16 个初始桶，关闭小文件合并，保持 AQE 开启，后缀 `on`、`off` 只控制 Master 的 `--query-aqe-rule coalesce=on|off`。
+
+每项独立启动，预热一次、关闭跟踪计时四次至客户端取完结果，再单独执行 EXPLAIN 和一次开启跟踪的诊断。逐次对照 Python 分组结果，核对生产与消费阶段任务数、行数和重试。诊断还检查每个 Map 与桶组合恰好出现一次、同一桶归同一个读任务、各任务覆盖连续区间。用例 `artifacts` 下的 `coalescing-plan.txt` 和 `coalescing.json` 保存初始计划、文件摘要、资源、请求耗时、阶段事件及诊断读任务的桶、耗时和输入句柄读取字节。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#shuffle-coalescing)。
+
 ## 初始 Shuffle 分区数对照
 
 `python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`small_files`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。

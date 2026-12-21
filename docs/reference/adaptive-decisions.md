@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost) 与 [D08 扫描运行时过滤](#scan-runtime-filter) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 8 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter) 与 [D09 Shuffle 读分区合并](#shuffle-coalescing) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 9 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -51,7 +51,7 @@
 | D06 聚合阶段 | P07 [保留现状](#aggregate-stages) | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
-| D09 Shuffle 读分区合并 | A02、A07–A10 已按物化大小和并行度合并。先验证现状 | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
+| D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 已有候选。先验证现状 | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。先验证现状 | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。先核实目标查询是否命中 | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
@@ -291,6 +291,32 @@
 **判定。** 保留 O12 默认开启。两种稀疏布局都将输出从 32,768 行降到 128 行。全命中时不减行，关闭快 3.3%，四次仅快两次。没有一组达到复测条件。不能仅按 8,192 个键决定是否放弃。重开时用 Release 固定结果规模，增加并发和广播延迟，测量解码行数、半连接开销、实际传输及超时占比。当前没有实测延迟注入或可供规划直接使用的匹配率。
 
 **验证范围。** 先导 `20261221T074346Z-0901950a` 验证小键集开启。首轮 `20261221T074433Z-94f77893` 的关闭档把 NULL 也计入局部分组，实际普通内等值连接每文件输出 8,192 个非空键，结果多重集正确。修正夹具后六档均通过，另用 `20261221T074855Z-612e230e` 复验原广播夹具。首轮的 pg_distributed_subqueries_boundaries、native_broadcast_join_rdd_execution、runtime_filter_contract、master_control、cluster_scan_preparation_unit 和 catalyst_runtime_filter_optional 均通过，覆盖资格、超预算、未就绪释放、可选读取失败、取消和 Bloom 边界。首轮 runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，首轮报告整体失败。
+
+<a id="shuffle-coalescing"></a>
+## D09 Shuffle 读分区合并 · 保留现状
+
+**初筛。** [双 Worker 分组聚合实验](../testing/runner.md#shuffle-读分区合并对照)固定 16 个写桶，保持 AQE 开启，只切 A02。相同文件和 SQL 下，关闭后取完结果的请求中位数至少下降 10%，四次按序至少三次更快，才交换开关顺序复测。每档独立启动，组数不同时返回行数也不同，仅在同一组数内比较。
+
+**依据。** Spark 4.0.1 [CoalesceShufflePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala#L59-L103)按兼容组分配并行度，[ShufflePartitionsUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ShufflePartitionsUtil.scala#L48-L75)限制目标大小。核对了[聚合结果和读取数](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala#L97-L131)及[多输入桶数不一致、最小并行度](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/ShufflePartitionsUtilSuite.scala#L96-L220)用例，未执行上游测试。
+
+本次 PG 原生读取由[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)在 Exchange 准备完成后传入可调度槽位数。[物化发布](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)使用各桶存储字节，[组预算](../../modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp)和[连续区间](../../modules/query/execution/src/adaptive/shuffle_partitions_util.cpp)沿用上述算法。固定两个 Worker 各两槽，单组目标按总字节除以 4 向上取整，再限制在 1 MiB 至 64 MiB。下列三档据此推算的目标为 1,048,576、1,048,576、1,827,189 字节。最小目标和相邻小段合并会影响最终任务数，四槽不保证产生四个读任务。原始生产桶保持不变。
+
+**正式观测。** `20261221T081921Z-61727bd8`，基于 `a253acc5d` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。同组开关两档的四文件内容摘要、资源及生产输出字节相同。各档六次执行的读任务数一致，结果全部核对，无阶段重试。诊断查询中两个 Worker 都参与，64 个 Map 与桶组合各出现一次，每个读任务覆盖连续区间。最大档合并后分别读取桶 0–2、3–5、6–9、10–15。
+
+下表列四次客户端请求和中位数，按未舍入值计算变化，括号内为关闭更快的次数。读阶段为同四次最终阶段耗时中位数，含最终聚合和输出。最长任务只取另一次开启跟踪的诊断查询中读任务的最大 `task_ns`，不能与计时轮直接相减或推断尾延迟分位数。末列对应 `runs/pg-resident-catalog-<后缀>`。
+
+| 组数 | A02 | 四次请求 → 中位数 (ms) | 关闭后变化 | 物化字节 | 读任务 | 读阶段 (ms) | 最长任务 (ms) | 后缀 |
+|---:|---|---|---|---:|---:|---:|---:|---|
+| 256 | 开 | 209.4 / 178.4 / 190.6 / 186.4 → **188.5** | — | 136,877 | 1 | 35.1 | 108.0 | `dpow1j7f` |
+| 256 | 关 | 300.2 / 256.9 / 253.3 / 251.4 → **255.1** | +35.4% (0/4) | 136,877 | 16 | 61.0 | 7.0 | `5n8gy_ca` |
+| 16,384 | 开 | 571.9 / 564.6 / 534.6 / 535.6 → **550.1** | — | 1,926,689 | 1 | 42.7 | 36.1 | `ksvfk2yx` |
+| 16,384 | 关 | 552.1 / 586.2 / 611.7 / 581.5 → **583.9** | +6.1% (1/4) | 1,926,689 | 16 | 52.3 | 9.8 | `abswd265` |
+| 65,536 | 开 | 1613.9 / 1530.4 / 1582.7 / 1612.4 → **1597.5** | — | 7,308,755 | 4 | 38.5 | 29.7 | `ex0tgok_` |
+| 65,536 | 关 | 1626.9 / 1537.2 / 1686.0 / 1594.8 → **1610.8** | +0.8% (1/4) | 7,308,755 | 16 | 61.0 | 9.7 | `35k73mux` |
+
+**判定。** 保留默认合并和现有目标。小档单读任务的诊断耗时较长，但关闭后请求中位数增加 35.4%，中档增加 6.1%，大档增加 0.8%。没有一档达到反序复测条件。未尝试中间目标，不能据此判断中档一个任务最优。若在并发或热点负载下反复出现槽位空闲且读阶段成为瓶颈，再以 Release 交替测量不同目标、逐任务尾延迟、资源占用和请求耗时。
+
+**验证范围。** 先导 `20261221T081839Z-984f9720` 只跑最大档开启。正式六档和 spark_shuffle_partitions_util、dataset、native_aqe_read_occurrences、native_aqe_read_occurrences_coalesce_off、native_aqe_read_occurrences_missing_proof、native_aqe_repartition_shared_loss 通过，另覆盖空桶、组预算、兼容读取、关闭规则、证明缺失及共享物化丢失。runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，整体报告失败。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

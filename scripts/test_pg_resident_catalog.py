@@ -102,7 +102,12 @@ FILTER_CASES = {f'{shape}_{mode}': (shape, mode)
                 for shape in ('small_sparse', 'large_sparse', 'large_dense') for mode in ('on', 'off')}
 DIMENSION_CASES = BROADCAST_CASES.keys() | FILTER_CASES.keys()
 
+COALESCE_CASES = {f'{name}_{mode}': (groups, mode)
+                  for name, groups in [('compact', 256), ('medium', 16384), ('expanded', 65536)]
+                  for mode in ('on', 'off')}
+
 CATALOG_CASES = (
+    *COALESCE_CASES,
     *FILTER_CASES,
     *AGG_CASES,
     *BROADCAST_CASES,
@@ -207,6 +212,11 @@ def main():
                 dataset = prepare_files(table, arrow, shape)
             else:
                 dataset = prepare_groups(table, arrow, shape)
+        elif case in COALESCE_CASES:
+            from shuffle_coalescing import prepare_coalescing, measure_coalescing
+            groups, mode = COALESCE_CASES[case]
+            worker_count = 2
+            dataset = prepare_coalescing(table, arrow, groups)
         elif case in PARTITION_CASES:
             from initial_shuffle_partitions import prepare_input, measure
             shape, aqe = PARTITION_CASES[case]
@@ -247,6 +257,9 @@ def main():
                 policy += ['--query-source-row-group-splitting-enabled', 'off']
                 if cost is not None:
                     policy += ['--query-source-file-open-cost-bytes', str(cost)]
+        if case in COALESCE_CASES:
+            policy = ['--query-aqe-enabled', 'on', '--query-aqe-rule', 'coalesce=' + mode,
+                      '--query-source-small-file-packing-enabled', 'off']
         if case in PARTITION_CASES:
             policy = ['--query-aqe-enabled', aqe, '--query-source-small-file-packing-enabled', 'off']
         if case in SCAN_POLICIES:
@@ -262,7 +275,7 @@ def main():
             start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
         worker_pids = [process.pid for process in processes[-worker_count:]]
         # The response-loss proxy replays message bodies without query trace metadata.
-        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, SCAN_EXPERIMENTS, DIMENSION_CASES, AGG_CASES)):
+        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, COALESCE_CASES, SCAN_EXPERIMENTS, DIMENSION_CASES, AGG_CASES)):
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -296,6 +309,9 @@ def main():
             return
         if case in SCAN_EXPERIMENTS:
             measure_scan(root, query, records, case, target, dataset, cost)
+            return
+        if case in COALESCE_CASES:
+            measure_coalescing(root, query, records, case, mode, dataset)
             return
         if case in PARTITION_CASES:
             measure(root, query, records, case, expected, files)

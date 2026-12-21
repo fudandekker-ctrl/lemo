@@ -102,6 +102,10 @@ macro(lemo_register_integration_tests_part_088)
       remote_read_default remote_read_disabled_task_timeout remote_read_extended_task_timeout
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_catalog_result_deadlines PROPERTIES TIMEOUT 120)
+    lemo_add_e2e_workflows(pg_shuffle_coalescing --cases
+      compact_on compact_off medium_off medium_on expanded_on expanded_off
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_shuffle_coalescing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_shuffle_partitions --cases
       uniform_off uniform_on skew_off skew_on small_files_off small_files_on
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
