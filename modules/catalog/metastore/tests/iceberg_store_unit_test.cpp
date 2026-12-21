@@ -89,7 +89,12 @@ TEST_F(IcebergStoreUnit, NdvUncommittedRowsAndInvalidValuesRemainInvisible) {
     ASSERT_EQ(sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     require_ok(store->publish_ndv(key, {10, 42}));
+    EXPECT_TRUE(take(store->probe_ndv(key)).counts);
     sql("UPDATE ice_ndv SET ndv=42.5");
+    const auto invalid = take(store->probe_ndv(key));
+    EXPECT_TRUE(invalid.current);
+    EXPECT_TRUE(invalid.occupied);
+    EXPECT_FALSE(invalid.counts);
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     sql("PRAGMA ignore_check_constraints=ON; UPDATE ice_ndv SET ndv=101");
     EXPECT_FALSE(take(store->lookup_ndv(key)));

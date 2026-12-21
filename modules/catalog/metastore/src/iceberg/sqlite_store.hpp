@@ -136,6 +136,12 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
         int32_t schema_id, field_id;
     };
     struct NdvCounts { int64_t nulls, value; };
+    struct NdvProbe {
+        bool current = false;
+        bool occupied = false;
+        std::optional<NdvCounts> counts;
+    };
+    iceberg::Result<NdvProbe> probe_ndv(const NdvKey &);
     iceberg::Status publish_ndv(const NdvKey &, NdvCounts);
     iceberg::Result<std::optional<NdvCounts>> lookup_ndv(const NdvKey &);
 

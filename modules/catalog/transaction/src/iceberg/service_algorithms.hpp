@@ -79,6 +79,37 @@
 #include <limits>
 
 namespace lemo::metadata::service_algorithms {
+// Only a missing, writable key on an active pin can warrant another scan.
+template <class Probe>
+NdvDecision choose_ndv(const MetadataRead &read, const NdvPolicy &policy,
+                       const std::function<bool()> &cancelled, Probe probe) {
+    if (!policy.enabled) return {NdvReason::Disabled};
+    if (cancelled && cancelled()) return {NdvReason::Cancelled};
+    if (!read.selected_file_rows) return {NdvReason::InvalidInput};
+    if (!*read.selected_file_rows) return {NdvReason::Empty};
+    if (*read.selected_file_rows > policy.max_rows) return {NdvReason::RowBudget};
+    if (read.files.size() > policy.max_files) return {NdvReason::FileBudget};
+    std::set<uint32_t> eligible;
+    for (const auto &field : read.schema) {
+        if (field.id && field.id <= INT32_MAX && field.type == DataType{TypeKind::BigInt})
+            eligible.insert(field.id);
+    }
+    auto reason = NdvReason::NoEligibleField;
+    for (const auto *group : {&policy.key_fields, &policy.other_fields}) {
+        for (auto id : *group) {
+            if (!eligible.erase(id)) continue;
+            if (cancelled && cancelled()) return {NdvReason::Cancelled};
+            const auto state = probe(id);
+            if (cancelled && cancelled()) return {NdvReason::Cancelled};
+            if (!state.current) return {NdvReason::InvalidInput};
+            if (!state.occupied) return {NdvReason::Collect, id};
+            if (!state.counts) reason = NdvReason::UnusableCache;
+            else if (reason == NdvReason::NoEligibleField) reason = NdvReason::Cached;
+        }
+    }
+    return {reason};
+}
+
 inline void add_file_rows(std::optional<uint64_t> &total, int64_t rows) {
     if (!total) return;
     if (rows < 0 || uint64_t(rows) > UINT64_MAX - *total)

@@ -2845,6 +2845,20 @@ Service::Service(fs::path root, std::function<void(bool)> observer,
                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
     : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),std::move(hudi_bridge))) {}
 Service::~Service() = default;
+NdvDecision Service::plan_ndv(const MetadataRead &read, const std::string &version, const NdvPolicy &policy,
+                              const std::function<bool()> &cancelled) {
+    std::optional<Impl::NdvScope> scope;
+    return choose_ndv(read, policy, cancelled, [&](uint32_t id) -> SqliteStore::NdvProbe {
+        // Validate the entire schema and file bag once. Each probe independently
+        // fences the pin and head, even if a concurrent commit followed describe.
+        if (!scope) scope = impl_->ndv_scope(read, id, version);
+        if (!scope) return {};
+        auto key = scope->key;
+        key.field_id = static_cast<int32_t>(id);
+        return take(scope->store->probe_ndv(key));
+    });
+}
+
 void Service::publish_ndv(const MetadataRead &read, const NdvEstimate &candidate, uint64_t rows, uint64_t nulls) {
     const auto scope = impl_->ndv_scope(read, candidate.identity.field_id, candidate.identity.version);
     if (!scope) throw MetadataError(MetadataErrorCode::Conflict, "NDV requires a complete current BIGINT input");

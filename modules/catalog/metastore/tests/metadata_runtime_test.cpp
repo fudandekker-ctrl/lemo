@@ -1417,6 +1417,16 @@ void partition_overwrite_contract(const fs::path &root) {
         check(filtered.files == std::vector<std::string>{replacement} && filtered.selected_file_rows == 1,
               "record count must describe only the files selected by the partition predicate");
         const auto candidate = ndv_candidate(current, 2);
+        using metadata::NdvReason;
+        const metadata::NdvPolicy policy{true, 2, 2, {current.schema.front().id}, {}};
+        const auto plan = [&](const MetadataRead &read) {
+            return service.plan_ndv(read, "v2.0.0", policy);
+        };
+        check(plan(filtered).reason == NdvReason::InvalidInput &&
+              plan(original).reason == NdvReason::InvalidInput, "NDV selected a filtered or old input");
+        const auto decision = plan(current);
+        check(decision.reason == NdvReason::Collect && decision.field_id == candidate.identity.field_id,
+              "NDV missed an eligible column at the budget boundary");
         auto incomplete = candidate;
         incomplete.identity.coverage = "filtered";
         rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, incomplete, 2, 0); });
@@ -1428,6 +1438,9 @@ void partition_overwrite_contract(const fs::path &root) {
         service.publish_ndv(current, candidate, 2, 0);
         rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(current, ndv_candidate(current, 1), 2, 0); });
         check_ndv(service, current, 2);
+        check(plan(current).reason == NdvReason::Cached &&
+              service.plan_ndv(current, "next", policy).reason == NdvReason::Collect,
+              "NDV decision ignored the published algorithm version");
         check_ndv(service, original, {});
         check_ndv(service, filtered, {});
         auto substituted = current;
@@ -1456,6 +1469,7 @@ void partition_overwrite_contract(const fs::path &root) {
               "empty output failed to publish a clear");
         const auto after_clear = c.begin_read_transaction(table,"after-clear",0,base.table_id);
         check_ndv(service, after_clear, {});
+        check(plan(after_clear).reason == NdvReason::Collect, "new head retained old NDV decision");
         service.publish_ndv(after_clear, ndv_candidate(after_clear, 1), 1, 0);
         check(after_clear.selected_file_rows == 1 &&
               c.begin_read_transaction(table,"after-replace",replacement_head.revision,base.table_id).selected_file_rows == 2,
@@ -1525,6 +1539,8 @@ void partition_overwrite_contract(const fs::path &root) {
         check_ndv(service, restored, 2);
         c.commit_read_transaction(table, "ndv-restored");
         check_ndv(service, restored, {});
+        check(service.plan_ndv(restored, "v2.0.0", {true, 2, 2, {restored.schema.front().id}, {}}).reason ==
+              metadata::NdvReason::InvalidInput, "ended read scheduled redundant NDV work");
         const auto durable_log = log_path(sealed_retry);
         const auto saved_log = durable_log.string() + ".saved";
         fs::rename(durable_log, saved_log);

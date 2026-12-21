@@ -9,6 +9,73 @@ namespace {
 using namespace lemo;
 namespace algorithm = lemo::metadata::service_algorithms;
 namespace fs = std::filesystem;
+TEST(NdvMaintenance, DemandOrderDeduplicatesAndSkipsIneligibleOrOccupiedFields) {
+    using namespace lemo::metadata;
+    MetadataRead read;
+    read.selected_file_rows = 2;
+    read.files = {"same", "same"};
+    read.schema = {{1, "low", {TypeKind::BigInt}, true}, {2, "text", {TypeKind::Varchar}, true},
+                   {3, "high", {TypeKind::BigInt}, true}, {4, "next", {TypeKind::BigInt}, true}};
+    NdvPolicy policy{true, 2, 2, {2, 99, 3, 3, 4}, {3, 1}};
+    std::vector<uint32_t> seen;
+    auto choose = [&](uint32_t missing) {
+        seen.clear();
+        return algorithm::choose_ndv(read, policy, {}, [&](uint32_t id) {
+            seen.push_back(id);
+            if (id == missing) return SqliteStore::NdvProbe{true, false, {}};
+            if (id == 4) return SqliteStore::NdvProbe{true, true, {}};
+            return SqliteStore::NdvProbe{true, true, SqliteStore::NdvCounts{0, 1}};
+        });
+    };
+    EXPECT_EQ(choose(3).field_id, 3u);
+    EXPECT_EQ(seen, (std::vector<uint32_t>{3}));
+    EXPECT_EQ(choose(1).field_id, 1u);
+    EXPECT_EQ(seen, (std::vector<uint32_t>{3, 4, 1}));
+    EXPECT_EQ(choose(0).reason, NdvReason::UnusableCache);
+    policy.key_fields = {99, 2};
+    policy.other_fields.clear();
+    EXPECT_EQ(choose(1).reason, NdvReason::NoEligibleField);
+    EXPECT_TRUE(seen.empty());
+}
+
+TEST(NdvMaintenance, CheapRejectionsAvoidProbesAndCancellationDiscardsDecision) {
+    using namespace lemo::metadata;
+    MetadataRead read;
+    read.schema = {{1, "key", {TypeKind::BigInt}, true}};
+    read.files = {"same", "same"};
+    NdvPolicy policy;
+    policy.key_fields = {1};
+    int probes = 0;
+    bool cancelled = false;
+    auto decide = [&] {
+        return algorithm::choose_ndv(read, policy, [&] { return cancelled; }, [&](uint32_t) {
+            ++probes;
+            cancelled = true;
+            return SqliteStore::NdvProbe{true, false, {}};
+        });
+    };
+    EXPECT_EQ(decide().reason, NdvReason::Disabled);
+    policy.enabled = true;
+    EXPECT_EQ(decide().reason, NdvReason::InvalidInput);
+    read.selected_file_rows = 0;
+    EXPECT_EQ(decide().reason, NdvReason::Empty);
+    read.selected_file_rows = 2;
+    EXPECT_EQ(decide().reason, NdvReason::RowBudget);
+    policy.max_rows = 2;
+    policy.max_files = 1;
+    EXPECT_EQ(decide().reason, NdvReason::FileBudget);
+    EXPECT_EQ(probes, 0);
+    policy.max_files = 2;
+    const auto during_probe = decide();
+    EXPECT_EQ(during_probe.reason, NdvReason::Cancelled);
+    EXPECT_EQ(during_probe.field_id, 0u);
+    EXPECT_EQ(probes, 1);
+    const auto at_entry = decide();
+    EXPECT_EQ(at_entry.reason, NdvReason::Cancelled);
+    EXPECT_EQ(at_entry.field_id, 0u);
+    EXPECT_EQ(probes, 1);
+}
+
 TEST(IcebergFileRows, InvalidOrOverflowingCountsStayUnknown) {
     std::optional<uint64_t> total = 0;
     algorithm::add_file_rows(total, -1);

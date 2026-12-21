@@ -1856,31 +1856,29 @@ bool valid_counts(int64_t rows, SqliteStore::NdvCounts counts) {
 }
 // A LEFT JOIN distinguishes a stale pin from a current head with no estimate.
 // A stale publication cannot recreate the previous version after invalidation.
-struct NdvLookup {
-    bool current = false;
-    std::optional<SqliteStore::NdvCounts> counts;
-};
-NdvLookup lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStore::NdvKey &key) {
+// Join by the publication key so an unusable row is not scheduled forever.
+SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStore::NdvKey &key) {
     Statement q(db,
-        "SELECT n.nulls,n.ndv FROM ice_tables h "
+        "SELECT n.nulls,n.ndv,n.field_id,n.metadata=h.metadata AND n.snapshot=? AND n.schema_id=? AND n.rows=? "
+        "FROM ice_tables h "
         "JOIN ice_read_identity i ON i.catalog=h.catalog AND i.table_id=h.table_id AND i.metadata=h.metadata "
         "JOIN ice_read_transactions t ON t.catalog=i.catalog AND t.transaction_id=i.transaction_id "
         "AND t.ns=h.ns AND t.name=h.name AND t.state='active' "
         "JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id AND r.released=0 AND r.metadata=h.metadata "
-        "LEFT JOIN ice_ndv n ON n.catalog=h.catalog AND n.table_id=h.table_id AND n.metadata=h.metadata "
-        "AND n.snapshot=? AND n.schema_id=? AND n.field_id=? AND n.version=? AND n.rows=? "
+        "LEFT JOIN ice_ndv n ON n.catalog=h.catalog AND n.table_id=h.table_id AND n.field_id=? AND n.version=? "
         "WHERE h.catalog=? AND h.table_id=? AND h.metadata=? AND i.transaction_id=?");
     q.bind_number(1, key.snapshot);
     q.bind_number(2, key.schema_id);
-    q.bind_number(3, key.field_id);
-    q.bind(4, key.version);
-    q.bind_number(5, key.rows);
+    q.bind_number(3, key.rows);
+    q.bind_number(4, key.field_id);
+    q.bind(5, key.version);
     q.bind(6, catalog);
     q.bind(7, key.table_id);
     q.bind(8, key.metadata);
     q.bind(9, key.transaction_id);
     if (!q.next()) return {};
-    NdvLookup result{true, {}};
+    SqliteStore::NdvProbe result{true, sqlite3_column_type(q.stmt, 2) != SQLITE_NULL, {}};
+    if (!result.occupied || !q.integer(3)) return result;
     if (sqlite3_column_type(q.stmt, 0) != SQLITE_INTEGER ||
         sqlite3_column_type(q.stmt, 1) != SQLITE_INTEGER) return result;
     const SqliteStore::NdvCounts counts{q.integer(0), q.integer(1)};
@@ -1889,13 +1887,18 @@ NdvLookup lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStor
 }
 } // namespace
 
-Result<std::optional<SqliteStore::NdvCounts>> SqliteStore::lookup_ndv(const NdvKey &key) {
+Result<SqliteStore::NdvProbe> SqliteStore::probe_ndv(const NdvKey &key) {
     std::lock_guard lock(mutex_);
     if (transaction_) return InvalidArgument("NDV lookup requires committed state");
-    if (!valid_ndv_key(key)) return std::optional<NdvCounts>{};
+    if (!valid_ndv_key(key)) return NdvProbe{};
     try {
-        return lookup_current(db_, catalog_, key).counts;
+        return lookup_current(db_, catalog_, key);
     } catch (const SqlError &e) { return error(e); }
+}
+
+Result<std::optional<SqliteStore::NdvCounts>> SqliteStore::lookup_ndv(const NdvKey &key) {
+    ICEBERG_ASSIGN_OR_RAISE(auto probe, probe_ndv(key));
+    return probe.counts;
 }
 
 Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {

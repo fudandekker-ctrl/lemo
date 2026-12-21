@@ -16848,7 +16848,7 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "ec0ae02e2f733058d01c003436e854dd0fc5f50585a39fb4cacaaba3ee558ccc"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c5006be77a4bae5ac1c95fb6f462afa1a3931b8e1d3343d43e24ee0e3b568da2"
       },
       "admission_sha256": null,
       "correctness_review": {
