@@ -1,33 +1,93 @@
 """Local PG experiment for initial Hash Exchange sizing. Invoked by the Catalog fixture."""
 from collections import Counter
+import hashlib
 import json
+from pathlib import Path
 import re
 import time
+from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
 from plan_description import source_stages, task_counts
+from test_resource_sampling import ResourceSampling
 
 SQL = 'SELECT key, count(*), sum(amount) FROM business.lake GROUP BY key'
 COUNTS = (2, 4, 8, 16)
-ROWS = 65536
+SCALED_ROWS = 1 << 20
 
 
 def prepare_input(table, schema, shape):
     files = 16 if shape == 'small_files' else 4
-    expected = Counter()
-    for start in range(0, ROWS, ROWS // files):
-        ids = range(start, start + ROWS // files)
-        keys = [0 if shape == 'skew' and i % 10 else i % 257 for i in ids]
-        expected.update(keys)
+    scaled = shape in ('low_cardinality', 'high_cardinality')
+    rows = SCALED_ROWS if scaled else 65536
+    per_file = rows // files
+    frequencies = Counter()
+    for start in range(0, rows, per_file):
+        ids = range(start, start + per_file)
+        if scaled:
+            # Exactly 257 keys occur once per file. The rest either repeat
+            # many times or occur once globally. Keep amounts identical.
+            keys = list(range(257))
+            if shape == 'low_cardinality':
+                keys.extend(257 + i % 257 for i in ids[257:])
+            else:
+                keys.extend(257 + i for i in ids[257:])
+            amounts = range(start + 1, start + per_file + 1)
+        else:
+            keys = [0 if shape == 'skew' and i % 10 else i % 257 for i in ids]
+            frequencies.update(keys)
+            amounts = [k + 1 for k in keys]
         table.append(pa.Table.from_arrays([
-            pa.array([k + 1 for k in keys], pa.int64()), pa.array(keys, pa.int32()),
+            pa.array(amounts, pa.int64()), pa.array(keys, pa.int32()),
             pa.array(['row'] * len(ids))], schema=schema))
-    assert len(list(table.scan().plan_files())) == files
-    return sorted((key, n, n * (key + 1)) for key, n in expected.items()), files
+    hashes = sorted(hashlib.sha256(Path(unquote(urlsplit(task.file.file_path).path)).read_bytes()).hexdigest()
+                    for task in table.scan().plan_files())
+    assert len(hashes) == files
+    if scaled:
+        expected = [(k, 4, 4 * (k + 1) + 6 * per_file) for k in range(257)]
+    else:
+        expected = sorted((k, n, n * (k + 1)) for k, n in frequencies.items())
+    return rows, hashes, expected
 
 
-def measure(root, query, records, case, expected, files):
-    result = {'case': case, 'rows': ROWS, 'files': files, 'samples': [], 'diagnostics': []}
+class WorkerSampling(ResourceSampling):
+    """Observe only the two fixture Workers during the untimed trace."""
+    def __init__(self, root, pids, count):
+        super().__init__(root / f'workers-{count}.jsonl')
+        self.spill = {}
+        for pid, name in zip(pids, ('worker', 'worker-2')):
+            directory, = (root / name).glob('session-*/spill')
+            self.spill[pid] = directory
+        assert len(self.spill) == 2
+
+    def snapshot(self):
+        workers = [r for r in super().snapshot() if r['pid'] in self.spill]
+        for worker in workers:
+            size = 0
+            for path in self.spill[worker['pid']].rglob('*'):
+                try:
+                    if path.is_file():
+                        size += path.stat().st_size
+                except FileNotFoundError:
+                    continue  # DuckDB released the file during the sample.
+            worker['spill_bytes'] = size
+        return workers
+
+    def summary(self):
+        samples = [json.loads(line)['processes'] for line in self.path.read_text().splitlines()]
+        pairs = [pair for pair in samples if len(pair) == 2]
+        return dict(samples=len(pairs), errors=self.errors,
+                    **{field: max((sum(p[field] for p in pair) for pair in pairs), default=None)
+                       for field in ('rss_bytes', 'spill_bytes')})
+
+
+def measure(root, query, records, case, dataset, worker_pids):
+    rows, hashes, expected = dataset
+    files = len(hashes)
+    scaled = rows == SCALED_ROWS
+    sql = SQL + (' HAVING count(*) = 4' if scaled else '')
+    result = {'case': case, 'rows': rows, 'files': files, 'file_sha256': hashes, 'sql': sql,
+              'samples': [], 'diagnostics': []}
     result['worker_resources'] = [(root / worker / 'resources.state').read_text().strip()
                                   for worker in ('worker', 'worker-2')]
     assert len(set(result['worker_resources'])) == 1, result['worker_resources']
@@ -36,7 +96,7 @@ def measure(root, query, records, case, expected, files):
     def run(count):
         query(f'SET lemo.query_partitions={count}')
         start = time.monotonic_ns()
-        rows = query(SQL)
+        rows = query(sql)
         elapsed = time.monotonic_ns() - start
         assert sorted(tuple(map(int, row)) for row in rows) == expected, (case, count, rows[:5])
         return elapsed
@@ -50,14 +110,25 @@ def measure(root, query, records, case, expected, files):
         path.write_text(json.dumps(result, indent=2) + '\n')
 
     query('SET trace = on')
+    diagnostic_ns = {}
+    resources = {}
     for count in COUNTS:
         query(f'SET lemo.query_partitions={count}')
-        plan = '\n'.join(row[0] for row in query('EXPLAIN (ANALYZE FALSE) ' + SQL))
+        plan = '\n'.join(row[0] for row in query('EXPLAIN (ANALYZE FALSE) ' + sql))
         (root / f'plan-{count}.txt').write_text(plan)
         counts = task_counts(plan)
         assert [counts[s] for s in source_stages(plan)] == [files], plan
         assert re.findall(r'^exchange \d+ output_port \d+ kind 0 buckets (\d+) ', plan, re.M) == [str(count)], plan
-        run(count)
+        if scaled:
+            sampler = WorkerSampling(root, worker_pids, count)
+            sampler.start()
+            try:
+                diagnostic_ns[count] = run(count)
+            finally:
+                sampler.finish()
+            resources[count] = sampler.summary()
+        else:
+            diagnostic_ns[count] = run(count)
     # One PG session executes requests serially. EXPLAIN does not dispatch tasks.
     deadline = time.monotonic() + 5
     while True:
@@ -87,6 +158,9 @@ def measure(root, query, records, case, expected, files):
         assert len(stages) == 2 and all(s['failed_attempts'] == s['retried_attempts'] == 0 for s in stages), stages
         source, final = stages
         assert source['round_selected_tasks'] == files and final['round_output_rows'] == len(expected), stages
+        if scaled:
+            partial_rows = SCALED_ROWS if case.startswith('high_cardinality_') else files * 514
+            assert source['round_output_rows'] == partial_rows, source
         sample = samples[index] if index < len(samples) else {'partitions': COUNTS[index - len(samples)]}
         count = sample['partitions']
         readers = final['round_selected_tasks']
@@ -110,7 +184,16 @@ def measure(root, query, records, case, expected, files):
         for block in blocks:
             read_bytes[block['task_id']] += io[block['input_path']]
         assert len(read_bytes) == readers, read_bytes
-        sample.update(max_task_ns=max(t['task_ns'] for t in tasks),
+        sample.update(diagnostic_request_ns=diagnostic_ns[count],
+                      max_task_ns=max(t['task_ns'] for t in tasks),
                       linked_buckets=len({b['bucket'] for b in blocks}), read_bytes_by_task=dict(read_bytes))
+        if scaled:
+            assert all(b['producer_stage'] == source['stage_id'] for b in blocks), qid
+            assert sorted((b['map_task'], b['bucket']) for b in blocks) == [
+                (m, bucket) for m in range(files) for bucket in range(count)], qid
+            assert len({(b['bucket'], b['task_id']) for b in blocks}) == count, qid
+            reader_ns = {e['task_id']: e['task_ns'] for e in tasks if e['stage_id'] == final['stage_id']}
+            assert reader_ns.keys() == read_bytes.keys(), (reader_ns, read_bytes)
+            sample.update(reader_ns_by_task=reader_ns, sampled_worker_peaks=resources[count])
         result['diagnostics'].append(sample)
     path.write_text(json.dumps(result, indent=2) + '\n')
