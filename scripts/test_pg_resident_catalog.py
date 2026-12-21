@@ -76,7 +76,11 @@ RESULT_DEADLINES = {
     'remote_read_extended_task_timeout': (120000, 60000),
 }
 
+PARTITION_CASES = {f'{shape}_{aqe}': (shape, aqe)
+                   for shape in ('uniform', 'skew', 'small_files') for aqe in ('off', 'on')}
+
 CATALOG_CASES = (
+    *PARTITION_CASES,
     *RESULT_DEADLINES,
     *SCAN_POLICIES,
     'row_description',
@@ -121,8 +125,8 @@ def main():
     def run(argv):
         result=subprocess.run(list(map(str,argv)),text=True,capture_output=True,timeout=30)
         assert result.returncode==0,(argv,result.stdout,result.stderr);return result.stdout
-    def start(argv,label):
-        path=root/(label+'.log');log=path.open('w');logs.append(log);process=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log);processes.append(process)
+    def start(argv,label,log_name=None):
+        path=root/((log_name or label)+'.log');log=path.open('w');logs.append(log);process=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log);processes.append(process)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             assert process.poll() is None,path.read_text()
@@ -143,7 +147,12 @@ def main():
         table=upstream.create_table('sales.orders',schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
         with table.update_schema() as update:update.delete_column('discard')
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
-        table.append(pa.Table.from_pylist([{'amount':10,'key':1,'label':'你好'},{'amount':20,'key':2,'label':'two'},{'amount':None,'key':None,'label':'null'}],schema=arrow))
+        if case in PARTITION_CASES:
+            from initial_shuffle_partitions import prepare_input, measure
+            shape, aqe = PARTITION_CASES[case]
+            expected, files = prepare_input(table, arrow, shape)
+        else:
+            table.append(pa.Table.from_pylist([{'amount':10,'key':1,'label':'你好'},{'amount':20,'key':2,'label':'two'},{'amount':None,'key':None,'label':'null'}],schema=arrow))
         if case in SCAN_POLICIES:
             table.append(pa.Table.from_pylist([{'amount':40,'key':4,'label':'four'},
                 {'amount':20,'key':2,'label':'two'}, {'amount':60,'key':6,'label':'six'}],schema=arrow))
@@ -158,6 +167,8 @@ def main():
         commit('initial',0,first_uri)
         timing_phase('master_start')
         policy = []
+        if case in PARTITION_CASES:
+            policy = ['--query-aqe-enabled', aqe, '--query-source-small-file-packing-enabled', 'off']
         if case in SCAN_POLICIES:
             policy = ['--query-aqe-enabled','off', *SCAN_POLICIES[case][0]]
         if case in RESULT_DEADLINES:
@@ -167,8 +178,10 @@ def main():
         master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
         timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker')
+        if case in PARTITION_CASES:
+            start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
         # The response-loss proxy replays message bodies without query trace metadata.
-        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES:
+        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES and case not in PARTITION_CASES:
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -189,6 +202,9 @@ def main():
             return [json.loads(line) for line in (root/name).read_bytes().split(b'\n')[:-1]
                     if line.startswith(b'{')]
 
+        if case in PARTITION_CASES:
+            measure(root, query, records, case, expected, files)
+            return
         if case in RESULT_DEADLINES:
             query('SET trace = on')
             rows = query('SELECT amount,key,label FROM business.lake')

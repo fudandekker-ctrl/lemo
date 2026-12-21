@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 初始 Shuffle 分区数对照
+
+`python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`small_files`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
+
+用例输出的 `artifacts` 目录内，`initial-shuffle.json` 保存资源回执、计时样本和诊断，`plan-*.txt` 保存初始计划。按 query_id 关联 Master 与 Worker 日志。计时仅覆盖客户端发送查询至消费结果，排除 SET、EXPLAIN、结果比较、启动与诊断。诊断中的 `shuffle_bytes` 是生产阶段输出字节，`read_bytes_by_task` 是经块路径关联的读取字节，包含重复读，不能当作网络流量。见[实验判定及限制](../reference/adaptive-decisions.md#first)。
+
 ## 本地 TPC-DS 功能观测
 
 `python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
