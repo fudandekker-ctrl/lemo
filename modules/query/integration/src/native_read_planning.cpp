@@ -3,6 +3,7 @@
 #include "lemo/catalyst/rules/rule_executor_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "native_preparation_result_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -595,9 +596,24 @@ public:
         return true;
     }
     static bool single_complete_hash_read(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr input) {
-        while (::lemo::is_native_projection(input) || access.cast<const e::FilterExec>(input)) {
-            if (!deterministic(input)) return false;
-            input = input->children().front();
+        for (;;) {
+            if (::lemo::is_native_projection(input) || access.cast<const e::FilterExec>(input)) {
+                if (!deterministic(input)) return false;
+                input = input->children().front();
+                continue;
+            }
+            const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(input);
+            if (!join) break;
+            // Only the stream determines the output partition domain. A join
+            // predicate can remove rows but cannot move them to another Task.
+            if (!access.cast<const c::Inner>(join->join_type()) || join->is_null_aware_anti_join() ||
+                    !deterministic(join)) return false;
+            const bool build_left = join->build_side() == c::BuildLeft;
+            const auto build = access.cast<const e::adaptive::BroadcastQueryStageExec>(
+                build_left ? join->left() : join->right());
+            if (!build || !build->is_materialized() ||
+                    !access.cast<const e::exchange::BroadcastExchangeExec>(build->plan())) return false;
+            input = build_left ? join->right() : join->left();
         }
         const auto aggregate = access.cast<const e::aggregate::HashAggregateExec>(input);
         if (!aggregate || aggregate->grouping_expressions().empty() || !deterministic(aggregate)) return false;

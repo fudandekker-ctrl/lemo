@@ -1464,6 +1464,89 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         }
     }
 }
+void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
+    Directory directory;
+    WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-a");
+    WorkerServer second({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-b");
+    first.start();
+    second.start();
+    const std::vector<Endpoint> workers{first.endpoint(), second.endpoint()};
+    d::DuckDB database;
+    d::Connection oracle(database);
+    const auto stream_file = directory.path / "stream.parquet";
+    const auto build_file = directory.path / "build.parquet";
+    ASSERT_FALSE(oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(2),(2),(3)) t(value)) TO " +
+        sql_string(stream_file.string()) + " (FORMAT PARQUET)")->HasError());
+    ASSERT_FALSE(oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(2),(1),(2),(4)) t(value)) TO " +
+        sql_string(build_file.string()) + " (FORMAT PARQUET)")->HasError());
+    const auto stream = discover_parquet_table({stream_file, stream_file, stream_file});
+    const auto build = discover_parquet_table({build_file});
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto host = std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = util::ThreadContext::bind_root();
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+        auto split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+            +[](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            });
+        const auto input = build_catalyst_query(connection, test::scan_query_fixture("stream", stream),
+            make_native_fixed_read_builder(access, {{"stream", stream}}, split));
+        const auto key = input->output()[0];
+        const auto grouped = make<c::Aggregate>(c::LogicalPlan::Expressions{key}, c::Aggregate::AggregateList{key}, input);
+        const auto other = build_catalyst_query(connection, test::scan_query_fixture("build", build),
+            make_native_fixed_read_builder(access, {{"build", build}}));
+        CatalystExpressionCompiler compiler(*connection.get(), c::AttributeSeq(c::LogicalPlan::Attributes{key, other->output()[0]}));
+        auto condition = compiler.bind_equality(make<c::EqualTo>(key, other->output()[0]));
+        const auto hint = c::HintInfo{c::BROADCAST};
+        const auto join = build_left ?
+            make<c::Join>(other, grouped, make<c::Inner>(), condition, c::JoinHint{hint, {}}) :
+            make<c::Join>(grouped, other, make<c::Inner>(), condition, c::JoinHint{{}, hint});
+        const auto project = make<c::Project>(c::Project::ProjectList{key}, join);
+        const auto order = compiler.bind_order(make<c::SortOrder>(key,
+            c::SortDirection::descending(), c::NullOrdering::nulls_first()));
+        const auto logical = make<c::Sort>(c::SortOrder::Ordering{order}, true, project);
+        auto experimental = make<sql::ExperimentalMethods>();
+        lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {make<PreparedSingleInput>(logical)});
+        roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+        roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+        roots.experimental = access.export_root(experimental);
+        roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+    });
+    NativeReadPlanningApplication app(runtime, context, host, std::move(roots));
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    configure(conf);
+    conf->set_conf_string("spark.sql.adaptive.enabled", "true");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", final_shuffle ? "true" : "false");
+    conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+    auto configure_query = [](e::PlanningOwnerAccess &) {
+        NativeReadPlanningConfiguration value;
+        value.source_preparation_aqe = true;
+        value.session.preparations.requirements.num_shuffle_partitions = 4;
+        value.session.preparations.requirements.default_num_shuffle_partitions = 4;
+        return value;
+    };
+    PreparedJobs jobs(directory.path, workers, false);
+    const auto compiled = app.compile(test::resource_query_fixture(), {}, conf, configure_query,
+        {p::PlanId(native_physical::compilation_identity()), 0}, p::SessionId(native_physical::compilation_identity()), [] {}, {}, &jobs);
+    const auto result = jobs.result(compiled.query);
+    // DISTINCT stream removes input duplicates. Both build matches for 2 survive, NULL never matches.
+    const std::vector<std::vector<std::string>> expected{{"2"}, {"2"}, {"1"}};
+    EXPECT_EQ(values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")"), expected);
+    EXPECT_EQ(jobs.hash_map_widths, std::vector<size_t>{3});
+    if (final_shuffle) {
+        single_sort_result(compiled.query, jobs);
+        EXPECT_EQ(jobs.prefix_calls, 2U);
+    } else {
+        EXPECT_EQ(jobs.sample_widths, std::vector<size_t>{1});
+    }
+}
+TEST(GroupedSort, MaterializedBuildRight) { grouped_broadcast_stream(true, false); }
+TEST(GroupedSort, MaterializedBuildLeft) { grouped_broadcast_stream(true, true); }
+TEST(GroupedSort, MaterializedBuildFinalOptimizationOff) { grouped_broadcast_stream(false, false); }
 enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
 util::CallSite sort_fixture_call_site() {
     return {"native_range sort exchanges fixture", __FILE__};
