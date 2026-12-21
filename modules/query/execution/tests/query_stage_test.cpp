@@ -2249,6 +2249,10 @@ void optimize_skewed_join() {
         conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "5");
         auto hot = source(true, {10*mib, 10*mib, 150*mib});
         auto cold = source(false, {10*mib, 10*mib, 10*mib});
+        auto uniform = source(true, {300*mib, 300*mib, 300*mib});
+        auto balanced = join(uniform.first, cold.first, make<c::Inner>(), false);
+        check(rule->apply(balanced) == balanced && uniform.second->block_reads == 0 &&
+            cold.second->block_reads == 0, "uniform large reducers exceed the byte floor but not the median multiple");
         auto candidate = join(hot.first, cold.first, make<c::Inner>(), false);
         check(rule->get_skew_threshold(10*mib) == 256*mib && rule->apply(candidate) == candidate &&
             hot.second->block_reads == 0, "150 MiB exceeds the advisory target but not the skew floor");
