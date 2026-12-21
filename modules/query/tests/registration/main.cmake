@@ -840,6 +840,12 @@ macro(lemo_register_query_tests_part_010)
   add_test(NAME command_result COMMAND command_result_test)
   lemo_use_googletest(command_result_test command_result)
   set_tests_properties(command_result PROPERTIES TIMEOUT 60)
+  add_executable(partial_group_rows_test modules/query/spark_task/tests/partial_group_rows_test.cpp)
+  target_link_libraries(partial_group_rows_test PRIVATE lemo_spark_task)
+  add_test(NAME partial_group_rows COMMAND partial_group_rows_test)
+  lemo_use_googletest(partial_group_rows_test partial_group_rows)
+  set_tests_properties(partial_group_rows PROPERTIES TIMEOUT 30)
+
   add_executable(spark_command_exec_test
     modules/query/execution/tests/command_exec_test.cpp
     modules/query/execution/tests/file_write_freeze_contract_test.cpp

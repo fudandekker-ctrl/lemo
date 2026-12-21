@@ -109,6 +109,7 @@ lemo_label_tests(resource_1
   catalyst_query_type_coercion
   catalyst_window_controls
   native_fixed_source_contract
+  partial_group_rows
   native_fixed_scan_contract
   native_fixed_scan_runtime_pruning
   native_analyzer_settings

@@ -115,7 +115,7 @@
 | 编号 | 目标 | 状态 | 判断与验收边界 |
 |---|---|---|---|
 | D01-E01 | 扫描列统计传递 | 已完成（本地旧 Catalog） | [本地 Iceberg 固定文件](scan-planning.md#显式来源列统计)按字段身份带入范围、NULL 数和可用 NDV。缺失保持未知，固定输入、分区选择和结果不变 |
-| D01-E02 | 局部聚合输出行数 | 待实施 | 按扫描任务覆盖范围评估单整数键。分别验证密集、稀疏、跨文件重叠、空输入、NULL、切片与溢出。不能把全局组数当各任务输出之和 |
+| D01-E02 | 局部聚合输出行数 | 已完成（仅观测） | [固定扫描单整数键](optimizer-statistics.md#partial-group-rows)按实际任务分别给出精确值、点估计或上界。仅 trace 观测，不改变初始桶数 |
 | D01-E03 | Exchange 写出字节 | 待实施 | 区分聚合状态宽度、编码和分块开销。固定行数改变桶数，对比写出字节，不用源文件大小代替 |
 | D01-E04 | 对照估计与实测 | 待实施 | 关联同一 Exchange 和有效物化代际，记录覆盖率、误差、回退原因和规划开销。运行后数据只用于验证 |
 | D01-E05 | 初始分区数推导 | 等待证据 | 前置估算质量达标后再评估。先区分默认和显式 2，复用上面的收益与回退门槛 |
@@ -125,6 +125,10 @@
 **D01-E01 实现边界。** DuckDB 2.0.0 的 [Parquet 元信息实现](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_metadata.cpp)分别暴露端点精确性、NULL 数及可选 NDV，参考[上游测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/parquet_metadata.test)。沿用 Lemo 已有页脚解析和证据规则，单独保留逐文件事实，不改全表列范围、CBO 开关、Exchange 选择或 AQE。未运行上游测试。
 
 **D01-E01 验收。** 在 `e848ba608` 基础上的 Release 候选，主程序、PG 模块和实验脚本 SHA-256 前缀为 `67479ac40777`、`a9109fdeb0a3`、`9b0279d46d9c`。`20261221T121643Z-05f1bd4a` 的页脚、固定来源、运行时裁剪、分区域和取消共六个入口通过。`20261221T121723Z-96feb5e9` 的 10 个场景通过，规划日志中键列按 Iceberg 字段 3 关联，范围与 NULL 数覆盖所有文件，NDV 保持未知。对照上一轮相同文件摘要、SQL 和 Worker 配置，去除快照身份及来源 URI 后 40 份初始计划一致。240 次查询结果均符合独立预期，逐次扫描任务数、局部行数与写出字节相同。随后修正 DECIMAL 精确范围的日志计数，`20261221T122455Z-d764f16b` 覆盖来源注册及范围资格。最终主程序 `6105cbbda3d2` 在 `20261221T122517Z-3571158b` 复跑高基数开启 AQE 的 24 次查询，四份初始计划按同一口径与基线一致。未测新增元信息读取的独立耗时，未扩展受管表和远端路径。
+
+**D01-E02 实现边界。** 对照 Spark 4.0.1 的 [AggregateEstimation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/AggregateEstimation.scala) 和 [AggregateEstimationSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/statsEstimation/AggregateEstimationSuite.scala)，沿用非空 NDV 加 NULL 组、受输入行数限制的口径。Spark 估计逻辑聚合，Lemo 按物理扫描任务计算再相加。缺少 NDV 时单独保留可证上界，不用整数跨度填充 NDV。未运行上游测试。
+
+**D01-E02 验收。** 本地 Release `20261221T132037Z-867196c9` 的主程序、PG 模块和实验脚本 SHA-256 前缀分别为 `251ee3ca83c3`、`a9109fdeb0a3`、`cd0108bf97ae`。7 个单测覆盖 NDV、NULL、空输入、切片、重叠装箱、溢出与缺失证据。双 Worker 的 12 组共 288 次查询符合预期。96 次规划观测均只有上界，稀疏键上界 65,536 行，实际 1,028 行。与 E01 的 `20261221T121723Z-96feb5e9` 对照，原 10 组的 40 份初始计划按上述口径一致，240 次扫描任务数、局部行数和写出字节逐次相同。真实点估计误差和规划开销尚未测量。
 
 <a id="row-groups"></a>
 ## D02 扫描行组切分 · 保留现状

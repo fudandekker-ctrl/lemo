@@ -77,7 +77,7 @@ RESULT_DEADLINES = {
 }
 
 PARTITION_CASES = {f'{shape}_{aqe}': (shape, aqe)
-                   for shape in ('uniform', 'skew', 'small_files', 'low_cardinality', 'high_cardinality')
+                   for shape in ('uniform', 'skew', 'sparse', 'small_files', 'low_cardinality', 'high_cardinality')
                    for aqe in ('off', 'on')}
 
 GROUP_CASES = {f'{shape}_{name}': (shape, target)

@@ -64,6 +64,15 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；该对照不表示实现了完整列分布估计器；实际广播转换由选择合同维护。Inner Join 交接另核对 Spark v4.0.1 `JoinEstimation`、`EstimationUtils.getOutputSize` 及 `BasicStatsEstimationSuite` 的统计与基数分离、输出列宽模型；基数计算复用固定 DuckDB 2.0.0 的 `join_order/query_graph_manager.cpp::GenerateJoins`、`relation_manager.cpp` 及 `LogicalOperator` 的已优化标记，不迁移 Spark NDV/直方图公式，不把估计当作结果或分布证明。
 
 <a id="广播判断的字节口径"></a>
+<a id="partial-group-rows"></a>
+## 单键局部聚合的输出行数
+
+仅在 trace 开启时，`NativeAggregatePhaseBinding::prepare_actual` 校验普通 Partial 后记录 `partial_group_rows`。按分组输入位置回溯直接属性及其别名，再按扫描映射取字段 ID。只支持固定扫描的单个有符号整数键。缓存、过滤、计算键或其他无法回溯的输入不提供数值。此记录不写入 PhysicalEstimate，也不改变 Exchange 或 AQE。
+
+- 每个扫描任务单独计算。已知行数是第一道上界。可信整数端点给出至多 `max - min + 1` 个非空键，再按文件非空行数收紧。NULL 存在或未知时预留一组，总数不超过切片行数。端点跨度用 128 位计算。
+- 空输入、单行、已证全 NULL 或可证明的单值及其 NULL 组可给精确值。整文件有可信非空 NDV 和 NULL 数时，用 NDV 加实际存在的 NULL 组作点估计。切片不按比例分摊 NDV。任务内多个非空文件的键域可能重叠，只累加上界。
+- 任务间相同键会分别输出。对所有任务累加 `upper_rows`，全部精确才写 `exact_rows`，都有数值但部分为估计才写 `estimated_rows`。有任务仅能给上界时保留上界及原因。缺失输入行数或累加溢出时不报总行数。各项计数都描述局部聚合输出，不能推断最终结果行数。
+
 ## PhysicalEstimate 的字节口径
 
 本节说明物理计划 `PhysicalEstimate::bytes` 的 size-only 估计。默认 C++ Spark JoinSelection 使用逻辑计划的 `sizeInBytes`，其固定来源统计交接见[永久 V2 扫描统计](#catalyst-v2-source-statistics)。物理估计有两种来源，优先使用已有字节数：

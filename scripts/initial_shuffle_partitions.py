@@ -35,6 +35,8 @@ def prepare_input(table, schema, shape):
             amounts = range(start + 1, start + per_file + 1)
         else:
             keys = [0 if shape == 'skew' and i % 10 else i % 257 for i in ids]
+            if shape == 'sparse':
+                keys = [k * 10000 for k in keys]
             frequencies.update(keys)
             amounts = [k + 1 for k in keys]
         table.append(pa.Table.from_arrays([
@@ -156,6 +158,16 @@ def measure(root, query, records, case, dataset, worker_pids):
         assert event['files_with_null_count'] == files and event['files_with_distinct_count'] == 0, event
         assert not event['usable'] and event['reason'] == 'missing-column-statistics', event
 
+    # File extrema bound the domain but do not prove that every value occurs.
+    upper = rows if case.startswith(('high_cardinality_', 'sparse_')) else files * (514 if scaled else 257)
+    estimates = [e for e in master if e['event'] == 'partial_group_rows']
+    assert len(estimates) == 2 * len(COUNTS), estimates  # EXPLAIN and execution
+    for event in estimates:
+        assert event['column_id'] == 3 and event['scan_tasks'] == files, event
+        assert event['upper_rows'] == upper and event['reason'] == 'bound', event
+        assert 'estimated_rows' not in event and 'exact_rows' not in event, event
+    result['partial_upper_rows'] = upper
+
     io = Counter()
     for event in workers:
         if event['event'] == 'shuffle_input_io':
@@ -168,6 +180,9 @@ def measure(root, query, records, case, dataset, worker_pids):
         assert len(stages) == 2 and all(s['failed_attempts'] == s['retried_attempts'] == 0 for s in stages), stages
         source, final = stages
         assert source['round_selected_tasks'] == files and final['round_output_rows'] == len(expected), stages
+        assert source['round_output_rows'] <= upper, source
+        if case.startswith('sparse_'):
+            assert source['round_output_rows'] == files * 257 < upper, source
         if scaled:
             partial_rows = SCALED_ROWS if case.startswith('high_cardinality_') else files * 514
             assert source['round_output_rows'] == partial_rows, source

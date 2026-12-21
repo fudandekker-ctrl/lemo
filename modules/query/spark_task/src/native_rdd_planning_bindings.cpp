@@ -1,3 +1,4 @@
+#include "partial_group_rows.hpp"
 #include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include <unordered_map>
 #include "lemo/common/startup_trace.hpp"
@@ -1009,6 +1010,60 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
             "local Final changed its actual Partial partition mapping");
 }
 
+// Trace only after binding has verified the actual grouping occurrence. Follow
+// attribute projections, never filters, limits, computed keys or cached input.
+void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanningRDD::Ptr parent,
+                             uint32_t ordinal, LogRecord &record) {
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(parent)) {
+        const auto project = ::lemo::native_project_view(narrow->region());
+        if (!project || ordinal >= project->project_list().size()) {
+            record.field("reason", "non-project");
+            return;
+        }
+        c::Expression::Ptr expression = project->project_list().at(ordinal);
+        while (const auto alias = access.cast<const c::Alias>(expression)) expression = alias->child();
+        const auto attr = access.cast<const c::AttributeReference>(expression);
+        parent = narrow->parent();
+        const auto input = parent->region()->output();
+        const auto index = attr ? c::AttributeSeq(input).index_of(attr->expr_id()) : -1;
+        if (index < 0 || !same_key_reference(*attr, *input[size_t(index)])) {
+            record.field("reason", "computed-key");
+            return;
+        }
+        ordinal = uint32_t(index);
+    }
+    const auto scan = access.cast<const NativeDataSourcePlanningRDD>(parent);
+    if (!scan || scan->cache_generation() || ordinal >= scan->output_to_source_column().size()) {
+        record.field("reason", "not-fixed-scan");
+        return;
+    }
+    const auto &key = scan->source_schema().at(scan->output_to_source_column()[ordinal]);
+    const auto input = scan->input();
+    const auto parts = scan->source_partitions();
+    record.field("column_id", uint64_t(key.id)).field("scan_tasks", uint64_t(parts.size()));
+    uint64_t upper = 0, point = 0, exact = 0, estimated = 0;
+    const char *reason = "empty";
+    for (const auto &part : parts) {
+        const auto rows = partial_group_detail::task_rows(input->definition(), input->ranges(), part->partition(), key);
+        if (!rows.upper || *rows.upper > UINT64_MAX - upper) {
+            record.field("reason", rows.upper ? "overflow" : rows.reason);
+            return;
+        }
+        upper += *rows.upper;
+        if (rows.point) {
+            point += *rows.point;
+            if (rows.exact) ++exact;
+            else ++estimated;
+        } else {
+            reason = rows.reason;
+        }
+    }
+    record.field("upper_rows", upper).field("exact_tasks", exact).field("estimated_tasks", estimated);
+    if (exact == parts.size()) record.field("exact_rows", point).field("reason", "exact");
+    else if (exact + estimated == parts.size()) record.field("estimated_rows", point).field("reason", "ndv");
+    else record.field("reason", reason);
+}
+
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
@@ -1394,6 +1449,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
     }
     revalidate_prepared(connection, node, actual, states, function_input_buffers);
+    if (regular_keys && phase == c::AggregateMode::Partial && groups.size() == 1 && !multi_distinct_upper) {
+        log_planning_decision("planning", "partial_group_rows", [&](LogRecord &record) {
+            describe_partial_groups(access, parent, groups.front(), record);
+        });
+    }
     auto stored_request = store_request(access, request);
     auto stored_input = c::FieldCodec<e::SparkPlan::Attributes>::store(access, input);
     auto stored_input_order = c::FieldCodec<c::SortOrder::Ordering>::store(access, input_ordering);

@@ -493,9 +493,9 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 初始 Shuffle 分区数对照
 
-`python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`small_files`、`low_cardinality`、`high_cardinality`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
+`python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`sparse`、`small_files`、`low_cardinality`、`high_cardinality`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
 
-前三种输入各 65,536 行。后两种各 1,048,576 行，4 个文件，金额相同，固定 `HAVING count(*) = 4` 使两组都返回 257 行。低基数每个文件局部聚合后剩 514 行，高基数每个文件剩 262,144 行。通过 `--build-type Release --build-dir build/test-runner-d01-release` 分开准备优化构建。仅在这两种输入的诊断轮按档记录读取任务耗时和 `workers-<桶数>.jsonl`。每轮采样间隔约 100 ms，分别取同次两个 Worker 的 RSS 之和与 DuckDB 临时文件逻辑大小之和的最大值。RSS 可能重复计入共享页，采样可能漏掉瞬时峰值和短暂溢写。无完整采样记为 null，错误见 `sampled_worker_peaks.errors`。
+前四种输入各 65,536 行。`sparse` 将均匀键乘以 10,000，保持组数不变，验证 [Partial 行数上界](../reference/optimizer-statistics.md#partial-group-rows)可以远高于实测。各场景检查 EXPLAIN 和诊断执行的 `partial_group_rows`，并在结果中记录 `partial_upper_rows`。后两种各 1,048,576 行，4 个文件，金额相同，固定 `HAVING count(*) = 4` 使两组都返回 257 行。低基数每个文件局部聚合后剩 514 行，高基数每个文件剩 262,144 行。通过 `--build-type Release --build-dir build/test-runner-d01-release` 分开准备优化构建。仅在这两种输入的诊断轮按档记录读取任务耗时和 `workers-<桶数>.jsonl`。每轮采样间隔约 100 ms，分别取同次两个 Worker 的 RSS 之和与 DuckDB 临时文件逻辑大小之和的最大值。RSS 可能重复计入共享页，采样可能漏掉瞬时峰值和短暂溢写。无完整采样记为 null，错误见 `sampled_worker_peaks.errors`。
 
 用例输出的 `artifacts` 目录内，`initial-shuffle.json` 保存资源回执、计时样本和诊断，`plan-*.txt` 保存初始计划。按 query_id 关联 Master 与 Worker 日志。计时仅覆盖客户端发送查询至消费结果，排除 SET、EXPLAIN、结果比较、启动与诊断。诊断中的 `shuffle_bytes` 是生产阶段输出字节，`read_bytes_by_task` 是经块路径关联的读取字节，包含重复读，不能当作网络流量。见[实验判定及限制](../reference/adaptive-decisions.md#first)。
 
