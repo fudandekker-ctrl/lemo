@@ -102,6 +102,10 @@ macro(lemo_register_integration_tests_part_088)
       remote_read_default remote_read_disabled_task_timeout remote_read_extended_task_timeout
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_catalog_result_deadlines PROPERTIES TIMEOUT 120)
+    lemo_add_e2e_workflows(pg_shuffle_coalescing --cases
+      compact_on compact_off medium_off medium_on expanded_on expanded_off
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_shuffle_coalescing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_shuffle_partitions --cases
       uniform_off uniform_on skew_off skew_on small_files_off small_files_on
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
@@ -118,6 +122,28 @@ macro(lemo_register_integration_tests_part_088)
       mixed_low mixed_high mixed_default
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_small_file_packing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_scan_runtime_filter --cases
+      small_sparse_on small_sparse_off large_sparse_off large_sparse_on large_dense_on large_dense_off
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_scan_runtime_filter PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_adaptive_broadcast --cases
+      dense_small_on dense_small_off dense_large_off dense_large_on sparse_probe_on sparse_probe_off
+      two_buckets_on two_buckets_off
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_adaptive_broadcast PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_initial_broadcast --cases
+      tiny_one_auto tiny_one_disabled tiny_one_forced
+      tiny_two_forced tiny_two_disabled tiny_two_auto
+      larger_one_disabled larger_one_auto larger_one_forced
+      larger_two_auto larger_two_forced larger_two_disabled
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_initial_broadcast PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_aggregate_stages --cases
+      low_narrow_on low_narrow_off low_wide_off low_wide_on
+      striped_narrow_off striped_narrow_on striped_wide_on striped_wide_off
+      clustered_narrow_on clustered_narrow_off clustered_wide_off clustered_wide_on
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_aggregate_stages PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_catalog_scan_policy --cases
       scan_policy_defaults scan_policy_groups scan_policy_whole scan_policy_unpacked scan_policy_cost
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")

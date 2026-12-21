@@ -443,6 +443,36 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 广播键行过滤对照
+
+`python3 scripts/run_tests.py --tests pg_scan_runtime_filter` 显式选择本机 PG、旧 Catalog、Iceberg 和双 Worker 串行实验，可加 `--case small_sparse_on`。固定右侧广播、四分区，关闭 AQE 和小文件合并。左侧 65,536 行分四文件，每份均含 8,192 个不同的非空键和 NULL，先按键 DISTINCT 再做内等值 Join。右侧单文件，金额大于零的记录在 `small_sparse`、`large_sparse`、`large_dense` 下分别有 32、8,192、8,192 个不同键，其中分别有 32、32、8,192 个键与左侧匹配。后缀 `on`、`off` 设置 O12。
+
+每项独立启动，预热一次，关闭跟踪计时四次至取完结果，再单独 EXPLAIN 并运行一次带跟踪的查询。每次与 Python 计算的完整结果多重集比对，结合 Worker 就绪事件核对分组后的 Shuffle 行数。允许未就绪时继续原扫描，核对有效性时另查实际接收情况。用例 `artifacts` 下的 `filter-plan.txt` 保存计划，`scan-filter.json` 保存文件摘要、资源、策略、计时、阶段输出和 Worker 准备事件。耗时不作通过条件，详见[实验记录](../reference/adaptive-decisions.md#scan-runtime-filter)。
+
+## 独立动态分区裁剪对照
+
+`python3 scripts/run_tests.py --tests pg_iceberg_dpp_cost` 显式选择本地 PG、受管 Iceberg 和双 Worker 串行实验 `independent_pruning_cost`。同一对快照下，12 个分区各 2,048 行，过滤侧 12 行。分别命中一个和全部分区。固定查询分区数 2，开启 AQE、静态及 Join 分区裁剪，关闭初始自动广播和 Exchange 复用。依次将 S08 设为开、关、关、开，每次重启 Master 和两个 Worker，后两次反转查询顺序。关闭 S08 才允许独立作业。
+
+每组一次预热、四次关闭跟踪的客户端计时、一次打开跟踪的文件核对。计时止于客户端取完结果，随后等待读取事务释放，逐次与 Python 生成的完整结果多重集对照，检查键发布、主查询两侧输出行数、结果行数和重试。诊断查询另检查策略和目标表文件集合。用例 `artifacts` 下的 `dpp-cost.json` 保存快照、文件大小、各轮请求、阶段事件和发布记录。该发布事件没有查询 ID，按独占 Master 上串行请求的日志范围归属。时间仅供[实验比较](../reference/adaptive-decisions.md#dpp-cost)。
+
+## 分组聚合阶段对照
+
+`python3 scripts/run_tests.py --tests pg_aggregate_stages` 显式选择本机 PG、旧 Catalog、Iceberg 和双 Worker 串行实验。用 `--case striped_wide_off` 可选单项。固定四个等行数文件、四分区，关闭 AQE 和小文件合并。每项共 65,536 行。`low` 有 64 组，`striped` 和 `clustered` 有相同的 16,384 组和相同的输入行多重集，每键四行分散在四文件或集中在一个文件。`narrow` 仅 SUM，`wide` 另加 COUNT(*)、COUNT(amount)、MIN 和 MAX。后缀 `on`、`off` 控制 Master 的 P07。
+
+每项独立启动并预热一次，连续四次计时到取完所有结果，单独执行 EXPLAIN 和一次开启 trace 的诊断查询。每次都按键对照 Python 计算的完整结果，包括全 NULL 组。用例 `artifacts` 中的 `aggregate-plan.txt` 和 `aggregate-stages.json` 保存计划、文件及输入摘要、资源、开关、各轮耗时和阶段事件。跨用例对比先核对输入与资源。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#aggregate-stages)。
+
+## 物化后广播 Join 对照
+
+`python3 scripts/run_tests.py --tests pg_adaptive_broadcast` 显式选择本地 PG、旧 Catalog、Iceberg 及双 Worker 串行左外连接实验，可加 `--case sparse_probe_on`。左表 16,384 行分四文件，每 127 行有一个 NULL 键。右表单文件、键唯一。`dense_small`、`dense_large` 的左侧非空键取行号对 12,288 的余数，右侧分别为 256 和 8,192 行。`sparse_probe` 的左侧非空键都为 0，右侧 256 行。前三档固定 16 桶，`two_buckets` 沿用 `dense_large` 的数据并设为 2 桶。开启 AQE，关闭初始自动广播、读分区合并和小文件合并，后缀 `on`、`off` 只切换 `--query-aqe-rule broadcast=on|off`。
+
+各项独立启动，预热一次、关闭跟踪计时四次至取完结果，单独 EXPLAIN 和执行一次打开跟踪的诊断查询。逐次与 Python 计算的完整行多重集比对，检查生产者任务数、输出行数和重试。诊断核对初始双 Hash Exchange、左侧 Map 与桶覆盖及右侧按桶读取或全量广播。稀疏场景允许不同轮次采用不同合法策略。用例 `artifacts` 下的 `adaptive-join-plan.txt` 和 `adaptive-join.json` 保存初始计划、文件摘要、资源、计时、阶段事件及读块记录。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#adaptive-broadcast)。
+
+## 初始广播 Join 对照
+
+`python3 scripts/run_tests.py --tests pg_initial_broadcast` 显式选择本机 PG、旧 Catalog 和 Iceberg 左外等值 Join 实验，串行运行。可用 `--case larger_two_forced` 选择单项。`tiny`、`larger` 分别使用 256 和 32,768 行右表，`one`、`two` 表示 Worker 数。`auto` 使用默认配置，`disabled` 只将初始阈值设为 -1，`forced` 只指定 broadcast-right。固定四分区，关闭 AQE 和小文件合并。左表 65,536 行分四个文件，含重复键、空键和未匹配键。右表单文件、键唯一。
+
+每项独立启动，预热一次、连续计时四次，再单独做 EXPLAIN 和一次带 trace 的诊断。耗时仅含客户端发送查询到取完结果。每次核对总行数、匹配行数和两侧金额之和，耗时不作通过条件。用例 `artifacts` 下的 `initial-broadcast.json` 保存文件内容摘要、资源、计时、阶段输出及诊断接收端，`join-plan.txt` 保存计划。诊断期间用现有采样器约每 100 ms 记录一次进程信息到 `diagnostic-rss.jsonl`。只汇总所有目标 Worker 都有样本的时点，可能漏掉瞬时峰值。无样本记缺测。副本量与内存口径见[实验记录](../reference/adaptive-decisions.md#initial-broadcast)。
+
 ## 小文件合并对照
 
 `python3 scripts/run_tests.py --tests pg_small_file_packing` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case mixed_default` 选择单项。每个用例独立生成相同的 81,920 行，`few` 为 16 个等行数文件，`many` 为 80 个等行数文件，`mixed` 为 80 个交替写入 128 和 1,920 行的文件。后缀 `low`、`default`、`high` 分别显式设置打开成本 1、4、16 MiB，`few_off` 单独关闭合并。行组切分和 AQE 关闭，扫描目标 128 MiB，查询分区数 2。
@@ -454,6 +484,12 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 `python3 scripts/run_tests.py --tests pg_row_group_targets` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case even_medium` 选择单项。前缀 `single`、`even`、`uneven` 分别代表单行组、均匀和大小不均的八行组文件，后缀 `default`、`medium`、`minimum` 分别显式设置 128 MiB、192 KiB、1 字节。各项重建服务和文件，固定查询分区数 2，关闭 AQE 和小文件合并。
 
 每项按键计数求和，先预热一次、计时四次，再单独检查计划和 trace，最后对全表行做含重复次数的无序比较。计时仅含客户端发送聚合请求到取完结果。用例 `artifacts` 下的 `row-groups.json` 保存各组压缩字节、资源回执、请求时间、诊断 Task 时间和六次生产阶段事件，`scan-plan.txt` 保存初始计划。耗时不作为通过条件。见[判定与限制](../reference/adaptive-decisions.md#row-groups)。
+
+## Shuffle 读分区合并对照
+
+`python3 scripts/run_tests.py --tests pg_shuffle_coalescing` 显式选择本地 PG、旧 Catalog、Iceberg 和双 Worker 串行实验，可加 `--case expanded_on`。四个文件各 65,536 行，每个文件包含所有分组键。按键计算 COUNT(*)、SUM、MIN 和 MAX。`compact`、`medium` 和 `expanded` 分别为 256、16,384 和 65,536 组。固定 16 个初始桶，关闭小文件合并，保持 AQE 开启，后缀 `on`、`off` 只控制 Master 的 `--query-aqe-rule coalesce=on|off`。
+
+每项独立启动，预热一次、关闭跟踪计时四次至客户端取完结果，再单独执行 EXPLAIN 和一次开启跟踪的诊断。逐次对照 Python 分组结果，核对生产与消费阶段任务数、行数和重试。诊断还检查每个 Map 与桶组合恰好出现一次、同一桶归同一个读任务、各任务覆盖连续区间。用例 `artifacts` 下的 `coalescing-plan.txt` 和 `coalescing.json` 保存初始计划、文件摘要、资源、请求耗时、阶段事件及诊断读任务的桶、耗时和输入句柄读取字节。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#shuffle-coalescing)。
 
 ## 初始 Shuffle 分区数对照
 

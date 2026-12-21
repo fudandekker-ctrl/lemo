@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing) 与 [D04 Join 顺序搜索](#join-budget) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 4 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split)、[D13 本地 Shuffle 读取](#local-read)、[D14 小块批量拉取](#batch-fetch) 与 [D15 Worker 并发准入](#worker-admission) 在本地小数据范围内保留现状。首轮已评估全部 15 项决策，均保留现状。评估中、待验收和已完成各 0 项。B01 属于正确性修复，不计入决策总数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [D14](#batch-fetch) · [D15](#worker-admission) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -47,17 +47,17 @@
 | D02 扫描行组切分 | S01、S03 [保留现状](#row-groups) | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
 | D03 小文件合并 | S02–S04 [保留现状](#packing) | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
 | D04 Join 顺序搜索 | O03、O14–O16、O26–O27 [保留现状](#join-budget) | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
-| D05 初始广播选择 | P01–P04 已有自动选择。待评估估算偏差 | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
-| D06 聚合阶段 | P07 有状态资格限制。待评估局部预聚合收益 | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
-| D07 动态分区裁剪 | S05–S10 有资格、复用和统计判断。待评估额外作业代价 | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
-| D08 扫描运行时过滤 | O12 已能绑定部分广播键。待评估是否值得准备 | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
-| D09 Shuffle 读分区合并 | A02、A07–A10 已按物化大小和并行度合并。先验证现状 | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 已有候选。先验证现状 | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
-| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。先验证现状 | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
-| D12 Rebalance 拆分 | A21、A22 限定来源。先核实目标查询是否命中 | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
-| D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。先验证现状 | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
-| D14 小块批量拉取 | H11 已限制相邻块、字节及许可。待评估批量收益 | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
-| D15 Worker 并发准入 | R01–R03、E01–E05 定义容量与引擎边界。待有并发证据 | 队列时间、内存压力及临时存储同时可测时评估并发 | 固定硬上限，核对吞吐、尾延迟、公平性、取消和恢复，禁止在查询间改共享实例全局设置 |
+| D05 初始广播选择 | P01–P04 [保留现状](#initial-broadcast) | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
+| D06 聚合阶段 | P07 [保留现状](#aggregate-stages) | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
+| D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
+| D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
+| D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
+| D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
+| D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
+| D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
+| D15 Worker 并发准入 | R01–R03、E01–E05 定义容量与引擎边界。[保留现状](#worker-admission) | 队列时间、内存压力及临时存储同时可测时评估并发 | 固定硬上限，核对吞吐、尾延迟、公平性、取消和恢复，禁止在查询间改共享实例全局设置 |
 
 **暂不作为自适应目标。** O01、O02、O10、O11 与 P05、P06 先沿用现有合法性与资格判断，出现可复现的成本反例再拆项。H06–H10、R03–R10 和引擎资源上限作为约束或运维策略，不能为了优化自行放宽。退役参数不重新开放，A05、A06 对应的配对拆分缺少生产安装路径。内部规则排除、强制应用及迭代保护不自动切换。
 
@@ -173,6 +173,336 @@
 **复验。** 运行 `python3 scripts/run_tests.py --suite all --tests catalyst_cost_based_join_reorder native_shuffled_join_rdd_execution`。CTest 报告可能截断标准输出，下一次构建前保留本次构建目录的 `Testing/Temporary/LastTest.log`，本次副本在上述报告目录的 `join-budget.log`。用 `join_budget` 的查询和中间阶段编号关联 `stage_state` 完成事件，`join_search` 记录规则时间，均排除第 0 轮。报告 `20261221T062615Z-d496c9b6` 的 native_optimizer_read、native_optimizer_rules 和 pg_optimizer_next 三个四表场景通过。PG 对照验证公开规则与结果，未打开内部搜索配置。
 
 **上游依据。** Spark 4.0.1 [CostBasedJoinReorder](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala#L38-L89)及 [JoinReorderSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/joinReorder/JoinReorderSuite.scala#L118-L311)是现有资格判断、输出次序和提示边界的对照。DuckDB 2.0.0 [PlanEnumerator](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/join_order/plan_enumerator.cpp#L583-L610)按表数或候选对预算转近似搜索，核对了 `required_cross_product_activation.test` 的阈值对照。Doris 3.0.3-rc01 [JoinOrderJob](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/jobs/joinorder/JoinOrderJob.java#L82-L99)枚举失败后尝试简化图再枚举，[GraphSimplifierTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/nereids/jobs/joinorder/hypergraph/GraphSimplifierTest.java#L76-L166)覆盖星形、环和团。此次只借鉴区分图形和统计搜索量的方法，未引入贪心或图简化回退。
+
+<a id="initial-broadcast"></a>
+## D05 初始广播选择 · 保留现状
+
+**初筛。** 关闭 AQE 和小文件合并。固定 P01 为 auto 比较 P03 默认 10 MiB 与 -1，在不同 Worker 数量和右表大小下观察左外等值 Join。以默认设置为基准，同布局四轮按序至少三轮更快、请求耗时中位数至少下降 10%，其他布局回退不超过 5%，才进一步验证调整默认策略的必要性。各档独立启动，非随机配对。两档均走 Shuffle，另加 P01 显式 broadcast-right 对照，观察变更物理策略的效果。非等值行数限制单独验证。
+
+**统计边界。** [查询准备](../../modules/query/integration/src/native_read_planning.cpp)先冻结运行时阈值，再应用初始阈值。[初始选择](../../modules/query/execution/src/join_selection.cpp)保留显式策略和类型约束，自动广播还要满足[逻辑字节估算非负且不超过阈值](../../modules/query/catalyst/src/optimizer/join_selection_helper.cpp)。非等值自动候选另受 P04 行数限制。
+
+[旧 Catalog](../../modules/query/integration/src/read/fixed_sources.cpp)的本次固定扫描有行数和存储字节。[NativeFixedScan](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)对此仅报告行数和可用列统计，不以 Parquet 压缩大小替代逻辑字节。[扫描统计转换](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)缺少逻辑大小时使用保守默认值。没有整表统计、具有快照和 selected_file_rows 的另一条路径可按行宽估算，本轮 PG 未走该路径。另用[原生双 Worker](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)的已知统计和 CBO 设置核对无提示时按阈值选择左右构建侧及关闭时的归并 Join。
+
+**本地实验。** [正式入口](../testing/runner.md#初始广播-join-对照)报告 `20261221T064724Z-bb1bcb64`，基于 `9a02bcdd8`，本机 Debug 主程序、PG 模块与每个 Worker 的资源同 [D01](#first)。左表 65,536 行分四个文件，右表单文件。相同规模各档的两表内容摘要一致。各档预热一次、计时四次，另跑诊断。右表两种存储大小分别为 3,771 和 397,296 字节。默认与禁用都产生两个四桶 Hash Exchange，强制右侧只产生一个广播 Exchange，三档末尾均有单分区汇总。
+
+下表按右表行数和 Worker 数分组。耗时单位毫秒。右表输出为诊断查询生产阶段物化字节，接收端为四个 Join 任务的右表输入所在 Worker 去重数。RSS 是同一次诊断中所有 Worker 进程驻留集之和的采样最大值，单位 MiB，包含进程基线，可能重复计共享页。每次仅 2–3 个样本，不能证明哈希表峰值或安全余量。后缀对应 `runs/pg-resident-catalog-<后缀>/initial-broadcast.json`。
+
+| 行数 / Worker | 策略 | 请求 R1–R4 → 中位数 | 右表输出 | 接收端 | RSS | 后缀 |
+|---|---|---|---:|---:|---:|---|
+| 256 / 1 | 默认 | 264.3 / 207.2 / 206.8 / 214.1 → **210.7** | 4,695 | 1 | 165.5 | `dfklox8x` |
+| 256 / 1 | 禁用 | 265.3 / 205.3 / 205.3 / 207.3 → **206.3** | 4,695 | 1 | 162.1 | `dafswaj2` |
+| 256 / 1 | 强制右侧 | 239.1 / 180.6 / 186.8 / 193.0 → **189.9** | 3,437 | 1 | 155.2 | `ii0t_yo5` |
+| 256 / 2 | 默认 | 273.4 / 205.3 / 212.0 / 212.2 → **212.1** | 4,695 | 2 | 321.2 | `mwfscmt1` |
+| 256 / 2 | 禁用 | 275.7 / 205.3 / 257.6 / 207.9 → **232.7** | 4,695 | 2 | 320.4 | `8e3yfl83` |
+| 256 / 2 | 强制右侧 | 258.9 / 233.1 / 178.6 / 180.4 → **206.8** | 3,437 | 2 | 305.7 | `monzp_no` |
+| 32768 / 1 | 默认 | 267.7 / 222.3 / 211.0 / 210.0 → **216.7** | 374,722 | 1 | 166.4 | `5gl_si0f` |
+| 32768 / 1 | 禁用 | 274.2 / 223.0 / 214.9 / 215.4 → **219.2** | 374,722 | 1 | 166.3 | `nm6iw4b0` |
+| 32768 / 1 | 强制右侧 | 261.2 / 193.0 / 185.5 / 181.6 → **189.2** | 373,551 | 1 | 157.7 | `wrw1ivw8` |
+| 32768 / 2 | 默认 | 322.5 / 213.7 / 259.7 / 258.4 → **259.1** | 374,722 | 2 | 325.0 | `91r5xj7h` |
+| 32768 / 2 | 禁用 | 305.2 / 246.9 / 191.3 / 244.0 → **245.5** | 374,722 | 2 | 319.4 | `b3no27wf` |
+| 32768 / 2 | 强制右侧 | 262.0 / 206.8 / 207.9 / 204.0 → **207.4** | 373,551 | 2 | 320.0 | `sbtmg2kc` |
+
+**判定。** 保留自动策略与 10 MiB 阈值。这次默认与禁用未改变计划，两者间的耗时差不能归因于广播。强制广播在 32,768 行右表下单、双 Worker 中位耗时分别降低 12.7% 和 20.0%，各四轮均快。双 Worker 上换序复验同样文件，先强制广播（`20261221T065037Z-ebcde8f0`，`ccp5r6wc`）310.84 / 246.52 / 193.91 / 193.84 → 220.22，后默认（`20261221T065056Z-635df37f`，`kte0m_pj`）302.15 / 242.66 / 242.54 / 241.09 → 242.60。改善 9.2%，只两轮更快，未重复达到初筛门槛。单 Worker 同样换序，先强制广播（`20261221T065647Z-3602978d`，`81u56a38`）242.13 / 183.78 / 197.94 / 183.01 → 190.86，后默认（`20261221T065702Z-78d7d952`，`6p89j4r2`）247.42 / 191.84 / 193.65 / 196.74 → 195.19。三轮更快但仅改善 2.2%。强制策略有局部收益信号，无法据此标定自动阈值。
+
+**副本与重开条件。** 按[每个接收 Worker 一份](../../modules/cluster/worker/src/shuffle_io.cpp)估算，双 Worker 两种右表的广播副本总量分别为 6,874 和 747,102 字节，未扣除本地复用，不能当作网络流量。若要重开，先在有可信逻辑字节的受管表上用 Release 测量接近阈值的窄表、宽表与并发压力，交替比较实际传输、建表峰值、探测侧节省的 Shuffle 和总耗时。未知统计继续走保守路径，不从本次强制对照推导通用广播规则。
+
+**验证范围。** 正式报告中 12 个新场景和 8 个 Catalog 回归通过。catalyst_join_selection_helper、spark_join_selection、native_fixed_scan_contract、native_read_planning、native_shuffled_join_rdd_execution 对照了阈值边界、未知统计、非等值行数保护、显式优先级和实际执行。runner 自测 117/118，既有 PG 清单计数断言失败，报告整体失败。另见 `20261221T065021Z-a0b8548a` 的 [worker_shuffle_contract](../../modules/cluster/worker/tests/execution_shuffle_contracts.cpp)，覆盖广播读取失败、取消与释放。
+
+**上游依据。** Spark 4.0.1 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala#L290-L368)、[SparkStrategies](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala#L234-L325)及 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala#L156-L223)分别对照大小、构建侧、提示和物理候选。DuckDB 2.0.0 [BuildProbeSideOptimizer](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/build_probe_side_optimizer.cpp#L186-L265)用行宽与基数估算本地建表成本。Doris 3.0.3-rc01 [CostModelV1](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/cost/CostModelV1.java#L421-L439)在广播代价中考虑构建侧大小和执行实例数。这里分别观测物化量与接收端，不把本地哈希表估算或其他系统的成本系数直接用作 P03。
+
+<a id="aggregate-stages"></a>
+## D06 聚合阶段 · 保留现状
+
+**初筛。** [本地双 Worker 对照](../testing/runner.md#分组聚合阶段对照)仅改变 P07，比较同一查询的 Partial/Final（开）与 Complete（关）。在相同布局和聚合列下，关闭后取完结果的请求中位数至少降低 10%，四轮按序至少三轮更快，才反序复测。各档独立启动，按序比较仅用于初筛。只在同布局内比较时间，跨布局的返回行数和文件压缩率可能不同。
+
+**合法性。** [AggUtils](../../modules/query/execution/src/aggregate/agg_utils.cpp) 在无 DISTINCT 且有聚合函数时按开关选择阶段。[执行区域](../../modules/query/integration/src/native_rdd_execution_regions.cpp)拒绝需要收集多分区原始行的全局 Complete。没有合法等价计划时不能凭成本绕过检查。只考察分组聚合，不改变默认值、状态格式、恢复和重试逻辑。
+
+**上游依据。** Spark 4.0.1 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126-L172) 把局部缓冲交给 Final，[DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L55-L90) 核对分组求和与计数。DuckDB 2.0.0 [RadixPartitionedHashTable](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/radix_partitioned_hashtable.cpp#L824-L845) 在非外存、单线程且未弃表时可省本地合并，[COUNT 用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/count_execution_paths.test)核对 NULL 计数。Doris 3.0.3-rc01 [流式聚合](https://github.com/apache/doris/blob/3.0.3-rc01/be/src/pipeline/exec/streaming_aggregation_operator.cpp#L535-L655) 按哈希表规模和已观测缩减率决定是否扩表。这里借用缩减率观察文件内重复，任务内哈希表仍归 DuckDB 管理。没有移植流式切换、核验 Doris 故障恢复或执行上游测试。
+
+**观测。** `20261221T070841Z-d0d57116`，基于 `3525c990d` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。同布局文件内容摘要一致，分散和集中两种布局的逻辑输入摘要相同。每个诊断查询的两个 Worker 都有任务记录，资源配置一致。每次一个四桶 Hash Exchange，两阶段各四个任务，无重试。下表为预热后四轮的客户端毫秒数及中位数，行数和字节取生产阶段输出，六次查询一致。字节是物化量，不能等同于内存占用或跨机流量。末列对应 `runs/pg-resident-catalog-<后缀>`。
+
+| 布局 | 聚合 | P07 | 四轮请求 → 中位数 (ms) | 输出行 | 输出字节 | 后缀 |
+|---|---|---|---|---:|---:|---|
+| 64 组 | 窄 | 开 | 181.7 / 150.2 / 147.7 / 159.9 → **155.1** | 256 | 14,147 | `lme_bidw` |
+| 64 组 | 窄 | 关 | 169.2 / 131.3 / 179.5 / 133.1 → **151.2** | 65,536 | 251,414 | `v8rul77f` |
+| 64 组 | 宽 | 开 | 189.6 / 152.6 / 145.8 / 183.7 → **168.2** | 256 | 38,797 | `dv44v80g` |
+| 64 组 | 宽 | 关 | 179.2 / 143.8 / 141.6 / 141.0 → **142.7** | 65,536 | 251,414 | `ljledg0g` |
+| 分散 | 窄 | 开 | 334.8 / 305.6 / 317.2 / 306.1 → **311.7** | 65,536 | 525,888 | `0ydulmqd` |
+| 分散 | 窄 | 关 | 333.8 / 300.2 / 306.6 / 338.9 → **320.2** | 65,536 | 490,940 | `r3uyja_h` |
+| 分散 | 宽 | 开 | 497.7 / 471.9 / 480.6 / 519.6 → **489.1** | 65,536 | 995,097 | `gpy6tst8` |
+| 分散 | 宽 | 关 | 500.2 / 452.4 / 459.2 / 465.2 → **462.2** | 65,536 | 490,940 | `_pawc4ev` |
+| 集中 | 窄 | 开 | 394.0 / 312.1 / 332.1 / 318.1 → **325.1** | 16,384 | 176,247 | `vs8dexp7` |
+| 集中 | 窄 | 关 | 338.7 / 300.7 / 315.8 / 300.2 → **308.2** | 65,536 | 341,774 | `vlki1eoc` |
+| 集中 | 宽 | 开 | 503.1 / 478.0 / 479.2 / 476.2 → **478.6** | 16,384 | 349,992 | `9mc2ifoe` |
+| 集中 | 宽 | 关 | 508.0 / 477.4 / 501.3 / 475.1 → **489.3** | 65,536 | 341,774 | `al6eiucn` |
+
+**验证范围。** 12 个实验场景通过，runner 自检 117/118，整体报告失败。既有 PG 覆盖清单实际 10 个源文件，断言仍期望 9 个。另见 `20261221T070619Z-d4e54b75` 的 spark_agg_utils、native_aggregate_state_binding、native_read_planning、pg_distributed_aggregates 和 pg_resident_decimal，覆盖状态资格、全局 Complete 拒绝、空输入、NULL 和 DECIMAL SUM 溢出。溢出用例验证报错，未双档比较溢出。没有新增执行或故障处理路径，未做故障注入。
+
+**判定。** 保留默认开启和显式关闭。只有 64 组宽聚合通过初筛，先关后开时关闭快 15.1%，四轮均快。同文件反序复测，先开（`20261221T071035Z-6a62ecd9`，`g2bdu1vh`）185.7 / 146.9 / 152.9 / 149.5 → 151.2 ms，后关（`20261221T071050Z-55086d83`，`aoufcdp7`）223.7 / 190.1 / 182.8 / 132.1 → 186.4 ms。关闭慢 23.3%，只快一轮，未复现收益。
+
+**重开条件。** 同为 16,384 组，分散时局部聚合不减行，集中时减至四分之一。即使集中，宽聚合的状态物化量仍略高于原始行。仅靠全局组数或局部减行比都难以判断收益。等有可信的任务内分组估计和状态字节估计，再用 Release 交替测量更大输入、并发、网络和内存压力，区分请求取数、计算与实际传输。不能用已完成的输出量直接决定首轮规划。
+
+<a id="dpp-cost"></a>
+## D07 动态分区裁剪 · 保留现状
+
+**初筛。** [独立准备实验](../testing/runner.md#独立动态分区裁剪对照)只切换 S08。开时只允许复用广播，此处没有可复用广播，作为基线。关时允许独立准备。两轮交换顺序，在只命中一个分区时，独立作业需使请求中位数下降至少 10%，四次按序至少三次更快，且命中全部分区时回退不超过 5%，才考虑进一步验证。两种命中范围返回行数不同，只在相同查询内比较。两档都关闭 P05，实验不能代表生产默认组合。
+
+**源码边界。** Spark 4.0.1 [PartitionPruning](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/dynamicpruning/PartitionPruning.scala#L114-L190) 和 [DynamicPartitionPruningSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala#L565-L595)区分复用、列统计和回退比例。[本地规则](../../modules/query/execution/src/dynamicpruning/partition_pruning.cpp)同样要求独立准备的预计节省严格大于代价，独立模式缺少逻辑大小时还可用运行时过滤扫描的行数估算。[绑定](../../modules/query/integration/src/query_preparation.cpp)检查目录修订、快照、表标识和元数据位置，再交给[原生准备](../../modules/query/integration/src/native_read_planning.cpp)安装子查询结果并发布键。日志记录了统计开关和回退值，不能证明某次实际采用了哪种估算。未执行上游测试，本项不涉及 DuckDB 任务内过滤或 Doris 运行时过滤器。
+
+**正式观测。** 报告 `20261221T072612Z-8355a262`，`runs/pg-iceberg-97wadvh0/dpp-cost.json`。基于 `531550bfa` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。四次启动的双 Worker 资源配置一致。48 次查询逐次核对完整结果、主查询生产阶段行数、键发布与读取事务释放，无阶段重试。每次允许独立准备都发布对应的 1 或 12 个键。下表按档展示，第二轮实际先关后开。变化按未舍入中位数计算，括号内为独立作业按序更快的次数。文件列为诊断查询目标表去重路径数量及这些文件的存储总字节，不能据此推断实际 I/O。准备列为四次计时查询中，从首次阶段运行到键发布的 Master 日志时间差中位数，不含此前规划或后续主查询准备。
+
+| 轮 | 命中分区 | S08 | 四轮请求 → 中位数 (ms) | 关闭后变化 | 文件 / 字节 | 准备 (ms) |
+|---|---:|---|---|---|---:|---:|
+| 1 | 1 | 开 | 178.4 / 185.8 / 179.6 / 186.2 → **182.7** | — | 12 / 104,796 | — |
+| 1 | 1 | 关 | 189.1 / 195.2 / 195.8 / 240.4 → **195.5** | +7.0% (0/4) | 1 / 8,779 | 20.0 |
+| 1 | 12 | 开 | 470.4 / 416.9 / 413.0 / 411.4 → **415.0** | — | 12 / 104,796 | — |
+| 1 | 12 | 关 | 424.7 / 421.0 / 436.5 / 432.0 → **428.4** | +3.2% (1/4) | 12 / 104,796 | 20.0 |
+| 2 | 1 | 开 | 206.6 / 177.3 / 171.5 / 196.0 → **186.7** | — | 12 / 104,796 | — |
+| 2 | 1 | 关 | 186.3 / 169.6 / 179.6 / 179.2 → **179.4** | -3.9% (3/4) | 1 / 8,779 | 19.0 |
+| 2 | 12 | 开 | 369.8 / 380.4 / 405.0 / 374.5 → **377.5** | — | 12 / 104,796 | — |
+| 2 | 12 | 关 | 404.4 / 386.6 / 393.2 / 391.2 → **392.2** | +3.9% (1/4) | 12 / 104,796 | 18.0 |
+
+**判定。** 保留 S08 默认只复用广播。命中一个分区时，目标表生产阶段从 24,576 行减至 2,048 行，但请求首轮慢 7.0%，反序快 3.9%，均未达门槛。命中全部分区时，两轮分别慢 3.2% 和 3.9%。本地文件合计仅约 102 KiB，不能推出远程大文件的盈亏分界。待有更大快照或高延迟存储，再固定结果规模，用 Release 对照实际读取字节、过滤侧重复扫描、键发布等待与并发，另测真实广播复用。暂不调整 S09 或 S10。
+
+**验证范围。** 规则测试 spark_plan_dynamic_pruning_filters 核对不同值数、缺统计与成本相等的边界。native_independent_dpp_execution 和 native_broadcast_join_rdd_execution 核对双 Worker 独立准备与广播绑定，PG 原有 14 项 Join 裁剪和新实验通过。共享环境自检 110 项通过，runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，整体报告失败。先导报告 `20261221T072302Z-6e5f11dd` 未纳入表格，正式版增加逐请求生产行数检查和准备区间记录。未改生产路径，未注入恢复故障。
+
+<a id="scan-runtime-filter"></a>
+## D08 扫描运行时过滤 · 保留现状
+
+**初筛。** [本地双 Worker 对照](../testing/runner.md#广播键行过滤对照)在相同文件和查询下只切换 O12。关闭后客户端请求中位数至少降低 10%，且四次按序至少三次更快，才交换开关顺序复测。各档独立启动，首轮仅用于筛选。固定右侧广播，关闭 AQE，未评估自动选广播的命中率。
+
+**生效边界。** [候选](../../modules/query/integration/src/rdd_graph/attachments.cpp)从 Inner Hash Join 经独占的 Hash Exchange 回溯到扫描。本次探测侧是单键 DISTINCT。[准备](../../modules/query/integration/src/query_preparation.cpp)在分区裁剪后绑定，合计至多 16 项。[键未就绪](../../modules/query/runtime_filter/src/program.cpp)时[调度器](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)可暂缓该阶段，[默认等待预算](../../modules/query/runtime_filter/include/lemo/runtime_filter/program.hpp)为 100 ms。约 1 MiB 的限制用于键域引用描述，不能视作键值总量上限。[Worker](../../modules/cluster/worker/src/scan_preparation.cpp)可跳过获取失败的可选输入，取消仍向上传播。[扫描绑定](../../modules/query/native_fragment/src/scan_preparation.cpp)用 DuckDB 半连接提前筛选，保留最终 Join。
+
+**上游依据。** Spark 4.0.1 [InjectRuntimeFilter](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InjectRuntimeFilter.scala#L55-L76) 和 [InjectRuntimeFilterSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/InjectRuntimeFilterSuite.scala#L300-L310)核对 Bloom 构建侧与应用侧门槛。DuckDB 2.0.0 [ShouldBuildBloomFilterInSink](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/join/physical_hash_join.cpp#L380-L405)会比较建表侧与探测侧估算，[内连接测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/join/inner/test_inner_join_filter_pushdown.test)核对过滤下推结果。另查下表 Doris 的 IN 集合放弃逻辑。本次只借鉴分开衡量键数量与过滤效果的思路，未迁移 Bloom 或上游阈值，未运行上游测试。
+
+**正式观测。** `20261221T074808Z-cd454483`，基于 `3cd069e74` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。六档探测输入摘要及资源一致，同布局的构建侧摘要相同。每档诊断查询都有两台 Worker 参与，规划绑定一项或零项行过滤，分区绑定为零。每次开启都收到四份就绪记录，关闭时均为零。每轮初始探测输入 65,536 行，表中是局部去重后的 Shuffle 输出行和物化字节，未直接测量 Parquet 解码行数。列出四次客户端耗时，变化按未舍入的中位数算，括号为关闭更快的次数。末列对应 `runs/pg-resident-catalog-<后缀>`。
+
+| 构建键 / 匹配键 | O12 | 四次请求 → 中位数 (ms) | 关闭后变化 | 输出行 / 字节 | 启动差 (ms) | 就绪 (ms) / 准备 (µs) | 后缀 |
+|---|---|---|---|---:|---:|---:|---|
+| 32 / 32 | 开 | 246.2 / 193.7 / 191.1 / 204.0 → **198.8** | — | 128 / 4,220 | 4 | 7.5 / 54.8 | `fhcgi7m2` |
+| 32 / 32 | 关 | 248.4 / 191.5 / 190.9 / 194.4 → **193.0** | -2.9% (3/4) | 32,768 / 135,080 | 0 | — | `0o66yyh2` |
+| 8192 / 32 | 开 | 251.7 / 196.6 / 194.6 / 195.5 → **196.1** | — | 128 / 4,220 | 4.5 | 7.5 / 69.8 | `9gbwebgt` |
+| 8192 / 32 | 关 | 304.5 / 188.2 / 195.0 / 203.4 → **199.2** | +1.6% (1/4) | 32,768 / 135,080 | 0 | — | `eqsa8vzp` |
+| 8192 / 8192 | 开 | 325.7 / 316.4 / 261.6 / 317.0 → **316.7** | — | 32,768 / 135,080 | 4.5 | 12 / 70.7 | `9qorra5p` |
+| 8192 / 8192 | 关 | 339.4 / 266.7 / 309.0 / 303.1 → **306.1** | -3.3% (2/4) | 32,768 / 135,080 | 0 | — | `_6a5pj5m` |
+
+启动差为探测阶段与构建阶段开始运行的时间差。就绪为构建阶段开始至最后一项 Worker 输入就绪。两者均取四轮中位数，按同机毫秒日志计算，包含调度，不能当作纯等待时间。准备取 16 个任务的 `prepare_ns` 中位数，仅含可选输入准备，不含 DuckDB 半连接。跨布局的结果大小不同，耗时只在同一布局内比较。
+
+**判定。** 保留 O12 默认开启。两种稀疏布局都将输出从 32,768 行降到 128 行。全命中时不减行，关闭快 3.3%，四次仅快两次。没有一组达到复测条件。不能仅按 8,192 个键决定是否放弃。重开时用 Release 固定结果规模，增加并发和广播延迟，测量解码行数、半连接开销、实际传输及超时占比。当前没有实测延迟注入或可供规划直接使用的匹配率。
+
+**验证范围。** 先导 `20261221T074346Z-0901950a` 验证小键集开启。首轮 `20261221T074433Z-94f77893` 的关闭档把 NULL 也计入局部分组，实际普通内等值连接每文件输出 8,192 个非空键，结果多重集正确。修正夹具后六档均通过，另用 `20261221T074855Z-612e230e` 复验原广播夹具。首轮的 pg_distributed_subqueries_boundaries、native_broadcast_join_rdd_execution、runtime_filter_contract、master_control、cluster_scan_preparation_unit 和 catalyst_runtime_filter_optional 均通过，覆盖资格、超预算、未就绪释放、可选读取失败、取消和 Bloom 边界。首轮 runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，首轮报告整体失败。
+
+<a id="shuffle-coalescing"></a>
+## D09 Shuffle 读分区合并 · 保留现状
+
+**初筛。** [双 Worker 分组聚合实验](../testing/runner.md#shuffle-读分区合并对照)固定 16 个写桶，保持 AQE 开启，只切 A02。相同文件和 SQL 下，关闭后取完结果的请求中位数至少下降 10%，四次按序至少三次更快，才交换开关顺序复测。每档独立启动，组数不同时返回行数也不同，仅在同一组数内比较。
+
+**依据。** Spark 4.0.1 [CoalesceShufflePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala#L59-L103)按兼容组分配并行度，[ShufflePartitionsUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ShufflePartitionsUtil.scala#L48-L75)限制目标大小。核对了[聚合结果和读取数](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala#L97-L131)及[多输入桶数不一致、最小并行度](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/ShufflePartitionsUtilSuite.scala#L96-L220)用例，未执行上游测试。
+
+本次 PG 原生读取由[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)在 Exchange 准备完成后传入可调度槽位数。[物化发布](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)使用各桶存储字节，[组预算](../../modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp)和[连续区间](../../modules/query/execution/src/adaptive/shuffle_partitions_util.cpp)沿用上述算法。固定两个 Worker 各两槽，单组目标按总字节除以 4 向上取整，再限制在 1 MiB 至 64 MiB。下列三档据此推算的目标为 1,048,576、1,048,576、1,827,189 字节。最小目标和相邻小段合并会影响最终任务数，四槽不保证产生四个读任务。原始生产桶保持不变。
+
+**正式观测。** `20261221T081921Z-61727bd8`，基于 `a253acc5d` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。同组开关两档的四文件内容摘要、资源及生产输出字节相同。各档六次执行的读任务数一致，结果全部核对，无阶段重试。诊断查询中两个 Worker 都参与，64 个 Map 与桶组合各出现一次，每个读任务覆盖连续区间。最大档合并后分别读取桶 0–2、3–5、6–9、10–15。
+
+下表列四次客户端请求和中位数，按未舍入值计算变化，括号内为关闭更快的次数。读阶段为同四次最终阶段耗时中位数，含最终聚合和输出。最长任务只取另一次开启跟踪的诊断查询中读任务的最大 `task_ns`，不能与计时轮直接相减或推断尾延迟分位数。末列对应 `runs/pg-resident-catalog-<后缀>`。
+
+| 组数 | A02 | 四次请求 → 中位数 (ms) | 关闭后变化 | 物化字节 | 读任务 | 读阶段 (ms) | 最长任务 (ms) | 后缀 |
+|---:|---|---|---|---:|---:|---:|---:|---|
+| 256 | 开 | 209.4 / 178.4 / 190.6 / 186.4 → **188.5** | — | 136,877 | 1 | 35.1 | 108.0 | `dpow1j7f` |
+| 256 | 关 | 300.2 / 256.9 / 253.3 / 251.4 → **255.1** | +35.4% (0/4) | 136,877 | 16 | 61.0 | 7.0 | `5n8gy_ca` |
+| 16,384 | 开 | 571.9 / 564.6 / 534.6 / 535.6 → **550.1** | — | 1,926,689 | 1 | 42.7 | 36.1 | `ksvfk2yx` |
+| 16,384 | 关 | 552.1 / 586.2 / 611.7 / 581.5 → **583.9** | +6.1% (1/4) | 1,926,689 | 16 | 52.3 | 9.8 | `abswd265` |
+| 65,536 | 开 | 1613.9 / 1530.4 / 1582.7 / 1612.4 → **1597.5** | — | 7,308,755 | 4 | 38.5 | 29.7 | `ex0tgok_` |
+| 65,536 | 关 | 1626.9 / 1537.2 / 1686.0 / 1594.8 → **1610.8** | +0.8% (1/4) | 7,308,755 | 16 | 61.0 | 9.7 | `35k73mux` |
+
+**判定。** 保留默认合并和现有目标。小档单读任务的诊断耗时较长，但关闭后请求中位数增加 35.4%，中档增加 6.1%，大档增加 0.8%。没有一档达到反序复测条件。未尝试中间目标，不能据此判断中档一个任务最优。若在并发或热点负载下反复出现槽位空闲且读阶段成为瓶颈，再以 Release 交替测量不同目标、逐任务尾延迟、资源占用和请求耗时。
+
+**验证范围。** 先导 `20261221T081839Z-984f9720` 只跑最大档开启。正式六档和 spark_shuffle_partitions_util、dataset、native_aqe_read_occurrences、native_aqe_read_occurrences_coalesce_off、native_aqe_read_occurrences_missing_proof、native_aqe_repartition_shared_loss 通过，另覆盖空桶、组预算、兼容读取、关闭规则、证明缺失及共享物化丢失。runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，整体报告失败。
+
+<a id="adaptive-broadcast"></a>
+## D10 物化后 Join 修订 · 保留现状
+
+**初筛。** [本地双 Worker 左外连接](../testing/runner.md#物化后广播-join-对照)只切 A03，初始禁用自动广播，关闭合并以观察原桶。两侧都先按键重分区。相同数据下，关闭 A03 后请求中位数至少下降 10% 且四次按序至少三次更快，才交换开关顺序复测。每档独立启动，按序比较只用于初筛。D05 的强制初始广播没有同样的前置工作，不能合并比较。
+
+**源码边界。** [规划入口](../../modules/query/integration/src/native_read_planning.cpp)在覆盖初始门槛前冻结运行时阈值，A03 开启时默认 10 MiB，关闭时为 -1。[选择器](../../modules/query/catalyst/src/optimizer/join_selection_helper.cpp)区分运行时统计和初始估算。[动态规则](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)只读取已经发布的 Map 统计，按非零字节桶比例严格落在 (0, 0.2) 判断稀疏。左外连接只能广播右侧。当右侧自身不稀疏、左侧已知稀疏时抑制右侧广播。已有策略提示优先，A17 默认 0，常规正建议值下不偏好 Shuffle Hash。允许改写仍须经过[原生计划重编译](../../modules/query/integration/src/native_source_replan.cpp)和[图安装](../../modules/query/integration/src/aqe_observer/source_observer.cpp)。
+
+**上游依据。** Spark 4.0.1 [DynamicJoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala#L40-L102)和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L699-L767)核对了稀疏侧、外连接和统计到达顺序。沿用这套判定，本地以原生阶段和 [Worker 读取链接](../../modules/cluster/worker/src/server.cpp)核实实际消费。上游用例允许多次尝试等待特定结果，这里保留所有轮次。未执行上游测试。
+
+**本地对照。** Debug `fb04b6572a71`、PG `94d7a49e086a`，每台 Worker 2 槽、4 线程、共享预算 512,000,000 字节。按输入文件 SHA-256 和资源状态核对各组。除标注外为 16 桶。首轮按密集小表开关、密集大表关开、稀疏开关执行，再反序复测达标组。追加 2 桶沿用密集大表的同一批文件，先开后关，仍关闭合并。仅分区数取默认值。
+
+“左 / 右”表示先记录完成的来源，“广 / 原”表示该轮有追加广播阶段或保留三阶段计划。顺序不等同于决策时的统计可见性。追加字节列为计时轮中切换一次的输出量，四轮均未切换记 0。每个夹具在 `runs/pg-resident-catalog-<后缀>` 留有计划和事件。括号为按序关闭更快的次数。
+
+| 左侧 / 右表行数 | A03 | 四次请求 → 中位数 (ms) | 关闭后变化 | 完成顺序与策略 | 左 / 右 / 追加物化字节 | 夹具后缀 |
+|---|---|---|---|---|---|---|
+| 密 / 256 | 开 | 522.4 / 507.5 / 500.7 / 458.0 → **504.1** | — | 左广 左广 左广 右广 | 158,630 / 9,436 / 9,436 | `5vrs9aw8` |
+| 密 / 256 | 关 | 470.3 / 406.7 / 400.2 / 409.5 → **408.1** | -19.0% (4/4) | 左原 左原 左原 左原 | 158,630 / 9,436 / 0 | `o6s2d0uu` |
+| 密 / 8192 | 开 | 538.1 / 478.6 / 522.4 / 467.4 → **500.5** | — | 左广 右广 右广 左广 | 158,630 / 103,223 / 103,223 | `l2u8k288` |
+| 密 / 8192 | 关 | 493.8 / 422.3 / 428.1 / 422.5 → **425.3** | -15.0% (4/4) | 右原 左原 左原 左原 | 158,630 / 103,223 / 0 | `_0akpza_` |
+| 疏 / 256 | 开 | 429.7 / 471.2 / 483.1 / 357.2 → **450.4** | — | 左原 右广 右广 左原 | 69,864 / 9,436 / 9,436 | `kb1iih2q` |
+| 疏 / 256 | 关 | 458.2 / 381.6 / 402.1 / 388.2 → **395.2** | -12.3% (2/4) | 右原 左原 左原 左原 | 69,864 / 9,436 / 0 | `z619c4aw` |
+| 密 / 8192（2 桶） | 开 | 542.2 / 402.7 / 471.6 / 410.2 → **440.9** | — | 左广 左广 左广 左广 | 134,832 / 94,226 / 94,226 | `v_p0g974` |
+| 密 / 8192（2 桶） | 关 | 427.1 / 367.1 / 389.4 / 325.7 → **378.2** | -14.2% (4/4) | 右原 右原 右原 左原 | 134,832 / 94,226 / 0 | `d_p63aai` |
+
+**反序复测。** 每档重新启动并独立预热。
+
+| 左侧 / 右表行数 | A03 | 四次请求 → 中位数 (ms) | 关闭后变化 | 完成顺序与策略 | 左 / 右 / 追加物化字节 | 夹具后缀 |
+|---|---|---|---|---|---|---|
+| 密 / 256 | 开 | 494.7 / 418.7 / 511.5 / 502.1 → **498.4** | — | 左广 左广 右广 右广 | 158,630 / 9,436 / 9,436 | `g7ci99l4` |
+| 密 / 256 | 关 | 501.9 / 450.8 / 482.7 / 487.7 → **485.2** | -2.6% (2/4) | 左原 左原 左原 右原 | 158,630 / 9,436 / 0 | `yi_869k3` |
+| 密 / 8192 | 开 | 563.2 / 563.4 / 558.9 / 528.3 → **561.0** | — | 右广 右广 右广 右广 | 158,630 / 103,223 / 103,223 | `swio3jnd` |
+| 密 / 8192 | 关 | 505.2 / 430.4 / 397.0 / 408.9 → **419.7** | -25.2% (4/4) | 右原 右原 左原 左原 | 158,630 / 103,223 / 0 | `zxzjqpf0` |
+| 密 / 8192（2 桶） | 开 | 433.9 / 368.6 / 388.6 / 393.1 → **390.9** | — | 左广 左广 左广 左广 | 134,832 / 94,226 / 94,226 | `ujcbg1sx` |
+| 密 / 8192（2 桶） | 关 | 398.0 / 334.1 / 344.2 / 367.7 → **355.9** | -8.9% (4/4) | 左原 左原 左原 右原 | 134,832 / 94,226 / 0 | `4xuqzod6` |
+
+**实际消费。** 16 桶密集组诊断中，左侧 64 个非空块均读取一次。原计划按桶读右侧 16 块。改写后先读这 16 块，再由 16 个最终任务各读全部 16 个广播块，共 256 条广播读取记录。2 桶对应 4 条。稀疏组左侧只读桶 0、9 共 8 块，开启时诊断用了广播，四次计时中两次保留原计划。读取记录包含可能命中缓存的访问，不能换算成网络流量。探测侧的读布局也会变化，未单独分离调度、读取、计算与返回耗时。
+
+**判定与重开条件。** 16 桶、右表 8,192 行时，关闭 A03 两轮分别节省 15.0% 和 25.2%，值得保留为回归样本。小右表、2 桶的反序改善分别只有 2.6% 和 8.9%，稀疏组首轮仅两次更快。保留 A03 和现有阈值。当前只测了单机双 Worker、强制初始重分区且不合并的左外连接，无法据此确定在哪个字节数或并行度应放弃广播。若在常规合并、跨机及更大探测侧仍稳定复现，且能在决策时取得可信的接收任务数，再评估按追加物化量和读取扇出拒绝候选，同时保留广播有利的反例。未改生产执行、恢复语义或开关。
+
+**最终脚本回归。** 追加两桶用例后按注册顺序重跑八项。16 桶大表差距收窄至 1.8%，稀疏组四次计时均保留原计划，单独的诊断请求则触发广播并追加物化 9,436 字节。没有一档在所有观测批次都稳定通过初筛。
+
+| 左侧 / 右表行数 | A03 | 四次请求 → 中位数 (ms) | 关闭后变化 | 完成顺序与策略 | 左 / 右 / 追加物化字节 | 夹具后缀 |
+|---|---|---|---|---|---|---|
+| 密 / 256 | 开 | 557.4 / 517.1 / 529.5 / 488.2 → **523.3** | — | 右广 右广 右广 右广 | 158,630 / 9,436 / 9,436 | `0fjs8z5a` |
+| 密 / 256 | 关 | 461.8 / 400.5 / 410.1 / 469.2 → **435.9** | -16.7% (4/4) | 左原 左原 左原 右原 | 158,630 / 9,436 / 0 | `dhss87s_` |
+| 疏 / 256 | 开 | 469.4 / 421.6 / 385.5 / 408.8 → **415.2** | — | 左原 左原 左原 左原 | 69,864 / 9,436 / 0 | `5jnemkfx` |
+| 疏 / 256 | 关 | 455.5 / 413.9 / 390.2 / 396.7 → **405.3** | -2.4% (3/4) | 左原 左原 右原 左原 | 69,864 / 9,436 / 0 | `5akpzphe` |
+| 密 / 8192 | 开 | 599.5 / 494.3 / 544.9 / 494.9 → **519.9** | — | 右广 左广 右广 左广 | 158,630 / 103,223 / 103,223 | `y0qbygp2` |
+| 密 / 8192 | 关 | 560.1 / 512.3 / 499.0 / 509.3 → **510.8** | -1.8% (2/4) | 左原 左原 左原 左原 | 158,630 / 103,223 / 0 | `v2v2e94r` |
+| 密 / 8192（2 桶） | 开 | 444.3 / 368.1 / 383.5 / 373.4 → **378.5** | — | 左广 左广 左广 左广 | 134,832 / 94,226 / 94,226 | `d87qe56i` |
+| 密 / 8192（2 桶） | 关 | 425.8 / 365.5 / 372.6 / 354.3 → **369.1** | -2.5% (4/4) | 左原 左原 左原 左原 | 134,832 / 94,226 / 0 | `yx25apg3` |
+
+**验证索引。** 本地 `runs/test-runner` 下首轮 `20261221T083937Z-edb2adb5`，六个 PG 用例及 `spark_query_stage`、`spark_aqe_optimizer`、`catalyst_join_selection_helper`、`native_read_planning`、`native_aqe_source_graph` 通过，覆盖阈值与提示、候选拒绝、安装和选中 Attempt 丢失。该批 runner 自检 117/118，PG 覆盖清单断言预期 9 份、实际 10 份。反序小表关开、大表开关依次为 `20261221T084508Z-2c7afa41`、`20261221T084525Z-ae2e16cd`、`20261221T084542Z-2f117b64`、`20261221T084559Z-13ce045b`。两桶开关、关开依次为 `20261221T084629Z-af19849b`、`20261221T084650Z-bdb01b61`、`20261221T084720Z-0ce4edaf`、`20261221T084737Z-569e8cd5`。最终八项 `20261221T084754Z-1d48904c` 全部通过。未做远端或并发负载验证。
+
+<a id="skew-join"></a>
+## D11 Join 倾斜拆分 · 保留现状
+
+**目标与停止条件。** 对比一个热点桶由单任务读取和按 Map 范围拆分时的最大任务输入、总读取量和重复读取量。左右外连接只拆保留侧，内连接检查每个 Map 组合完整且恰好一次。重复、NULL、未匹配行及丢块恢复必须与原合同一致。均匀大桶、等于门槛和单 Map 不可拆作为反例。若只能证明单任务输入下降而总读取增加，缺少稳定的长尾与端到端收益，保留门槛和开关。
+
+**判定路径。** [查询配置](../../modules/query/integration/src/native_read_planning.cpp)把 A04 传给 [OptimizeSkewedJoin](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。先按两侧各自的物化桶大小计算中位数，至少取 1 字节。热点须严格超过 A12（默认 256 MiB）与中位数乘 A13（默认 5）的较大值。拆分目标取非热点均值和 A07（默认 64 MiB）的较大值，没有普通桶就用 A07。[拆分器](../../modules/query/execution/src/adaptive/shuffle_partitions_util.cpp)按连续 Map 范围分组，缺少有效大小或只能形成一段时保留整桶。分布要求不满足时默认放弃改写，A20 可允许补 Exchange，不能绕过 A04。
+
+**上游与本地差异。** 核对 Spark 4.0.1 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L64-L196)、[ShufflePartitionsUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ShufflePartitionsUtil.scala#L380-L409) 和 [SPARK-29544](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L819-L900)。沿用分侧判断、内连接分片组合和外连接保留侧限制。Lemo 在已安装的原生计划中核对 Map 区间与发布块，恢复仍按[物化修订合同](../design/planning/adaptive.md)选择 Attempt。未运行上游测试。
+
+**本地小数据。** [规则测试](../../modules/query/execution/tests/query_stage_test.cpp)用合成统计验证均匀的三个 300 MiB 桶、等于绝对或相对门槛、缺失大小和单 Map 均不拆。150 MiB 热桶在生产下限下不拆，把下限调为 64 MiB、中位数 10 MiB、倍数 5 时拆成两段。[双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)固定 4 桶，左右各 3 个 Map，每个 Map 读取同一侧的三行文件，键均为 1。禁用初始及运行时广播。仅在夹具中把建议值设为 1 字节，对照 A04 关闭、A04 开启且沿用默认下限、下限调至 1 字节。前两种不安装倾斜读取。后者另查候选被拒绝、丢块后只修复失效 Map，并用 DuckDB 双向 `EXCEPT ALL` 比对结果。
+
+**读取代价。** 用故障注入前首次发布的非空块存储字节，按已安装任务的读取区间展开。六个块各读一次的总和也是原热点桶由一个任务读取的输入量。每个左右 Map 组合恰好出现一次，内连接两侧各块读 3 次，外连接保留侧各读 1 次、另一侧各读 3 次。表中任务数不含三个空桶任务，重复量为总量减去去重后的字节。未计缓存、重试和实际网络传输。
+
+| Join | 热点任务数 | 原热点输入 B | 拆后单任务最大 B | 拆后总读取 B | 重复读取 B |
+|---|---:|---:|---:|---:|---:|
+| 内连接，双侧拆分 | 9 | 2,577 | 859 | 7,731 | 5,154 |
+| 左外，只拆左侧 | 3 | 2,577 | 1,711 | 5,133 | 2,556 |
+| 右外，只拆右侧 | 3 | 2,586 | 1,734 | 5,202 | 2,616 |
+
+外连接另有 `l.value > r.value` 条件。右外连接的非保留左侧可以[提前过滤](../../modules/query/catalyst/src/optimizer/infer_filters_from_constraints.cpp) NULL，每个左 Map 输出 2 行，其余每个 Map 输出 3 行。两种外连接按各自的发布块计算。
+
+**验证索引。** 基于 `33cc5c01d` 的本地 Debug，报告目录为 `runs/test-runner`。首轮 `20261221T090031Z-9feb3ec6` 的 `spark_query_stage` 和 `native_read_planning` 通过，测试程序 SHA-256 前缀分别为 `5e57df30974e`、`0c802401a1e9`。共享夹具因新增断言误把右外连接左侧也计作每 Map 3 行而失败。修正该测试断言后，`20261221T090250Z-8db8d593` 的 `native_aqe_source_graph`、`native_aqe_projected_skew_join`、`native_aqe_skew_outer_join`、`native_aqe_skew_merge_join` 通过，程序前缀 `fb5080067a57`。上表可从该报告的 `shared-environments/test-shared-4_hpxp0b/worker.log` 搜索 `SKEW_READ` 复核。
+
+**结论与重开条件。** 保留 A04、A12、A13、A20 现状。内连接最大输入降至三分之一，但总读取升至三倍。外连接总读取约翻倍。小数据只证明拆分粒度与复制代价，未测 PG、跨机、生产规模长尾或耗时收益。后续若在默认门槛下观测到持续的热点任务长尾，且存在可拆的 Map 边界，再按单侧与双侧热点分别测量复制量、峰值资源和端到端耗时，评估是否限制拆分。
+
+<a id="rebalance-split"></a>
+## D12 Rebalance 拆分 · 保留现状
+
+**目标与停止条件。** 先区分 PG 生成重平衡 Exchange 与实际采用拆分读取。按 A21 关闭、默认目标和小目标核对同一有键热点的任务分布，再核对无键轮转、片段合并边界和下游写入。每个 Map × 原始桶必须恰好覆盖一次，结果袋不变。若只证明测试目标能拆、未观察到默认目标下的持续热点及耗时收益，保留现状。
+
+**入口与边界。** [策略选择](../../modules/query/execution/src/spark_strategies.cpp)将无键和有键 Rebalance 分别标为 `REBALANCE_PARTITIONS_BY_NONE`、`REBALANCE_PARTITIONS_BY_COL`。无键且未指定分区数的 `RepartitionByExpression` 也走前者。原生读取中，[物化 CTE 替换](../../modules/query/catalyst/src/optimizer/replace_cte_ref_with_repartition.cpp)可为确定性、有符号整数输出、分区数大于 1 的物化 Union 生成这一路径。[PG 用例](../../scripts/pg_native_query_grouping_sets.py)用 `lemo_compile` 绑定后交给原生执行，非空和空输入的计划均有一个两桶 RoundRobin 和两个共享读分支。它只验证来源与结果，不能据此认定分支实际拆分，也未证明 PG 接受 Spark 的 REBALANCE 提示。
+
+**规则。** [A21](../../modules/query/execution/src/adaptive/optimize_skew_in_rebalance_partitions.cpp)默认开启，仅处理上述两种来源，已有 AQE 读取保持原样。目标优先取 Exchange 专属值，其次取 A07（默认 64 MiB）。单桶严格超过目标才请求各 Map 大小，不看 D11 的中位数倍数。缺失选中块大小或只有一段时保留整桶。[连续区间合并](../../modules/query/execution/src/adaptive/shuffle_partitions_util.cpp)在相邻两段总和小于目标的 1.2 倍，或任一段小于目标乘 A22（默认 0.2）时合并。A21、A22 是内部配置。
+
+**上游对照。** Spark 4.0.1 [OptimizeSkewInRebalancePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewInRebalancePartitions.scala#L39-L96)、[ShufflePartitionsUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ShufflePartitionsUtil.scala#L323-L409)、[SPARK-35725](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2239-L2276) 与 [SPARK-37357](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2568-L2599)覆盖两类来源、目标优先级和小片段合并。Lemo 沿用这些规则，通过[原生读取规格](spark-aqe.md#aqe-terminal-rebalance-split)核对安装与恢复。未运行上游测试。
+
+**碎片边界。** [规则测试](../../modules/query/execution/tests/query_stage_test.cpp)将目标设为 100 字节。两块为 101、19 时尾段过小，99、20 时合计不足 120，两者均合回整桶。100、20 同时等于两条边界，保留两个连续区间。Exchange 单独指定 200 字节时，88、97、97 在因子 0.2 下得到两段，在 0.5 下合回整桶。另核对等于目标、单 Map、无统计、规则关闭及非 Rebalance 来源。
+
+**双 Worker 对照。** [原生夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)注入 Rebalance，开启 AQE、关闭合并，固定三个 Map 与四个原始桶。按计划读取区间和故障前首批发布块统计输入，含空桶的 12 个坐标各覆盖一次。行数按任务从小到大列出。只计算非空块存储字节，不含重试、缓存及网络开销。
+
+| 来源与读取方式 | A21 | 目标 | 各任务输入行数 | 最大输入 B | 总输入 B |
+|---|---|---|---|---:|---:|
+| 有键，终端 | 关 | 1 B | 0、0、0、9 | 1,296 | 1,296 |
+| 有键，终端 | 开 | 默认 64 MiB | 0、0、0、9 | 1,296 | 1,296 |
+| 有键，终端或下游 Hash 写入 | 开 | 1 B | 0、0、0、3、3、3 | 432 | 1,296 |
+| 无键轮转，下游 Hash 写入 | 开 | 1 B | 12 个任务各 1 行 | 419 | 5,028 |
+
+有键组每个 Map 读取相同的三行，键均为 1。无键组每个 Map 读取四行，单独核对分布。写入组跟踪下游四个结果任务使用更新后的完整 Map 域，丢块场景确认只补算失效 Map 并重试受影响任务。各组以 DuckDB 双向 `EXCEPT ALL` 核对重复行和结果。
+
+**验证索引。** 基于 `fb0e5f061` 的本地 Debug。报告目录 `runs/test-runner` 下，`20261221T091328Z-2669f827` 的 `pg_native_query_grouping_sets_composition` 只选 `shared_scalar_aggregate_boundaries`，计划见 `runs/pg-resident-t6vvppin/shared-cases/shared_scalar_aggregate_boundaries/*shared-scalar-observed-plan.txt`。`20261221T091507Z-d3a7f41a` 的 `spark_query_stage`、`native_aqe_rebalance_rectangles`、`native_aqe_source_graph`、`native_range_shuffle_execution` 均通过。表中数值见该批次 `shared-environments/test-shared-4jw_ka43/worker.log` 的 `REBALANCE_READ`。三个测试程序 SHA-256 前缀依次为 `b3d1981236e4`、`6e2628f5d4c3`（中间两项共用）、`9d2cc9dbe67c`。
+
+**结论与重开条件。** 保留 A21、A22 和默认目标。测试目标下有键热点的最大输入减少三分之二，总读取字节不变，但任务数从 4 增至 6。未验证跨机或生产规模的耗时收益。若实际查询在默认目标下持续出现可拆的长尾任务，或拆分后小任务调度成本过高，再按相同来源、数据与并发比较任务长尾和请求耗时。
+
+<a id="local-read"></a>
+## D13 本地 Shuffle 读取 · 保留现状
+
+**目标与停止条件。** 固定输入和桶数，分别切换 A16 的读取规划、H05 的本 Worker 借用，比较任务数、实际落点和传输文件数。覆盖所有非空块且不重复，结果、丢块恢复和取消必须保持正确。若减少传输依赖当轮落点，或没有稳定的端到端收益，不调整默认策略。
+
+**三处决策。** [A16](../../modules/query/execution/src/adaptive/optimize_shuffle_with_local_read.cpp)默认开启。合格的已物化 Shuffle 可按 Map 改写，支持分布要求产生的 Exchange 和无键 Rebalance，排除 SinglePartition。现有 AQE 读再改写只接受前一种来源。广播 Hash Join 可改写探测侧。若目标并行度不少于 Map 数，每个 Map 将桶分为目标并行度除以 Map 数向下取整的组数，否则合并相邻 Map 并读全部桶。
+
+[Master](../../modules/query/runtime/master/src/query/coordinator.cpp)根据读取范围提供[位置偏好](../../modules/query/runtime/master/include/lemo/master/shuffle_metadata.hpp)。Map 范围优先考虑选中输出的 Worker，普通完整桶在两维均少于 1,000 时也可偏好持有该桶至少 20% 字节的 Worker。[调度器](../../modules/query/runtime/master/src/scheduling/scheduling.cpp)允许回退到其他可用位置。[H05](../../modules/cluster/worker/src/server.cpp)默认开启，同 Worker 的合格 Exchange 输出可以[直接借用并校验](../../modules/cluster/worker/src/shuffle_io.cpp)，关闭后即使在同一 Worker 也走传输。A16 不保证落点，H05 不改变逻辑范围。
+
+**上游对照。** Spark 4.0.1 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L68-L95) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L258-L313)对照了合并前后的并行度。[ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala#L386-L470) 和[混合读取用例](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala#L299-L355)区分执行器本地、同宿主及远端块。Lemo 沿用按 Map 选区间的规则，借用限于同一 Worker，同宿主上的另一 Worker 仍需传输。未运行上游测试。
+
+**本地对照。** [双 Worker 夹具](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)使用同一进程内两个独立 Worker 服务、文件输出、4 桶 RoundRobin，关闭合并与 Rebalance 拆分。每个 Map 读同样的四行（NULL、1、1、2），每桶一行。A16 关时按桶读，开时 3 Map 各读一整组，5 Map 分成 2、1、1、1 四组。[H05](../../modules/query/integration/tests/file_backed_aqe_fixture.hpp)仅在构造 Worker 时覆盖。每轮独立启动，各组调度落点可不同。
+
+根据选中 Attempt 的端点和实例身份统计跨 Worker 的块数。准备阶段完成后到取回结果之间，逐台核对[传输层文件计数](../../modules/foundation/transport/src/server.cpp)增量，扣除每个结果任务交付给 Master 的一个文件，得到 Shuffle 下载数。H05 开启时仅跨 Worker 的块需要下载，关闭时同 Worker 也下载。每个 Map × 桶恰好读一次，不能把文件数换算成 RPC 次数、网络字节或耗时。
+
+| Map | A16 | H05 | 结果任务 | 跨 Worker 块（两轮） | Shuffle 下载（两轮） |
+|---:|---|---|---:|---:|---:|
+| 3 | 关 | 开 | 4 | 6 / 6 | 6 / 6 |
+| 3 | 开 | 开 | 3 | 0 / 0 | 0 / 0 |
+| 5 | 关 | 开 | 4 | 10 / 10 | 10 / 10 |
+| 5 | 开 | 开 | 4 | 4 / 0 | 4 / 0 |
+| 3 | 关 | 关 | 4 | 6 / 7 | 12 / 12 |
+| 3 | 开 | 关 | 3 | 0 / 0 | 12 / 12 |
+| 5 | 关 | 关 | 4 | 10 / 10 | 20 / 20 |
+| 5 | 开 | 关 | 4 | 4 / 8 | 20 / 20 |
+
+**正确性与故障。** 各组用 DuckDB 双向 `EXCEPT ALL` 核对 NULL 和重复行。独立故障场景删除读域内最后一个 Map 的选中块，验证 Fetch 失败后只补算该 Map、重试原结果分区，另查运行中取消和释放。没有强制故障时消费者与丢块所在 Worker 相同。故障轮不计入上表。
+
+**验证索引。** 本地 Debug 基线 `b3ecfe9e9`，报告位于 `runs/test-runner`。`20261221T103406Z-9e6d3411` 的 `spark_query_stage`、`master_control`、`native_fragment_network`、`native_aqe_source_graph` 通过，覆盖规则、调度偏好、独立进程借用与下载、共享夹具默认行为。首轮 `native_range_shuffle_execution` 的新增断言把共享调度器的历史当作两个独立列表而失败。按 Stage 区分后，`20261221T103702Z-ce877269`、`20261221T103800Z-87413456` 均通过，程序 SHA-256 前缀 `2753a42c365b`。两份报告目录保留了 CTest 原始输出副本 `local-read-ctest.log`，搜索 `LOCAL_READ maps=` 复核。
+
+**结论与重开条件。** 保留 A16、H05 默认开启。小数据下两者配合减少了下载，但 3 Map 时任务数也减少，5 Map 时实际落点会影响传输。未测多机负载或端到端收益。若实际工作负载持续出现按 Map 读取后远端传输仍多、并行度下降且请求变慢，再按同一输入和并发比较每任务字节、跨机传输及等待时间。
+
+<a id="batch-fetch"></a>
+## D14 小块批量拉取 · 保留现状
+
+**目标与停止条件。** H11 开关对照以服务端收到的 DownloadBatch、Download 次数为准。保持两块内容和接收预算不变，核对同源、跨源、恰好 1 MiB、超出 1 字节和只剩一个许可。每个输入独立完成，取消或失败后预算必须可复用。若符合条件时两次请求降为一次、其余安全回退且无证据支持扩大批次，保留默认开启和现有限制。
+
+**规则与上游依据。** Spark 4.0.1 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala#L1457-L1515) 可合并同一 Map 的连续分区，[ShuffleBlockFetcherIteratorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala#L522-L621)核对在途字节和单地址块数。Lemo 的[读取执行器](../../modules/cluster/worker/src/shuffle_io.cpp)只看已准入队列中的相邻项，要求同一调用、同一实际来源、主备状态相同。每次最多两块，不等待凑批。两块各占一份读取许可，独立校验和完成，详见[有界批量获取](../design/execution/shuffle.md#有界-shuffle-批量获取)。未运行上游测试。
+
+**本地对照。** [shuffle_batch](../../modules/cluster/worker/tests/shuffle_batch_test.cpp)使用真实 ShuffleReader 和回环 gRPC 测试服务，两个不同键、内容分别为重复的 a 和 b。普通组为 4 KiB 与 8 KiB，门槛组为 512 KiB 与 512 KiB，超限组仅将第二块增加 1 字节。每次由测试预先向 [ShuffleInputStore](../../modules/cluster/worker/src/shuffle_inputs.cpp)申请恰好能放下两块的容量，确认额外 1 字节申请失败。表中峰值仅为这两块的预留量，不含 gRPC、服务端及其他进程内存。上限约束单次批量 RPC，两次单块读取可合计超过 1 MiB。
+
+| 条件 | H11 | DownloadBatch | Download | 接收缓冲峰值 B | 释放后 B |
+|---|---|---:|---:|---:|---:|
+| 同源普通组 | 关 | 0 | 2 | 12,288 | 0 |
+| 同源普通组 | 开 | 1 | 0 | 12,288 | 0 |
+| 同源合计 1 MiB | 开 | 1 | 0 | 1,048,576 | 0 |
+| 同源超出 1 字节 | 开 | 0 | 2 | 1,048,577 | 0 |
+| 两个来源 | 开 | 0 | 2 | 12,288 | 0 |
+| 同来源两份许可预占一份 | 开 | 0 | 2 | 12,288 | 0 |
+| 全局四份许可预占三份 | 开 | 0 | 2 | 12,288 | 0 |
+
+**故障与释放。** 每组逐块比对内容及完成次数，检查队列、运行项和调用批次排空。分别对每个使用的主来源同时重新申请两份来源许可和两份通用许可，验证四份全局许可可复用。原有故障组覆盖取消、超时、部分成功、Busy、主备失败、协议错误、旧端回退和回调异常，本轮也核对这些路径能重新取得许可。取消时首块已完成，第二块只通知一次失败。备用服务的许可未逐来源单独重取。
+
+**验证索引。** 基于 `a6c844d59` 的本地 Debug，`runs/test-runner/20261221T105129Z-d77e1c87` 下 `shuffle_batch`、`worker_multi_fetch_cost`、`worker_shuffle_io_retry`、`worker_shuffle_busy`、`worker_input_budget` 均通过。随后将七组边界对照拆成独立 GoogleTest 用例，跨来源服务只接受各自的键，取消时按输入编号核对回调。复跑 `runs/test-runner/20261221T105958Z-ee72a27e` 中的七组对照和原有故障与传输组全部通过，`shuffle_batch_test` 的 SHA-256 前缀为 `25c3fff56452`。表中计数取自复跑目录的 `batch-fetch-ctest.log` 中的 `BATCH_FETCH case=`。
+
+**结论与重开条件。** 保留 H11 默认开启、最多两块及合计 1 MiB 限制。符合条件的一对小块少一次 RPC，逻辑块数和接收缓冲需求不变。未测真实跨机流量、查询耗时或并发吞吐。若线上同源小块占比高且请求开销主导，再以相同输入、并发和预算对照等待时间、吞吐及尾延迟，评估是否需要调整批次。
+
+<a id="worker-admission"></a>
+## D15 Worker 并发准入 · 保留现状
+
+**决策。** 保留 `worker_slots` 默认 2 和现有进程压力保护。满槽时拒绝未预取消的新执行请求，释放一槽后原请求可以重试，另一槽中的任务继续运行。本次未发现需要按查询调整共享实例设置的依据。R02 是规划并行度，不能用它替代 Worker 准入，见[资源参数](query-parameters.md#worker-budget)。
+
+**准入和退出。** [WorkerServer](../../modules/cluster/worker/src/server.cpp) 在接纳时检查配置状态和内存余量。[TaskRuntime](../../modules/cluster/worker/src/task_runtime.cpp) 对已登记请求先核对重放，新任务按尚未释放的执行数检查槽位，排队也占槽。满槽时未预取消的新执行请求返回 Busy，不新增回执。预取消请求可登记取消回执，不占执行槽。配置或内存未就绪也会返回 Busy，不能只凭错误码判断原因。执行退出才归还槽位，收到终态后仍须核对容量。进程有上限时，[MemoryAdmission](../../modules/cluster/worker/src/memory_admission.hpp) 在 RSS 达到约 90% 时暂停，回落至约 80% 时解除暂停，接纳还需留出实例内存预算的 1/8。没有可用上限时不启用该保护。详见[进程压力准入](../design/worker.md#实例与-shuffle-存储计费及进程压力准入)。
+
+**本地并发对照。** [worker_resources](../../scripts/test_worker_resources.py) 在同一回环 Worker 上固定两槽、5 线程、128,000,001 B 实例内存和 64 MiB 临时空间。两个长任务都在运行时，提交短任务返回 `RESOURCE_EXHAUSTED`，查该任务为 `NOT_FOUND`，前后容量均为运行 2、排队 0。取消第一个长任务并等到运行 1、排队 0 后，重试同一请求。短任务逐个提交，每个执行一次、成功并返回结果清单。第二个长任务在首组结束时仍在运行，取消并排空后再测空载组。
+
+| 背景负载（按执行顺序） | 短任务成功数 | 观测完成率（个/秒） | 中位数 ms | P95 ms | 最大值 ms |
+|---|---:|---:|---:|---:|---:|
+| 一个长任务 | 20/20 | 447.2 | 2.202 | 2.539 | 2.757 |
+| 空载 | 20/20 | 451.5 | 2.208 | 2.380 | 2.494 |
+
+请求预先构造，复用同一 gRPC 通道。单次从提交到观察到终态和容量恢复，含 RPC 与 1 ms 间隔轮询。完成率按 20 除以整组秒数，P95 取升序第 19 个样本。满槽拒绝和等待取消不计入。每组仅一轮，顺序固定，无法分离预热及轮询误差。结果只说明短任务能完成，长任务保持运行状态不能证明其计算进展或公平性。
+
+**故障与引擎边界。** 同一入口还检查配置排空、三槽并发、重启及 OOM 后无输出并可复用。独立的 [RSS 边界](../../modules/cluster/worker/tests/memory_budget_test.cpp) 用模拟读数验证暂停、恢复和未知值，[引擎测试](../../modules/engine/executor/tests/engine_output_contract_test.cpp) 验证降额失败保留原预算和 256 KiB 临时空间耗尽后释放。对照 DuckDB 2.0.0 的 `TemporaryMemoryManager::UpdateState`、[调度公平性测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_scheduler_fairness.cpp)与[临时空间测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/storage/temp_directory/max_swap_space_error.test)，实例内的保留量、局部调度和溢写继续由 DuckDB 负责。未运行上游测试。
+
+**验证索引。** 基于 `8fa5b77b3` 的本地 Debug，`runs/test-runner/20261221T112752Z-50aec87b` 中 `worker_resources`、`worker_memory_budget`、三项 `memory_admission_*`、`cluster_runtime_boundaries`、`worker_task_runtime` 和 `engine_output_contract` 通过。两组原始纳秒样本在 `main-it-results.xml` 的 `admission` 字段。测试结束后单独计算并保存在同目录 `admission.sha256` 的 Worker 夹具和 Python 脚本 SHA-256 前缀分别为 `02956d7f6aa5`、`edec3b4486d2`。
+
+**重开条件。** 本轮绕过 Master，未测调度排队时间，未同时施加 RSS 和临时空间压力。若持续出现排队或长短任务相互阻塞，先关联同一时间窗的等待、Busy、RSS、溢写、任务进度和取消释放，再在相同硬上限下交替比较固定与自适应准入的吞吐、尾延迟和公平性。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

@@ -89,7 +89,31 @@ PACK_CASES = {f'{shape}_{name}': (shape, cost)
 PACK_CASES['few_off'] = ('few', None)
 SCAN_EXPERIMENTS = GROUP_CASES.keys() | PACK_CASES.keys()
 
+BROADCAST_CASES = {f'{size}_{workers}_{mode}': (rows, count, mode)
+                   for size, rows in [('tiny', 256), ('larger', 32768)]
+                   for workers, count in [('one', 1), ('two', 2)]
+                   for mode in ('auto', 'disabled', 'forced')}
+
+AGG_CASES = {f'{layout}_{width}_{mode}': (layout, width, mode)
+             for layout in ('low', 'striped', 'clustered')
+             for width in ('narrow', 'wide') for mode in ('on', 'off')}
+
+FILTER_CASES = {f'{shape}_{mode}': (shape, mode)
+                for shape in ('small_sparse', 'large_sparse', 'large_dense') for mode in ('on', 'off')}
+ADAPTIVE_JOIN_CASES = {f'{shape}_{mode}': (shape, mode)
+                       for shape in ('dense_small', 'dense_large', 'sparse_probe', 'two_buckets') for mode in ('on', 'off')}
+DIMENSION_CASES = BROADCAST_CASES.keys() | FILTER_CASES.keys() | ADAPTIVE_JOIN_CASES.keys()
+
+COALESCE_CASES = {f'{name}_{mode}': (groups, mode)
+                  for name, groups in [('compact', 256), ('medium', 16384), ('expanded', 65536)]
+                  for mode in ('on', 'off')}
+
 CATALOG_CASES = (
+    *ADAPTIVE_JOIN_CASES,
+    *COALESCE_CASES,
+    *FILTER_CASES,
+    *AGG_CASES,
+    *BROADCAST_CASES,
     *PACK_CASES,
     *GROUP_CASES,
     *PARTITION_CASES,
@@ -159,10 +183,36 @@ def main():
         if case in GROUP_CASES:
             shape, target = GROUP_CASES[case]
             properties['write.parquet.row-group-limit'] = '65536' if shape == 'single' else '8192'
-        table=upstream.create_table('sales.orders',schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
-        with table.update_schema() as update:update.delete_column('discard')
+        def create_table(name):
+            table=upstream.create_table(name,schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
+            with table.update_schema() as update:update.delete_column('discard')
+            return table
+        table = create_table('sales.orders')
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
-        if case in SCAN_EXPERIMENTS:
+        worker_count = 2 if case in PARTITION_CASES or case in SCAN_EXPERIMENTS else 1
+        if case in AGG_CASES:
+            from aggregate_stages import prepare_aggregate, measure_aggregate
+            layout, width, mode = AGG_CASES[case]
+            worker_count = 2
+            dataset = prepare_aggregate(table, arrow, layout, width)
+        elif case in FILTER_CASES:
+            from scan_runtime_filter import prepare_filter, measure_filter
+            shape, mode = FILTER_CASES[case]
+            worker_count = 2
+            dimension = create_table('sales.dimension')
+            dataset = prepare_filter(table, dimension, arrow, shape)
+        elif case in ADAPTIVE_JOIN_CASES:
+            from adaptive_broadcast import prepare_adaptive_join, measure_adaptive_join
+            shape, mode = ADAPTIVE_JOIN_CASES[case]
+            worker_count = 2
+            dimension = create_table('sales.dimension')
+            dataset = prepare_adaptive_join(table, dimension, arrow, shape)
+        elif case in BROADCAST_CASES:
+            from initial_broadcast import prepare_join, measure_join
+            build_rows, worker_count, mode = BROADCAST_CASES[case]
+            dimension = create_table('sales.dimension')
+            dataset = prepare_join(table, dimension, arrow, build_rows)
+        elif case in SCAN_EXPERIMENTS:
             from scan_experiments import prepare_groups, prepare_files, measure_scan
             cost = None
             if case in PACK_CASES:
@@ -171,6 +221,11 @@ def main():
                 dataset = prepare_files(table, arrow, shape)
             else:
                 dataset = prepare_groups(table, arrow, shape)
+        elif case in COALESCE_CASES:
+            from shuffle_coalescing import prepare_coalescing, measure_coalescing
+            groups, mode = COALESCE_CASES[case]
+            worker_count = 2
+            dataset = prepare_coalescing(table, arrow, groups)
         elif case in PARTITION_CASES:
             from initial_shuffle_partitions import prepare_input, measure
             shape, aqe = PARTITION_CASES[case]
@@ -183,14 +238,31 @@ def main():
         first_uri=table.metadata_location
         timing_phase('catalog_start')
         catalog=start([binary,'catalog-serve','127.0.0.1:0',root/'catalog.sqlite',root/'catalog'],'catalog')
-        def commit(request,revision,uri):
-            kinds={'long':0,'int':5,'string':3};fields=table.schema().fields
+        def commit(request,revision,uri,source=table,name='sales.orders'):
+            kinds={'long':0,'int':5,'string':3};fields=source.schema().fields
             schema=str(len(fields))+'\n'+''.join(f'{f.field_id} {quote(f.name)} {kinds[str(f.field_type)]} 0 0 {int(not f.required)}\n' for f in fields)
-            response=rpc(catalog,6,'LEMO_CATALOG 1 commit\n'+quote(request)+' '+quote(str(table.metadata.table_uuid))+' "sales.orders" '+str(revision)+' '+quote(uri)+'\n'+schema)
+            response=rpc(catalog,6,'LEMO_CATALOG 1 commit\n'+quote(request)+' '+quote(str(source.metadata.table_uuid))+' '+quote(name)+' '+str(revision)+' '+quote(uri)+'\n'+schema)
             assert response.startswith('LEMO_CATALOG 1 ok'),response
         commit('initial',0,first_uri)
         timing_phase('master_start')
         policy = []
+        if case in AGG_CASES:
+            policy = ['--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off',
+                      '--query-state-aggregates-enabled', mode]
+        if case in DIMENSION_CASES:
+            commit('dimension', 0, dimension.metadata_location, dimension, 'sales.dimension')
+            policy = ['--master-catalog-table', 'dimension=sales.dimension',
+                      '--query-aqe-enabled', 'on' if case in ADAPTIVE_JOIN_CASES else 'off',
+                      '--query-source-small-file-packing-enabled', 'off']
+            if case in ADAPTIVE_JOIN_CASES:
+                policy += ['--query-auto-broadcast-enabled', 'off', '--query-aqe-rule', 'coalesce=off',
+                           '--query-aqe-rule', 'broadcast=' + mode]
+            elif case in FILTER_CASES:
+                policy += ['--query-join-strategy', 'broadcast-right', '--query-optimizer-rule', 'runtime-filter=' + mode]
+            elif mode == 'disabled':
+                policy += ['--query-broadcast-threshold-bytes', '-1']
+            elif mode == 'forced':
+                policy += ['--query-join-strategy', 'broadcast-right']
         if case in SCAN_EXPERIMENTS:
             policy = ['--query-aqe-enabled', 'off', '--query-source-partition-bytes', str(target),
                       '--query-source-small-file-packing-enabled', 'off' if cost is None else 'on']
@@ -198,6 +270,9 @@ def main():
                 policy += ['--query-source-row-group-splitting-enabled', 'off']
                 if cost is not None:
                     policy += ['--query-source-file-open-cost-bytes', str(cost)]
+        if case in COALESCE_CASES:
+            policy = ['--query-aqe-enabled', 'on', '--query-aqe-rule', 'coalesce=' + mode,
+                      '--query-source-small-file-packing-enabled', 'off']
         if case in PARTITION_CASES:
             policy = ['--query-aqe-enabled', aqe, '--query-source-small-file-packing-enabled', 'off']
         if case in SCAN_POLICIES:
@@ -209,10 +284,11 @@ def main():
         master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
         timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker')
-        if case in PARTITION_CASES or case in SCAN_EXPERIMENTS:
+        if worker_count == 2:
             start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
+        worker_pids = [process.pid for process in processes[-worker_count:]]
         # The response-loss proxy replays message bodies without query trace metadata.
-        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES and case not in PARTITION_CASES and case not in SCAN_EXPERIMENTS:
+        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, COALESCE_CASES, SCAN_EXPERIMENTS, DIMENSION_CASES, AGG_CASES)):
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -221,6 +297,8 @@ def main():
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
         timing_phase('source_binding')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','lake','--frontend-pg-binding-source','lake'])
+        if case in DIMENSION_CASES:
+            run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','dimension','--frontend-pg-binding-source','dimension'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
             rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows
@@ -233,8 +311,23 @@ def main():
             return [json.loads(line) for line in (root/name).read_bytes().split(b'\n')[:-1]
                     if line.startswith(b'{')]
 
+        if case in AGG_CASES:
+            measure_aggregate(root, query, records, case, width, mode, dataset)
+            return
+        if case in FILTER_CASES:
+            measure_filter(root, query, records, case, mode, dataset)
+            return
+        if case in ADAPTIVE_JOIN_CASES:
+            measure_adaptive_join(root, query, records, case, mode, dataset)
+            return
+        if case in BROADCAST_CASES:
+            measure_join(root, query, records, case, mode, worker_pids, dataset)
+            return
         if case in SCAN_EXPERIMENTS:
             measure_scan(root, query, records, case, target, dataset, cost)
+            return
+        if case in COALESCE_CASES:
+            measure_coalescing(root, query, records, case, mode, dataset)
             return
         if case in PARTITION_CASES:
             measure(root, query, records, case, expected, files)

@@ -279,6 +279,10 @@ macro(lemo_register_storage_tests_part_087)
       join_pruning_left_join_on join_pruning_left_join_where
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --master-scan "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_iceberg_master_scan_join_pruning PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_iceberg_dpp_cost --cases
+      independent_pruning_cost
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --master-scan "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_iceberg_dpp_cost PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_iceberg_partition_key_operations --cases
       bigints_join bigints_group bigints_expression bigints_join_plan
       integers_join integers_group integers_expression integers_join_plan
