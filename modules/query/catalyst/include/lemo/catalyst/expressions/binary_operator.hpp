@@ -16,9 +16,28 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include <cstdint>
 #include "lemo/catalyst/expressions/expects_input_types.hpp"
 
 namespace lemo::catalyst {
+// A planning heap has one fixed owner thread for its entire lifetime. Only the
+// owner can read its nodes, so a thread-local serial suffices even on shared
+// heaps. Zero disables reuse outside analysis/optimization and on exhaustion.
+class BinaryBindingCheckScope final {
+public:
+    BinaryBindingCheckScope() noexcept : previous_(current_) {
+        current_ = last_ == UINT64_MAX ? 0 : ++last_;
+    }
+    ~BinaryBindingCheckScope() { current_ = previous_; }
+    BinaryBindingCheckScope(const BinaryBindingCheckScope &) = delete;
+    BinaryBindingCheckScope &operator=(const BinaryBindingCheckScope &) = delete;
+    static uint64_t current() noexcept { return current_; }
+private:
+    inline static thread_local uint64_t current_ = 0;
+    inline static thread_local uint64_t last_ = 0;
+    const uint64_t previous_;
+};
+
 class BinaryOperator : public InputTypesExpression<BinaryExpression> {
 public:
     virtual NativeInputType input_type() const = 0;

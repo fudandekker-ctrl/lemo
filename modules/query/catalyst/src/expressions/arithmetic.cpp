@@ -73,8 +73,12 @@ std::string UnaryMinus::sql() const {
     return alias == "-" ? "(- " + child()->sql() + ')' : alias + '(' + child()->sql() + ')';
 }
 bool BinaryArithmetic::binding_matches_input() const {
-    return function() && children_resolved() && function()->kind() == kind() && function()->eval_mode() == eval_mode() &&
+    const auto scope = BinaryBindingCheckScope::current();
+    if (scope && binding_verified_in_ == scope) return true;
+    const bool matches = function() && children_resolved() && function()->kind() == kind() && function()->eval_mode() == eval_mode() &&
         function()->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()}, {right()->data_type(), right()->type_annotations()}} && function()->accepts_inputs(Children(children().begin(), children().end()));
+    if (matches && scope) binding_verified_in_ = scope;
+    return matches;
 }
 PlanningBorrow<const BinaryArithmetic> BinaryArithmetic::with_native_definition(Definition definition) const {
     auto result = rebuild(left(), right(), std::move(definition)); result->copy_tags_from(*this); return result;

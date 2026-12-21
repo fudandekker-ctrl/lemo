@@ -90,6 +90,8 @@ protected:
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::BINARY_COMPARISON}; }
 private:
     const Fields fields_;
+    // A rebuilt node starts unchecked, even when it retains the same native binding.
+    mutable uint64_t binding_verified_in_ = 0;
 public:
     void Trace(cppgc::Visitor *v) const override { Predicate<BinaryOperator>::Trace(v); fields_.Trace(v); }
 };

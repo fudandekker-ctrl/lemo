@@ -31,6 +31,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/catalyst/expressions/binary_operator.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "native_rdd_plan_validation.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
@@ -768,6 +769,7 @@ QueryExecution::LogicalPtr QueryExecution::analyzed() const {
     return analyzed_.get([&] {
         try {
             auto plan = execute_phase(c::QueryPlanningTracker::analysis, [&] {
+                c::BinaryBindingCheckScope binding_checks;
                 return require_logical(require(session()->analyzer(), "Analyzer unavailable")
                     ->execute_and_check(logical(), *tracker()));
             });
@@ -830,6 +832,7 @@ QueryExecution::LogicalPtr QueryExecution::optimized_plan() const {
     return optimized_.get([&] {
         assert_command_executed();
         return execute_phase(c::QueryPlanningTracker::optimization, [&] {
+            c::BinaryBindingCheckScope binding_checks;
             auto plan = require_logical(require(session()->optimizer(), "Optimizer unavailable")
                 ->execute_and_track(with_cached_data()->clone(), *tracker()));
             plan->set_analyzed();

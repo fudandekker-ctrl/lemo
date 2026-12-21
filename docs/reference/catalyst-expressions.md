@@ -139,6 +139,10 @@ C++ 以运行时接口加模板组合保留单个 Expression，具体节点在�
 
 原生事实未知时节点保持未解析。适配器 `bind_comparison` 使用同类型槽位 probe，分别对等值家族（普通及 NULL-safe）或大小比较家族（四个方向）冻结保守的 consistent/volatile/can_throw/NULL 传播事实。`NativeComparisonBinding` 标识家族，防止等值事实跨家族复用；家族内共享事实使源码规范化反转和补关系可以保留绑定。既有 `bind_equality` 仅接受真实等值节点并调用同一入口。编译真实孩子前在消费上下文重证事实，probe 不求值真实孩子，包括会抛错的常量转换。
 
+[比较](../../modules/query/catalyst/src/expressions/binary_comparison.cpp)与[二元算术](../../modules/query/catalyst/src/expressions/arithmetic.cpp)的 `binding_matches_input()` 只在[QueryExecution](../../modules/query/execution/src/query_execution.cpp)的单次分析或单次逻辑优化调用中复用同一不可变实例的成功匹配。比较检查孩子解析状态、绑定家族以及含排序规则的输入类型。算术检查见[二元算术的原生签名](#binaryarithmetic--add--subtract--multiply)。检查返回 false 或抛错时不会写入成功标记，后续可重试。标记不保存计算结果，不改变确定性、可折叠性或异常传播。改写、克隆或重绑产生的新节点独立检查，不继承原节点标记。该标记不参与语义比较、哈希和序列化。[绑定校验用例](../../modules/engine/duckdb/tests/comparison_test.cpp)覆盖失败、抛错、重试、重复读取、更换输入与绑定、嵌套调用和退出。
+
+[BinaryBindingCheckScope](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_operator.hpp) 依赖规划堆的固定单一 owner 线程。每次进入分配新的线程内序号，嵌套返回或异常退出时恢复外层序号。节点只记最近成功的序号，内层覆盖后外层重新校验。作用域外和序号耗尽时始终重查，共享堆上的后续请求也不能命中先前的序号。
+
 独立语义库 `bind_native_comparison` 沿固定 DuckDB v2.0.0 [bind_comparison_expression.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/expression/bind_comparison_expression.cpp) 的类型校验和 PushCollation 路径，调用 [comparison.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/comparison/comparison.cpp) 的 BoundComparisonExpression.Create；NULL-safe 对应 IS NOT DISTINCT FROM，四个大小关系对应原生比较函数。当前要求显式完成两边定型，完整 Analyzer common-type / coercion 尚未接入；绑定失败、类型不相容或事实变化明确拒绝，不回退整体 Planner 或 Gather。类型级绑定不等于所有原生类型、扩展和 UDF 都已取得执行证明。
 
 [Not](../../modules/query/catalyst/include/lemo/catalyst/expressions/boolean_expressions.hpp) 保留 Predicate / UnaryExpression / ImplicitCastInputTypes 家族、Boolean 要求、NOT pattern、子表达式 NULL 性与 nullIntolerant。它只声明转换要求，不自行转换。规范化按源码对四种大小关系取补关系，Not(EqualTo) 与双重 Not 保留原形，优化规则责任不挪到节点。执行构造 DuckDB BoundOperatorExpression(OPERATOR_NOT)，核读原生 execute_operator.cpp 的 VectorOperations.Not 路径；不复制 JVM 的值计算。
@@ -812,6 +816,8 @@ NativeConcatDefinition 承接不可变原生签名与属性，NativeConcatKind �
 [永久描述](../../modules/query/catalyst/include/lemo/catalyst/expressions/arithmetic.hpp)/[实现](../../modules/query/catalyst/src/expressions/arithmetic.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 arithmetic.scala:187–381、396–471、482–547、558–619，已全文核读。保留 BinaryOperator/SupportQueryContext、左右顺序、evalMode/failOnError 身份、BINARY_ARITHMETIC 模式、初始化/复制 QueryContext、不同 Decimal precision/scale 的专门输入分支；Add/Subtract 接受 numeric_or_interval，Multiply 使用新增的独立 native numeric 家族。未因 native 还支持日期算术或 interval×number 就扩大三个源节点的输入资格。
 
 [原生 adapter](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)从固定 SDK OperatorAdd/Subtract/Multiply 的 intrinsic function set 选择 overload 并绑定，原型显式补上函数名以支持 native 序列化；不按 UDF 名称猜测资格。真实 Literal 作为类型准备探针，其他 child 为类型槽位，均不执行 child。必要转换发布为 LP Cast，随后把已绑定函数的实际参数归一为 prepared 槽位；**保留原 BoundScalarFunction logical arguments、原始 probes 和结果定义**，不再按变宽后的参数重新计算 Decimal 结果。完整 Task 编译接入真实 child，所有数值、转换、列批次、内存和 spill 仍由 DuckDB 处理。
+
+实例内[输入匹配](#binaryoperator-与比较表达式)只复用 `BinaryArithmetic` 的共同校验，包含运算种类、求值模式及下述原生签名。派生节点的额外结果类型限制仍逐次检查。
 
 原生签名包含 prepared AnnotatedType、原始完整类型域、必要 Native Cast 外壳和 Literal 上下文；换 child 不仅比较最终类型。宽域属性不能替代原受限域，TRY Cast 不能冒充原转换，常量改值或换为任意变量时须重绑。已有失败回归证明仅 prepared-type 检查会错误复用 Decimal 定义，修复后拒绝该形状。定义身份包含原始 probes、原类型与 normalized native snapshot；跨实例恢复先用原 probes 重绑并归一化验证，再恢复快照并比较 callbacks/properties。仅排除固定 Decimal 反序列化明确清除的 statistics callback，不忽略实际计算合同。
 

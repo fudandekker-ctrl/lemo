@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -33,6 +34,94 @@ Comparison comparison(int op, Expr l, Expr r) {
     default: throw std::logic_error("comparison fixture operation");
     }
 }
+// Only resolution is instrumented. The type and the native bindings are fixed.
+class BindingProbe final : public c::LeafExpression {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    friend struct lemo::catalyst::NodeFactory<BindingProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access) {
+        return {capture_origin(), prepare_children(access, {})};
+    }
+public:
+    BindingProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExpression(access, std::move(args.origin), std::move(args.children)) {}
+    bool resolved() const override {
+        ++reads_;
+        if (reads_ == 2) throw std::runtime_error("transient resolution failure");
+        return reads_ > 2;
+    }
+    int reads() const { return reads_; }
+    bool nullable() const override { return true; }
+    d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
+    std::string node_name() const override { return "BindingProbe"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children) const override { return planning_node<BindingProbe>(); }
+private:
+    mutable int reads_ = 0;
+};
+
+template<class T>
+void check_binding_retries(const lemo::execution::PlanningBorrow<const T> &original, Expr right,
+        lemo::execution::PlanningRoot<const T> &retained) {
+    ASSERT_TRUE(original->binding_matches_input());
+    auto probe = planning_node<BindingProbe>();
+    auto changed = planning_cast<const T>(original->with_new_children({probe, right}));
+    ASSERT_TRUE(changed);
+    {
+        c::BinaryBindingCheckScope outer;
+        EXPECT_FALSE(changed->binding_matches_input());
+        rejects([&] { (void)changed->binding_matches_input(); }, "transient resolution failure");
+        ASSERT_TRUE(changed->binding_matches_input());
+        const int reads = probe->reads();
+        EXPECT_TRUE(changed->binding_matches_input());
+        EXPECT_EQ(probe->reads(), reads);
+        auto replacement = planning_cast<const T>(changed->with_new_children(
+            {probe, planning_node<c::Literal>(d::Value::BIGINT(9))}));
+        ASSERT_TRUE(replacement);
+        EXPECT_FALSE(replacement->binding_matches_input());
+        EXPECT_GT(probe->reads(), reads);
+        EXPECT_TRUE(changed->binding_matches_input());
+        const auto before_nested = probe->reads();
+        rejects([&] {
+            c::BinaryBindingCheckScope nested;
+            EXPECT_TRUE(changed->binding_matches_input());
+            throw std::runtime_error("nested planning failed");
+        }, "nested planning failed");
+        EXPECT_GT(probe->reads(), before_nested);
+        const auto after_nested = probe->reads();
+        EXPECT_TRUE(changed->binding_matches_input());
+        EXPECT_GT(probe->reads(), after_nested);
+        const auto restored = probe->reads();
+        EXPECT_TRUE(changed->binding_matches_input());
+        EXPECT_EQ(probe->reads(), restored);
+    }
+    const auto outside = probe->reads();
+    EXPECT_TRUE(changed->binding_matches_input());
+    EXPECT_GT(probe->reads(), outside);
+    const auto next = probe->reads();
+    c::BinaryBindingCheckScope another;
+    EXPECT_TRUE(changed->binding_matches_input());
+    EXPECT_GT(probe->reads(), next);
+    retained = lemo::execution::CurrentAccess::get().export_root(changed);
+}
+
+template<class T>
+void check_binding_after_collection(const lemo::execution::PlanningBorrow<const T> &node) {
+    auto probe = planning_cast<const BindingProbe>(node->left());
+    ASSERT_TRUE(probe);
+    const auto before = probe->reads();
+    c::BinaryBindingCheckScope fresh;
+    ASSERT_TRUE(node->binding_matches_input());
+    EXPECT_GT(probe->reads(), before);
+    const auto checked = probe->reads();
+    EXPECT_TRUE(node->binding_matches_input());
+    EXPECT_EQ(probe->reads(), checked);
+}
+
 void contracts() {
     d::DuckDB database(nullptr); d::Connection connection(database);
     lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
@@ -179,6 +268,42 @@ void join_null_equivalence() {
         "four one-NULL input pairs distinguish value-observing contexts");
 }
 
+}
+
+TEST(CatalystComparison, BindingChecksRetryAndStayLocalToEachExpression) {
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const c::BinaryComparison> retained_comparison;
+    lemo::execution::PlanningRoot<const c::BinaryArithmetic> retained_add;
+    host.invoke([&](c::PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+        auto a = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER);
+        auto b = planning_node<c::AttributeReference>("b", d::LogicalType::INTEGER);
+        auto comparison_node = compiler.bind_comparison(comparison(0, a, b));
+        check_binding_retries<c::BinaryComparison>(comparison_node, b, retained_comparison);
+        c::BinaryBindingCheckScope rebind;
+        ASSERT_TRUE(comparison_node->binding_matches_input());
+        auto binding = *comparison_node->native_binding();
+        binding.ordering = false;
+        EXPECT_FALSE(comparison_node->with_native_binding(binding)->binding_matches_input());
+
+        auto add = lemo::bind_native_binary_arithmetic(connection, planning_node<c::Add>(a, b));
+        check_binding_retries<c::BinaryArithmetic>(add, b, retained_add);
+        ASSERT_TRUE(add->binding_matches_input());
+        auto sub = lemo::bind_native_binary_arithmetic(connection, planning_node<c::Subtract>(a, b));
+        EXPECT_FALSE(add->with_native_definition(sub->function())->binding_matches_input());
+    });
+    ASSERT_TRUE(retained_comparison);
+    ASSERT_TRUE(retained_add);
+    host.collect();
+    host.invoke([&](c::PlanningOwnerAccess &access) {
+        check_binding_after_collection(access.borrow(retained_comparison));
+        check_binding_after_collection(access.borrow(retained_add));
+    });
+    retained_comparison.reset();
+    retained_add.reset();
+    host.close();
 }
 
 TEST(CatalystComparison, Contracts) {

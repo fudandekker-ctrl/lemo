@@ -35,8 +35,12 @@ bool BinaryComparison::is_ordering_comparison() const {
         dynamic_cast<const GreaterThan *>(this) || dynamic_cast<const GreaterThanOrEqual *>(this);
 }
 bool BinaryComparison::binding_matches_input() const {
-    return children_resolved() && native_binding() && native_binding()->ordering == is_ordering_comparison() && native_binding()->input_type.EqualsIncludingCollation(left()->data_type()) &&
+    const auto scope = BinaryBindingCheckScope::current();
+    if (scope && binding_verified_in_ == scope) return true;
+    const bool matches = children_resolved() && native_binding() && native_binding()->ordering == is_ordering_comparison() && native_binding()->input_type.EqualsIncludingCollation(left()->data_type()) &&
         native_binding()->input_type.EqualsIncludingCollation(right()->data_type());
+    if (matches && scope) binding_verified_in_ = scope;
+    return matches;
 }
 TypeCheckResult BinaryComparison::check_input_data_types() const {
     const auto check = BinaryOperator::check_input_data_types();

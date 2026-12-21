@@ -226,6 +226,8 @@ protected:
 private:
     mutable Fields fields_;
     mutable std::once_flag analysis_type_once_;
+    // A rebuilt node starts unchecked, even when it retains the same native binding.
+    mutable uint64_t binding_verified_in_ = 0;
 public:
     void Trace(cppgc::Visitor *v) const override { SupportQueryContextExpression::Trace(v); fields_.Trace(v); }
 };
