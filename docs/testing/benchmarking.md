@@ -32,6 +32,10 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 现有 `python3 scripts/run_tests.py --tests pg_optimizer --case money_left_input` 可显式设置 `LEMO_ARCHITECTURE_TIMING=1`，在 `money_left_input` 夹具内附加三条固定小数据 SQL（Join、Join 聚合、嵌套排序）的 PG 请求计时。每条两轮预热、九轮测量，轮转查询顺序；从 query 调用至完整行消费，固定结果检查在计时外，保留失败及全部原始样本于夹具的 `architecture-timing.json`。该选项默认关闭，不改变原 case 断言或 fixture 生命周期；不增加服务编排。 `LEMO_ARCHITECTURE_TIMING_TRACE=1` 仅在该计时调用内保存并开启 PG session trace，退出时恢复原值；样本另存 Unix/monotonic 起止锚点，以对齐已有日志，不把不同进程的未校准时钟直接相减。可用 `LEMO_ARCHITECTURE_TIMING_CASES=join,aggregate_join` 显式选择诊断子集，未知、空或重复项拒绝；默认仍执行全部三条，报告列出实际 SQL，局部成功不能覆盖其他 SQL 的失败。恢复 trace 的次生错误单列，保留原查询异常。前后版本使用相同 helper、SQL、输入摘要及构建配置，跨会话平衡顺序，避免与构建并行测量。它只量小数据端到端请求，不代表大数据吞吐；依赖、其他代码或配置同时变化时仅可报告整体版本差异，不能全部归因于边界整理。
 
+**参数变化对照。** 同一入口单独选择 `LEMO_ARCHITECTURE_TIMING_CASES=parameter_generic` 或 `parameter_custom`，分别强制 PG 的 generic 或 custom 计划。每条 PREPARE 执行 22 次，用 `pg_prepared_statements` 验证所选模式。只计 SQL EXECUTE 到完整取数，排除 PREPARE、SET、计数读取、结果校验与清理。此模式使用固定预期，不与 `LEMO_ARCHITECTURE_TIMING_DUCKDB=1` 组合。
+
+单表过滤和三表连接分组各有 2 轮预热及 9 轮测量。每轮把重复使用的金额上限 10 或 20（hot）与一个首次使用的上限（fresh）配对。夹具金额为 ID 的十倍，同一对选中相同行，扫描按行袋核验，分组按顺序核验。两种形状轮流先执行，同一行数下交替 hot 和 fresh 的先后。每条样本保存实际 SQL 和预期行。使用 `LEMO_MASTER_READ_PLAN_REUSE_ENABLED=0` 可关闭 [Master 单阶段只读复用](../reference/spark-aqe.md#单阶段只读定义的重新绑定)。追踪轮按请求 ID 关联 Master 的 `query_state` 和同一 `trace_parent` 下的 `bound_result_reused`，实际规则执行看 `rule_executor_timing`。PG 计划选择、Master 复用和片段复用分别统计。普通计时关闭追踪。这组小数据对照不覆盖选择率剧变或多客户端争用。
+
 分层诊断可显式选用 `LEMO_ARCHITECTURE_TIMING_CASES=scan,filter,aggregate,plain_join,join,aggregate_join,multi_join`。其中 scan 和 plain_join 在计时外按多重集校验，保留原始顺序。join 包含排序，multi_join 用三份关系输入和全局聚合。对照组可用 `LEMO_ARCHITECTURE_TIMING_DUCKDB=1` 在同一夹具内交替执行嵌入式 DuckDB 并取完结果。该选项要求关闭会话追踪和 Worker 任务活动采集。
 
 开启 trace 后，Master 的 `query_execution.analysis`、`query_execution.optimizer` 和 `query_execution.physical_plan` 分别记录按依赖顺序读取惰性计划的区间，含缓存命中。`query_execution.optimize` 包含分析和优化，`query_execution.prepare` 记录随后读取准备计划的区间。Worker 的 `native_region.restore` 包含逐节点的 `native_region.connection`，`native_plan.submit` 只覆盖 DuckDB Submit 调用，后续 Fetch 仍可能执行计算。嵌套区间不可相加，多任务累计时间不代表关键路径。macOS 详细 trace 会额外解析调用栈符号，延迟基线使用关闭 trace 的独立样本。

@@ -1821,6 +1821,51 @@ class ArchitectureTimingContracts(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_prepared_thresholds_preserve_cardinality_and_change_values(self):
+        from architecture_query_timing import _parameter_round
+        for name in ('param_scan', 'param_group'):
+            hot, fresh = set(), set()
+            for number in range(11):
+                sql, expected = _parameter_round(name + '_hot', number)
+                other, rows = _parameter_round(name + '_fresh', number)
+                hot.add(sql)
+                fresh.add(other)
+                self.assertEqual(expected, rows)
+                if name == 'param_scan':
+                    self.assertEqual(rows, [['0'], ['1'], ['2']] if number % 2 else [['0'], ['1']])
+                else:
+                    self.assertEqual(rows, [['1', '10'], ['2', '20']] if number % 2 else [['1', '10']])
+            self.assertEqual(hot, {f'EXECUTE {name}(10)', f'EXECUTE {name}(20)'})
+            self.assertEqual(len(fresh), 11)
+            self.assertTrue(fresh.isdisjoint(hot))
+
+    def test_prepared_measurement_restores_session_after_execution_failure(self):
+        from architecture_query_timing import measure
+        calls = []
+
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql == 'SHOW plan_cache_mode':
+                return [['force_custom_plan']]
+            if sql.startswith('EXECUTE '):
+                raise RuntimeError('execution failed')
+            if sql == 'DEALLOCATE param_group':
+                raise RuntimeError('release failed')
+            return []
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'LEMO_ARCHITECTURE_TIMING_CASES': 'parameter_generic', 'LEMO_ARCHITECTURE_TIMING_TRACE': '0'}):
+            output = Path(folder) / 'timing.json'
+            with self.assertRaisesRegex(RuntimeError, 'execution failed'):
+                measure(query, output, __file__, {})
+            report = json.loads(output.read_text())
+            self.assertEqual(report['samples'][0]['status'], 'query-failed')
+            self.assertEqual(report['cleanup_errors'], ['release failed'])
+            self.assertEqual(calls[-4:], ['DEALLOCATE param_group', 'DEALLOCATE param_scan',
+                                          'SET plan_cache_mode = force_custom_plan', 'SET trace = on'])
+
     def test_activity_only_disables_session_trace_and_reads_each_confirmed_id(self):
         from architecture_query_timing import measure
         calls = []

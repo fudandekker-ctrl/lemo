@@ -12,8 +12,27 @@ def worker_activity_enabled():
     return os.environ.get('LEMO_WORKER_TASK_ACTIVITY_ENABLED') in ('1', 'true', 'on')
 
 
+_PARAMETER_SQL = {
+    'param_scan': 'SELECT id FROM business.items WHERE amount <= $1',
+    'param_group': 'SELECT m.id,SUM(i.amount) FROM business.money m '
+                   'JOIN business.items i ON m.id=i.id JOIN business.money n ON n.id=i.id '
+                   'WHERE i.amount <= $1 GROUP BY m.id ORDER BY m.id',
+}
+
+
+def _parameter_round(name, number):
+    statement, variant = name.rsplit('_', 1)
+    # items.amount = 10 * id. Each pair selects identical rows, while every
+    # fresh threshold is distinct and the two hot values are warmed separately.
+    count = 1 + number % 2
+    threshold = 10 * count + (1 + number // 2 if variant == 'fresh' else 0)
+    expected = ([[str(i)] for i in range(count + 1)] if statement == 'param_scan'
+                else [[str(i), str(i * 10)] for i in range(1, count + 1)])
+    return f'EXECUTE {statement}({threshold})', expected
+
+
 def _matches(name, rows, expected):
-    if name in ('scan', 'plain_join'):
+    if name in ('scan', 'plain_join', 'param_scan_hot', 'param_scan_fresh'):
         return sorted(rows) == sorted(expected)
     return rows == expected
 
@@ -28,7 +47,13 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
          [['1'], ['2'], ['3']]),
     )
     selected = os.environ.get('LEMO_ARCHITECTURE_TIMING_CASES')
-    if selected is not None:
+    mode = {'parameter_generic': 'force_generic_plan', 'parameter_custom': 'force_custom_plan'}.get(selected)
+    if mode:
+        if reference_query is not None:
+            raise ValueError('Prepared PG timing cannot use the fixed-SQL DuckDB reference path')
+        cases = tuple((statement + '_' + variant, sql, None)
+                      for statement, sql in _PARAMETER_SQL.items() for variant in ('hot', 'fresh'))
+    elif selected is not None:
         # Extended probes are opt-in so the default workload stays comparable.
         cases += (
             ('scan', 'SELECT id FROM business.money', [['1'], ['2'], ['3']]),
@@ -65,20 +90,44 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
     failed = False
     previous_trace = None
     restore_trace = False
+    cleanup = []
     try:
         # The control and reference paths may inherit a traced PG session too.
         previous_trace = query('SHOW trace')[0][0]
         restore_trace = True
         query('SET trace = on' if traced else 'SET trace = off')
+        if mode:
+            report['plan_cache_mode'] = mode
+            report['master_reuse_env'] = os.environ.get('LEMO_MASTER_READ_PLAN_REUSE_ENABLED')
+            report['scope'] = ('PG EXECUTE through full result consumption, including server planning. '
+                               'Excludes PREPARE, settings, counters, result checks and teardown.')
+            previous_mode = query('SHOW plan_cache_mode')[0][0]
+            query('SET plan_cache_mode = ' + mode)
+            cleanup.append('SET plan_cache_mode = ' + previous_mode)
+            for statement, template in _PARAMETER_SQL.items():
+                query(f'PREPARE {statement}(bigint) AS {template}')
+                cleanup.append('DEALLOCATE ' + statement)
         for round_index in range(11):
             # Rotate query order without changing work or dropping slow samples.
             for offset in range(len(cases)):
-                name, sql, expected = cases[(round_index + offset) % len(cases)]
+                if mode:
+                    # Alternate shape order, then reverse hot/fresh within each
+                    # shape on the next occurrence of the same row count.
+                    index = (2 * (round_index % 2) + offset) % len(cases)
+                    if (round_index // 2) % 2:
+                        index ^= 1
+                else:
+                    index = (round_index + offset) % len(cases)
+                name, sql, expected = cases[index]
+                if mode:
+                    sql, expected = _parameter_round(name, round_index)
                 # Alternate path order as well as SQL order. Setup and result
                 # normalization stay outside both request timers.
                 if reference_query is not None and round_index % 2 == 0:
                     _reference_sample(reference_query, report, name, sql, expected, round_index)
                 sample = {'case': name, 'round': round_index, 'warmup': round_index < 2, 'status': 'running'}
+                if mode:
+                    sample.update(sql=sql, expected=expected)
                 report['samples'].append(sample)
                 sample['begin_unix_ns'] = time.time_ns()
                 sample['begin_monotonic_ns'] = time.monotonic_ns()
@@ -103,17 +152,32 @@ def measure(query, output, binary, sources, *, reference_query=None, reference_m
                     sample['request_id'] = identity[0][0] if identity and identity[0] else None
                 if reference_query is not None and round_index % 2:
                     _reference_sample(reference_query, report, name, sql, expected, round_index)
+        if mode:
+            counters = query("SELECT name,generic_plans,custom_plans FROM pg_catalog.pg_prepared_statements "
+                             "WHERE name IN ('param_scan','param_group') ORDER BY name")
+            report['prepared_counts'] = counters
+            counts = ['22', '0'] if mode == 'force_generic_plan' else ['0', '22']
+            if counters != [[name, *counts] for name in sorted(_PARAMETER_SQL)]:
+                raise AssertionError(('unexpected prepared plan use', counters))
     except BaseException:
         failed = True
         raise
     finally:
         restore_error = None
+        for command in reversed(cleanup):
+            try:
+                query(command)
+            except BaseException as error:
+                report.setdefault('cleanup_errors', []).append(str(error))
+                if restore_error is None:
+                    restore_error = error
         if restore_trace:
             try:
                 query('SET trace = ' + previous_trace)
             except BaseException as error:
                 report['trace_restore_error'] = str(error)
-                restore_error = error
+                if restore_error is None:
+                    restore_error = error
         try:
             Path(output).write_text(json.dumps(report, indent=2) + '\n')
         except BaseException as error:
