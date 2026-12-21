@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已在本地修复并复验。[D01 初始 Shuffle 分区数](#first) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 1 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first) 与 [D02 扫描行组切分](#row-groups) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 2 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [首项实验](#first) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -44,7 +44,7 @@
 | 编号与决策 | 已有行为与判断 | 何时可能值得调整 | 独立验收重点 |
 |---|---|---|---|
 | **D01 初始 Shuffle 分区数** | H01、H02、A18 共用起点。**保留现状**，详见[对照与重开条件](#first) | 首次 Exchange 前比较可信的输入估算、目标字节与可调度容量 | 固定扫描和 Join 策略，核对实际初始桶、最终读分区、空桶和长尾 |
-| D02 扫描行组切分 | S01、S03 已按目标切分。待评估目标大小 | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
+| D02 扫描行组切分 | S01、S03 [保留现状](#row-groups) | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
 | D03 小文件合并 | S02–S04 已结合打开成本和 H01 装箱。待评估成本估算 | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
 | D04 Join 顺序搜索 | O03、O14–O16、O26–O27 已有门槛。待评估搜索预算 | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
 | D05 初始广播选择 | P01–P04 已有自动选择。待评估估算偏差 | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
@@ -86,6 +86,33 @@
 **重开条件。** 出现局部聚合后依然很大的中间结果、持续空闲的执行槽位或可复现的内存压力时，在相同扫描域用 Release 重新测量，补足每个读取任务的输入、峰值、spill 与并发代价。优先核对 Exchange 前的中间结果估算，不能直接用扫描输入字节或执行后统计代替。若收益可重复，先解决默认 2 与显式 2 的来源区分，未知估算沿用现有配置。不得复用数值 2 表示自动或新增第二个分区数名称。
 
 **上游对照。** Spark 4.0.1 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L1339-L1362) 区分初始数与合并后分区。DuckDB 2.0.0 [RadixHTConfig](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/radix_partitioned_hashtable.cpp) 按线程选初始位数，外存分区考虑内存和页成本，核对了 `external_repartition_radix_grow.test_slow` 的低内存用例说明。这是算子内部机制。Doris 3.0.3-rc01 [Coordinator](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/qe/Coordinator.java#L1740-L1758) 区分并行配置与扫描实例，[CoordinatorTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/qe/CoordinatorTest.java#L91-L163) 在共置 Join 场景检查实例数受可用桶限制。只借鉴容量与工作量分开观察的做法，没有将实例数或引擎内部位数映射成 H01。
+
+<a id="row-groups"></a>
+## D02 扫描行组切分 · 保留现状
+
+**问题与边界。** 单个文件能否通过减小扫描目标减少耗时？[规划入口](../../modules/query/integration/src/native_read_planning.cpp)先按 S01、S03 切分，再由 S02 决定是否合并。[切分器](../../modules/query/plan/src/physical_rdd.cpp)按压缩字节顺序装入完整行组，再尝试保持任务数、不增加最大分区的均衡调整。缺失行组信息或单行组保持整文件，超大组不可拆。超过 10,000 个切分任务时退回原整文件布局。关闭 S02 隔离共用目标，保留 H01 为 2，关闭 AQE。目标缩小可能提高并行度，也会增加调度和局部聚合输出。
+
+**初筛。** [正式入口](../testing/runner.md#扫描行组切分对照)以 128 MiB 为基准。减小目标后同形状请求耗时中位数至少下降 10%、四轮至少三次按相同序号更快，其他形状中位耗时回退不超过 5%，才考虑进一步验证。单行组是负对照。S03 是 Master 级设置，各档独立启动并重新生成同样内容，轮次未交替，不能视为随机配对或生产收益。1 字节只测试最细粒度。
+
+**实测。** 报告 `20261221T053435Z-afb69f64`，基于 `70e9aba6d`，主程序和 PG 模块摘要及双 Worker 资源同 [D01](#first)。每项单文件 65,536 行，单组、均匀八组和不均匀八组的列块压缩字节合计分别为 582,895、577,977、301,478。同形状各档的逐组压缩字节相同。九项分组结果和全表行多重集均匹配，五个原扫描场景、`native_fixed_source_contract` 和 `native_physical_contract` 通过。后两项覆盖元数据不足、超大行组和任务上限等边界。报告整体因既有 runner 自测 PG 清单计数失败。
+
+下表耗时单位毫秒。每档一次预热后连续计时四次。生产阶段列为这四次 Master 记录的第一阶段耗时中位数，最长 Task 列来自另一次诊断的扫描任务，二者不能相减估算启动成本。后缀对应 `runs/pg-resident-catalog-<后缀>/row-groups.json`。
+
+| 布局 | S03 | 扫描任务 | 请求 R1–R4 → 中位数 | 生产阶段 | 最长 Task | 后缀 |
+|---|---|---:|---|---:|---:|---|
+| 单组 | 128 MiB | 1 | 131.2 / 114.7 / 106.4 / 104.7 → **110.5** | 5.8 | 2.7 | `25yau_o8` |
+| 单组 | 192 KiB | 1 | 129.3 / 105.9 / 103.8 / 103.7 → **104.9** | 5.8 | 2.8 | `dydfzeht` |
+| 单组 | 1 B | 1 | 133.3 / 103.0 / 102.8 / 103.4 → **103.2** | 5.5 | 3.0 | `a1lvc7_j` |
+| 均匀 | 128 MiB | 1 | 126.2 / 104.2 / 106.6 / 99.3 → **105.4** | 5.4 | 2.3 | `sdnl198n` |
+| 均匀 | 192 KiB | 4 | 138.6 / 168.8 / 112.0 / 110.2 → **125.3** | 7.8 | 2.9 | `uuaawwiy` |
+| 均匀 | 1 B | 8 | 191.3 / 164.1 / 183.6 / 160.5 → **173.9** | 60.5 | 3.0 | `qo_t_kbi` |
+| 不均匀 | 128 MiB | 1 | 137.6 / 109.0 / 107.5 / 106.8 → **108.2** | 5.5 | 2.4 | `b8qst77u` |
+| 不均匀 | 192 KiB | 2 | 193.5 / 162.6 / 107.5 / 159.1 → **160.8** | 60.7 | 2.6 | `2h9j6rjd` |
+| 不均匀 | 1 B | 8 | 211.0 / 165.0 / 120.3 / 126.8 → **145.9** | 37.2 | 3.2 | `07aepgbi` |
+
+**判定与重开。** 保留 S01 开启和 S03 默认 128 MiB。单组始终只有一个任务，耗时中位数仍波动达 6.7%。多组文件减小目标后均未达到门槛，局部聚合输出从 257 行增至最多 2,056 行。不能将退化全部归因于调度，未隔离缓存、排队和下游成本。仅测了远小于默认目标的本地文件，不能据此确定最优分区大小。若出现多行组大文件扫描占据关键路径、空闲执行槽位和可复现的长尾，再用 Release 在相同输入上交替对照，分离任务启动、读取和下游成本，并单独验证显式覆盖与 S02 的交互。
+
+**上游依据。** Spark 4.0.1 [FilePartition.maxSplitBytes](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L118-L127)结合总量、并行度、打开成本与上限，[FileSourceStrategySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L356-L374)覆盖不可分文件。DuckDB 2.0.0 [Parquet 扫描](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_multi_file_info.cpp#L596-L604)在引擎内分发行组。Doris 3.0.3-rc01 [FileScanNode](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/datasource/FileScanNode.java#L85-L91)区分会话显式值与默认目标。本次沿用固定行组边界，分别观察可切粒度和实际任务数，未移植字节切片或引擎线程策略。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

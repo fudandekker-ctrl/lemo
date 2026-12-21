@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 扫描行组切分对照
+
+`python3 scripts/run_tests.py --tests pg_row_group_targets` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case even_medium` 选择单项。前缀 `single`、`even`、`uneven` 分别代表单行组、均匀和大小不均的八行组文件，后缀 `default`、`medium`、`minimum` 分别显式设置 128 MiB、192 KiB、1 字节。各项重建服务和文件，固定查询分区数 2，关闭 AQE 和小文件合并。
+
+每项按键计数求和，先预热一次、计时四次，再单独检查计划和 trace，最后对全表行做含重复次数的无序比较。计时仅含客户端发送聚合请求到取完结果。用例 `artifacts` 下的 `row-groups.json` 保存各组压缩字节、资源回执、请求时间、诊断 Task 时间和六次生产阶段事件，`scan-plan.txt` 保存初始计划。耗时不作为通过条件。见[判定与限制](../reference/adaptive-decisions.md#row-groups)。
+
 ## 初始 Shuffle 分区数对照
 
 `python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`small_files`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
