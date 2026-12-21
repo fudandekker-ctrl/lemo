@@ -2204,12 +2204,12 @@ static bool native_needs_outer_binding(Node *node, void *unused) {
     return expression_tree_walker(node, native_needs_outer_binding, unused);
 }
 
-static bool native_closed_description_tree(QueryScope *scope) {
+static bool native_closed_description_tree(QueryScope *scope, bool cte_body) {
     Query *q = scope->query;
     ListCell *cell;
     int index = 0;
     check_stack_depth();
-    if (scope->cte_name || scope->ctes || scope->native_recursive || scope->native_sublinks ||
+    if ((scope->cte_name && !cte_body) || scope->ctes || scope->native_recursive || scope->native_sublinks ||
         q->hasRecursive || q->hasSubLinks || q->hasTargetSRFs || q->hasWindowFuncs) return false;
     foreach(cell, q->rtable) {
         RangeTblEntry *r = lfirst(cell);
@@ -2218,7 +2218,7 @@ static bool native_closed_description_tree(QueryScope *scope) {
         if (r->rtekind == RTE_SUBQUERY) {
             QueryScope *child = scope->children[index];
             if (!child || child->parent != scope || child->query != r->subquery ||
-                !native_closed_description_tree(child)) return false;
+                !native_closed_description_tree(child, false)) return false;
         } else if (r->rtekind != RTE_RELATION && r->rtekind != RTE_JOIN) return false;
     }
     return !query_tree_walker(q, native_needs_outer_binding, NULL,
@@ -2234,7 +2234,39 @@ static bool native_closed_description(QueryScope *scope) {
             if (r->lateral && r->rtekind == RTE_SUBQUERY && r->subquery == scope->query) return false;
         }
     }
-    return native_closed_description_tree(scope);
+    return native_closed_description_tree(scope, false);
+}
+
+/* Keep the ordinary CTE in a child Binder (including its SQLNULL rules).
+ * A metadata-only SELECT 1 FROM cte gives it a lexical owner and a use
+ * site without exporting its intermediate types as public root columns.
+ * The actual observations are attached to the definition's expressions. */
+static uint32 native_cte_description_root(NativeComposeBuild *build, uint32 id) {
+    LemoPgNativeBlock *definition = &build->blocks[id - 1];
+    LemoPgNativeInput *input = palloc0(sizeof(*input));
+    input->query = id;
+    input->alias = "cte_type_probe";
+    input->fields = definition->outputs;
+    input->schema = definition->schema;
+    LemoPgNativeJoin *leaf = palloc0(sizeof(*leaf));
+    leaf->source = 1;
+    LemoPgField *field = palloc(sizeof(*field));
+    *field = native_field(INT4OID, -1, 1, false);
+    LemoPgExpr *one = palloc0(sizeof(*one));
+    one->kind = LEMO_PG_INTEGER;
+    one->value = "1";
+    one->type = field->type;
+    LemoPgOutput *target = palloc0(sizeof(*target));
+    target->name = field->name;
+    target->expression = one;
+    LemoPgNativeBlock probe = {0};
+    probe.inputs = probe.joins = probe.join_root = probe.outputs = 1;
+    probe.input = input;
+    probe.join = leaf;
+    probe.schema = field;
+    probe.target = target;
+    definition->parent = native_append_block(build, &probe);
+    return definition->parent;
 }
 
 /* The complete graph already passed permissions, parameter and mapping
@@ -2296,14 +2328,25 @@ static void *native_describe_scope(QueryScope *scope, PlanContext *context, Lemo
         lemo_pg_startup_phase("frontend.forward_cte_column", startup_begin, context->sources, 1);
         return NULL;
     }
-    if (scope != observed_scope && (observe || context->analysis.native_set_probe_scope) &&
-        native_closed_description(observed_scope)) {
+    const bool cte_body = observe && observed_scope->cte_name && observed_scope->parent == lexical_root &&
+        !lexical_root->query->hasRecursive && !observed_scope->native_materialized &&
+        !observed_scope->query->setOperations && native_closed_description_tree(observed_scope, true);
+    if (cte_body || (scope != observed_scope && (observe || context->analysis.native_set_probe_scope) &&
+        native_closed_description(observed_scope))) {
         scope = observed_scope;
         native_project_description(scope, relations, context);
     }
     context->validating=true;context->analysis.native_analysis=true;context->analysis.observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    uint32 root = native_scope_value(scope, &build);
+    native_bind_recursive_inputs(&build);
+    seen = NIL;
+    if (native_needs_lexical_graph(scope, &seen)) {
+        seen = NIL;
+        native_scope_parents(scope, &build, &seen);
+    }
+    if (cte_body) root = native_cte_description_root(&build, root);
+    LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
     if (observe && observed_scope == lexical_root)
         remember_analysis_bindings(lexical_root->query, relations, context);
     void *result=lemo_pg_describe_native(&query);

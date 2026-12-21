@@ -75,6 +75,60 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         check_membership_build('native_empty', 'user_id = 1',
                                Counter({('1', 'f', 'f'): 2, (None, 'f', 'f'): 1, ('2', 'f', 'f'): 1}))
 
+    def check_closed_cte_description():
+        # Two independent definitions, disjoint source positions and a
+        # nested set. SUM widens the integer input and preserves an all-NULL group.
+        body = """
+            ids AS (SELECT DISTINCT user_id FROM business.orders WHERE user_id IN (1, 2)),
+            totals AS (
+                SELECT v.user_id AS k, sum(v.amount) AS gross, count(v.amount) AS n
+                FROM (SELECT user_id, amount FROM business.native_values WHERE user_id = 1
+                      UNION ALL
+                      SELECT user_id, amount FROM business.native_values WHERE user_id = 2) v
+                GROUP BY v.user_id
+            )
+            SELECT i.user_id, t.gross, t.n FROM ids i JOIN totals t ON t.k = i.user_id
+            ORDER BY i.user_id
+        """
+        expected = [(1, 21, 2), (2, None, 0)]
+        assert native_ordered_expected('WITH ' + body) == expected
+        # The RECURSIVE keyword keeps these nonrecursive definitions on
+        # the full lexical path. Compare the entire PG RowDescription.
+        descriptions = []
+        for prefix in ('WITH ', 'WITH RECURSIVE '):
+            rows, errors, description, _ = client.query(prefix + body)
+            assert not errors and description, (prefix, errors)
+            assert rows == [['1', '21', '2'], ['2', None, '0']], (prefix, rows)
+            descriptions.append(description)
+        assert descriptions[0] == descriptions[1], descriptions
+
+    def check_closed_cte_permissions():
+        sql = """
+            WITH ids AS (SELECT DISTINCT user_id FROM business.orders WHERE user_id = 1),
+                 amounts AS (SELECT user_id, amount FROM business.native_values)
+            SELECT a.amount FROM ids i JOIN amounts a ON i.user_id = a.user_id
+            ORDER BY a.amount
+        """
+
+        def denied(table):
+            rows, errors, _, _ = client.query(sql)
+            assert not rows and errors and errors[0]['C'] == '42501', (rows, errors)
+            assert table in errors[0]['M'], errors
+
+        query('CREATE ROLE lemo_reader LOGIN')
+        try:
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader; '
+                  'GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+            denied('native_values')
+            query('RESET ROLE; GRANT SELECT ON business.native_values TO lemo_reader; SET ROLE lemo_reader')
+            assert query(sql) == [['10'], ['11']]
+            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+            denied('orders')
+            query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
+            assert query(sql) == [['10'], ['11']]
+        finally:
+            query('RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+
     def check_closed_set_and_outer_binding():
         # The UNION inputs are independent. The last scalar captures the
         # outer key and must keep its original binding despite alias reuse.
@@ -279,6 +333,8 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         'nullable_in_markers': check_nullable_in_markers,
         'repeated_cte_membership': check_repeated_cte_membership,
         'empty_cte_membership': check_empty_cte_membership,
+        'closed_cte_description': check_closed_cte_description,
+        'closed_cte_permissions': check_closed_cte_permissions,
         'closed_set_and_outer_binding': check_closed_set_and_outer_binding,
         'relation_alias_binding': check_relation_alias_binding,
         'nonrecursive_with': check_nonrecursive_with,

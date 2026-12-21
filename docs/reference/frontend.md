@@ -48,6 +48,10 @@ Session 辅助线程按需调用 Master FetchBatch；正常请求等待当前批
 
 [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 的 `native_describe_scope` 先检查完整词法图。中间观察或集合探测可以按 RTE 出现位置投影同一次准备的固定绑定，用原 Binder 描述封闭子树。外层 Var 或聚合引用、参数、NULL 或未知常量、CTE 引用、递归、子链接、窗口、LATERAL 等无法证明独立的输入保留词法根。最终完整查询仍交原 Binder。判定参考 PostgreSQL 17.4 `var.c` 的层级遍历和 `parse_cte.c` 的可见性，以及 DuckDB 2.0.0 `bind_subqueryref.cpp`、`bind_subquery_expression.cpp` 和 `bind_setop_node.cpp` 的相关列与 NULL 上下文。上游回归参照 PG 的 subselect、with、union 及 DuckDB 的 test_correlated_set_op。
 
+顶层普通 CTE 定义的中间类型观察也可使用封闭子树。要求定义本身是非集合 SELECT，未要求物化且不含易变调用，外层未用 WITH RECURSIVE。逐层核对派生表与父节点的身份和上述独立性条件，包含其他 CTE 定义或引用时仍描述完整词法图。投影固定来源后，`native_cte_description_root` 在仅供描述的图中用 `SELECT 1 FROM cte` 引用该定义。这样原 Binder 仍在 CTE 子作用域绑定表达式，常量只作为观察入口的输出。类型由定义内的原始表达式观察返回。最终绑定和执行继续使用完整图及真实引用，保留共享和物化语义。
+
+这里沿用 PostgreSQL 17.4 `parse_cte.c` 的词法可见性和 DuckDB 2.0.0 `bind_cte_node.cpp` 中 `PrepareCTE`、`CTEBindState::Bind` 的按引用绑定与 NULL 上下文。观察入口是 Lemo 对 metadata-only 图的适配。上游边界用例见 PG `with.sql` 及 DuckDB `cte_describe.test`、`cte_null_values.test` 和 `lazy_cte_bind_correlated.test`。本地[作用域用例](../../scripts/pg_native_query_scopes.py)对照完整路径的列描述和结果，并分别核对两张表的权限。
+
 仅在同一分析图内，`native_forward_cte_column` 可将已完成绑定的顶层普通 CTE 单列类型直接传给只投影该列的中间 SELECT。沿 PG 的 CTE 词法层级定位同一声明和列位置，要求无过滤、计算、分组、排序、切片、递归或额外输入，且更新后的 Var 与 Binder 返回的有符号 SMALLINT、INTEGER、BIGINT、FLOAT 或 DOUBLE 声明一致。物化定义、数值拓宽、定点数与排序规则等保留独立描述。该路径仅省去一次重复的 DescribeNative，保留整图检查和最后一次完整绑定。跟踪事件为 `frontend.forward_cte_column`。含 NULL 和空集的结果语义见 [repeated_cte_membership 与 empty_cte_membership](../../scripts/pg_native_query_scopes.py)。
 
 一次 `native_prepare_query_types` 的作用域树在本次准备内复用已取得的固定来源描述；集合运算类型探测创建的临时树指向同一准备所有者。只按已映射的来源名匹配，缺项沿原有批量读取路径获取。每个关系出现位置仍执行 PG mapping/Schema 核验，各作用域仍执行权限及参数检查，类型由原生 Binder 确定。描述不跨语句、重新准备或 Portal 执行共享；正式计划构造和执行时读取上下文刷新保持原路径。
