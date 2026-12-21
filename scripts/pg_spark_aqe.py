@@ -7,7 +7,7 @@ import struct
 import threading
 import time
 
-from plan_description import producer_stages, stage_sections, task_counts, source_stages
+from plan_description import input_summaries, producer_stages, stage_sections, task_counts, source_stages
 from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
@@ -393,6 +393,59 @@ def _has_fragment(stage, kind):
     return bool(re.search(r'(?m)^(?:format ' + str(kind) + r' scope |region_fragment node \d+ format ' + str(kind) + r'$)', stage))
 
 
+def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enabled):
+    # Distinct left filters ensure only the grouped right side can be shared.
+    # Grouping on two keys requires a fresh Hash exchange on user_id after Final.
+    def branch(left_filter, threshold):
+        return ('SELECT l.amount,r.user_id,r.amount,r.n FROM business.orders l JOIN '
+                '(SELECT user_id,amount,count(*) AS n FROM business.orders '
+                f'GROUP BY user_id,amount HAVING count(*)>{threshold}) r '
+                f'ON l.user_id=r.user_id WHERE {left_filter}')
+
+    for name, threshold in [('same', 0), ('different', 1)]:
+        sql = (branch('l.amount IS NOT NULL', 0) + ' UNION ALL ' +
+               branch('l.amount IS NULL', threshold))
+        reference = Counter(tuple(None if v is None else str(v) for v in row)
+                            for row in db.execute(sql.replace('business.orders', scan)).fetchall())
+        assert any(None in row for row in reference) and max(reference.values()) > 1, reference
+        previous = set(observe_queries(endpoint))
+        rows, errors, _, _ = client.query(sql)
+        assert not errors and Counter(map(tuple, rows)) == reference, (sql, errors, rows, reference)
+        observed = observe_queries(endpoint)
+        query_id, = set(observed) - previous
+        observation = observed[query_id]
+        plan = observation.execution_plan
+        (root / f'grouped-right-{name}.plan').write_text(plan)
+        # UNION ALL can place both joins in a single stage. Count input
+        # domains by port, including both sets of reads on a shared domain.
+        ports = [row for stage in stage_sections(plan) if _has_fragment(stage, 65)
+                 for row in input_summaries(stage) if row['kind'] == '2']
+        domains = [{(row['exchange'], int(row['producer_stage_id']))
+                    for row in ports if row['port'] == port} for port in ('1', '2')]
+        left, right = domains
+        shared = reuse_enabled and threshold == 0
+        assert len(left) == 2 and len(right) == (1 if shared else 2) and left.isdisjoint(right), ports
+        reads = Counter()
+        for row in ports:
+            reads[row['port']] += int(row['shared_reads'])
+        assert reads['1'] == reads['2'] > 0, ports
+        expected = task_counts(plan)
+        selected = Counter()
+        for line in observation.stage_statistics.splitlines():
+            if line.startswith('stage '):
+                stage_id = int(line.split()[1])
+            elif line.startswith('selected '):
+                selected[stage_id] += 1
+        # With reuse off AQE may replace the Final/Join stages. Each distinct
+        # Partial producer still has to execute once, in full.
+        partials = set().union(*(producer_stages(plan, s) for _, s in right))
+        assert len(partials) == len(right) and partials <= source_stages(plan), (partials, right)
+        assert all(selected[s] == expected[s] > 0 for s in partials), (partials, selected, expected)
+        if reuse_enabled:  # AQE off, all planned stages must actually run.
+            assert selected == expected, (selected, expected)
+        print(f'PASS grouped right {name}, {len(rows)} rows, {len(right)} right producers', flush=True)
+
+
 def _assert_branch_switches(observation, reuse_enabled):
     plan = observation.execution_plan
     joins = {int(stage.split()[0]): stage for stage in stage_sections(plan)
@@ -512,6 +565,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     if reuse_switch is not None:
         _assert_branch_switches(observation, reuse_switch)
         _sync_after_result(client)
+        _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_switch)
         mode = 'AQE off, Exchange reuse on' if reuse_switch else 'AQE on, Exchange reuse off'
         print(f'PASS PG dual branches ({mode}): {len(rows)} rows match DuckDB', flush=True)
         return

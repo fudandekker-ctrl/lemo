@@ -249,16 +249,34 @@ SparkPlan::Ptr reuse_native_broadcast(PlanningOwnerAccess &access, SparkPlan::Pt
 
 using JoinProducers = std::unordered_map<SparkPlan::Ptr, Shuffle, PlanHash, PlanEqual>;
 
-SparkPlan::Ptr reuse_native_semi_join_shuffle(PlanningOwnerAccess &access, SparkPlan::Ptr node,
-        JoinProducers &producers) {
+// Only share the rows above a finished aggregation. The Partial buffers
+// and their exact binding to Final stay inside the original producer.
+bool fixed_final_aggregate_input(PlanningOwnerAccess &access, Shuffle shuffle) {
+    auto input = shuffle->child();
+    while (access.cast<const ProjectExec>(input) || access.cast<const FilterExec>(input))
+        input = input->children().front();
+    const auto hash = access.cast<const aggregate::HashAggregateExec>(input);
+    if (!hash || hash->aggregate_expressions().empty()) return false;
+    for (const auto &call : hash->aggregate_expressions())
+        if (call->mode() != c::AggregateMode::Final) return false;
+    return !shuffle->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION) &&
+        fixed_scalar_input(shuffle);
+}
+
+SparkPlan::Ptr reuse_native_right_shuffle(PlanningOwnerAccess &access, SparkPlan::Ptr node,
+        JoinProducers &semi_producers, JoinProducers &inner_producers) {
     const auto join = access.cast<const joins::SortMergeJoinExec>(node);
-    if (!join || join->is_skew_join() || !access.cast<const c::LeftSemi>(join->join_type())) return {};
+    if (!join || join->is_skew_join()) return {};
+    const bool inner = bool(access.cast<const c::Inner>(join->join_type()));
+    if (!inner && !access.cast<const c::LeftSemi>(join->join_type())) return {};
     const auto sort = access.cast<const SortExec>(join->right());
     if (!sort || sort->global()) return {};
     const auto occurrence = access.cast<const exchange::ShuffleExchangeExec>(sort->child());
     const auto logical = requirements_occurrence(access, occurrence);
     if (!logical) return {};
 
+    if (inner && !fixed_final_aggregate_input(access, occurrence)) return {};
+    auto &producers = inner ? inner_producers : semi_producers;
     // The existing requirements exchange already materializes this input.
     // Keep the consumer's sort and attribute identities around the reused producer.
     const auto producer = producers.emplace(occurrence->canonicalized(), occurrence).first->second;
@@ -346,7 +364,7 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
     };
     const auto reuse = [&](const auto &self, const Ptr &current) -> Ptr {
         JoinProducers join_producers;
-        JoinProducers semi_join_producers;
+        JoinProducers semi_join_producers, inner_right_producers;
         return current->transform_up_with_pruning([](const c::TreePatternBits &bits) {
             return bits.contains_pattern(c::TreePattern::EXCHANGE) ||
                 bits.contains_pattern(c::TreePattern::PLAN_EXPRESSION);
@@ -388,7 +406,7 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 const bool native_hash = fields_.get<2>();
                 if (native_hash) {
                     if (auto joined = reuse_native_join_shuffle(access, node, join_producers)) return joined;
-                    if (auto joined = reuse_native_semi_join_shuffle(access, node, semi_join_producers)) return joined;
+                    if (auto joined = reuse_native_right_shuffle(access, node, semi_join_producers, inner_right_producers)) return joined;
                 }
                 if (auto exchange_plan = access.cast<const exchange::Exchange>(node)) {
                     if (native_hash && (!access.cast<const exchange::ShuffleExchangeExec>(exchange_plan) ||
