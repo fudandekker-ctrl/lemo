@@ -73,6 +73,7 @@
 #include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <set>
@@ -845,6 +846,7 @@ public:
             "cancelled Local Read published a Result artifact");
         return {};
     }
+    std::function<void(const TaskIdentity &)> before_result_reserve;
     const auto &result_attempts() const { return jobs_.back()->attempts(); }
     std::shared_ptr<const Materialization> round_robin_output;
     size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0,subquery_calls=0;
@@ -855,8 +857,16 @@ public:
 private:
     test::MetadataCoordinator &create(bool preparation) {
         NetworkOptions options;
+        auto hooks = cluster_.scheduling();
+        if (!preparation && before_result_reserve) {
+            hooks.reserve = [reserve = hooks.reserve, before = before_result_reserve](
+                    const SchedulingWorker &worker, const TaskIdentity &task) {
+                before(task);
+                return reserve(worker, task);
+            };
+        }
         auto next=std::make_unique<test::MetadataCoordinator>(root_/std::to_string(jobs_.size()),options,
-            cluster_.scheduling(),cluster_.scheduler(),domain_,preparation);
+            std::move(hooks),cluster_.scheduler(),domain_,preparation);
         auto &result=*next; jobs_.push_back(std::move(next));return result;
     }
     fs::path root_;
@@ -1898,6 +1908,154 @@ TEST(GlobalAggregate, BroadcastProbe) { fixed_global_aggregate(AggregateInput::B
 TEST(GlobalAggregate, MultipleBroadcastPartitions) { fixed_global_aggregate(AggregateInput::MultipleBroadcast, true); }
 TEST(GlobalAggregate, ExplicitSource) { fixed_global_aggregate(AggregateInput::ExplicitSource, false); }
 TEST(GlobalAggregate, CancelDuringResult) { fixed_global_aggregate(AggregateInput::Cancel, true); }
+
+enum class GroupedProbe {
+    SingleJoin, SharedBuild, SeparateBuilds, Empty, Multiple, Disabled, NoHashReuse, NoCoalesce, Loss, Cancel
+};
+void fixed_grouped_probe(GroupedProbe scenario) {
+    Directory directory;
+    std::optional<test::FileBackedShuffleFixture> files;
+    if (scenario == GroupedProbe::Loss) files.emplace();
+    WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a");
+    WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b");
+    files.reset();
+    first.start();
+    second.start();
+    NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
+        NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+            NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {})));
+    d::DuckDB db;
+    d::Connection oracle(db);
+    const auto path = directory.path / "keys.parquet";
+    const auto file = sql_string(path.string());
+    auto written = oracle.Query("COPY (SELECT k::BIGINT AS k FROM (VALUES (1),(3),(NULL),(3),(2)) t(k)) TO " +
+        file + " (FORMAT PARQUET)");
+    if (written->HasError()) written->ThrowError();
+
+    const bool multiple = scenario == GroupedProbe::Multiple;
+    const bool nested = scenario != GroupedProbe::SingleJoin;
+    const bool reuse = scenario != GroupedProbe::SeparateBuilds;
+    const DataType bigint{TypeKind::BigInt};
+    TableDefinition stream(std::vector<fs::path>(multiple ? 2 : 1, path), Schema{{1,"k",bigint,true}});
+    stream.snapshot = SourceSnapshot{"stream",17,"stream-metadata",19};
+    stream.selected_file_rows = multiple ? 10 : 5;
+    TableDefinition build({path}, stream.schema);
+    build.snapshot = SourceSnapshot{"lookup",21,"lookup-metadata",27};
+    build.selected_file_rows = 5;
+    const TableCatalog tables{{"probe",stream},{"lookup",build}};
+    auto query = test::join_query_fixture(tables, "probe", "lookup");
+    auto &block = query.native_blocks.front();
+    const auto key = test::query_column(query, 1, "k");
+    if (nested) {
+        auto alias = query.relational->relations.back();
+        alias.id = 3;
+        alias.alias = "other";
+        query.relational->relations.push_back(alias);
+        block.inputs.push_back({3,0,"other",build.schema});
+        block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,3,4,NativeJoinKind::Inner,
+            test::join_key_fixture(key, test::query_column(query, 3, "k"))});
+        block.join_root = 5;
+    }
+    if (scenario == GroupedProbe::Empty)
+        block.filter = comparison_expression("<", key, integer_expression(0));
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"count_star",bigint,{},false,{}}};
+    test::query_outputs(query, {{"k",key},{"n",test::aggregate_reference(bigint,1,false)}});
+    block.order = {{key,true,true}};
+
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    options.join_strategy = JoinStrategy::BroadcastRight;
+    options.reuse_hash_partitioning = scenario != GroupedProbe::NoHashReuse;
+    const bool coalesce = scenario != GroupedProbe::NoCoalesce;
+    auto prepared = prepare_native_read_query(query, 4, options, true, coalesce, reuse);
+    if (scenario == GroupedProbe::Disabled)
+        prepared.conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","false");
+    std::atomic<bool> removed{false};
+    PreparedJobs jobs(directory.path / "jobs", {first.endpoint(),second.endpoint()}, false);
+    auto compiled = app.compile(query, tables, prepared.conf, prepared.configure,
+        prepared.identity, prepared.session, []{}, {}, &jobs);
+    const auto &plan = compiled.query;
+    if (multiple || scenario == GroupedProbe::Disabled || !options.reuse_hash_partitioning || !coalesce) {
+        check(jobs.hash_map_widths == std::vector<size_t>{multiple ? 2U : 1U},
+            "multiple splits or disabled optimization must retain all Partial maps");
+    } else {
+        check(!jobs.prefix_calls && jobs.sample_widths.empty(), "unexpected grouped Sort preparation");
+        size_t broadcasts = 0;
+        for (const auto &stage : plan.stages) {
+            for (const auto &exchange : stage.exchanges) {
+                check(exchange.kind == ExchangeKind::Broadcast, "grouped Sort retained a non-broadcast Exchange");
+                ++broadcasts;
+            }
+        }
+        check(broadcasts == (reuse ? 1U : 2U), "changed broadcast build ownership");
+        const auto final = std::find_if(plan.stages.begin(), plan.stages.end(),
+            [&](const auto &stage) { return stage.id == plan.result_stage; });
+        check(final != plan.stages.end() && final->tasks.size() == 1,
+            "fixed streamed input must have one complete grouped Sort task");
+        if (scenario == GroupedProbe::Cancel) {
+            (void)jobs.result(plan, final->tasks.front().id);
+            directory.success = true;
+            return;
+        }
+    }
+    if (scenario == GroupedProbe::Loss) {
+        const auto build_stage = std::find_if(plan.stages.begin(), plan.stages.end(),
+            [](const auto &stage) { return !stage.exchanges.empty(); });
+        check(build_stage != plan.stages.end() && build_stage->tasks.size() == 1,
+            "expected one shared broadcast producer");
+        const std::vector<std::pair<fs::path,std::string>> workers{
+            {directory.path / "worker-a",first.incarnation()}, {directory.path / "worker-b",second.incarnation()}};
+        jobs.before_result_reserve = [&removed, workers, result = plan.result_stage, stage = build_stage->id,
+                map = build_stage->tasks.front().id, port = build_stage->exchanges.front().port](const TaskIdentity &task) {
+            if (task.stage_id != result || task.attempt_id || removed.load()) return;
+            const TaskIdentity producer{task.query_id,stage,map,0};
+            for (const auto &[root,incarnation] : workers) {
+                const auto block = root / ("session-" + incarnation) / "tasks" / remote_task_key(producer) /
+                    "output" / output_file_name(port,0);
+                if (!fs::is_regular_file(block)) continue;
+                check(fs::file_size(block) && fs::remove(block), "failed to remove shared broadcast payload");
+                removed.store(true);
+                return;
+            }
+            throw FixtureFailure("shared broadcast payload missing before loss injection");
+        };
+    }
+    const auto result = jobs.result(plan);
+    if (scenario == GroupedProbe::Loss) {
+        size_t repairs = 0, retries = 0, failures = 0;
+        for (const auto &attempt : jobs.result_attempts()) {
+            const bool consumer = attempt.identity.stage_id == plan.result_stage;
+            if (consumer && attempt.state == "fetch_failed") ++failures;
+            if (attempt.identity.attempt_id && attempt.state == "selected") {
+                if (consumer) ++retries;
+                else ++repairs;
+            }
+        }
+        check(removed.load() && failures == 1 && repairs == 1 && retries == 1,
+            "lost shared build must trigger one producer repair and one Result retry");
+    }
+    const auto expected = "SELECT s.k,COUNT(*) FROM read_parquet([" + file + (multiple ? "," + file : "") +
+        "]) s JOIN read_parquet(" + file + ") b ON s.k=b.k" +
+        (nested ? " JOIN read_parquet(" + file + ") c ON s.k=c.k" : "") +
+        (scenario == GroupedProbe::Empty ? " WHERE s.k < 0" : "") + " GROUP BY s.k ORDER BY s.k DESC NULLS FIRST";
+    check(values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")") ==
+        values(oracle, expected), "grouped Sort changed multiplicity, empty input or order");
+    directory.success = true;
+}
+TEST(GroupedSort, SingleBroadcast) { fixed_grouped_probe(GroupedProbe::SingleJoin); }
+TEST(GroupedSort, SharedBroadcast) { fixed_grouped_probe(GroupedProbe::SharedBuild); }
+TEST(GroupedSort, ReuseDisabled) { fixed_grouped_probe(GroupedProbe::SeparateBuilds); }
+TEST(GroupedSort, EmptyAfterFilter) { fixed_grouped_probe(GroupedProbe::Empty); }
+TEST(GroupedSort, MultipleSplits) { fixed_grouped_probe(GroupedProbe::Multiple); }
+TEST(GroupedSort, FinalOptimizationDisabled) { fixed_grouped_probe(GroupedProbe::Disabled); }
+TEST(GroupedSort, HashReuseDisabled) { fixed_grouped_probe(GroupedProbe::NoHashReuse); }
+TEST(GroupedSort, CoalescingDisabled) { fixed_grouped_probe(GroupedProbe::NoCoalesce); }
+TEST(GroupedSort, SharedBroadcastLoss) { fixed_grouped_probe(GroupedProbe::Loss); }
+TEST(GroupedSort, CancelDuringResult) { fixed_grouped_probe(GroupedProbe::Cancel); }
+
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe((replay_only ? LEMO_TEST_SEMANTIC_CALL_SITE() : &sort_fixture_call_site),

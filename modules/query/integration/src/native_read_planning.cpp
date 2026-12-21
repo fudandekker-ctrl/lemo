@@ -67,6 +67,7 @@
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -611,8 +612,10 @@ public:
         return spec && spec->start_reducer_index == 0 && spec->end_reducer_index > 1 &&
             spec->end_reducer_index == stage->runtime()->num_partitions(stage->shuffle());
     }
+    enum class FixedInput { Scan, ScanOrJoin, GroupedJoin };
     static bool single_fixed_partition(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &child,
-            bool allow_join) {
+            FixedInput policy) {
+        const bool grouped_join = policy == FixedInput::GroupedJoin;
         const auto row_input = [&](e::SparkPlan::Ptr node) {
             while (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) {
                 if (!deterministic(node)) return e::SparkPlan::Ptr{};
@@ -628,16 +631,21 @@ public:
             return scan;
         };
         auto input = row_input(child);
-        if (const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(input)) {
+        unsigned joins = 0;
+        while (const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(input)) {
             // A broadcast hash join preserves the streamed partition domain.
             // Require a direct, independent build. Never infer cardinality from
             // a requested partition count or UnknownPartitioning(1).
-            if (!allow_join || !deterministic(join)) return false;
+            ++joins;
+            if (policy == FixedInput::Scan || joins > (grouped_join ? 2U : 1U) || !deterministic(join)) return false;
+            if (grouped_join && (!access.cast<const c::Inner>(join->join_type()) || join->condition() ||
+                    join->is_null_aware_anti_join())) return false;
             const bool left = join->build_side() == c::BuildLeft;
             const auto build = access.cast<const e::exchange::BroadcastExchangeExec>(left ? join->left() : join->right());
             if (!build || !fixed_scan(row_input(build->child()))) return false;
             input = row_input(left ? join->right() : join->left());
         }
+        if (grouped_join && !joins) return false;
         const auto scan = fixed_scan(input);
         if (!scan) return false;
         const auto parts = scan->input_partitions();
@@ -693,7 +701,7 @@ public:
         // budget on BOTH sides. Use the original links before wrapping them.
         const auto eligible = [&](const e::SparkPlan::Ptr &input) {
             const auto link = input->logical_link();
-            if (!link || !single_fixed_partition(access, input, false)) return false;
+            if (!link || !single_fixed_partition(access, input, FixedInput::Scan)) return false;
             const auto &requirements = options->requirements;
             const auto bytes = link->stats(requirements.statistics).size_in_bytes;
             if (bytes < 0 || bytes > requirements.max_single_partition_bytes) return false;
@@ -713,26 +721,27 @@ public:
         local->set_logical_link(logical);
         return local;
     }
+    static bool ordinary_hash_phase(const e::PlanningBorrow<const e::aggregate::HashAggregateExec> &node,
+            c::AggregateMode mode, bool grouped) {
+        if (!node || node->is_streaming() || node->grouping_expressions().empty() == grouped) return false;
+        const auto calls = node->aggregate_expressions();
+        return !calls.empty() && std::all_of(calls.begin(), calls.end(), [&](const auto &call) {
+            return call->mode() == mode && !call->is_distinct();
+        });
+    }
     e::SparkPlan::Ptr single_partition_global_aggregate(e::PlanningOwnerAccess &access,
             const e::SparkPlan::Ptr &plan, bool allow_local_join) const {
         using Hash = e::aggregate::HashAggregateExec;
-        const auto global_phase = [&](const e::PlanningBorrow<const Hash> &node, c::AggregateMode mode) {
-            if (!node || node->is_streaming() || !node->grouping_expressions().empty()) return false;
-            const auto calls = node->aggregate_expressions();
-            return !calls.empty() && std::all_of(calls.begin(), calls.end(), [&](const auto &call) {
-                return call->mode() == mode && !call->is_distinct();
-            });
-        };
         const auto final = access.cast<const Hash>(plan);
-        if (!global_phase(final, c::AggregateMode::Final) ||
+        if (!ordinary_hash_phase(final, c::AggregateMode::Final, false) ||
                 !access.cast<const c::AllTuples>(final->required_child_distribution().front())) return plan;
         const auto gather = access.cast<const e::exchange::ShuffleExchangeExec>(final->child());
         if (!gather || gather->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
                 !access.cast<const c::SinglePartition>(gather->output_partitioning())) return plan;
         const auto partial = access.cast<const Hash>(gather->child());
-        if (!global_phase(partial, c::AggregateMode::Partial) || partial->required_child_distribution_expressions() ||
+        if (!ordinary_hash_phase(partial, c::AggregateMode::Partial, false) || partial->required_child_distribution_expressions() ||
                 !deterministic(final) || !deterministic(partial) ||
-                !single_fixed_partition(access, partial->child(), true)) return plan;
+                !single_fixed_partition(access, partial->child(), FixedInput::ScanOrJoin)) return plan;
         // Keep both AggUtils phases and their original buffer attributes.
         // A single Join already satisfies AllTuples. Add a narrow certificate
         // only when the producer cannot expose the proven distribution.
@@ -743,12 +752,48 @@ public:
         if (!local->output_partitioning()->satisfies(*final->required_child_distribution().front())) return plan;
         return final->with_new_children({local});
     }
+    // Only below a terminal automatic Range. A fixed streamed split stays
+    // intact through each broadcast probe. Keep the builds and both phases.
+    static e::SparkPlan::Ptr single_partition_grouped_join(e::PlanningOwnerAccess &access,
+            const e::SparkPlan::Ptr &plan) {
+        if (::lemo::is_native_projection(plan) && deterministic(plan)) {
+            const auto child = plan->children().front();
+            const auto rewritten = single_partition_grouped_join(access, child);
+            return rewritten == child ? plan : plan->with_new_children({rewritten});
+        }
+        using Hash = e::aggregate::HashAggregateExec;
+        const auto final = access.cast<const Hash>(plan);
+        if (!ordinary_hash_phase(final, c::AggregateMode::Final, true) || !deterministic(final) ||
+                !access.cast<const c::ClusteredDistribution>(final->required_child_distribution().front())) return plan;
+        const auto shuffle = access.cast<const e::exchange::ShuffleExchangeExec>(final->child());
+        if (!shuffle || shuffle->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+                shuffle->advisory_partition_size() ||
+                !access.cast<const c::HashPartitioning>(shuffle->output_partitioning())) return plan;
+        const auto partial = access.cast<const Hash>(shuffle->child());
+        if (!ordinary_hash_phase(partial, c::AggregateMode::Partial, true) || partial->required_child_distribution_expressions() ||
+                !deterministic(partial) || !single_fixed_partition(access, partial->child(), FixedInput::GroupedJoin)) return plan;
+        const auto input = c::NodeFactory<e::CoalesceExec>::make(access, 1, partial->child());
+        return final->with_new_children({partial->with_new_children({input})});
+    }
+    e::SparkPlan::Ptr simplify_grouped_sort(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &sort,
+            const e::SparkPlan::Ptr &input) const {
+        const auto grouped = single_partition_grouped_join(access, input);
+        if (grouped == input) return sort;
+        // The original Range reserved broadcast sharing for AQE. With no
+        // Shuffle left, use the ordinary native rule and its output remapping.
+        const auto options = session()->native_batch_preparation_options();
+        if (!options || !options->requirements.reuse_hash_partitioning) return sort;
+        const auto reuse = c::NodeFactory<e::reuse::ReuseExchangeAndSubquery>::make(
+            access, options->exchange_reuse, options->subquery_reuse, true);
+        const auto candidate = reuse->reuse_native_broadcasts(sort->with_new_children({grouped}));
+        return e::exchange::ValidateRequirements::validate(*candidate) ? candidate : sort;
+    }
     e::SparkPlan::Ptr simplify_terminal_distribution(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan,
-            bool table_write, bool allow_local_join = true) const {
+            bool table_write, const sql::internal::SQLConf *root_preparation, bool allow_local_join = true) const {
         if (::lemo::is_native_projection(plan) || access.cast<const e::CollectLimitExec>(plan)) {
             // These terminal operators have no co-partitioned sibling.
             const auto child = plan->children().front();
-            auto rewritten = simplify_terminal_distribution(access, child, table_write,
+            auto rewritten = simplify_terminal_distribution(access, child, table_write, nullptr,
                 allow_local_join && !access.cast<const e::CollectLimitExec>(plan) && deterministic(plan));
             return rewritten == child ? plan : plan->with_new_children({rewritten});
         }
@@ -764,7 +809,14 @@ public:
         const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(sort->child());
         if (!exchange || exchange->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
                 !access.cast<const c::RangePartitioning>(exchange->output_partitioning())) return plan;
-        if (!single_fixed_partition(access, exchange->child(), ordinary_read && deterministic(sort))) return plan;
+        const auto policy = ordinary_read && deterministic(sort) ? FixedInput::ScanOrJoin : FixedInput::Scan;
+        if (!single_fixed_partition(access, exchange->child(), policy)) {
+            // Do not change intermediate sorts or finite consumers.
+            if (policy != FixedInput::ScanOrJoin || !root_preparation || exchange->advisory_partition_size() ||
+                    !root_preparation->adaptive_apply_final_stage_shuffle_optimizations() ||
+                    !root_preparation->coalesce_shuffle_partitions_enabled()) return plan;
+            return simplify_grouped_sort(access, plan, exchange->child());
+        }
         // Coalesce(1) certifies SinglePartition in the existing narrow
         // RDD. With one actual split it neither gathers nor repartitions rows.
         auto input = ordinary_read && allow_local_join ? prefer_single_join(access, exchange->child()) : exchange->child();
@@ -894,8 +946,8 @@ public:
             if (auto fixed = fixed_terminal_plan()) {
                 plan = fixed;
             } else {
-                auto simplified = select_global_ntile(access,simplify_terminal_distribution(access,plan,table_write),
-                    conf.num_shuffle_partitions());
+                auto simplified = select_global_ntile(access, simplify_terminal_distribution(
+                    access, plan, table_write, preparation_available ? &conf : nullptr), conf.num_shuffle_partitions());
                 if (simplified != plan) {
                     fixed_terminal_plan_ = access.member(simplified);
                     plan = simplified;
