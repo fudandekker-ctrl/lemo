@@ -624,7 +624,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-set-operations)
     set_tests_properties(pg_native_query_set_operations_prepared PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scopes --subcases
-      correlated_count_subquery nullable_in_markers closed_set_and_outer_binding relation_alias_binding nonrecursive_with recursive_cte_boundaries
+      correlated_count_subquery nullable_in_markers repeated_cte_membership empty_cte_membership closed_set_and_outer_binding relation_alias_binding nonrecursive_with recursive_cte_boundaries
       composition_and_ordering distributed_sets_and_union materialized_shared_scope fallible_shared_cte_demand pruned_shared_cte_expression
       prepared_scope_and_permissions
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scopes)

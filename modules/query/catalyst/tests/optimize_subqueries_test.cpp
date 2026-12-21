@@ -20,6 +20,7 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
@@ -271,6 +272,110 @@ void fixed_scalars(PlanningOwnerAccess &access, bool enabled, bool different, bo
             actual->plan()->output().front()->fast_equals(*expected->plan()->output().front()),
             "each occurrence keeps its scalar and output identities");
     }
+}
+
+namespace {
+enum class MembershipCase { Match, Disabled, OtherTable, OtherFilter, Correlated, Inherited, RejectSecond };
+
+void check_membership(MembershipCase scenario) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([scenario](PlanningOwnerAccess &access) {
+        auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+        conf->set_conf_string("spark.sql.execution.reuseSubquery", scenario == MembershipCase::Disabled ? "false" : "true");
+        lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+        auto checks = make_node<ScalarChecks>();
+        OptimizerSettings settings;
+        using Captures = std::tuple<PlanningBorrow<const ScalarChecks>, bool>;
+        settings.validate_read_plan = decltype(settings.validate_read_plan)::make(access,
+            Captures{checks, scenario == MembershipCase::RejectSecond},
+            [](PlanningOwnerAccess &, const Captures &captures, const Plan &plan, OptimizerReadPhase phase) {
+                if (!dynamic_cast<const Subquery *>(&*plan)) return;
+                const auto &calls = std::get<0>(captures);
+                if (phase == OptimizerReadPhase::Before) ++calls->before();
+                else if (++calls->after() == 2 && std::get<1>(captures))
+                    throw std::runtime_error("second membership rejected");
+            });
+        const auto optimizer = make_node<ProbeOptimizer>(std::move(settings));
+        const auto table = make_node<ScalarSource>();
+        const auto outer = attr();
+        const auto membership = [&](bool second) {
+            const auto input = attr();
+            const auto relation = make_node<DataSourceRelation>(
+                second && scenario == MembershipCase::OtherTable ? make_node<ScalarSource>() : table,
+                LogicalPlan::Attributes{input});
+            // Force a real rewrite on both the miss and the reused plan.
+            const auto predicate = second && scenario == MembershipCase::OtherFilter
+                ? Literal::false_literal() : Literal::true_literal();
+            const auto filtered = make_node<Filter>(make_node<And>(Literal::true_literal(), predicate), relation);
+            const auto rhs = make_node<Project>(Project::ProjectList{make_node<Alias>(input, "key")}, filtered);
+            Expression::Children captures;
+            if (scenario == MembershipCase::Correlated) captures.push_back(outer);
+            const auto list = make_node<ListQuery>(rhs, captures, ExprId::new_expr_id(), 1);
+            return make_node<InSubquery>(Expression::Children{outer}, list);
+        };
+        const auto left = membership(false), right = membership(true);
+        const auto query = make_node<Project>(Project::ProjectList{
+            make_node<Alias>(left, "l"), make_node<Alias>(right, "r")}, source(outer));
+        if (scenario == MembershipCase::Inherited) query->set_tag_value(recursive_cte_scope,
+            LogicalPlan::Children{make_node<CTERelationDef>(make_node<OneRowRelation>())});
+        const auto apply = [&] { return make_node<Optimizer::OptimizeSubqueries>(*optimizer)->apply(query); };
+        if (scenario == MembershipCase::RejectSecond) {
+            try {
+                apply();
+                throw std::logic_error("accepted rejected membership");
+            } catch (const std::runtime_error &error) {
+                check(std::string(error.what()) == "second membership rejected", "failed validation propagates");
+            }
+        }
+        const auto result = access.cast<const Project>(apply());
+        const int rounds = scenario == MembershipCase::RejectSecond ? 2 : 1;
+        const bool hit = scenario == MembershipCase::Match || scenario == MembershipCase::RejectSecond;
+        check(checks->before() == 2 * rounds && checks->after() == 2 * rounds,
+            "membership must validate each original input and each optimized result");
+        check(optimizer->recursive_inputs().size() == size_t(rounds * (hit ? 1 : 2)),
+            "reuse is local to the rule invocation and fixed table, without captures or CTEs");
+        for (size_t i = 0; i < 2; ++i) {
+            const auto alias = access.cast<const Alias>(result->project_list()[i]);
+            const auto actual = access.cast<const InSubquery>(alias->child());
+            const auto expected = i == 0 ? left : right;
+            check(actual && actual->query()->expr_id() == expected->query()->expr_id() &&
+                actual->query()->plan()->output().front()->fast_equals(*expected->query()->plan()->output().front()) &&
+                actual->values().front()->fast_equals(*outer), "each IN retains its own output and probe");
+            const auto filter = access.cast<const Filter>(actual->query()->plan()->children().front());
+            const auto predicate = i == 1 && scenario == MembershipCase::OtherFilter
+                ? Literal::false_literal() : Literal::true_literal();
+            check(filter && filter->condition()->fast_equals(*predicate), "both predicates retain their own results");
+        }
+    });
+}
+} // namespace
+
+TEST(CatalystOptimizeSubqueries, SingleColumnMembershipKeepsEachBinding) {
+    check_membership(MembershipCase::Match);
+}
+
+TEST(CatalystOptimizeSubqueries, DisabledMembershipOptimizesIndependently) {
+    check_membership(MembershipCase::Disabled);
+}
+
+TEST(CatalystOptimizeSubqueries, MembershipNeedsSameTable) {
+    check_membership(MembershipCase::OtherTable);
+}
+
+TEST(CatalystOptimizeSubqueries, MembershipNeedsSameFilter) {
+    check_membership(MembershipCase::OtherFilter);
+}
+
+TEST(CatalystOptimizeSubqueries, CorrelatedMembershipRetainsCaptures) {
+    check_membership(MembershipCase::Correlated);
+}
+
+TEST(CatalystOptimizeSubqueries, MembershipExcludesInheritedCTE) {
+    check_membership(MembershipCase::Inherited);
+}
+
+TEST(CatalystOptimizeSubqueries, MembershipRetriesAfterSecondValidationFails) {
+    check_membership(MembershipCase::RejectSecond);
 }
 
 TEST(CatalystOptimizeSubqueries, FixedScalarOutputAndValidation) {

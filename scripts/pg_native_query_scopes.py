@@ -55,6 +55,26 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
             assert Counter(map(tuple, query(mark))) == expected
         print('PASS nullable IN subquery markers with matches, misses, NULLs and empty builds', flush=True)
 
+    def check_membership_build(table, predicate, expected):
+        # Distinct aliases and probes must survive RHS optimization.
+        sql = f"""
+            WITH keys AS (SELECT user_id AS k FROM business.{table} WHERE {predicate})
+            SELECT a.user_id, a.user_id IN (SELECT k AS x FROM keys),
+                   CASE WHEN a.user_id = 2 THEN 1 ELSE a.user_id END IN (SELECT k AS y FROM keys)
+            FROM business.native_values a WHERE a.user_id IN (1,2) OR a.user_id IS NULL
+        """
+        assert native_expected(sql) == expected
+        actual = Counter(map(tuple, query(sql)))
+        assert actual == expected, (actual, expected)
+
+    def check_repeated_cte_membership():
+        check_membership_build('native_values', 'user_id = 1 OR user_id IS NULL',
+                               Counter({('1', 't', 't'): 2, (None, None, None): 1, ('2', None, 't'): 1}))
+
+    def check_empty_cte_membership():
+        check_membership_build('native_empty', 'user_id = 1',
+                               Counter({('1', 'f', 'f'): 2, (None, 'f', 'f'): 1, ('2', 'f', 'f'): 1}))
+
     def check_closed_set_and_outer_binding():
         # The UNION inputs are independent. The last scalar captures the
         # outer key and must keep its original binding despite alias reuse.
@@ -257,6 +277,8 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
     checks = {
         'correlated_count_subquery': check_correlated_count_subquery,
         'nullable_in_markers': check_nullable_in_markers,
+        'repeated_cte_membership': check_repeated_cte_membership,
+        'empty_cte_membership': check_empty_cte_membership,
         'closed_set_and_outer_binding': check_closed_set_and_outer_binding,
         'relation_alias_binding': check_relation_alias_binding,
         'nonrecursive_with': check_nonrecursive_with,

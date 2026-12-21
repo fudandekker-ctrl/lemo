@@ -262,6 +262,7 @@ typedef struct QueryScope {
     List *native_source_bindings;
     struct QueryScope *native_source_owner;
     const char *cte_name;
+    const LemoPgField *bound_cte_column;
     bool converted;
     uint32 native_id,native_loop_id;bool native_materialized,native_recursive;
     int relation_ids[257];
@@ -2129,7 +2130,7 @@ static void native_refresh_scope_bindings(QueryScope *scope,List **seen){
     foreach(cell,scope->native_sublinks)native_refresh_scope_bindings(((NativeSubLinkScope *)lfirst(cell))->scope,seen);
     native_refresh_cte_declarations(scope);native_refresh_query_bindings(scope);
 }
-static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe);
+static void *native_describe_scope(QueryScope *scope, PlanContext *context, LemoPgField *observed_fields);
 static Node *native_apply_expression(Node *node,void *opaque);
 /* A VALUES expression belongs to its query's lexical scope even when the
  * VALUES RTE itself is not marked lateral (an enclosing subquery is). */
@@ -2141,7 +2142,7 @@ static bool native_values_outer_reference(Node *node,void *unused){
 static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,RangeTblEntry *r){
     if(query_has_sublink((Node *)r->values_lists,NULL) || native_values_outer_reference((Node *)r->values_lists,NULL)){
         uint32 width=list_length(r->coltypes);PlanContext context;memset(&context,0,sizeof(context));context.analysis.native_values_probe_scope=scope;context.analysis.native_values_probe=r;context.analysis.native_values_probe_ids=palloc0(sizeof(uint32)*width);
-        LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope,&context,false);
+        LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope, &context, NULL);
         PG_TRY();{
             for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;
                 if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native VALUES expression analysis response");
@@ -2253,10 +2254,48 @@ static void native_project_description(QueryScope *scope, List *relations, PlanC
     context->sources = next;
 }
 
-static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe){
+/* Only an identity projection of the exact same Binder output can
+ * forward a type. Do not infer a native type from the PG declaration:
+ * widened integers, numeric boundaries and collations are not bijective. */
+static bool native_forward_cte_column(QueryScope *scope, LemoPgField *field) {
+    Query *q = scope->query;
+    if (scope->cte_name || scope->ctes || scope->native_sublinks || q->setOperations ||
+        q->hasAggs || q->hasWindowFuncs || q->hasTargetSRFs || q->hasSubLinks ||
+        q->groupClause || q->groupingSets || q->havingQual || q->distinctClause ||
+        q->sortClause || q->limitCount || q->limitOffset || q->windowClause ||
+        list_length(q->targetList) != 1 || list_length(q->rtable) != 1 ||
+        !q->jointree || q->jointree->quals || list_length(q->jointree->fromlist) != 1)
+        return false;
+    for (QueryScope *owner = scope; owner; owner = owner->parent)
+        if (owner->native_recursive || owner->query->hasRecursive) return false;
+    Node *from = linitial(q->jointree->fromlist);
+    RangeTblEntry *r = rt_fetch(1, q->rtable);
+    TargetEntry *entry = linitial_node(TargetEntry, q->targetList);
+    QueryScope *body = scope->children[1];
+    if (!IsA(from, RangeTblRef) || ((RangeTblRef *)from)->rtindex != 1 ||
+        r->rtekind != RTE_CTE || r->self_reference || r->lateral ||
+        !body || !body->parent || body->parent->parent || body != cte_scope(scope, r) ||
+        !body->converted || !body->bound_cte_column ||
+        entry->resjunk || !IsA(entry->expr, Var)) return false;
+    Var *var = (Var *)entry->expr;
+    const LemoPgField *bound = body->bound_cte_column;
+    if (var->varlevelsup || var->varno != 1 || var->varattno != 1 || var->varnullingrels ||
+        var->vartype != lemo_pg_output_type(bound->type) || var->vartypmod != -1 ||
+        OidIsValid(var->varcollid)) return false;
+    field->type = bound->type;
+    return true;
+}
+
+static void *native_describe_scope(QueryScope *scope, PlanContext *context, LemoPgField *observed_fields) {
+    const bool observe = observed_fields != NULL;
     const uint64 startup_begin=lemo_pg_startup_clock_ns();
     QueryScope *observed_scope=scope,*lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;List *lexical_seen=NIL;context->analysis.native_lexical_analysis=native_needs_lexical_graph(lexical_root,&lexical_seen);if(context->analysis.native_lexical_analysis)scope=lexical_root;
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);native_analysis_bindings(scope,relations,context);
+    if (observe && observed_scope != lexical_root && scope == lexical_root &&
+        native_forward_cte_column(observed_scope, observed_fields)) {
+        lemo_pg_startup_phase("frontend.forward_cte_column", startup_begin, context->sources, 1);
+        return NULL;
+    }
     if (scope != observed_scope && (observe || context->analysis.native_set_probe_scope) &&
         native_closed_description(observed_scope)) {
         scope = observed_scope;
@@ -2360,7 +2399,7 @@ static void native_prepare_set_types(ParseState *pstate,QueryScope *owner,Node *
     QueryScope *scope=native_find_probe_scope(root,clone.observed,&seen);if(!scope)lemo_pg_unsupported("native set probe scope identity");
     PlanContext context;memset(&context,0,sizeof(context));uint32 width=list_length(set->colTypes);
     context.analysis.native_set_probe_scope=scope;context.analysis.native_set_probe_ids=palloc0(sizeof(uint32)*width);
-    LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope,&context,false);
+    LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope, &context, NULL);
     PG_TRY();{
         for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;
             if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native set probe analysis response");
@@ -2394,7 +2433,8 @@ static void native_analyze_scope(QueryScope *scope,PlanContext *context,
                                  uint32 outputs,LemoPgField *fields,bool *result_casts,bool sublinks,
                                  QueryScope *lexical_root){
     Query *query=scope->query;ListCell *cell;
-    void *volatile result=native_describe_scope(scope,context,true);
+    void *volatile result = native_describe_scope(scope, context, fields);
+    if (!result) return; /* Direct reference to an already observed CTE column. */
     PG_TRY();{
         if(!sublinks || scope==lexical_root)native_read_scope_fields(result,scope,outputs,fields,result_casts);
         for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native expression analysis response");ListCell *item;foreach(item,context->analysis.observations){NativeObservation *observation=lfirst(item);if(observation->id==field.id){observation->field=field;observation->public_type=public_type!=0;observation->kernel_type=pstrdup(kernel);}}}
@@ -2473,6 +2513,14 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
         }
     }
     native_apply_scope_types(pstate,scope,context.analysis.observations,fields,result_casts,sublinks);
+    /* Preserve only exact fixed-width public Binder declarations in the
+     * current analysis graph. Do not retain borrowed names or result handles. */
+    if (scope->cte_name && !scope->native_materialized && !scope->native_recursive &&
+        outputs == 1 && !result_casts[0] && (fields[0].type == 0 || fields[0].type == 5 ||
+        fields[0].type == 6 || fields[0].type == 7 || fields[0].type == 8)) {
+        fields[0].name = NULL;
+        scope->bound_cte_column = fields;
+    }
     scope->converted=true;
 }
 static void native_prepare_query_types(ParseState *pstate,Query *query){

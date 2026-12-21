@@ -2684,7 +2684,9 @@ OptimizeCsvJsonExprs
 | ExprId恢复 / 384–404 | 按位置比较优化输入的旧/新ExprId，有变化则以actual名字和old ExprId构造Alias Project；无变化且输入是纯Attribute Project则按源去掉该Project；保留Aggregate自身输出/引用合同 |
 | 405–413 | 复用真实PhysicalOperation，重建原projections及按源reduce顺序的And predicates；按源zip比较输出ExprId决定是否保留顶层Project，不另造简化子查询模型 |
 
-原生读取有一处限定适配。Spark 4.0.1 的 OptimizeSubqueries 逐项递归，MergeScalarSubqueries.scala:167–219 在后续批次检查非相关性、确定性和规范化计划。这里在单次 OptimizeSubqueries 调用内、开启 `spark.sql.execution.reuseSubquery` 且无 CTE 作用域时，允许固定来源、无分组的单列标量聚合复用已经成功优化的子树。按规范化哈希分组后仍比较完整规范化计划，过滤谓词按输入位置换回属性编号后还需原树相等，保留可能抛错的计算顺序。相关、含嵌套计划、依赖顺序或不能证明常量表示一致的输入均回退。命中时复制子树，按本次原有别名恢复输出身份，仍通过同一读取校验器检查该项的原始输入和重绑后输出，失败直接传播。该适配不处理 IN、跨请求或未展开的 CTE，不替代[物理复用](spark-plan.md#reuse-exchange-and-subquery)的独立资格检查。
+原生读取有一处限定适配。Spark 4.0.1 的 OptimizeSubqueries 逐项递归，MergeScalarSubqueries.scala:167–219 在后续批次检查非相关性、确定性和规范化计划。这里在单次 OptimizeSubqueries 调用内、开启 `spark.sql.execution.reuseSubquery` 且无 CTE 作用域时，允许固定来源、无分组的单列标量聚合复用已经成功优化的子树。按规范化哈希分组后仍比较完整规范化计划，过滤谓词按输入位置换回属性编号后还需原树相等，保留可能抛错的计算顺序。相关、含嵌套计划、依赖顺序或不能证明常量表示一致的输入均回退。命中时复制子树，按本次原有别名恢复输出身份，仍通过同一读取校验器检查该项的原始输入和重绑后输出，失败直接传播。该适配不处理跨请求或未展开的 CTE，不替代[物理复用](spark-plan.md#reuse-exchange-and-subquery)的独立资格检查。
+
+同一门禁下，单列 IN 的非相关 ListQuery 可在独立的表中复用逻辑优化结果。输入限固定 DataSourceRelation、直接列投影、过滤、无附加谓词的 Inner Join 和去重 INTERSECT。保留每个 ListQuery 的 ExprId 和输出属性，外层 InSubquery 保留左值和比较绑定。聚合、多列、计算投影、含提示或关联条件等情况独立优化。参照 Spark 4.0.1 `subquery.scala` 的 ListQuery.withNewPlan 和 SubquerySuite 中 SPARK-26078、SPARK-38132 的身份与 NULL 边界。上游逐项递归，本地仅跳过已验证等价的规则计算，失败不会留下跨调用状态。见 [SingleColumnMembershipKeepsEachBinding](../../modules/query/catalyst/tests/optimize_subqueries_test.cpp) 和 [重复 CTE 读取](frontend.md#类型准备中的来源描述复用)。
 
 C++规则借用所属query Optimizer，生命周期不得超过owner；这是Scala类内对象对外层实例的对应，不是可跨查询复用的全局规则。PhysicalOperation使用同一query的CollapseProjectOptions；重建Project保留本项目查询配置，并清除被新孩子/排序改变影响的native排序兼容附件。类型、函数和局部计算仍归DuckDB，本规则不执行COUNT或数据行计算。
 

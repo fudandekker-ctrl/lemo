@@ -2630,6 +2630,8 @@ REVIEWED_SEED_CASES = {
         'materialized_shared_scope',
         'nonrecursive_with',
         'nullable_in_markers',
+        'repeated_cte_membership',
+        'empty_cte_membership',
         'prepared_scope_and_permissions',
         'pruned_shared_cte_expression',
         'recursive_cte_boundaries',
