@@ -1052,10 +1052,66 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
     mutable bool used_=false;
 };
-void prepared_round_robin_local_read(const Directory &directory, bool scalar_only = false) {
+using SentFiles = std::map<std::string, uint64_t>;
+SentFiles sent_files(const std::vector<Endpoint> &workers) {
+    SentFiles files;
+    for (const auto &worker : workers) files.emplace(worker.str(), NetworkClient(worker, 3000).stats().files_sent);
+    return files;
+}
+
+void check_local_transfers(const PlanStage &producer, const PlanStage &result,
+        const std::vector<RemoteAttempt> &attempts,
+        const SentFiles &before, const SentFiles &after, bool local, bool borrow) {
+    // These two stages run on dedicated Workers without retries. Each map has
+    // one nonempty block per bucket, and each Result task returns one file.
+    // Preparation and Result share the SqlExecutionDomain's scheduler history.
+    check(attempts.size() == producer.tasks.size() + result.tasks.size(), "unexpected Local Read attempt count");
+    const auto placement = [&](const PlanStage &stage) {
+        std::map<uint32_t, std::pair<std::string, std::string>> owners;
+        for (const auto &attempt : attempts) {
+            if (attempt.identity.stage_id != stage.id) continue;
+            check(attempt.state == "selected" && !attempt.incarnation.empty(),
+                "unexpected attempt in Local Read transfer sample");
+            check(owners.emplace(attempt.identity.task_id,
+                std::make_pair(attempt.worker.str(), attempt.incarnation)).second, "repeated task placement");
+        }
+        check(owners.size() == stage.tasks.size(), "missing Local Read task placement");
+        return owners;
+    };
+    const auto sources = placement(producer);
+    const auto targets = placement(result);
+    auto expected = before;
+    std::set<std::pair<uint32_t, uint32_t>> cells;
+    size_t remote = 0, same = 0;
+    for (const auto &task : result.tasks) {
+        const auto &target = targets.at(task.id);
+        ++expected.at(target.first); // LocalFile delivery to the coordinator.
+        const auto &input = task.inputs.front();
+        const auto &range = *input.shuffle;
+        for (auto index = range.map_begin; index < range.map_end; ++index) {
+            const auto id = producer.tasks.at(index).id;
+            const auto &source = sources.at(id);
+            for (auto bucket = input.producer->partition; bucket < range.bucket_end; ++bucket) {
+                check(bucket < 4 && cells.emplace(id, bucket).second, "duplicate or foreign Local Read block");
+                if (source == target) ++same;
+                else ++remote;
+                if (source != target || !borrow) ++expected.at(source.first);
+            }
+        }
+    }
+    check(cells.size() == producer.tasks.size() * 4, "Local Read omitted a block");
+    uint64_t sent = 0;
+    for (const auto &[worker, start] : before) sent += after.at(worker) - start;
+    std::cout << "LOCAL_READ maps=" << producer.tasks.size() << " local=" << local << " borrow=" << borrow
+              << " tasks=" << result.tasks.size() << " same=" << same << " remote=" << remote
+              << " sent=" << sent << " result_files=" << result.tasks.size() << '\n';
+    check(after == expected, "Worker transfer count disagrees with selected placements and local borrowing");
+}
+
+void prepared_round_robin_local_read(const Directory &directory, bool scalar_only = false, bool borrow = true) {
     const auto first_root = directory.path / "local-read-worker-a";
     const auto second_root = directory.path / "local-read-worker-b";
-    test::FileBackedShuffleFixture file_outputs;
+    test::FileBackedShuffleFixture file_outputs(borrow);
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);
     file_outputs.restore();
@@ -1087,6 +1143,8 @@ void prepared_round_robin_local_read(const Directory &directory, bool scalar_onl
             scalar_too_many_rows;
         const bool scalar = hash_scalar || reuse_scalar || scenario == Scenario::ScalarNoReuse;
         if (scalar_only && !scalar) continue;
+        const bool measure = scenario == Scenario::Ordinary || scenario == Scenario::Local;
+        if (!borrow && !measure) continue;
         const bool writer = scenario == Scenario::HashWriter;
         const bool split = keyed || filtered || (scalar && !hash_scalar) || writer || scenario == Scenario::Rebalance;
         const bool local = !split && !hash_scalar && scenario != Scenario::Ordinary;
@@ -1274,7 +1332,10 @@ void prepared_round_robin_local_read(const Directory &directory, bool scalar_onl
             (void)jobs.result(plan,consumer.id);
             continue;
         }
+        const auto before = measure ? sent_files(workers) : SentFiles{};
         const auto delivered = jobs.result(plan);
+        if (measure) check_local_transfers(*producer, *result, jobs.result_attempts(),
+            before, sent_files(workers), local, borrow);
         if (lost) {
             size_t replacements = 0;
             bool fetch_failed = false, consumer_retried = false;
@@ -2635,6 +2696,9 @@ int main(int argc,char **argv) {
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::Focused);
             prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
             prepared_round_robin_local_read(directory);
+            const auto loopback = directory.path / "local-read-no-borrow";
+            fs::create_directories(loopback);
+            prepared_round_robin_local_read(Directory(loopback), false, false);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
             for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
         } else if(argc==2 && std::string(argv[1])=="--independent-dpp") {

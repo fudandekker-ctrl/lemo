@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join) 与 [D12 Rebalance 拆分](#rebalance-split) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 12 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split) 与 [D13 本地 Shuffle 读取](#local-read) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 13 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -55,7 +55,7 @@
 | D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
-| D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。先验证现状 | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
+| D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。待评估批量收益 | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
 | D15 Worker 并发准入 | R01–R03、E01–E05 定义容量与引擎边界。待有并发证据 | 队列时间、内存压力及临时存储同时可测时评估并发 | 固定硬上限，核对吞吐、尾延迟、公平性、取消和恢复，禁止在查询间改共享实例全局设置 |
 
@@ -424,6 +424,38 @@
 **验证索引。** 基于 `fb0e5f061` 的本地 Debug。报告目录 `runs/test-runner` 下，`20261221T091328Z-2669f827` 的 `pg_native_query_grouping_sets_composition` 只选 `shared_scalar_aggregate_boundaries`，计划见 `runs/pg-resident-t6vvppin/shared-cases/shared_scalar_aggregate_boundaries/*shared-scalar-observed-plan.txt`。`20261221T091507Z-d3a7f41a` 的 `spark_query_stage`、`native_aqe_rebalance_rectangles`、`native_aqe_source_graph`、`native_range_shuffle_execution` 均通过。表中数值见该批次 `shared-environments/test-shared-4jw_ka43/worker.log` 的 `REBALANCE_READ`。三个测试程序 SHA-256 前缀依次为 `b3d1981236e4`、`6e2628f5d4c3`（中间两项共用）、`9d2cc9dbe67c`。
 
 **结论与重开条件。** 保留 A21、A22 和默认目标。测试目标下有键热点的最大输入减少三分之二，总读取字节不变，但任务数从 4 增至 6。未验证跨机或生产规模的耗时收益。若实际查询在默认目标下持续出现可拆的长尾任务，或拆分后小任务调度成本过高，再按相同来源、数据与并发比较任务长尾和请求耗时。
+
+<a id="local-read"></a>
+## D13 本地 Shuffle 读取 · 保留现状
+
+**目标与停止条件。** 固定输入和桶数，分别切换 A16 的读取规划、H05 的本 Worker 借用，比较任务数、实际落点和传输文件数。覆盖所有非空块且不重复，结果、丢块恢复和取消必须保持正确。若减少传输依赖当轮落点，或没有稳定的端到端收益，不调整默认策略。
+
+**三处决策。** [A16](../../modules/query/execution/src/adaptive/optimize_shuffle_with_local_read.cpp)默认开启。合格的已物化 Shuffle 可按 Map 改写，支持分布要求产生的 Exchange 和无键 Rebalance，排除 SinglePartition。现有 AQE 读再改写只接受前一种来源。广播 Hash Join 可改写探测侧。若目标并行度不少于 Map 数，每个 Map 将桶分为目标并行度除以 Map 数向下取整的组数，否则合并相邻 Map 并读全部桶。
+
+[Master](../../modules/query/runtime/master/src/query/coordinator.cpp)根据读取范围提供[位置偏好](../../modules/query/runtime/master/include/lemo/master/shuffle_metadata.hpp)。Map 范围优先考虑选中输出的 Worker，普通完整桶在两维均少于 1,000 时也可偏好持有该桶至少 20% 字节的 Worker。[调度器](../../modules/query/runtime/master/src/scheduling/scheduling.cpp)允许回退到其他可用位置。[H05](../../modules/cluster/worker/src/server.cpp)默认开启，同 Worker 的合格 Exchange 输出可以[直接借用并校验](../../modules/cluster/worker/src/shuffle_io.cpp)，关闭后即使在同一 Worker 也走传输。A16 不保证落点，H05 不改变逻辑范围。
+
+**上游对照。** Spark 4.0.1 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L68-L95) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L258-L313)对照了合并前后的并行度。[ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala#L386-L470) 和[混合读取用例](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala#L299-L355)区分执行器本地、同宿主及远端块。Lemo 沿用按 Map 选区间的规则，借用限于同一 Worker，同宿主上的另一 Worker 仍需传输。未运行上游测试。
+
+**本地对照。** [双 Worker 夹具](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)使用同一进程内两个独立 Worker 服务、文件输出、4 桶 RoundRobin，关闭合并与 Rebalance 拆分。每个 Map 读同样的四行（NULL、1、1、2），每桶一行。A16 关时按桶读，开时 3 Map 各读一整组，5 Map 分成 2、1、1、1 四组。[H05](../../modules/query/integration/tests/file_backed_aqe_fixture.hpp)仅在构造 Worker 时覆盖。每轮独立启动，各组调度落点可不同。
+
+根据选中 Attempt 的端点和实例身份统计跨 Worker 的块数。准备阶段完成后到取回结果之间，逐台核对[传输层文件计数](../../modules/foundation/transport/src/server.cpp)增量，扣除每个结果任务交付给 Master 的一个文件，得到 Shuffle 下载数。H05 开启时仅跨 Worker 的块需要下载，关闭时同 Worker 也下载。每个 Map × 桶恰好读一次，不能把文件数换算成 RPC 次数、网络字节或耗时。
+
+| Map | A16 | H05 | 结果任务 | 跨 Worker 块（两轮） | Shuffle 下载（两轮） |
+|---:|---|---|---:|---:|---:|
+| 3 | 关 | 开 | 4 | 6 / 6 | 6 / 6 |
+| 3 | 开 | 开 | 3 | 0 / 0 | 0 / 0 |
+| 5 | 关 | 开 | 4 | 10 / 10 | 10 / 10 |
+| 5 | 开 | 开 | 4 | 4 / 0 | 4 / 0 |
+| 3 | 关 | 关 | 4 | 6 / 7 | 12 / 12 |
+| 3 | 开 | 关 | 3 | 0 / 0 | 12 / 12 |
+| 5 | 关 | 关 | 4 | 10 / 10 | 20 / 20 |
+| 5 | 开 | 关 | 4 | 4 / 8 | 20 / 20 |
+
+**正确性与故障。** 各组用 DuckDB 双向 `EXCEPT ALL` 核对 NULL 和重复行。独立故障场景删除读域内最后一个 Map 的选中块，验证 Fetch 失败后只补算该 Map、重试原结果分区，另查运行中取消和释放。没有强制故障时消费者与丢块所在 Worker 相同。故障轮不计入上表。
+
+**验证索引。** 本地 Debug 基线 `b3ecfe9e9`，报告位于 `runs/test-runner`。`20261221T103406Z-9e6d3411` 的 `spark_query_stage`、`master_control`、`native_fragment_network`、`native_aqe_source_graph` 通过，覆盖规则、调度偏好、独立进程借用与下载、共享夹具默认行为。首轮 `native_range_shuffle_execution` 的新增断言把共享调度器的历史当作两个独立列表而失败。按 Stage 区分后，`20261221T103702Z-ce877269`、`20261221T103800Z-87413456` 均通过，程序 SHA-256 前缀 `2753a42c365b`。两份报告目录保留了 CTest 原始输出副本 `local-read-ctest.log`，搜索 `LOCAL_READ maps=` 复核。
+
+**结论与重开条件。** 保留 A16、H05 默认开启。小数据下两者配合减少了下载，但 3 Map 时任务数也减少，5 Map 时实际落点会影响传输。未测多机负载或端到端收益。若实际工作负载持续出现按 Map 读取后远端传输仍多、并行度下降且请求变慢，再按同一输入和并发比较每任务字节、跨机传输及等待时间。
 
 <a id="sources"></a>
 ## 上游依据与适用边界
