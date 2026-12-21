@@ -97,6 +97,9 @@ public:
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
     bool has_pending_shuffle_admission(uint32_t producer_stage) const;
+    // The read builder must first prove the complete Hash interval and actual
+    // single native partition. False leaves the pending Range admission intact.
+    bool try_admit_single_partition_sort(execution::SparkPlan::Ptr exchange) const;
     ActionProgress resolve_shuffle_admission(bool installed) const;
     execution::SparkPlan::Ptr provisional_result_plan() const;
     NativeAdaptivePlanServices::Ptr preparation_services() const;

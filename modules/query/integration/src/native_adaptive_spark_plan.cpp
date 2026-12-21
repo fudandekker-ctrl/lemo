@@ -3,6 +3,9 @@
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
@@ -261,6 +264,39 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::provisional_shuffle_plan() const 
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::conservative_shuffle_plan() const {
     auto access=e::CurrentAccess::get();
     return pending_shuffles_.empty()?e::SparkPlan::Ptr{}:access.local(pending_shuffles_.front().before);
+}
+bool NativeAdaptiveSparkPlanExec::try_admit_single_partition_sort(e::SparkPlan::Ptr exchange) const {
+    if (registry() || !services()->owns_preparation_jobs() || is_subquery() ||
+            !source_action_suspended() || !result_admission_enabled_ ||
+            pending_shuffles_.size() != 1 || pending_shuffles_.front().chosen ||
+            provisional_result_plan() || provisional_replan_plan() || provisional_shuffle_plan() != exchange)
+        return false;
+    auto access = e::CurrentAccess::get();
+    const auto range = access.cast<const e::exchange::ShuffleExchangeExec>(exchange);
+    if (!range || !services()->range_preparation_required(range) ||
+            range->child()->output_partitioning()->num_partitions() != 1) return false;
+    const auto sort = access.cast<const e::SortExec>(executed_plan());
+    if (!sort || !sort->global() || sort->test_spill_frequency() > 0 || sort->child() != conservative_shuffle_plan())
+        return false;
+    const auto required = required_distribution();
+    if (!required || !access.cast<const c::UnspecifiedDistribution>(*required)) return false;
+    return with_source_plan_scope([&] {
+        // No Range Stage has been created. Keep the actual coalesced read and
+        // certify its single partition without changing the original Hash route.
+        const auto single = c::NodeFactory<e::CoalesceExec>::make(access, 1, range->child());
+        const auto candidate = sort->with_new_children({single});
+        try {
+            const auto optimized = optimize_query_stage(candidate, true);
+            if (!optimized->fast_equals(*candidate) ||
+                    !e::exchange::ValidateRequirements::validate(*optimized, **required)) return false;
+            const auto prepared = apply_post_stage_creation_rules(optimized, supports_columnar());
+            if (!defer_result_stage(candidate, prepared)) return false;
+        } catch (const a::InvalidAQEPlanException &) {
+            return false;
+        }
+        pending_shuffles_.clear();
+        return true;
+    });
 }
 bool NativeAdaptiveSparkPlanExec::has_pending_shuffle_admission(uint32_t producer_stage) const {
     auto access = e::CurrentAccess::get();

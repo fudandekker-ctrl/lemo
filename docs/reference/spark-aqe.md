@@ -25,6 +25,13 @@
 
 普通 QueryStage 执行后可能返回输入对齐后的原生 RDD 视图。 已登记原生 reader 的 ShuffleQueryStage 普通和列式入口复用同一个缓存视图；无登记 reader 时，列式入口仍委托原 plan。固定 Spark QueryStage 的两种入口均委托 plan，本项目在已有原生 reader 分支保留 Stage 身份和复用别名，不新增物化或转换。Stage／reuse 两种入口的顺序断言已补，未编译或运行。Range 绑定保留原 Exchange 身份；结构不同时验证原 child 返回精确同一 parent RDD，并继续核对输出、排序、Schema、依赖及原桶域。最终 source Result 候选保留 QueryStages，原生视图独立通过 lowering 身份和计算等价认证，不能把编译视图写回 source 候选而破坏完成事件中的 Shuffle ID 交接。Result 注册认证实际 Submission outcome，Handler Stage 的空固定 outcome 不作为来源。普通 Stage 的原生视图经过输入对齐时，AQE reader 另核原 Exchange 返回精确同一 reader；已物化 Stage、read_source、dependency、handle、Schema 及原 reducer 域仍须逐项匹配。
 
+<a id="terminal-coalesced-sort"></a>
+**合并读取后的终端排序。** 固定 Spark 4.0.1 的 `AdaptiveSparkPlanExec.newQueryStage` 在创建 Exchange Stage 前优化子树，`AQEShuffleReadExec` 仍以合并后的 Hash 分区描述读取。全局 `SortExec` 要求 OrderedDistribution。Lemo 的有限适配发生在 [Range 采样提交前](../../modules/query/integration/src/native_read_planning.cpp)。只读查询的根为全局 Sort，自动 Range 下方为确定性分组 Hash 聚合及可选的确定性投影、过滤。聚合须直接读取已物化的自动 Hash Stage，唯一合并区间须从 0 覆盖全部原始 reducer，实际输入 RDD 也须恰有一个分区。
+
+[原 AQE 控制器](../../modules/query/integration/src/native_adaptive_spark_plan.cpp)只处理唯一待接纳且尚未创建 Stage 的终端 Range。沿用窄依赖 Coalesce(1) 证明 SinglePartition，保留全局 Sort 和原 Hash 读取。只有最终规则、分布及原生准备校验通过，才转入已有 Result 接纳流程。缺少证明、关闭 AQE、关闭合并或关闭最终阶段 Shuffle 优化均保留原路径。没有替换显式重分区、跨请求物化或新增恢复状态。
+
+`native_range_shuffle_execution` 与 `native_nested_distinct_aqe_fallback` 覆盖双 Worker 有序结果、NULL、重复输入、Union 和复用。分别在结果和回退采样计划检查缺少 Map、缺少桶及重复覆盖被拒绝，并检查运行中取消不发布结果。参考 Spark 的 `AdaptiveQueryExecSuite` 空输入及 SPARK-34899 回退用例。
+
 Range 采样与重采样替换 Result 时，移除原 Result 的读取域，按采样 Job 的验证凭据重新绑定其余读取权限。中间 Hash 生产者的 source-only 读取域仍只允许源计划控制，不能因采样没有原 Result 观察器就改用通用合并规则。后续 Job 复用同一 Stage 身份仍须通过完整定义检查。广播输入处的 Exchange 与实际生产其数据的 RDD 可属于不同物理节点；只有对应的双输入 Join 节点可按左右侧匹配计算输入。
 
 当前所选验证分开保留制品边界：`runs/test-runner/q2-aqe-aligned-final-execute-20261204` 的 Exchange 回执、Gather、Hash、计算键 Broadcast、source graph、普通 Shuffle Join、Broadcast 缓存和转发八项通过；其 Range 新夹具当时未通过。后续仅修改相关夹具并补齐 Range 输入适配后，`q2-aqe-empty-pruning-execute-20261204` 的 Range 全场景通过，`q2-aqe-grouped-range-port-execute-20261204` 的独立 `native_range_key_ports` 通过。早期 `q2-aqe-final-seven-execute-20261204` 为前一实现的七项证据，不外推为最终整仓或完整 AQE 通过。以上运行均核对所属容器清理成功。最新边界补验见下文，早期报告整体失败时只引用其实际通过子项。

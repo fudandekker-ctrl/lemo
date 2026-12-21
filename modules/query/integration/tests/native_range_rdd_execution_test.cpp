@@ -751,15 +751,19 @@ public:
         check(stage!=query.stages.end() && stage->native_fragment && is_native_range_sample(*stage->native_fragment),
             "prepared AQE issued an unrelated preparation action");
         sample_widths.push_back(stage->tasks.size());
-        if(stage->tasks.size()==1 && proof_checks==0) {
-            const auto &task=stage->tasks.front();
+        check_group_coverage(query, *stage);
+        return create(true).execute_result(query,QueryResultDelivery::LocalFile);
+    }
+    void check_group_coverage(const CompiledQuery &query, const PlanStage &stage) {
+        if(stage.tasks.size()==1 && proof_checks==0) {
+            const auto &task=stage.tasks.front();
             for(size_t i=0;i<task.inputs.size();++i) {
                 const auto &input=task.inputs[i];
                 if(!input.shuffle || !input.producer || input.shuffle->map_end<=input.shuffle->map_begin+1 ||
                         input.shuffle->bucket_end<=input.producer->partition+1)continue;
                 for(int defect:{0,1,2}) {
                     auto invalid=static_cast<const ExecutionPlan &>(query);
-                    auto bad=std::find_if(invalid.stages.begin(),invalid.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
+                    auto bad=std::find_if(invalid.stages.begin(),invalid.stages.end(),[&](const auto &value){return value.id==stage.id;});
                     auto &changed=bad->tasks.front();
                     if(defect==0)--changed.inputs[i].shuffle->map_end;
                     else if(defect==1)--changed.inputs[i].shuffle->bucket_end;
@@ -775,7 +779,6 @@ public:
                 break;
             }
         }
-        return create(true).execute_result(query,QueryResultDelivery::LocalFile);
     }
     DeliveredQueryResult result(CompiledQuery query, std::optional<uint32_t> cancel_task = {}) {
         for(const auto &stage:query.stages)for(const auto &task:stage.tasks)
@@ -955,6 +958,18 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
         }
     }
 }
+const PlanStage &single_sort_result(const CompiledQuery &query, const PreparedJobs &jobs) {
+    check(jobs.sample_widths.empty() && !jobs.hash_map_widths.empty(),
+        "coalesced terminal Sort must retain the Hash writer and omit Range sampling");
+    for (const auto &stage : query.stages)
+        for (const auto &exchange : stage.exchanges)
+            check(exchange.kind != ExchangeKind::Range, "coalesced terminal Sort retained a Range Exchange");
+    const auto result = std::find_if(query.stages.begin(), query.stages.end(),
+        [&](const auto &stage) { return stage.id == query.result_stage; });
+    check(result != query.stages.end() && result->tasks.size() == 1 && query.result_action_factory,
+        "coalesced terminal Sort lost its single prepared Result action");
+    return *result;
+}
 void prepared_source_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
     const auto file=directory.path/"prepared-source.parquet";
     d::DuckDB db;d::Connection oracle(db);
@@ -962,7 +977,8 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
     check(!written->HasError(),"prepared AQE source creation failed");
     const auto fixed=discover_parquet_table({file,file,file});
     const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
-    for(int mode:{0,1,2}) {
+    // Default, AQE off, coalescing off, final-stage optimization off, running cancellation.
+    for(int mode:{0,1,2,3,4}) {
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -979,9 +995,21 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         check(conf->num_shuffle_partitions()==4 && conf->default_num_shuffle_partitions()==4,
             "initial and AQE requirements must share the frozen query partition budget");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+        if (mode == 3) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","false");
         PreparedJobs jobs(directory.path/("prepared-"+std::to_string(mode)),workers);
         const auto compiled=app.compile(query,{{"orders",fixed}},conf,preparation.configure,
             preparation.identity,preparation.session,[]{},{},&jobs);
+        if (mode == 0 || mode == 4) {
+            const auto &result_stage = single_sort_result(compiled.query, jobs);
+            check(jobs.prefix_calls == 1 && jobs.hash_map_widths == std::vector<size_t>{3},
+                "complete Hash read must retain its three maps and avoid Range preparation");
+            for (const auto &stage : compiled.query.stages)
+                jobs.check_group_coverage(compiled.query, stage);
+            if (mode == 4) {
+                (void)jobs.result(compiled.query, result_stage.tasks.front().id);
+                continue;
+            }
+        }
         const auto result=jobs.result(compiled.query);
         const auto actual=values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
         const auto expected=values(oracle,"SELECT key,count(*) FROM "+source+" GROUP BY key ORDER BY key DESC NULLS FIRST");
@@ -994,10 +1022,10 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         }
         check(actual==expected,
             "prepared AQE changed grouped NULLs, duplicate-file multiplicity or global ordering");
-        check(!jobs.sample_widths.empty() && jobs.sample_widths.front()==(mode==0?1U:4U),
+        if (mode != 0) check(!jobs.sample_widths.empty() && jobs.sample_widths.front()==(mode==3?1U:4U),
             "Range sampled an uncoalesced child or changed the disabled-optimization domain");
         check((jobs.prefix_calls>0)==(mode!=1),"AQE disabled path acquired source preparation actions");
-        if(mode==0)check(jobs.proof_checks==3,"coalesced grouping fixture did not exercise its malformed-domain controls");
+        if(mode==0 || mode==3)check(jobs.proof_checks==3,"coalesced grouping fixture did not exercise its malformed-domain controls");
     }
 }
 class PreparedSingleInput final : public c::Rule<c::LogicalPlan> {
@@ -1285,10 +1313,11 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
     const bool reused_single=single_mode==8 || reused_hash;
     const bool broadcast_join=single_mode!=0 && !reused_single;
     const bool cartesian=(single_mode&4U)!=0;
-    for(unsigned empty_mode:{0U,1U,2U,3U})for(bool aqe:{false,true}) {
+    for(unsigned empty_mode:{0U,1U,2U,3U})for(bool aqe:{false,true})for (bool final_shuffle : {true, false}) {
+        if (!final_shuffle && (broadcast_join || !aqe || !source_preparation)) continue;
         if (!broadcast_join && empty_mode>=2) continue;
         const bool empty=empty_mode&1U,empty_build=empty_mode&2U;
-        const auto root=directory.path/("prepared-single-"+std::to_string(single_mode)+"-"+std::to_string(empty_mode)+"-"+std::to_string(aqe)+(reused_hash?"-source-"+std::to_string(source_preparation):""));
+        const auto root=directory.path/("prepared-single-"+std::to_string(single_mode)+"-"+std::to_string(empty_mode)+"-"+std::to_string(aqe)+(final_shuffle?"":"-final-off")+(reused_hash?"-source-"+std::to_string(source_preparation):""));
         fs::create_directories(root);
         std::cerr<<"prepared_single_case mode="<<single_mode<<" empty="<<empty_mode<<" aqe="<<aqe<<'\n';
         const auto left_file=root/"left.parquet",right_file=root/"right.parquet";
@@ -1365,6 +1394,7 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.adaptive.enabled",aqe?"true":"false");
+        if (!final_shuffle) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "false");
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
@@ -1407,6 +1437,10 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         // CoalesceShufflePartitions excludes REPARTITION_BY_NUM: explicit
         // four-bucket Hash stays four; the ordinary Union fixture may coalesce.
         const auto expected_width=!broadcast_join && aqe && source_preparation?1U:4U;
+        if (expected_width == 1 && final_shuffle && !(reused_single && expected_rows.empty())) {
+            single_sort_result(compiled.query, jobs);
+            continue;
+        }
         // Runtime empty-Join propagation may eliminate the complete Range
         // subtree after preparation. Only an independently verified empty
         // result may omit sampling; any retained sampler keeps its exact domain.

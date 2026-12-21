@@ -64,6 +64,7 @@
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -591,6 +592,24 @@ public:
                         return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(child));
                     })) return false;
         return true;
+    }
+    static bool single_complete_hash_read(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr input) {
+        while (::lemo::is_native_projection(input) || access.cast<const e::FilterExec>(input)) {
+            if (!deterministic(input)) return false;
+            input = input->children().front();
+        }
+        const auto aggregate = access.cast<const e::aggregate::HashAggregateExec>(input);
+        if (!aggregate || aggregate->grouping_expressions().empty() || !deterministic(aggregate)) return false;
+        input = aggregate->child();
+        const auto read = access.cast<const e::adaptive::AQEShuffleReadExec>(input);
+        if (!read || !read->is_coalesced_read() || read->partition_specs().size() != 1) return false;
+        const auto stage = access.cast<const e::adaptive::ShuffleQueryStageExec>(read->child());
+        if (!stage || !stage->is_materialized() ||
+                stage->shuffle()->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+                !access.cast<const c::HashPartitioning>(stage->shuffle()->output_partitioning())) return false;
+        const auto *spec = dynamic_cast<const e::CoalescedPartitionSpec *>(read->partition_specs().front().get());
+        return spec && spec->start_reducer_index == 0 && spec->end_reducer_index > 1 &&
+            spec->end_reducer_index == stage->runtime()->num_partitions(stage->shuffle());
     }
     static bool single_fixed_partition(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &child,
             bool allow_join) {
@@ -1126,6 +1145,12 @@ public:
                 "Range preparation supports the actual ordinary global Sort Exchange only");
             auto parent=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
             require_range(bool(parent),"Range preparation requires its actual native child RDD");
+            if (controller_ && !table_write && conf.adaptive_apply_final_stage_shuffle_optimizations() &&
+                    conf.coalesce_shuffle_partitions_enabled() && parent->get_num_partitions() == 1 &&
+                    exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
+                    !exchange->advisory_partition_size() && deterministic(enclosing) &&
+                    single_complete_hash_read(access, exchange->child()) &&
+                    access.local(controller_)->try_admit_single_partition_sort(exchange)) return false;
             auto source=parent;
             bool legacy=true;
             while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
