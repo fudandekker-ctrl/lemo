@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 分组聚合阶段对照
+
+`python3 scripts/run_tests.py --tests pg_aggregate_stages` 显式选择本机 PG、旧 Catalog、Iceberg 和双 Worker 串行实验。用 `--case striped_wide_off` 可选单项。固定四个等行数文件、四分区，关闭 AQE 和小文件合并。每项共 65,536 行。`low` 有 64 组，`striped` 和 `clustered` 有相同的 16,384 组和相同的输入行多重集，每键四行分散在四文件或集中在一个文件。`narrow` 仅 SUM，`wide` 另加 COUNT(*)、COUNT(amount)、MIN 和 MAX。后缀 `on`、`off` 控制 Master 的 P07。
+
+每项独立启动并预热一次，连续四次计时到取完所有结果，单独执行 EXPLAIN 和一次开启 trace 的诊断查询。每次都按键对照 Python 计算的完整结果，包括全 NULL 组。用例 `artifacts` 中的 `aggregate-plan.txt` 和 `aggregate-stages.json` 保存计划、文件及输入摘要、资源、开关、各轮耗时和阶段事件。跨用例对比先核对输入与资源。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#aggregate-stages)。
+
 ## 初始广播 Join 对照
 
 `python3 scripts/run_tests.py --tests pg_initial_broadcast` 显式选择本机 PG、旧 Catalog 和 Iceberg 左外等值 Join 实验，串行运行。可用 `--case larger_two_forced` 选择单项。`tiny`、`larger` 分别使用 256 和 32,768 行右表，`one`、`two` 表示 Worker 数。`auto` 使用默认配置，`disabled` 只将初始阈值设为 -1，`forced` 只指定 broadcast-right。固定四分区，关闭 AQE 和小文件合并。左表 65,536 行分四个文件，含重复键、空键和未匹配键。右表单文件、键唯一。

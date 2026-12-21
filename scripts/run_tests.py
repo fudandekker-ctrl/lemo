@@ -185,7 +185,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]
             or (suite == 'tooling' and (tiers[name] == 'check' or name in TOOLING_BEHAVIOR_MAIN))}
-    for optional in ('pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
+    for optional in ('pg_aggregate_stages', 'pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
                      'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real',
                      'pg_hdfs_iceberg_master_scan_join_pruning_real',
                      'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real',

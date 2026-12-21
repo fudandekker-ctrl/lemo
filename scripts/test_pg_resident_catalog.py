@@ -94,7 +94,12 @@ BROADCAST_CASES = {f'{size}_{workers}_{mode}': (rows, count, mode)
                    for workers, count in [('one', 1), ('two', 2)]
                    for mode in ('auto', 'disabled', 'forced')}
 
+AGG_CASES = {f'{layout}_{width}_{mode}': (layout, width, mode)
+             for layout in ('low', 'striped', 'clustered')
+             for width in ('narrow', 'wide') for mode in ('on', 'off')}
+
 CATALOG_CASES = (
+    *AGG_CASES,
     *BROADCAST_CASES,
     *PACK_CASES,
     *GROUP_CASES,
@@ -172,7 +177,12 @@ def main():
         table = create_table('sales.orders')
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
         worker_count = 2 if case in PARTITION_CASES or case in SCAN_EXPERIMENTS else 1
-        if case in BROADCAST_CASES:
+        if case in AGG_CASES:
+            from aggregate_stages import prepare_aggregate, measure_aggregate
+            layout, width, mode = AGG_CASES[case]
+            worker_count = 2
+            dataset = prepare_aggregate(table, arrow, layout, width)
+        elif case in BROADCAST_CASES:
             from initial_broadcast import prepare_join, measure_join
             build_rows, worker_count, mode = BROADCAST_CASES[case]
             dimension = create_table('sales.dimension')
@@ -206,6 +216,9 @@ def main():
         commit('initial',0,first_uri)
         timing_phase('master_start')
         policy = []
+        if case in AGG_CASES:
+            policy = ['--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off',
+                      '--query-state-aggregates-enabled', mode]
         if case in BROADCAST_CASES:
             commit('dimension', 0, dimension.metadata_location, dimension, 'sales.dimension')
             policy = ['--master-catalog-table', 'dimension=sales.dimension',
@@ -236,7 +249,7 @@ def main():
             start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
         worker_pids = [process.pid for process in processes[-worker_count:]]
         # The response-loss proxy replays message bodies without query trace metadata.
-        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, SCAN_EXPERIMENTS, BROADCAST_CASES)):
+        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, SCAN_EXPERIMENTS, BROADCAST_CASES, AGG_CASES)):
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -259,6 +272,9 @@ def main():
             return [json.loads(line) for line in (root/name).read_bytes().split(b'\n')[:-1]
                     if line.startswith(b'{')]
 
+        if case in AGG_CASES:
+            measure_aggregate(root, query, records, case, width, mode, dataset)
+            return
         if case in BROADCAST_CASES:
             measure_join(root, query, records, case, mode, worker_pids, dataset)
             return
