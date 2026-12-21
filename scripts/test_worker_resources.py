@@ -15,7 +15,9 @@ def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-from rpc_fixture import rpc, convert
+import grpc
+from grpc_transport import channel, call as typed_call, _messages
+from rpc_fixture import rpc, convert, identity, values
 
 
 class Worker:
@@ -99,6 +101,84 @@ class Worker:
         return self.root / ('session-' + self.session) / 'tasks' / key
 
 
+def short_requests(worker, label):
+    messages = _messages()
+    for index in range(20):
+        query = label + str(index)
+        task = convert('resource-task', quote(query) + ' constant')
+        key = 'q' + query.encode().hex() + '-stage-0-task-0-attempt-0'
+        yield (messages.SubmitTaskRequest(incarnation=worker.session,
+                                         task=convert('decode-remote', task, values().RemoteTask)),
+               messages.TaskRequest(incarnation=worker.session, identity=identity(key)))
+
+
+def check_full_worker(worker, connection, request):
+    submit, status = request
+    assert worker.call(7, '') == '2 2 0'
+    for method, body, code in (
+            ('SubmitTask', submit, grpc.StatusCode.RESOURCE_EXHAUSTED),
+            ('TaskStatus', status, grpc.StatusCode.NOT_FOUND)):
+        try:
+            typed_call(connection, 'Worker', method, body)
+        except grpc.RpcError as error:
+            assert error.code() == code, error
+            if method == 'SubmitTask':
+                assert 'capacity busy' in error.details(), error
+        else:
+            raise AssertionError(f'{method} unexpectedly succeeded on a full Worker')
+    assert worker.call(7, '') == '2 2 0'
+
+
+def observe_short_tasks(connection, requests, background):
+    # One outstanding request. Durations include loopback RPC and polling.
+    samples = []
+    start = time.monotonic_ns()
+    for submit, status in requests:
+        begin = time.monotonic_ns()
+        typed_call(connection, 'Worker', 'SubmitTask', submit)
+        while True:
+            result = typed_call(connection, 'Worker', 'TaskStatus', status)
+            if result.state not in ('queued', 'running'):
+                break
+            assert time.monotonic_ns() - begin < 15_000_000_000, result
+            time.sleep(.001)
+        assert result.state == 'succeeded' and result.executions == 1 and result.HasField('result'), result
+        wait_capacity(connection, submit.incarnation, background)
+        samples.append(time.monotonic_ns() - begin)
+    return {'elapsed_ns': time.monotonic_ns() - start, 'latency_ns': samples}
+
+
+def check_slot_recovery(worker, keys, expected):
+    mixed = list(short_requests(worker, 'mixed'))
+    idle = list(short_requests(worker, 'idle'))
+    with channel(worker.endpoint) as connection:
+        check_full_worker(worker, connection, mixed[0])
+        worker.call(8, keys[0])
+        worker.wait(keys[0], 'cancelled')
+        assert worker.call(3, keys[1]).startswith('running '), 'cancel affected another connection'
+        # Retry the identical rejected Attempt only after the first execution exits.
+        wait_capacity(connection, worker.session, 1)
+        loaded = observe_short_tasks(connection, mixed, 1)
+        assert worker.call(3, keys[1]).startswith('running ')
+        assert (worker.task_root(keys[1]) / 'resources.txt').read_text() == expected
+        worker.call(8, keys[1])
+        worker.wait(keys[1], 'cancelled')
+        wait_capacity(connection, worker.session, 0)
+        unloaded = observe_short_tasks(connection, idle, 0)
+    return {'one_long': loaded, 'idle': unloaded}
+
+
+def wait_capacity(connection, session, background):
+    request = _messages().WorkerSession(incarnation=session)
+    deadline = time.monotonic() + 5
+    while True:
+        capacity = typed_call(connection, 'Worker', 'Capacity', request)
+        if (capacity.slots, capacity.running, capacity.queued) == (2, background, 0):
+            return
+        assert time.monotonic() < deadline, (capacity, background)
+        time.sleep(.001)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable', type=Path)
@@ -141,13 +221,7 @@ def main():
                 time.sleep(.01)
             else:
                 raise RuntimeError('both configured slots did not run concurrently')
-            worker.call(8, keys[0])
-            worker.wait(keys[0], 'cancelled')
-            assert worker.call(3, keys[1]).startswith('running '), 'cancel affected another connection'
-            for key in keys[1:]:
-                assert (worker.task_root(key) / 'resources.txt').read_text() == expected
-                worker.call(8, key)
-                worker.wait(key, 'cancelled')
+            admission = check_slot_recovery(worker, keys, expected)
             for i in range(2):
                 key = worker.submit('after' + str(i), 'constant')
                 worker.wait(key, 'succeeded')
@@ -312,7 +386,7 @@ def main():
             worker.wait(key, 'succeeded')
         finally:
             worker.stop()
-    print(json.dumps({'result': 'PASS', 'invalid_budgets': 16, 'concurrent_slots': 2,
+    print(json.dumps({'result': 'PASS', 'invalid_budgets': 16, 'concurrent_slots': 2, 'admission': admission,
                       'worker_threads': 5, 'worker_memory_bytes': 128000001,
                       'cancel_recovery': True, 'oom_no_publication': True,
                       'draining_restart': ['shared']}))

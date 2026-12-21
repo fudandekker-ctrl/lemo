@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split)、[D13 本地 Shuffle 读取](#local-read) 与 [D14 小块批量拉取](#batch-fetch) 在本地小数据范围内保留现状。共 15 项决策，保留现状 14 项，D15 Worker 并发准入等待并发证据。评估中、待验收和已完成各 0 项。B01 属于正确性修复，不计入决策总数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split)、[D13 本地 Shuffle 读取](#local-read)、[D14 小块批量拉取](#batch-fetch) 与 [D15 Worker 并发准入](#worker-admission) 在本地小数据范围内保留现状。首轮已评估全部 15 项决策，均保留现状。评估中、待验收和已完成各 0 项。B01 属于正确性修复，不计入决策总数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [D14](#batch-fetch) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [D14](#batch-fetch) · [D15](#worker-admission) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -57,7 +57,7 @@
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
-| D15 Worker 并发准入 | R01–R03、E01–E05 定义容量与引擎边界。待有并发证据 | 队列时间、内存压力及临时存储同时可测时评估并发 | 固定硬上限，核对吞吐、尾延迟、公平性、取消和恢复，禁止在查询间改共享实例全局设置 |
+| D15 Worker 并发准入 | R01–R03、E01–E05 定义容量与引擎边界。[保留现状](#worker-admission) | 队列时间、内存压力及临时存储同时可测时评估并发 | 固定硬上限，核对吞吐、尾延迟、公平性、取消和恢复，禁止在查询间改共享实例全局设置 |
 
 **暂不作为自适应目标。** O01、O02、O10、O11 与 P05、P06 先沿用现有合法性与资格判断，出现可复现的成本反例再拆项。H06–H10、R03–R10 和引擎资源上限作为约束或运维策略，不能为了优化自行放宽。退役参数不重新开放，A05、A06 对应的配对拆分缺少生产安装路径。内部规则排除、强制应用及迭代保护不自动切换。
 
@@ -481,6 +481,28 @@
 **验证索引。** 基于 `a6c844d59` 的本地 Debug，`runs/test-runner/20261221T105129Z-d77e1c87` 下 `shuffle_batch`、`worker_multi_fetch_cost`、`worker_shuffle_io_retry`、`worker_shuffle_busy`、`worker_input_budget` 均通过。随后将七组边界对照拆成独立 GoogleTest 用例，跨来源服务只接受各自的键，取消时按输入编号核对回调。复跑 `runs/test-runner/20261221T105958Z-ee72a27e` 中的七组对照和原有故障与传输组全部通过，`shuffle_batch_test` 的 SHA-256 前缀为 `25c3fff56452`。表中计数取自复跑目录的 `batch-fetch-ctest.log` 中的 `BATCH_FETCH case=`。
 
 **结论与重开条件。** 保留 H11 默认开启、最多两块及合计 1 MiB 限制。符合条件的一对小块少一次 RPC，逻辑块数和接收缓冲需求不变。未测真实跨机流量、查询耗时或并发吞吐。若线上同源小块占比高且请求开销主导，再以相同输入、并发和预算对照等待时间、吞吐及尾延迟，评估是否需要调整批次。
+
+<a id="worker-admission"></a>
+## D15 Worker 并发准入 · 保留现状
+
+**决策。** 保留 `worker_slots` 默认 2 和现有进程压力保护。满槽时拒绝未预取消的新执行请求，释放一槽后原请求可以重试，另一槽中的任务继续运行。本次未发现需要按查询调整共享实例设置的依据。R02 是规划并行度，不能用它替代 Worker 准入，见[资源参数](query-parameters.md#worker-budget)。
+
+**准入和退出。** [WorkerServer](../../modules/cluster/worker/src/server.cpp) 在接纳时检查配置状态和内存余量。[TaskRuntime](../../modules/cluster/worker/src/task_runtime.cpp) 对已登记请求先核对重放，新任务按尚未释放的执行数检查槽位，排队也占槽。满槽时未预取消的新执行请求返回 Busy，不新增回执。预取消请求可登记取消回执，不占执行槽。配置或内存未就绪也会返回 Busy，不能只凭错误码判断原因。执行退出才归还槽位，收到终态后仍须核对容量。进程有上限时，[MemoryAdmission](../../modules/cluster/worker/src/memory_admission.hpp) 在 RSS 达到约 90% 时暂停，回落至约 80% 时解除暂停，接纳还需留出实例内存预算的 1/8。没有可用上限时不启用该保护。详见[进程压力准入](../design/worker.md#实例与-shuffle-存储计费及进程压力准入)。
+
+**本地并发对照。** [worker_resources](../../scripts/test_worker_resources.py) 在同一回环 Worker 上固定两槽、5 线程、128,000,001 B 实例内存和 64 MiB 临时空间。两个长任务都在运行时，提交短任务返回 `RESOURCE_EXHAUSTED`，查该任务为 `NOT_FOUND`，前后容量均为运行 2、排队 0。取消第一个长任务并等到运行 1、排队 0 后，重试同一请求。短任务逐个提交，每个执行一次、成功并返回结果清单。第二个长任务在首组结束时仍在运行，取消并排空后再测空载组。
+
+| 背景负载（按执行顺序） | 短任务成功数 | 观测完成率（个/秒） | 中位数 ms | P95 ms | 最大值 ms |
+|---|---:|---:|---:|---:|---:|
+| 一个长任务 | 20/20 | 447.2 | 2.202 | 2.539 | 2.757 |
+| 空载 | 20/20 | 451.5 | 2.208 | 2.380 | 2.494 |
+
+请求预先构造，复用同一 gRPC 通道。单次从提交到观察到终态和容量恢复，含 RPC 与 1 ms 间隔轮询。完成率按 20 除以整组秒数，P95 取升序第 19 个样本。满槽拒绝和等待取消不计入。每组仅一轮，顺序固定，无法分离预热及轮询误差。结果只说明短任务能完成，长任务保持运行状态不能证明其计算进展或公平性。
+
+**故障与引擎边界。** 同一入口还检查配置排空、三槽并发、重启及 OOM 后无输出并可复用。独立的 [RSS 边界](../../modules/cluster/worker/tests/memory_budget_test.cpp) 用模拟读数验证暂停、恢复和未知值，[引擎测试](../../modules/engine/executor/tests/engine_output_contract_test.cpp) 验证降额失败保留原预算和 256 KiB 临时空间耗尽后释放。对照 DuckDB 2.0.0 的 `TemporaryMemoryManager::UpdateState`、[调度公平性测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_scheduler_fairness.cpp)与[临时空间测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/storage/temp_directory/max_swap_space_error.test)，实例内的保留量、局部调度和溢写继续由 DuckDB 负责。未运行上游测试。
+
+**验证索引。** 基于 `8fa5b77b3` 的本地 Debug，`runs/test-runner/20261221T112752Z-50aec87b` 中 `worker_resources`、`worker_memory_budget`、三项 `memory_admission_*`、`cluster_runtime_boundaries`、`worker_task_runtime` 和 `engine_output_contract` 通过。两组原始纳秒样本在 `main-it-results.xml` 的 `admission` 字段。测试结束后单独计算并保存在同目录 `admission.sha256` 的 Worker 夹具和 Python 脚本 SHA-256 前缀分别为 `02956d7f6aa5`、`edec3b4486d2`。
+
+**重开条件。** 本轮绕过 Master，未测调度排队时间，未同时施加 RSS 和临时空间压力。若持续出现排队或长短任务相互阻塞，先关联同一时间窗的等待、Busy、RSS、溢写、任务进度和取消释放，再在相同硬上限下交替比较固定与自适应准入的吞吐、尾延迟和公平性。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

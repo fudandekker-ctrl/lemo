@@ -30185,21 +30185,17 @@
       "namespace": "main",
       "command": "lemo_it_scenario_test worker_resources -1 -- \"${LEMO_S3_TEST_PYTHON}\" \"${CMAKE_SOURCE_DIR}/scripts/test_worker_resources.py\" $<TARGET_FILE:lemo>",
       "sources": [
-        "modules/application/src/cluster.cpp",
-        "modules/application/src/internal_execution.cpp",
         "modules/application/src/main.cpp",
-        "modules/application/src/metadata_cli.cpp",
-        "modules/application/src/open_table_execution.cpp",
         "scripts/test_worker_resources.py"
       ],
       "source_sha256": {
-        "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
-        "scripts/test_worker_resources.py": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+        "modules/application/src/main.cpp": "e801eaccaa1f879ad4117eb15a71173da84b85a60d490d57dcdc739a54d8ad58",
+        "scripts/test_worker_resources.py": "edec3b4486d289a7740d6687aab055e9aaf8c7d7187ebd3cd6a5b0f8d5e89250"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "4c8e42e97792d20b64832b01862c94678167d648",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -34064,8 +34060,8 @@
     "total_entries": 361,
     "pending": 0,
     "partial": 0,
-    "static_reviewed": 360,
-    "needs_recheck": 1,
+    "static_reviewed": 359,
+    "needs_recheck": 2,
     "distinct_reviewed_scenarios": 1439
   }
 }
