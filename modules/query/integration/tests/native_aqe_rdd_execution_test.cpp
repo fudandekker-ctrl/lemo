@@ -3360,9 +3360,60 @@ private:
     bool round_robin_;
 };
 
+enum class RebalancePolicy { Disabled, DefaultTarget, TinyTarget };
+
+void check_rebalance_reads(const ExecutionPlan &plan, const PlanStage &consumer,
+        const CoalescedDriverFacts &facts, bool round_robin, bool split, const char *scenario) {
+    const PlanShuffleDomains domains(plan);
+    std::set<std::pair<uint32_t, uint32_t>> cells;
+    uint64_t total = 0, largest = 0;
+    std::vector<uint64_t> rows;
+    // Measure the first published input, independent of subsequent loss and retry.
+    check(!facts.generations.empty(), "missing Rebalance input");
+    const auto &source = *facts.generations.front();
+    for (const auto &task : consumer.tasks) {
+        check(task.inputs.size() == 1 && task.inputs.front().producer && task.inputs.front().shuffle,
+            "expected a single Rebalance rectangle");
+        const auto &input = task.inputs.front();
+        const auto &domain = domains.check(input);
+        const auto &ref = *input.producer;
+        const auto &range = *input.shuffle;
+        check(ref.stage_id == source.statistics.stage_id && domain.maps->size() == 3 &&
+            domain.buckets == 4 && range.bucket_end == ref.partition + 1,
+            "Rebalance changed its original mapper or reducer domain");
+        uint64_t bytes = 0, count = 0;
+        for (auto index = range.map_begin; index < range.map_end; ++index) {
+            const auto id = domain.maps->at(index);
+            check(cells.emplace(id, ref.partition).second, "overlapping Rebalance rectangles");
+            const auto &maps = source.blocks.producers;
+            const auto map = std::find_if(maps.begin(), maps.end(),
+                [&](const auto &item) { return item->identity.task_id == id; });
+            check(map != maps.end(), "missing published Rebalance mapper");
+            for (const auto &file : (*map)->outputs) {
+                if (file.port != ref.port || file.partition != ref.partition || !file.rows) continue;
+                count += file.rows;
+                bytes += file.bytes;
+            }
+        }
+        rows.push_back(count);
+        largest = std::max(largest, bytes);
+        total += bytes;
+    }
+    std::sort(rows.begin(), rows.end());
+    const auto expected = round_robin ? std::vector<uint64_t>(12, 1) :
+        split ? std::vector<uint64_t>{0,0,0,3,3,3} : std::vector<uint64_t>{0,0,0,9};
+    check(cells.size() == 12 && rows == expected && largest > 0, "wrong Rebalance coverage or row distribution");
+    std::cout << "REBALANCE_READ scenario=" << scenario << " tasks=" << rows.size()
+              << " cells=" << cells.size() << " largest_rows=" << rows.back()
+              << " total_bytes=" << total << " largest_bytes=" << largest << '\n';
+}
+
 void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers,
-        bool graph_replay,bool split,bool nested=false,bool lose_map=false,bool round_robin=false) {
-    const auto scenario=round_robin?"round-robin-writer-loss":lose_map?"writer-loss":nested?"writer":graph_replay?"graph":split?"default":"disabled";
+        bool graph_replay, RebalancePolicy policy, bool nested=false,bool lose_map=false,bool round_robin=false) {
+    const bool split = policy == RebalancePolicy::TinyTarget;
+    const auto scenario = round_robin ? "round-robin-writer-loss" : lose_map ? "writer-loss" :
+        nested ? "writer" : graph_replay ? "graph" : split ? "tiny" :
+        policy == RebalancePolicy::DefaultTarget ? "default-target" : "disabled";
     const auto root=directory.path/("source-rectangle-"+std::string(scenario));
     fs::create_directories(root);
     DuckDBExecutor oracle((root/"oracle").string());
@@ -3391,9 +3442,11 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     conf->set_conf_string("spark.sql.adaptive.enabled","true");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
-    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+    if (policy != RebalancePolicy::DefaultTarget)
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
     conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
-    conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
+    conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",
+        policy == RebalancePolicy::Disabled ? "false" : "true");
     auto query=test::scan_query_fixture("source_rectangles",fixed);
     auto facts=std::make_shared<CoalescedDriverFacts>();
     auto execution=application.compile(query,{{"source_rectangles",fixed}},conf,[&](e::PlanningOwnerAccess &) {
@@ -3492,6 +3545,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
                 return shape;
             }());
     }
+    check_rebalance_reads(installed, *consumer, *facts, round_robin, split, scenario);
     if (nested) check(terminal!=installed.stages.end() && terminal->tasks.size()==4 &&
             std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
                 return task.inputs.size()==1 && task.inputs.front().producer && task.inputs.front().shuffle &&
@@ -5038,9 +5092,10 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             return;
         }
         const auto rebalance_result_cases = [&] {
-            source_rebalance_rectangle_replay(directory,workers,true,true);
-            source_rebalance_rectangle_replay(directory,workers,false,true);
-            source_rebalance_rectangle_replay(directory,workers,false,false);
+            source_rebalance_rectangle_replay(directory,workers,true,RebalancePolicy::TinyTarget);
+            source_rebalance_rectangle_replay(directory,workers,false,RebalancePolicy::TinyTarget);
+            source_rebalance_rectangle_replay(directory,workers,false,RebalancePolicy::DefaultTarget);
+            source_rebalance_rectangle_replay(directory,workers,false,RebalancePolicy::Disabled);
         };
         if (rebalance_only) {
             rebalance_result_cases();
@@ -5068,9 +5123,9 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_broadcast_join_replan(directory,fixed,source,workers);
             source_shuffle_join_replan(directory,workers);
             rebalance_result_cases();
-            source_rebalance_rectangle_replay(directory,workers,true,true,true);
-            source_rebalance_rectangle_replay(directory,workers,true,true,true,true);
-            source_rebalance_rectangle_replay(directory,workers,true,true,true,true,true);
+            source_rebalance_rectangle_replay(directory,workers,true,RebalancePolicy::TinyTarget,true);
+            source_rebalance_rectangle_replay(directory,workers,true,RebalancePolicy::TinyTarget,true,true);
+            source_rebalance_rectangle_replay(directory,workers,true,RebalancePolicy::TinyTarget,true,true,true);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

@@ -2401,6 +2401,25 @@ void optimize_skew_in_rebalance_partitions() {
     conf->set_conf_string("spark.sql.adaptive.rebalancePartitionsSmallPartitionFactor","0.2");
     auto factor_read = cast<aq::AQEShuffleReadExec>(rule->apply(factor.first));
     check(factor_read && factor_read->partition_specs().size() == 2,"stage advisory overrides lower global advisory");
+    // With a 100 byte target neither limit is inclusive. Isolate each merge
+    // condition by keeping the other exactly at its boundary.
+    auto small_tail = stage({120}, {{101,19}});
+    auto small_pair = stage({119}, {{99,20}});
+    auto boundary = stage({120}, {{100,20}});
+    check(rule->apply(small_tail.first) == small_tail.first &&
+        rule->apply(small_pair.first) == small_pair.first &&
+        small_tail.second->block_reads == 1 && small_pair.second->block_reads == 1,
+        "merge back below the small fragment or combined size limit");
+    auto boundary_read = cast<aq::AQEShuffleReadExec>(rule->apply(boundary.first));
+    check(boundary_read && boundary_read->partition_specs().size() == 2,
+        "exactly 20% tail and 120% combined size retain both reads");
+    for (int32_t map = 0; map < 2; ++map) {
+        const auto *part = dynamic_cast<const e::PartialReducerPartitionSpec *>(
+            boundary_read->partition_specs()[map].get());
+        check(part && part->reducer_index == 0 && part->start_map_index == map &&
+            part->end_map_index == map + 1 && part->data_size == (map == 0 ? 100 : 20),
+            "fragment boundary changed the original Map range or byte count");
+    }
     for (const auto &value : {"0","1","-0.1"}) rejects([&] { conf->set_conf_string("spark.sql.adaptive.rebalancePartitionsSmallPartitionFactor",value); });
     for (const auto origin : {O::ENSURE_REQUIREMENTS,O::REPARTITION_BY_COL,O::REPARTITION_BY_NUM,O::REQUIRED_BY_STATEFUL_OPERATOR}) {
         auto other = stage({300},{{100,100,100}},origin);
