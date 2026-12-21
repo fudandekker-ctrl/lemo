@@ -20208,7 +20208,7 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/native_planning/tests/local_ndv_test.cpp": "e9e83eea9b43f9c55e1dd335778093d6ec8241ea479ad2307a769f2a79281cd7",
+        "modules/query/native_planning/tests/local_ndv_test.cpp": "a0e3c240ccde58b3e8c0d61a1787727de098a0b249d7f361ca7761110ab51085",
         "modules/query/native_planning/tests/state_codec_contracts.hpp": "1700823db52c8bd7cd569906d1b4a62ab6f2caf6297303ef10c66e2759a68670"
       },
       "review_state": "pending",
@@ -20216,7 +20216,7 @@
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261221T151427Z-d29741c5, 8 cases passed",
+      "validation": "Release 20261221T153302Z-5c883c0f, 9 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []
@@ -20224,6 +20224,28 @@
       "dependencies": [
         "modules/query/native_planning/tests/state_codec_contracts.hpp"
       ]
+    },
+    {
+      "name": "native_distributed_ndv",
+      "namespace": "main",
+      "command": "native_distributed_ndv_test",
+      "sources": [
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "18671b6778f1453045d0b67365f2a74440a228f41f70c50d926b45827659f035"
+      },
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "Release 20261221T153302Z-5c883c0f, 7 cases passed",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -34056,11 +34078,11 @@
     }
   ],
   "progress": {
-    "total": 362,
+    "total": 363,
     "reviewed": 297,
     "implemented": 79,
     "keep_independent_or_no_merge": 218,
-    "remaining_review": 65,
+    "remaining_review": 66,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
@@ -34083,8 +34105,8 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 362,
-    "pending": 1,
+    "total_entries": 363,
+    "pending": 2,
     "partial": 0,
     "static_reviewed": 356,
     "needs_recheck": 5,

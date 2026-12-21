@@ -81,7 +81,7 @@ bool native_regression_combinable(duckdb::Connection &, const catalyst::Aggregat
 // Numeric Sum/Avg, moments (including population Kurtosis), covariance/correlation and regression:
 // authenticate fixed kernels and native state without claiming order invariance.
 bool native_statistical_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
-// Source-defined native state merges: numeric statistics, integral bit and
+// Source-defined native state merges: numeric statistics, BIGINT HLL, integral bit and
 // First (both NULL policies), MinBy/MaxBy. The private provider authenticates each callable
 // and exported state; this does not certify order independence.
 bool native_source_combinable_aggregate(duckdb::Connection &, const catalyst::AggregateFunction &);

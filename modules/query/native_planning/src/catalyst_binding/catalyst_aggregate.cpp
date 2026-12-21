@@ -672,6 +672,20 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     if(!native || !native->binding_matches_input())return false;
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
     if(!definition)return false;
+    // DuckDB 2.0.0 merges HLL registers by maximum. Keep the original
+    // order metadata and qualify only the tested BIGINT state contract.
+    if (definition->name() == "approx_count_distinct") {
+        const auto &args = definition->argument_types();
+        if (native->children().size() != 1 || args.size() != 1 || args[0].annotations ||
+            !args[0].native_type.EqualsIncludingCollation(d::LogicalType::BIGINT)) return false;
+        const auto actual = definition->restore(connection, false);
+        const auto expected = bind_template(connection, definition->name(), args);
+        if (!same_sum_kernel(*actual, *expected)) return false;
+        const auto &kernel = actual->Function();
+        (void)definition->restore(connection, true);
+        return kernel.HasStateCombineCallback() && kernel.HasGetStateTypeCallback() &&
+            kernel.HasExportAggregateStateCallback() && kernel.HasImportAggregateStateCallback();
+    }
     if (definition->name() == "collect_list" || definition->name() == "collect_set") {
         if (native->children().size() != 1) return false;
         // Authenticate the fixed non-NULL list kernel and its typed native

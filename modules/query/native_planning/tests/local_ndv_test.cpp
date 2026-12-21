@@ -100,6 +100,15 @@ TEST_F(LocalNdv, Unique) {
     verify({"unique", "i", 16384, 16384, 16384, 15600});
 }
 
+TEST_F(LocalNdv, RejectMixedAggregateMetadata) {
+    setup(owner);
+    const auto ndv = pack_state(owner, "approx_count_distinct(v)");
+    const auto other = pack_state(owner, "count(v)");
+    fails([&] { NativeBoundaryDecoder decoder({ndv.type}, {0}, {ndv.metadata, other.metadata}); },
+          "native boundary function/type mismatch");
+    EXPECT_EQ(decode_state(receiver, ndv), Rows{{"3"}});
+}
+
 TEST_F(LocalNdv, RejectDamagedStateAndRecover) {
     setup(owner);
     const auto valid = pack_state(owner, "approx_count_distinct(v)");
