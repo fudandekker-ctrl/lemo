@@ -112,6 +112,12 @@ macro(lemo_register_integration_tests_part_088)
       uneven_minimum uneven_default uneven_medium
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_row_group_targets PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_small_file_packing --cases
+      few_default few_low few_high few_off
+      many_high many_default many_low
+      mixed_low mixed_high mixed_default
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_small_file_packing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_catalog_scan_policy --cases
       scan_policy_defaults scan_policy_groups scan_policy_whole scan_policy_unpacked scan_policy_cost
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")

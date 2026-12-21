@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 小文件合并对照
+
+`python3 scripts/run_tests.py --tests pg_small_file_packing` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case mixed_default` 选择单项。每个用例独立生成相同的 81,920 行，`few` 为 16 个等行数文件，`many` 为 80 个等行数文件，`mixed` 为 80 个交替写入 128 和 1,920 行的文件。后缀 `low`、`default`、`high` 分别显式设置打开成本 1、4、16 MiB，`few_off` 单独关闭合并。行组切分和 AQE 关闭，扫描目标 128 MiB，查询分区数 2。
+
+计时和全表核对沿用[行组切分实验](#扫描行组切分对照)。`artifacts` 下的 `file-packing.json` 保存文件大小、内容 SHA-256、打开成本（关闭合并时记为 null）、资源、计时样本、生产阶段事件和诊断结果。同布局比较按文件内容摘要的多重集核对输入，文件名由 Iceberg 生成。诊断查询检查每个输入文件对应一次 `managed_parquet_footer`，仅反映读取器准备时检查文件模式的次数，不能据此计算系统调用次数或存储延迟。详见[实验判定与边界](../reference/adaptive-decisions.md#packing)。
+
 ## 扫描行组切分对照
 
 `python3 scripts/run_tests.py --tests pg_row_group_targets` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case even_medium` 选择单项。前缀 `single`、`even`、`uneven` 分别代表单行组、均匀和大小不均的八行组文件，后缀 `default`、`medium`、`minimum` 分别显式设置 128 MiB、192 KiB、1 字节。各项重建服务和文件，固定查询分区数 2，关闭 AQE 和小文件合并。

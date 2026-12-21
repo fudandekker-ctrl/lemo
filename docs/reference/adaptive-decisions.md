@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first) 与 [D02 扫描行组切分](#row-groups) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 2 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups) 与 [D03 小文件合并](#packing) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 3 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -45,7 +45,7 @@
 |---|---|---|---|
 | **D01 初始 Shuffle 分区数** | H01、H02、A18 共用起点。**保留现状**，详见[对照与重开条件](#first) | 首次 Exchange 前比较可信的输入估算、目标字节与可调度容量 | 固定扫描和 Join 策略，核对实际初始桶、最终读分区、空桶和长尾 |
 | D02 扫描行组切分 | S01、S03 [保留现状](#row-groups) | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
-| D03 小文件合并 | S02–S04 已结合打开成本和 H01 装箱。待评估成本估算 | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
+| D03 小文件合并 | S02–S04 [保留现状](#packing) | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
 | D04 Join 顺序搜索 | O03、O14–O16、O26–O27 已有门槛。待评估搜索预算 | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
 | D05 初始广播选择 | P01–P04 已有自动选择。待评估估算偏差 | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
 | D06 聚合阶段 | P07 有状态资格限制。待评估局部预聚合收益 | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
@@ -113,6 +113,36 @@
 **判定与重开。** 保留 S01 开启和 S03 默认 128 MiB。单组始终只有一个任务，耗时中位数仍波动达 6.7%。多组文件减小目标后均未达到门槛，局部聚合输出从 257 行增至最多 2,056 行。不能将退化全部归因于调度，未隔离缓存、排队和下游成本。仅测了远小于默认目标的本地文件，不能据此确定最优分区大小。若出现多行组大文件扫描占据关键路径、空闲执行槽位和可复现的长尾，再用 Release 在相同输入上交替对照，分离任务启动、读取和下游成本，并单独验证显式覆盖与 S02 的交互。
 
 **上游依据。** Spark 4.0.1 [FilePartition.maxSplitBytes](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L118-L127)结合总量、并行度、打开成本与上限，[FileSourceStrategySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L356-L374)覆盖不可分文件。DuckDB 2.0.0 [Parquet 扫描](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_multi_file_info.cpp#L596-L604)在引擎内分发行组。Doris 3.0.3-rc01 [FileScanNode](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/datasource/FileScanNode.java#L85-L91)区分会话显式值与默认目标。本次沿用固定行组边界，分别观察可切粒度和实际任务数，未移植字节切片或引擎线程策略。
+
+<a id="packing"></a>
+## D03 小文件合并 · 保留现状
+
+**初筛条件。** 固定 H01 为 2、S03 为 128 MiB，关闭行组切分和 AQE，检验 S04 估算是否值得自动调整。比较 1、4、16 MiB，并用关闭 S02 单独检查合并效果。以 4 MiB 为基准，同布局四轮中至少三轮同序号请求更快、耗时中位数降低至少 10%，其他布局中位耗时回退不超过 5%，才考虑进一步验证。16 文件用于控制任务数不变，80 文件用于观察并行度与长尾。服务独立启动、各档未交替，单轮差异不能证明因果。
+
+**现有机制。** [规划入口](../../modules/query/integration/src/native_read_planning.cpp)先确定可读范围，[装箱逻辑](../../modules/query/plan/src/physical_rdd.cpp)只合并长度已知、不超过 S03、没有行范围限制的完整文件。正常可求和时，以文件大小加 S04 后的总和除以 H01，按至少 1 字节和 S04 取下界，再以 S03 封顶。按文件大小稳定降序放入当前任务，先检查下一个文件的长度能否容纳，放入后才计它的打开成本。相同路径的多次出现仍分别计数。总量溢出时沿用 S03 上限。
+
+**实验。** [正式入口](../testing/runner.md#小文件合并对照)报告 `20261221T055115Z-a3347948`，基于 `746f47727`，本机 Debug 制品与双 Worker 资源同 [D01](#first)。每项 81,920 行，三种布局的 Parquet 文件总大小分别为 755,667、894,067、893,348 字节。同布局各档的文件内容 SHA-256 多重集一致。每次聚合对照 Python 计数与求和，另做全表含重复行比较。十个新场景、九个行组场景、五个原扫描策略场景及物理合同通过。runner 自测中既有 PG 清单计数断言失败。
+
+各档预热一次，再连续计时四次。表中 S04 单位 MiB，耗时单位毫秒，生产阶段取计时请求第一阶段中位数，最长扫描任务来自另一次 trace。后缀对应 `runs/pg-resident-catalog-<后缀>/file-packing.json`。
+
+| 文件布局 | S04 | 扫描任务 | 请求 R1–R4 → 中位数 | 生产阶段 | 最长任务 | 后缀 |
+|---|---|---:|---|---:|---:|---|
+| 16 等量 | 4 | 2 | 275.4 / 163.4 / 215.2 / 161.4 → **189.3** | 7.8 | 3.5 | `azfhwcn0` |
+| 16 等量 | 1 | 2 | 210.1 / 156.2 / 206.7 / 217.4 → **208.4** | 7.6 | 3.0 | `g7e280fn` |
+| 16 等量 | 16 | 2 | 207.6 / 156.8 / 209.1 / 156.0 → **182.2** | 7.5 | 3.2 | `ghqdfaob` |
+| 16 等量 | 关闭合并 | 16 | 242.3 / 189.5 / 227.9 / 221.4 → **224.7** | 41.8 | 3.2 | `21byx1kw` |
+| 80 等量 | 4 | 3 | 555.3 / 395.1 / 389.8 / 382.2 → **392.4** | 13.1 | 5.6 | `s3lhqaa4` |
+| 80 等量 | 1 | 2 | 568.0 / 392.0 / 437.6 / 376.5 → **414.8** | 16.9 | 6.5 | `hlae2ljy` |
+| 80 等量 | 16 | 10 | 562.2 / 424.9 / 445.1 / 388.2 → **435.0** | 21.2 | 5.1 | `bxgfhei1` |
+| 80 混合 | 4 | 3 | 563.4 / 457.7 / 394.5 / 426.4 → **442.1** | 13.4 | 5.6 | `_he4hrjt` |
+| 80 混合 | 1 | 2 | 558.2 / 444.2 / 464.1 / 432.0 → **454.1** | 13.9 | 6.6 | `k0_al0cv` |
+| 80 混合 | 16 | 10 | 632.5 / 409.7 / 390.3 / 417.9 → **413.8** | 38.8 | 4.0 | `q8nlr4oa` |
+
+**判定。** 保留 S02 默认开启和 S04 默认 4 MiB。16 文件关闭合并比默认慢 18.7%，局部聚合输出从 514 行增至 4,112 行。合并开启时三档都是两个任务，中位数仍有波动。80 文件下 1、4、16 MiB 分别产生 2、3、10 个任务。16 MiB 在混合布局四轮有三轮更快，但中位耗时仅降 6.4%，生产阶段中位数反而从 13.4 增至 38.8 毫秒。等量布局请求回退 10.8%。1 MiB 没有改善任何布局的中位耗时。
+
+**证据边界与重开条件。** 每次诊断中所有路径各有一次[读取器准备事件](../../modules/query/native_fragment/src/task_file_inputs.cpp)，这一步可复用初始读取器，未测得 OS 打开次数或耗时。不能凭任务数推断文件打开次数，也不能从请求耗时反推 S04。若在目标存储上可重复观察到打开延迟占关键路径较大比例，再用 Release 固定文件与缓存条件，交替测量打开、读取、排队、下游输出及任务长尾。届时按存储和文件大小分别评估，显式配置优先，缺少可靠观测时保持现值。
+
+**上游对照。** Spark 4.0.1 [FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L61-L126)先检查长度再计打开成本。[FileSourceStrategySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L79-L103)中三个 5 字节文件在目标 11、打开成本 1 时分为两组，对应本地[重复路径与边界测试](../../modules/query/lowering/physical/tests/physical_contract_test.cpp)。DuckDB 2.0.0 [TryOpenNextFile](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/common/multi_file/multi_file_function.hpp#L505-L526)按线程数限制提前打开的范围。Doris 3.0.3-rc01 [FileScanNode](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/datasource/FileScanNode.java#L265-L289)切分时保留会话显式值。Lemo 继续用 H01 作为并行度参考，未把引擎线程数或块大小换算成打开成本。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

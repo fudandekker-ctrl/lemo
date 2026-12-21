@@ -83,7 +83,14 @@ GROUP_CASES = {f'{shape}_{name}': (shape, target)
                for shape in ('single', 'even', 'uneven')
                for name, target in [('default', 128 << 20), ('medium', 192 << 10), ('minimum', 1)]}
 
+PACK_CASES = {f'{shape}_{name}': (shape, cost)
+              for shape in ('few', 'many', 'mixed')
+              for name, cost in [('low', 1 << 20), ('default', 4 << 20), ('high', 16 << 20)]}
+PACK_CASES['few_off'] = ('few', None)
+SCAN_EXPERIMENTS = GROUP_CASES.keys() | PACK_CASES.keys()
+
 CATALOG_CASES = (
+    *PACK_CASES,
     *GROUP_CASES,
     *PARTITION_CASES,
     *RESULT_DEADLINES,
@@ -155,9 +162,15 @@ def main():
         table=upstream.create_table('sales.orders',schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
         with table.update_schema() as update:update.delete_column('discard')
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
-        if case in GROUP_CASES:
-            from row_group_targets import prepare_groups, measure_groups
-            dataset = prepare_groups(table, arrow, shape)
+        if case in SCAN_EXPERIMENTS:
+            from scan_experiments import prepare_groups, prepare_files, measure_scan
+            cost = None
+            if case in PACK_CASES:
+                shape, cost = PACK_CASES[case]
+                target = 128 << 20
+                dataset = prepare_files(table, arrow, shape)
+            else:
+                dataset = prepare_groups(table, arrow, shape)
         elif case in PARTITION_CASES:
             from initial_shuffle_partitions import prepare_input, measure
             shape, aqe = PARTITION_CASES[case]
@@ -178,9 +191,13 @@ def main():
         commit('initial',0,first_uri)
         timing_phase('master_start')
         policy = []
-        if case in GROUP_CASES:
-            policy = ['--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off',
-                      '--query-source-partition-bytes', str(target)]
+        if case in SCAN_EXPERIMENTS:
+            policy = ['--query-aqe-enabled', 'off', '--query-source-partition-bytes', str(target),
+                      '--query-source-small-file-packing-enabled', 'off' if cost is None else 'on']
+            if case in PACK_CASES:
+                policy += ['--query-source-row-group-splitting-enabled', 'off']
+                if cost is not None:
+                    policy += ['--query-source-file-open-cost-bytes', str(cost)]
         if case in PARTITION_CASES:
             policy = ['--query-aqe-enabled', aqe, '--query-source-small-file-packing-enabled', 'off']
         if case in SCAN_POLICIES:
@@ -192,10 +209,10 @@ def main():
         master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
         timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker')
-        if case in PARTITION_CASES or case in GROUP_CASES:
+        if case in PARTITION_CASES or case in SCAN_EXPERIMENTS:
             start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
         # The response-loss proxy replays message bodies without query trace metadata.
-        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES and case not in PARTITION_CASES and case not in GROUP_CASES:
+        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES and case not in PARTITION_CASES and case not in SCAN_EXPERIMENTS:
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -216,8 +233,8 @@ def main():
             return [json.loads(line) for line in (root/name).read_bytes().split(b'\n')[:-1]
                     if line.startswith(b'{')]
 
-        if case in GROUP_CASES:
-            measure_groups(root, query, records, case, target, dataset)
+        if case in SCAN_EXPERIMENTS:
+            measure_scan(root, query, records, case, target, dataset, cost)
             return
         if case in PARTITION_CASES:
             measure(root, query, records, case, expected, files)
