@@ -100,13 +100,16 @@ AGG_CASES = {f'{layout}_{width}_{mode}': (layout, width, mode)
 
 FILTER_CASES = {f'{shape}_{mode}': (shape, mode)
                 for shape in ('small_sparse', 'large_sparse', 'large_dense') for mode in ('on', 'off')}
-DIMENSION_CASES = BROADCAST_CASES.keys() | FILTER_CASES.keys()
+ADAPTIVE_JOIN_CASES = {f'{shape}_{mode}': (shape, mode)
+                       for shape in ('dense_small', 'dense_large', 'sparse_probe', 'two_buckets') for mode in ('on', 'off')}
+DIMENSION_CASES = BROADCAST_CASES.keys() | FILTER_CASES.keys() | ADAPTIVE_JOIN_CASES.keys()
 
 COALESCE_CASES = {f'{name}_{mode}': (groups, mode)
                   for name, groups in [('compact', 256), ('medium', 16384), ('expanded', 65536)]
                   for mode in ('on', 'off')}
 
 CATALOG_CASES = (
+    *ADAPTIVE_JOIN_CASES,
     *COALESCE_CASES,
     *FILTER_CASES,
     *AGG_CASES,
@@ -198,6 +201,12 @@ def main():
             worker_count = 2
             dimension = create_table('sales.dimension')
             dataset = prepare_filter(table, dimension, arrow, shape)
+        elif case in ADAPTIVE_JOIN_CASES:
+            from adaptive_broadcast import prepare_adaptive_join, measure_adaptive_join
+            shape, mode = ADAPTIVE_JOIN_CASES[case]
+            worker_count = 2
+            dimension = create_table('sales.dimension')
+            dataset = prepare_adaptive_join(table, dimension, arrow, shape)
         elif case in BROADCAST_CASES:
             from initial_broadcast import prepare_join, measure_join
             build_rows, worker_count, mode = BROADCAST_CASES[case]
@@ -243,8 +252,12 @@ def main():
         if case in DIMENSION_CASES:
             commit('dimension', 0, dimension.metadata_location, dimension, 'sales.dimension')
             policy = ['--master-catalog-table', 'dimension=sales.dimension',
-                      '--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off']
-            if case in FILTER_CASES:
+                      '--query-aqe-enabled', 'on' if case in ADAPTIVE_JOIN_CASES else 'off',
+                      '--query-source-small-file-packing-enabled', 'off']
+            if case in ADAPTIVE_JOIN_CASES:
+                policy += ['--query-auto-broadcast-enabled', 'off', '--query-aqe-rule', 'coalesce=off',
+                           '--query-aqe-rule', 'broadcast=' + mode]
+            elif case in FILTER_CASES:
                 policy += ['--query-join-strategy', 'broadcast-right', '--query-optimizer-rule', 'runtime-filter=' + mode]
             elif mode == 'disabled':
                 policy += ['--query-broadcast-threshold-bytes', '-1']
@@ -303,6 +316,9 @@ def main():
             return
         if case in FILTER_CASES:
             measure_filter(root, query, records, case, mode, dataset)
+            return
+        if case in ADAPTIVE_JOIN_CASES:
+            measure_adaptive_join(root, query, records, case, mode, dataset)
             return
         if case in BROADCAST_CASES:
             measure_join(root, query, records, case, mode, worker_pids, dataset)

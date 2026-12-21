@@ -461,6 +461,12 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 每项独立启动并预热一次，连续四次计时到取完所有结果，单独执行 EXPLAIN 和一次开启 trace 的诊断查询。每次都按键对照 Python 计算的完整结果，包括全 NULL 组。用例 `artifacts` 中的 `aggregate-plan.txt` 和 `aggregate-stages.json` 保存计划、文件及输入摘要、资源、开关、各轮耗时和阶段事件。跨用例对比先核对输入与资源。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#aggregate-stages)。
 
+## 物化后广播 Join 对照
+
+`python3 scripts/run_tests.py --tests pg_adaptive_broadcast` 显式选择本地 PG、旧 Catalog、Iceberg 及双 Worker 串行左外连接实验，可加 `--case sparse_probe_on`。左表 16,384 行分四文件，每 127 行有一个 NULL 键。右表单文件、键唯一。`dense_small`、`dense_large` 的左侧非空键取行号对 12,288 的余数，右侧分别为 256 和 8,192 行。`sparse_probe` 的左侧非空键都为 0，右侧 256 行。前三档固定 16 桶，`two_buckets` 沿用 `dense_large` 的数据并设为 2 桶。开启 AQE，关闭初始自动广播、读分区合并和小文件合并，后缀 `on`、`off` 只切换 `--query-aqe-rule broadcast=on|off`。
+
+各项独立启动，预热一次、关闭跟踪计时四次至取完结果，单独 EXPLAIN 和执行一次打开跟踪的诊断查询。逐次与 Python 计算的完整行多重集比对，检查生产者任务数、输出行数和重试。诊断核对初始双 Hash Exchange、左侧 Map 与桶覆盖及右侧按桶读取或全量广播。稀疏场景允许不同轮次采用不同合法策略。用例 `artifacts` 下的 `adaptive-join-plan.txt` 和 `adaptive-join.json` 保存初始计划、文件摘要、资源、计时、阶段事件及读块记录。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#adaptive-broadcast)。
+
 ## 初始广播 Join 对照
 
 `python3 scripts/run_tests.py --tests pg_initial_broadcast` 显式选择本机 PG、旧 Catalog 和 Iceberg 左外等值 Join 实验，串行运行。可用 `--case larger_two_forced` 选择单项。`tiny`、`larger` 分别使用 256 和 32,768 行右表，`one`、`two` 表示 Worker 数。`auto` 使用默认配置，`disabled` 只将初始阈值设为 -1，`forced` 只指定 broadcast-right。固定四分区，关闭 AQE 和小文件合并。左表 65,536 行分四个文件，含重复键、空键和未匹配键。右表单文件、键唯一。
