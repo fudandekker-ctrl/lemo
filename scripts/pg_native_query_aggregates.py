@@ -313,6 +313,14 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     def check_shared_aggregate_output_slots():
         cases = (
             ('duplicate_count_outputs', 'SELECT count(*) AS a,count(*) AS b FROM business.native_values'),
+            # The first and third CASE expressions are complete arguments.
+            # The second uses a different input slot and is nested under addition.
+            ('conditional_argument_roots', """
+                SELECT sum(CASE WHEN user_id = 1 THEN amount ELSE NULL END) AS total,
+                       sum(1 + CASE WHEN amount > 10 THEN user_id ELSE NULL END) AS shifted,
+                       sum(CASE WHEN user_id = 2 THEN amount ELSE NULL END) AS all_null
+                FROM business.native_values
+            """),
             ('count_in_having_and_order', 'SELECT user_id,count(*) AS n FROM business.native_values GROUP BY user_id HAVING count(*)>0 ORDER BY count(*) DESC,user_id'),
             ('window_sum_of_counts', 'SELECT user_id,count(*) AS n,CAST(sum(count(*)) OVER () AS NUMERIC(38,0)) AS total FROM business.native_values GROUP BY user_id'),
             ('cross_join_independent_counts', 'WITH a AS (SELECT count(*) AS n FROM business.native_values), b AS (SELECT count(*) AS n FROM business.native_empty) SELECT a.n,b.n FROM a CROSS JOIN b'),

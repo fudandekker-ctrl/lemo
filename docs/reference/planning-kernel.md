@@ -70,6 +70,8 @@ CatalystExpressionCompiler 借用调用者的 DuckDB Connection，并持有固�
 
 公共递归入口负责保持布尔上下文、词法捕获和原生结果类型校验，具体表达式按类别进入独立编译函数，使各类绑定临时变量只占用各自调用帧。参考固定 Spark 4.0.1 的 [Expression.genCode / doGenCode](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/Expression.scala#L187-L226) 分工。Lemo 仍生成 DuckDB 原生表达式，保留现有绑定、求值顺序和失败语义。
 
+[ReadChecks](../../modules/query/native_planning/src/catalyst_ingress/catalyst_read_checks.cpp) 在单次聚合参数校验中，可将已经成功编译的同一根表达式直接交给调用方。每个参数使用独立的局部所有权，沿用同一编译器和输入槽位。递归子节点不继承输出位置，子查询仍按原边界延后，未取得根对象时照常编译。校验失败直接传播，后续调用重新检查。原生 FILTER 对异常、易变性与一致性的检查以及分析、优化前后的校验均保留。该交接参考 DuckDB 2.0.0 的 `bind_case_expression.cpp` 与 `BaseSelectBinder::BindAggregate` 对已绑定子表达式的所有权转移，仅用于 Lemo 的原生准入检查。根参数、嵌套条件及全 NULL 输入的结果对照见 [conditional_argument_roots](../../scripts/pg_native_query_aggregates.py)。
+
 evaluate_constant 先执行同一编译，再复用独立语义服务的 foldable/consistent/volatile 准入和 DuckDB ExpressionExecutor。普通算子之间没有导出/导入/行值编解码或物化；编译不接管输入数据、内存与 spill。当前仅支持上述描述，缺失输入、未解析节点、尚未降低的 OuterReference 和不支持的具体表达式明确报错，没有旧 Planner 或 Gather 回退。
 
 `catalyst_duckdb` 只链接新适配库，用真实 DuckDB 批次验证同名不同 ExprId 的混合 Boolean/VARCHAR 输入、NULL 检查/别名、常量叶子求值、Coalesce/If/CaseWhen 的按行短路与变量长度/嵌套结果、STRUCT/TUPLE 按位置字段抽取、名称解析后的数组结构字段及原生长列表/选择向量、动态 Map 键和嵌套结果，以及缺失/越界/类型不符/未解析/相关引用拒绝。它证明永久表达式到原生局部表达式的接缝，不是完整 Task、Shuffle/表读写、PG、常量折叠规则或全部 SQL 已贯通。Coalesce/If/CaseWhen 的值侧当前只接受定型后同类型孩子；旧分支测试的原生 CAST 注入不作为正式节点证据；[catalyst_cast](../../modules/engine/duckdb/tests/cast_test.cpp) 单独验证正式描述的原生绑定、转换与分支行为。函数/聚合/窗口、完整 Analyzer coercion 和 BindingEnvironment 仍待接入；返回原生定义及连接生命周期按调用者会话管理。

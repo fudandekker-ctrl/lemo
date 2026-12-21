@@ -76,7 +76,8 @@ public:
         const CatalystExpressionCompiler &, duckdb::Connection &, bool aggregate_scope = false,
         bool limit_bound_scope = false, bool column_offset_scope = false, SubqueryReadScope *subqueries = nullptr,
         const LambdaReadScope *lambda_scope = nullptr,
-        const std::vector<catalyst::Expression::Ptr> *nonnull_scope = nullptr) const;
+        const std::vector<catalyst::Expression::Ptr> *nonnull_scope = nullptr,
+        duckdb::unique_ptr<duckdb::Expression> *compiled_root = nullptr) const;
 
 private:
     void unsupported(const std::string &, const char *file = __builtin_FILE(),

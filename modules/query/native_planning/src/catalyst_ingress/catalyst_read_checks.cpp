@@ -542,14 +542,20 @@ bool contains_planning_subquery(const Expr &expression) {
 void ReadChecks::check_expression(const Expr &expression, const Attributes &visible,
         const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope,
         bool limit_bound_scope, bool column_offset_scope, SubqueryReadScope *subqueries,
-        const LambdaReadScope *lambda_scope, const std::vector<Expr> *nonnull_scope) const {
+        const LambdaReadScope *lambda_scope, const std::vector<Expr> *nonnull_scope,
+        duckdb::unique_ptr<duckdb::Expression> *compiled_root) const {
     const bool optimizing = stage_ == Stage::Optimization;
     require(bool(expression), optimizing ? "null native optimizer expression" : "null native analysis expression");
     auto access=c::CurrentAccess::get();
     const auto compile_in_scope = [&](const Expr &value) {
         // A lambda body uses its own slots; only its enclosing complete HOF
         // may compile it against the real query inputs and lexical captures.
-        if (!lambda_scope) (void)compiler.compile(value);
+        if (lambda_scope) return;
+        auto native = compiler.compile(value);
+        // Only this call's root can supply its caller. Child checks never
+        // inherit the output slot, even when their expression is shared.
+        if (compiled_root && access.same_identity(expression, value))
+            *compiled_root = std::move(native);
     };
     if (const auto variable=access.cast<const c::NamedLambdaVariable>(expression)) {
         require(lambda_scope,"native read lambda variable has no lexical scope");
@@ -676,9 +682,11 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
         // This foundation does not depend on Task/Shuffle storage adapters.
         const bool intrinsic_filter = aggregate_detail::inspect_definition(connection, *function).intrinsic_filter;
         for (const auto &argument:function->children()) {
-            check_expression(argument,visible,compiler,connection,false,false,false,subqueries,lambda_scope,nonnull_scope);
-            if(contains_planning_subquery(argument))continue;
-            const auto native = compiler.compile(argument);
+            duckdb::unique_ptr<duckdb::Expression> native;
+            check_expression(argument, visible, compiler, connection, false, false, false,
+                subqueries, lambda_scope, nonnull_scope, &native);
+            if (contains_planning_subquery(argument)) continue;
+            if (!native) native = compiler.compile(argument);
             if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
                 "intrinsic aggregate FILTER requires nonthrowing deterministic arguments");
         }
