@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "catalyst_read_checks.hpp"
+#include "../catalyst_binding/native_read_validation_trace.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/command.hpp"
@@ -417,7 +418,17 @@ void ReadChecks::check_operator(const LP &node) const {
     }
 }
 
-Attributes ReadChecks::visible_inputs(const LP &node) const {
+namespace {
+bool fixed_read_output(const LP &child) {
+    auto input = child;
+    if (const auto alias = c::CurrentAccess::get().cast<const c::SubqueryAlias>(input))
+        input = alias->child();
+    return exact<c::DataSourceRelation>(*input) || exact<c::DataSourceScanRelation>(*input) ||
+        exact<c::LocalRelation>(*input);
+}
+} // namespace
+
+Attributes ReadChecks::visible_inputs(const LP &node, JoinOutput &previous) const {
     if (const auto repartition = c::CurrentAccess::get().cast<const c::RepartitionOperation>(node)) {
         const auto output = repartition->output(), input = repartition->child()->output();
         require(output.size() == input.size(), "native read Repartition changed its child output width");
@@ -425,11 +436,23 @@ Attributes ReadChecks::visible_inputs(const LP &node) const {
             require(output[i] && input[i] && output[i]->fast_equals(*input[i]),
                 "native read Repartition changed its child output attributes");
     }
+    // Join::compute_output concatenates the ON inputs unchanged only for
+    // these join kinds. Keep at most one such result, by exact child identity.
+    const auto join = c::CurrentAccess::get().cast<const c::Join>(node);
+    bool passthrough = join && (exact<c::Inner>(*join->join_type()) || exact<c::Cross>(*join->join_type()));
     Attributes visible;
     for (const auto &child : node->children()) {
-        const auto fields = child->output();
-        visible.insert(visible.end(), fields.begin(), fields.end());
+        const bool reuse = previous.node && child == previous.node;
+        passthrough = passthrough && (reuse || fixed_read_output(child));
+        auto fields = reuse ? std::move(previous.columns) : child->output();
+        if (reuse) {
+            previous.node.reset();
+            ValidationTrace::reuse_join_output();
+        }
+        if (visible.empty()) visible = std::move(fields);
+        else visible.insert(visible.end(), fields.begin(), fields.end());
     }
+    if (passthrough) previous = {node, visible};
     return visible;
 }
 

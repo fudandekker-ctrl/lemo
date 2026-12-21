@@ -111,6 +111,65 @@ TEST(NativeRDDLayoutReuse, ExpiredCompilationDoesNotRetainRequestOrCancelLaterSe
     EXPECT_FALSE(retained_session->connection().context->IsInterrupted());
     EXPECT_FALSE(next_session->connection().context->IsInterrupted());
 }
+TEST(NativeRDDLayoutReuse, DefaultSchemaCheckRejectsAnotherOwner) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services);
+        auto other = empty_rdd(access, services);
+        auto layout = lemo::prepare_native_rdd_output_layout(owner);
+        ASSERT_EQ(layout->storage_schema(), lemo::prepare_native_rdd_output_schema(*other));
+        EXPECT_THROW(layout->validate_against_default_schema(*other), std::invalid_argument);
+        EXPECT_NO_THROW(layout->validate_against_default_schema(*owner));
+    });
+}
+TEST(NativeRDDLayoutReuse, DefaultSchemaCheckPreservesStorageOverride) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services);
+        auto custom = lemo::prepare_native_rdd_output_schema(*owner);
+        custom.at(0).name = "boundary_slot";
+        auto layout = lemo::prepare_native_rdd_output_layout(owner, custom);
+        EXPECT_THROW(layout->validate_against_default_schema(*owner), std::invalid_argument);
+        EXPECT_NO_THROW(layout->validate(*owner, custom));
+        EXPECT_FALSE(layout->is_default_storage());
+    });
+}
+TEST(NativeRDDLayoutReuse, DefaultSchemaCheckDoesNotInferStorageOrigin) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services);
+        auto schema = lemo::prepare_native_rdd_output_schema(*owner);
+        auto layout = lemo::prepare_native_rdd_output_layout(owner, schema);
+        EXPECT_NO_THROW(layout->validate_against_default_schema(*owner));
+        EXPECT_FALSE(layout->is_default_storage());
+    });
+}
+TEST(NativeRDDLayoutReuse, DefaultSchemaCheckPreservesZeroColumnCarrier) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services, true);
+        auto layout = lemo::prepare_native_rdd_output_layout(owner);
+        EXPECT_NO_THROW(layout->validate_against_default_schema(*owner));
+        EXPECT_TRUE(layout->business_attributes().empty());
+        EXPECT_EQ(layout->row_carrier_ordinal(), std::optional<uint32_t>(0));
+    });
+}
 TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &access) {

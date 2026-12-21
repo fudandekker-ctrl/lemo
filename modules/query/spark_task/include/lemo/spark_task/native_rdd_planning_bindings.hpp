@@ -102,6 +102,7 @@ public:
     const std::vector<uint32_t> &business_to_storage() const { return std::get<3>(fields_.get<0>()); }
     const std::optional<uint32_t> &row_carrier_ordinal() const { return std::get<4>(fields_.get<0>()); }
     void validate_owner(const NativeBatchPlanningRDD &) const;
+    void validate_against_default_schema(const NativeBatchPlanningRDD &) const;
     void validate(const NativeBatchPlanningRDD &, const Schema &) const;
     void validate_native(const NativeBatchPlanningRDD &, duckdb::LogicalOperator &, const NativeRowDomainBinding &) const;
     void Trace(cppgc::Visitor *) const override;

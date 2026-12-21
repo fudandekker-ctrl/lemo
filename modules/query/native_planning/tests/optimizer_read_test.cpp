@@ -2355,6 +2355,51 @@ TEST_P(OptimizerRead, CountOneShuffleProfile) {
     run_fixture(count_one_shuffle_profile);
 }
 
+TEST_P(OptimizerRead, JoinedInputsKeepQualifiedOccurrences) {
+    run_fixture([](Fixture &f) {
+        const auto left = f.scan(), middle = f.scan(), right = f.scan();
+        const auto pair = node<c::Join>(left, middle, node<c::Inner>());
+        const auto chain = node<c::Join>(pair, right, node<c::Cross>());
+        const auto before = pair->output();
+        const auto plan = node<c::Project>(c::Project::ProjectList{
+            right->output()[2], middle->output()[1], left->output()[0], middle->output()[1]}, chain);
+        validate_native_analyzer_read_plan(*f.connection, plan);
+        validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+        const auto after = pair->output();
+        ASSERT_EQ(before.size(), 6u);
+        ASSERT_EQ(after.size(), before.size());
+        for (size_t i = 0; i < before.size(); ++i) {
+            EXPECT_TRUE(before[i]->fast_equals(*after[i]));
+            EXPECT_EQ(before[i]->qualifier(), after[i]->qualifier());
+        }
+        EXPECT_EQ(f.splits->value(), 0);
+    });
+}
+
+TEST_P(OptimizerRead, JoinedInputsRejectForeignReference) {
+    run_fixture([](Fixture &f) {
+        const auto pair = node<c::Join>(f.scan(), f.scan(), node<c::Inner>());
+        const auto foreign = project(f.scan()->output()[0], pair);
+        EXPECT_THROW(validate_native_analyzer_read_plan(*f.connection, foreign), std::invalid_argument);
+        EXPECT_THROW(validate_native_optimizer_read_plan(*f.connection, foreign, c::OptimizerReadPhase::Before),
+            std::invalid_argument);
+        EXPECT_EQ(f.splits->value(), 0);
+    });
+}
+
+TEST_P(OptimizerRead, OuterJoinInputsStillRequireNullExtension) {
+    run_fixture([](Fixture &f) {
+        const auto right = f.scan();
+        const auto outer = node<c::Join>(f.scan(), right, node<c::LeftOuter>());
+        const auto invalid = project(right->output()[0], outer);
+        ASSERT_FALSE(right->output()[0]->nullable());
+        ASSERT_TRUE(outer->output()[3]->nullable());
+        EXPECT_THROW(validate_native_analyzer_read_plan(*f.connection, invalid), std::invalid_argument);
+        EXPECT_THROW(validate_native_optimizer_read_plan(*f.connection, invalid, c::OptimizerReadPhase::Before),
+            std::invalid_argument);
+    });
+}
+
 TEST_P(OptimizerRead, InnerJoinProfile) {
     run_fixture(inner_join_profile);
 }

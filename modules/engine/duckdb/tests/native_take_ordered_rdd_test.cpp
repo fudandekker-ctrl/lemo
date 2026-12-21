@@ -220,9 +220,11 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary->clone(),final,{}}}});},
             "actual owner/physical child occurrence");
         auto other_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(node,source));
-        check(other_final->phase_binding()->actual() != frozen &&
-            other_final->phase_binding()->actual()->child() != frozen->child(),
-            "independent TakeOrdered construction reused another plan");
+        const auto other_frozen = other_final->phase_binding()->actual();
+        check(other_frozen != frozen && other_frozen != node,
+            "independent TakeOrdered construction must detach its own root");
+        check(frozen->child() == source->region() && other_frozen->child() == source->region(),
+            "TakeOrdered roots must retain the actual detached source region");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,other_final,{}}}});},
             "actual owner/physical child occurrence");
         auto foreign_backend=test::native_rdd::backend(Services::create(host));

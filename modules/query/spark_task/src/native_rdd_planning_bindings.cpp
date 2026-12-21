@@ -392,6 +392,16 @@ void NativeRDDOutputLayout::validate_owner(const NativeBatchPlanningRDD &actual_
     require(local_owner == actual_owner.self() && same_attributes(actual_attributes(local_owner), business_attributes()),
         "native output layout differs from actual RDD owner/physical schema");
 }
+void NativeRDDOutputLayout::validate_against_default_schema(const NativeBatchPlanningRDD &actual_owner) const {
+    // Preparing the default schema already verifies the actual phase and
+    // materializes its output. Use that same output for this owner check.
+    const auto current = actual_owner.self();
+    auto values = prepare_values(current, std::nullopt);
+    auto schema = c::qualify_native(std::move(values.schema));
+    StartupTrace trace_timing("master", "native_region.layout_validate");
+    require(owner() == current && same_attributes(values.attributes, business_attributes()) &&
+        schema.get() == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
+}
 void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
     StartupTrace trace_timing("master", "native_region.layout_validate");
     validate_owner(actual_owner);
@@ -518,12 +528,14 @@ void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlan
         "native Collect parent differs from actual child computation");
 }
 
-void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {
-    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
+void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent,
+        const e::SparkPlan::Attributes &input) {
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(input, parent.region()->output()),
         "native TakeOrdered parent differs from actual child computation");
 }
-std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
-    const auto input=node.child()->output();const c::AttributeSeq attributes(input);
+std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node,
+        const e::SparkPlan::Attributes &input) {
+    const c::AttributeSeq attributes(input);
     std::vector<uint32_t> result;
     for(const auto &key:node.sort_order()) {
         const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
@@ -534,16 +546,18 @@ std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &
     }
     return result;
 }
-c::SortOrder::Ordering bind_take_ordered(d::Connection &connection,const e::TakeOrderedAndProjectExec &node) {
-    const auto ordinals=take_ordered_ordinals(node);
-    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(node.child()->output()));
+c::SortOrder::Ordering bind_take_ordered(d::Connection &connection, const e::TakeOrderedAndProjectExec &node,
+        const e::SparkPlan::Attributes &input, const std::vector<uint32_t> &ordinals) {
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq(input));
     c::SortOrder::Ordering result;
-    for(size_t i=0;i<node.sort_order().size();++i) {
-        const auto key=node.sort_order()[i];const auto qualified=key->native_binding()?key:compiler.bind_order(key);
+    const auto keys = node.sort_order();
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto &key = keys[i];
+        const auto qualified = key->native_binding() ? key : compiler.bind_order(key);
         const auto bound=compiler.compile_order(*qualified);
         const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(bound.expression.get());
         require(reference && reference->Index()==ordinals[i] && reference->GetReturnType().EqualsIncludingCollation(
-            node.child()->output()[ordinals[i]]->data_type()),"native TakeOrdered ordering requires unchanged native input slots");
+            input[ordinals[i]]->data_type()),"native TakeOrdered ordering requires unchanged native input slots");
         result.push_back(qualified);
     }
     return result;
@@ -586,7 +600,7 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
     require(node.fast_equals(*actual) && node.offset() >= 0 &&
         (node.limit() >= 0 || (node.limit() == -1 && node.offset() > 0)),
         "native Collect immutable phase or supported bounds differ");
-    layout->validate(parent, prepare_native_rdd_output_schema(parent));
+    layout->validate_against_default_schema(parent);
     require(same_attributes(node.output(), parent.region()->output()), "native Collect phase actual input output differs");
     const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
     if (scope == NativeCollectLimitScope::Candidate) {
@@ -635,8 +649,9 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
     }
     const auto bounds = take_ordered_bounds(*node, scope);
     auto layout = prepare_native_rdd_output_layout(parent);
-    auto orders = bind_take_ordered(connection, *node);
-    auto ordinals = take_ordered_ordinals(*node);
+    const auto input = node->child()->output();
+    auto ordinals = take_ordered_ordinals(*node, input);
+    auto orders = bind_take_ordered(connection, *node, input, ordinals);
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, orders, ordinals, *parent);
     if (scope == NativeTakeOrderedScope::Final) {
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(node->child()->output()));
@@ -672,15 +687,16 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
         node.limit() > 0 && node.offset() >= 0 && node.offset() < node.limit() && parent.get_num_partitions() > 0,
         "native TakeOrdered immutable phase or supported bounds differ");
     const auto bounds = take_ordered_bounds(node, scope);
-    require(bounds.count == count && bounds.skip == skip && take_ordered_ordinals(node) == ordinals &&
+    const auto input = node.child()->output();
+    require(bounds.count == count && bounds.skip == skip && take_ordered_ordinals(node, input) == ordinals &&
         orders.size() == node.sort_order().size(), "native TakeOrdered phase bounds/order changed");
-    layout->validate(parent, prepare_native_rdd_output_schema(parent));
-    require(same_attributes(layout->business_attributes(), node.child()->output()),
+    layout->validate_against_default_schema(parent);
+    require(same_attributes(layout->business_attributes(), input),
         "native TakeOrdered phase requires complete actual child output");
     const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
     if (scope == NativeTakeOrderedScope::Candidate) {
         require(parent.get_num_partitions() > 1, "native TakeOrdered Candidate requires multiple actual partitions");
-        require_take_ordered_child(node, parent);
+        require_take_ordered_child(node, parent, input);
     } else if (shuffle && (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin())) {
         require(shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(node) &&
             parent.get_num_partitions() == 1 && shuffle->handle()->num_partitions() == 1 &&
@@ -693,12 +709,14 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
         candidate->phase_binding()->validate(node, *candidate->parent());
     } else {
         require(parent.get_num_partitions() == 1, "native TakeOrdered Final requires one actual partition");
-        require_take_ordered_child(node, parent);
+        require_take_ordered_child(node, parent, input);
     }
 }
 void NativeTakeOrderedBinding::revalidate(d::Connection &connection, const e::TakeOrderedAndProjectExec &node) const {
     require(node.fast_equals(*actual()), "native TakeOrdered ordering actual owner changed");
-    const auto current = bind_take_ordered(connection, node); const auto previous = orders();
+    const auto input = node.child()->output();
+    const auto current = bind_take_ordered(connection, node, input, take_ordered_ordinals(node, input));
+    const auto previous = orders();
     require(current.size() == previous.size(), "native TakeOrdered native ordering width changed");
     for (size_t i = 0; i < previous.size(); ++i)
         require(current[i]->fast_equals(*previous[i]), "native TakeOrdered native ordering qualification changed");
@@ -743,7 +761,7 @@ void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
         "native Limit differs from immutable actual phase");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(), parent.region()->output()) &&
         same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
-    layout->validate(parent, prepare_native_rdd_output_schema(parent));
+    layout->validate_against_default_schema(parent);
     require(e::exchange::ValidateRequirements::validate_node(node), "native Limit has unmet physical requirements");
     if (local) require(scope == NativeLimitScope::Local && node.limit() >= 0, "native LocalLimit requires a nonnegative bound");
     else require(scope == NativeLimitScope::Global && parent.get_num_partitions() == 1 &&
@@ -1884,7 +1902,7 @@ void NativeWindowBinding::validate_prepared(const e::window::WindowExec &node,
     require(actual && layout->owner() == parent.self() && node.fast_equals(*actual),
         "native Window immutable actual plan/parent differs");
     require(window_parent_scope(node, parent,hash) == hash, "native Window Hash binding differs from its actual immutable owner");
-    layout->validate(parent, prepare_native_rdd_output_schema(parent));
+    layout->validate_against_default_schema(parent);
 }
 void NativeWindowBinding::revalidate(d::Connection &connection, const e::window::WindowExec &node) const {
     revalidate_prepared(connection, node, actual(), input_layout(), hash_binding());
@@ -1947,8 +1965,9 @@ void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExe
 }
 void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) {
     (void)take_ordered_bounds(node, NativeTakeOrderedScope::Candidate);
-    (void)take_ordered_ordinals(node);
-    require_take_ordered_child(node, parent);
+    const auto input = node.child()->output();
+    (void)take_ordered_ordinals(node, input);
+    require_take_ordered_child(node, parent, input);
     require(parent.get_num_partitions() >= 0, "native TakeOrdered requires its actual partition domain");
 }
 void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {

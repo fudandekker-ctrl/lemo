@@ -174,6 +174,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     const bool recursive_subquery = bool(c::CurrentAccess::get().cast<const c::Subquery>(plan));
     SubqueryReadScope subqueries{{}, {}, phase == c::OptimizerReadPhase::After};
     native_read_detail::CTEReadScope ctes;
+    native_read_detail::ReadChecks::JoinOutput previous_join;
     if (recursive_subquery) {
         if (const auto visible = plan->get_tag_value(c::recursive_cte_scope)) ctes.inherit(*visible);
     }
@@ -383,7 +384,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             require(join->duplicate_resolved(), "native read Join children have overlapping output identities");
         }
         enqueue_children(pending,node,[&,node] {
-            const auto visible = checks.visible_inputs(node);
+            const auto visible = checks.visible_inputs(node, previous_join);
             CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
             const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
             if (aggregate) checks.check_aggregate(*aggregate, visible, compiler, connection);

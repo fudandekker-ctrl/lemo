@@ -64,7 +64,12 @@ public:
 
     void reject_non_read_nodes(const catalyst::LogicalPlan::Ptr &) const;
     void check_operator(const catalyst::LogicalPlan::Ptr &) const;
-    catalyst::LogicalPlan::Attributes visible_inputs(const catalyst::LogicalPlan::Ptr &) const;
+    // One post-order handoff within a single read validation, never a plan cache.
+    struct JoinOutput {
+        catalyst::LogicalPlan::Ptr node;
+        catalyst::LogicalPlan::Attributes columns;
+    };
+    catalyst::LogicalPlan::Attributes visible_inputs(const catalyst::LogicalPlan::Ptr &, JoinOutput &) const;
     void check_operator_expression(const catalyst::LogicalPlan::Ptr &, const catalyst::Expression::Ptr &,
         const catalyst::LogicalPlan::Attributes &, const CatalystExpressionCompiler &, duckdb::Connection &,
         SubqueryReadScope &) const;

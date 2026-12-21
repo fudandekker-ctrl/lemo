@@ -25,7 +25,8 @@ public:
                 .field("duration_ns", ticks(end - begin_))
                 .field("completed", uint64_t(std::uncaught_exceptions() == exceptions_))
                 .field("compile_calls", compile_calls_).field("compile_failed", compile_failed_)
-                .field("compile_ns", compile_ns_).field("bound_visit_calls", bound_visits_);
+                .field("compile_ns", compile_ns_).field("bound_visit_calls", bound_visits_)
+                .field("join_output_reuses", join_output_reuses_);
         });
     }
     ValidationTrace(const ValidationTrace &) = delete;
@@ -52,6 +53,7 @@ public:
         bool outer_ = false;
         Clock::time_point begin_;
     };
+    static void reuse_join_output() noexcept { if (current_) ++current_->join_output_reuses_; }
     static void bound_visit() noexcept { if (current_) ++current_->bound_visits_; }
 private:
     template<class Duration> static uint64_t ticks(Duration value) noexcept {
@@ -65,6 +67,7 @@ private:
     Clock::time_point begin_;
     std::chrono::system_clock::time_point unix_begin_;
     uint64_t compile_calls_ = 0, compile_failed_ = 0, compile_ns_ = 0, bound_visits_ = 0;
+    uint64_t join_output_reuses_ = 0;
     unsigned compile_depth_ = 0;
 };
 } // namespace lemo::native_read_detail

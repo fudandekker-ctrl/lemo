@@ -286,7 +286,10 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
             "Window consumer lost complete common cut or recomputed Window");
         rejects([&]{compiled.output_layout->validate(*window,compiled.computation->fragment().output_schema);},"actual RDD owner");
         rejects([&]{compile_native_rdd_region(*root);},"actual Window computed cutoff");
-        auto wrong=selection;wrong.inputs[0].boundary=window->region();
+        check(selection.inputs[0].boundary == window->region(),
+            "Window consumer must retain the actual detached parent cut");
+        auto wrong = selection;
+        wrong.inputs[0].boundary = root->region();
         rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
         wrong=selection;wrong.inputs[0].boundary=selection.inputs[0].boundary->clone();
         rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");

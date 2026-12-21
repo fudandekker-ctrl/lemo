@@ -50,7 +50,7 @@ NativeCollectTailBinding::GCArgs NativeCollectTailBinding::prepare(e::PlanningOw
     // prevents a candidate/final certificate from being attached to another RDD.
     auto args = GCArgs{Fields(std::make_tuple(access.member(actual), scope, access.member(parent), access.member(layout)))};
     validate_tail_parent(*node, scope, *parent);
-    layout->validate(*parent, prepare_native_rdd_output_schema(*parent));
+    layout->validate_against_default_schema(*parent);
     return args;
 }
 e::PlanningBorrow<const e::CollectTailExec> NativeCollectTailBinding::actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
@@ -59,7 +59,7 @@ NativeRDDOutputLayout::Ptr NativeCollectTailBinding::input_layout() const { retu
 void NativeCollectTailBinding::validate(const e::CollectTailExec &node, const NativeBatchPlanningRDD &input) const {
     require(actual()->fast_equals(node) && (parent() ? &*parent() : nullptr) == &input && node.limit() > 0,
         "Tail immutable owner or bounds changed");
-    input_layout()->validate(input, prepare_native_rdd_output_schema(input));
+    input_layout()->validate_against_default_schema(input);
     validate_tail_parent(node, scope(), input);
 }
 NativeBatchPlanningRDD::Ptr NativeCollectTailPlanningRDD::parent() const {

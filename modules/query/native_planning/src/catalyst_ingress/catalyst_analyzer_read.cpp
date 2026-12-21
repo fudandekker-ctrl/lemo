@@ -201,6 +201,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     require(bool(plan), "null native read analysis input");
     SubqueryReadScope subqueries;
     native_read_detail::CTEReadScope ctes;
+    native_read_detail::ReadChecks::JoinOutput previous_join;
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
     return lemo::diagnose_compilation("lp.analysis.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node); },[&]() -> void {
@@ -349,7 +350,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         checks.check_operator(node);
         for (const auto &child : node->children()) visit(child);
-        const auto visible = checks.visible_inputs(node);
+        const auto visible = checks.visible_inputs(node, previous_join);
         if (const auto join = c::CurrentAccess::get().cast<const c::Join>(node)) {
             require(bool(join->join_type()), "null native read Join type");
             const auto &kind = *join->join_type();
