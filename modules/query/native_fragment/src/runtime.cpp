@@ -17,8 +17,8 @@ struct RuntimeOwners {
 };
 RuntimeOwners &runtime_owners() { static RuntimeOwners owners; return owners; }
 }
-std::shared_ptr<NativePlanningRuntime> NativePlanningRuntime::create_native_safe(const NativeOptimizerOptions &options) {
-    auto runtime = std::make_shared<NativePlanningRuntime>(options);
+std::shared_ptr<NativePlanningRuntime> NativePlanningRuntime::create_native_safe() {
+    auto runtime = std::make_shared<NativePlanningRuntime>();
     auto &registry = runtime_owners();
     std::lock_guard<std::mutex> guard(registry.mutex);
     for (auto it = registry.owners.begin(); it != registry.owners.end();)
@@ -36,31 +36,22 @@ bool NativePlanningRuntime::is_native_safe(const std::shared_ptr<NativePlanningR
     return actual && actual.get() == runtime.get() &&
         !actual.owner_before(runtime) && !runtime.owner_before(actual);
 }
-NativeOptimizerOptions physical_kernel_options(NativeOptimizerOptions options) {
-    options.rules.emplace(NativeOptimizerRule::InClause, false);
-    const auto grouping = options.rules.find(NativeOptimizerRule::DistributedGroupingSets);
-    if (grouping == options.rules.end() || grouping->second)
-        options.rules[NativeOptimizerRule::GroupingSets] = false;
-    return options;
-}
 struct NativePlanningRuntime::Impl {
-    std::set<NativeOptimizerRule> disabled;
     duckdb::DBConfig config;
     std::unique_ptr<duckdb::DuckDB> database;
-    explicit Impl(const NativeOptimizerOptions &options) {
+    Impl() {
         config.SetOptionByName("enable_external_access", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("autoload_known_extensions", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("autoinstall_known_extensions", duckdb::Value::BOOLEAN(false));
-        disabled = disabled_native_optimizer_rules(physical_kernel_options(options));
-        apply_native_optimizer_options(config, physical_kernel_options(options));
+        configure_native_planning_kernel(config);
         database = std::make_unique<duckdb::DuckDB>(nullptr, &config);
         duckdb::Connection connection(*database);
         if(!builtin_identities_ready())initialize_builtin_identities(connection);
         native_query_detail::register_public_sum_result(connection);
     }
 };
-NativePlanningRuntime::NativePlanningRuntime(const NativeOptimizerOptions &options)
-    : impl_(std::make_unique<Impl>(options)) {}
+NativePlanningRuntime::NativePlanningRuntime()
+    : impl_(std::make_unique<Impl>()) {}
 NativePlanningRuntime::~NativePlanningRuntime() = default;
 duckdb::DuckDB &NativePlanningRuntime::database() const {
     auto &database = *impl_->database;
@@ -69,8 +60,4 @@ duckdb::DuckDB &NativePlanningRuntime::database() const {
             duckdb::ValidChecker::InvalidatedMessage(*database.instance));
     return database;
 }
-void NativePlanningRuntime::require_options(const NativeOptimizerOptions &options) const {
-    if (disabled_native_optimizer_rules(physical_kernel_options(options)) != impl_->disabled)
-        throw std::invalid_argument("native planning optimizer options differ from shared instance configuration");
-}
-}
+} // namespace lemo

@@ -109,6 +109,7 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 ## 部署和操作指南
 
 - 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)、[独立部署脚本](guides/deployment/script.md)。
+- [查询参数评估与验收](reference/query-parameters.md)汇总各阶段的参数、控制范围、设计取舍与逐项验收证据。
 - [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[查询失败与重新提交](guides/recovery.md)。
 - 表：[标准 Iceberg 内表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。

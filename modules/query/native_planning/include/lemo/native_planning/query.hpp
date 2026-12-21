@@ -32,6 +32,8 @@ struct NativePlanningOptions {
     bool reuse_hash_partitioning = true;
     bool exchange_reuse = true;
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
+    bool adaptive_broadcast = true;
+    bool adaptive_skew = true;
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
     uint64_t non_equi_broadcast_max_rows = 10000;
     bool source_row_group_splitting = true; // Fixed footer hints only; false retains whole files.

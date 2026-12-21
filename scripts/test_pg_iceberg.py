@@ -1444,21 +1444,27 @@ def main():
                     query('CREATE TABLE prune.dpp_keys (k BIGINT, keep BIGINT)')
                     query('INSERT INTO prune.dpp_keys SELECT user_id, '
                           'CASE WHEN user_id = 2 THEN 1::bigint ELSE 0::bigint END FROM business.input')
-                    results = []
-                    for enabled in (False, True):
-                        mode = 'on' if enabled else 'off'
-                        coordinator_log = restart_scan_master('independent-dpp-' + mode,
+                    results = {}
+                    # Keep both input snapshots fixed across all four static/Join combinations
+                    # and change only reuseBroadcastOnly in the last comparison.
+                    keys_metadata = location('dpp_keys')
+                    for label, static, join, reuse_only, expect_job in (
+                            ('both-off', 'off', 'off', 'off', False),
+                            ('static-off', 'off', 'on', 'off', False),
+                            ('off', 'on', 'off', 'off', False),
+                            ('on', 'on', 'on', 'off', True),
+                            ('broadcast-only', 'on', 'on', 'on', False)):
+                        coordinator_log = restart_scan_master('independent-dpp-' + label,
                             ['--query-aqe-enabled', 'on', '--query-exchange-reuse-enabled', 'off',
-                             '--query-dpp-reuse-broadcast-only', 'off', '--query-iceberg-join-partition-pruning-enabled', mode])
-                        assert location('dpp_events') == dpp_metadata
-                        results.append(independent_partition_case(
-                            root, coordinator_log, query, reads_drained, dpp_metadata, enabled))
-                    (off_rows, off_files), (on_rows, on_files) = results
-                    assert on_rows == off_rows and on_files < off_files, (on_rows, off_rows, on_files, off_files)
+                             '--query-auto-broadcast-enabled', 'off', '--query-dpp-reuse-broadcast-only', reuse_only,
+                             '--query-iceberg-partition-pruning-enabled', static,
+                             '--query-iceberg-join-partition-pruning-enabled', join])
+                        assert location('dpp_events') == dpp_metadata and location('dpp_keys') == keys_metadata
+                        results[label] = independent_partition_case(
+                            root, coordinator_log, query, reads_drained, dpp_metadata, expect_job,
+                            static=static, join=join, reuse_only=reuse_only)
                     (root / 'independent-dpp-result.json').write_text(json.dumps({
-                        'metadata': dpp_metadata,
-                        'off': {'rows': list(off_rows.elements()), 'worker_files': sorted(off_files)},
-                        'on': {'rows': list(on_rows.elements()), 'worker_files': sorted(on_files)},
+                        'metadata': dpp_metadata, 'keys_metadata': keys_metadata, **results,
                     }, indent=2) + '\n')
                     if scan_case == 'independent_dynamic_pruning':
                         return

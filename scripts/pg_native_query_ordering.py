@@ -21,7 +21,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         sort_order = ' ORDER BY amount ASC NULLS LAST,user_id DESC NULLS FIRST'
         two_inputs = f'SELECT user_id,amount FROM ({scan} UNION ALL {scan}) AS source_rows' + sort_order
         one_input = scan + sort_order
-        sort_options = ['--native-query', cli_wire, '--partitions']
+        sort_options = ['--native-query', cli_wire, '--query_partitions']
         for name, body, buckets, range_sort in [
             ('single-bucket-range-sort', two_inputs, '1', True),
             ('range-sort', two_inputs, '2', True),
@@ -52,18 +52,24 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
             assert rows == native_ordered_expected(body), (name, rows)
 
-    def assert_global_gather(options, *, expect_topn=False):
-        physical = explain_native(options)
-        assert_native_explain(physical)
-        lines = physical.splitlines()
-        assert any(line.startswith('exchange ') and ' kind 2 buckets 1 ' in line for line in lines), physical
-        if expect_topn:
-            assert 'topn global limit 4 offset 0' in lines, physical
-        assert not any(line.startswith('topn local ') for line in lines), physical
+    def assert_full_sort_limit(options, output, *, materialized):
+        described = explain_native(options)
+        if materialized:
+            # A materialized single CTE read already satisfies the sort distribution.
+            assert_native_explain(described)
+        else:
+            assert described.startswith('planning_path native\nfallback disabled'), described
+            assert 'range_boundaries pending execution-time sampling' in described, described
+            assert 'CollectLimit 4, 0' in described and 'Exchange RangePartitioning' in described, described
+        physical = observed_native_plan(options, output)
+        assert physical.startswith('LEMO_PLAN 1\n') and ' native_fragment\n' in physical, physical
+        assert ' local_plan' not in physical and 'local limit 4 offset 0' not in physical, physical
+        exchange = ' kind 2 buckets 1 ' if materialized else ' kind 3 buckets 2 '
+        assert any(line.startswith('exchange ') and exchange in line for line in physical.splitlines()), physical
 
     def check_distributed_topn_candidates():
         cli_wire=root/'native-explain.bound'
-        sort_options = ['--native-query', cli_wire, '--partitions']
+        sort_options = ['--native-query', cli_wire, '--query_partitions']
         amount_inputs = ('SELECT amount FROM (SELECT amount FROM business.native_values UNION ALL '
                          'SELECT amount FROM business.native_values) AS source_rows')
         topn_order = ' ORDER BY amount NULLS LAST LIMIT 4'
@@ -77,9 +83,9 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
                 continue
             cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
             options = topn_options + [f'distributed-topn={mode}']
-            if name == 'topn-global-gather':
-                assert_global_gather(options, expect_topn=True)
             output = execute_native(root / name, options)
+            if name == 'topn-global-gather':
+                assert_full_sort_limit(options, output, materialized=False)
             result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                           if line.startswith('result='))
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
@@ -87,7 +93,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
 
     def check_materialized_cte_sort_and_topn():
         cli_wire=root/'native-explain.bound'
-        sort_options = ['--native-query', cli_wire, '--partitions']
+        sort_options = ['--native-query', cli_wire, '--query_partitions']
         topn_options = sort_options + ['2', '--native-optimizer-rule']
         split_cte = ('WITH q AS MATERIALIZED (SELECT id,amount FROM business.window_cte_split) '
                      'SELECT id,amount FROM q ORDER BY amount DESC NULLS LAST,id')
@@ -113,9 +119,9 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
             if not selected(name.replace('-', '_')):
                 continue
             cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-            if name == 'cte-topn-global-gather':
-                assert_global_gather(options)
             output = execute_native(root / name, options)
+            if name == 'cte-topn-global-gather':
+                assert_full_sort_limit(options, output, materialized=True)
             if name in ('cte-single-bucket-gather-sort', 'cte-two-target-range-sort'):
                 physical = observed_native_plan(options, output)
                 (root / f'{name}-observed-plan.txt').write_text(physical)
@@ -141,7 +147,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
 
     def check_unordered_plan_and_row_contracts():
         cli_wire=root/'native-explain.bound'
-        sort_options = ['--native-query', cli_wire, '--partitions']
+        sort_options = ['--native-query', cli_wire, '--query_partitions']
         amount_inputs = ('SELECT amount FROM (SELECT amount FROM business.native_values UNION ALL '
                          'SELECT amount FROM business.native_values) AS source_rows')
         split_cte = ('WITH q AS MATERIALIZED (SELECT id,amount FROM business.window_cte_split) '
@@ -191,7 +197,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
             assert any(line.startswith('orders ') and int(line.split()[1])>0 for line in order_shape) and any(line.startswith('slice 1 ') for line in order_shape),order_shape
             distributed_explain(body)
             cli_wire.write_text(order_wire)
-            order_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
+            order_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--query_partitions','5'])
             assert_native_explain(order_cli)
         if selected('positional_order'):
             distributed_explain(order_cases[3][1])

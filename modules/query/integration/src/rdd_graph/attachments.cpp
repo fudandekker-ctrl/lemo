@@ -29,11 +29,70 @@ namespace e = execution;
 namespace c = catalyst;
 using namespace native_rdd_execution_detail;
 namespace {
-std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
+// Only row-local, deterministic and non-throwing steps may precede a
+// filtered scan. On the build side the same restriction ensures that a
+// retry cannot choose different keys (e.g. an unordered LIMIT).
+auto stable_scan(NativeBatchPlanningRDD::Ptr source_input) {
+    auto access = e::CurrentAccess::get();
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source_input)) {
+        const auto node = narrow->region();
+        if (!access.cast<const e::ProjectExec>(node) && !access.cast<const e::FilterExec>(node)) break;
+        const auto expressions = node->expressions();
+        if (std::any_of(expressions.begin(), expressions.end(),
+                [](const auto &expr) { return !expr->deterministic() || expr->throwable(); })) break;
+        source_input = narrow->parent();
+    }
+    return access.cast<const NativeDataSourcePlanningRDD>(source_input);
+}
+
+// PG can introduce fresh expression IDs for subquery outputs. Only a
+// direct reference (possibly renamed) proves the same grouping key.
+c::AttributePtr scan_key(NativeBatchPlanningRDD::Ptr input, c::AttributePtr key) {
+    auto access = e::CurrentAccess::get();
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+        if (const auto project = access.cast<const e::ProjectExec>(narrow->region())) {
+            const auto items = project->project_list();
+            const auto item = std::find_if(items.begin(), items.end(),
+                [&](const auto &expr) { return expr->expr_id() == key->expr_id(); });
+            if (item == items.end()) return {};
+            const auto alias = access.cast<const c::Alias>(*item);
+            key = alias ? access.cast<const c::AttributeReference>(alias->child()) :
+                          access.cast<const c::AttributeReference>(*item);
+            if (!key) return {};
+        } else if (!access.cast<const e::FilterExec>(narrow->region())) return {};
+        input = narrow->parent();
+    }
+    return key;
+}
+
+// The probe may cross one existing Hash Exchange. Reject fan-out in both
+// planning lineage and the final fused graph, including shared Exchange reads.
+bool exclusive_scan_shuffle(const PlanStage &scan, uint32_t source_port, const Schema &source_schema,
+        const std::vector<PlanStage> &stages, uint32_t join_stage) {
+    if (scan.exchanges.size() != 1 || scan.exchanges.front().kind != ExchangeKind::Hash ||
+        !scan.native_fragment || !scan.native_variants.empty() || scan.table_output ||
+        scan.native_fragment->sources.size() != 1 || scan.native_fragment->sources.front().port != source_port ||
+        scan.native_fragment->sources.front().schema != source_schema) return false;
+    for (const auto &task : scan.tasks)
+        if (task.input_ports.size() != 1) return false;
+    for (const auto &stage : stages) for (const auto &task : stage.tasks) {
+        unsigned reads = 0;
+        for (const auto &port : task.input_ports) {
+            if (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow ||
+                port.exchange != scan.exchanges.front().id) continue;
+            if (port.kind != PartitionReadKind::Shuffle || stage.id != join_stage) return false;
+            ++reads;
+        }
+        if (stage.id == join_stage && reads != 1) return false;
+    }
+    return true;
+}
+
+std::vector<NativeBroadcastPartitionPruning> broadcast_scan_candidates(
         const InputAnalysis &inputs, const ComputationDescription &description,
         const std::map<p::NodeId,uint32_t> &computation_ids,
         const std::map<std::pair<uint32_t,uint32_t>,uint32_t> &native_ports,
-        const p::LoweringResult &lowered) {
+        const p::LoweringResult &lowered, std::vector<NativeBroadcastRowFilter> &row_filters) {
     std::vector<NativeBroadcastPartitionPruning> result;
     if (native_ports.empty()) return result;
     auto access = e::CurrentAccess::get();
@@ -43,7 +102,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
     // Each source scan can bind only its one manifest identity field, even
     // when several direct equi keys qualify. Budget scans, not alternatives.
     size_t eligible_scans = 0;
-    for (size_t i = 0; i < inputs.lineage.size() && eligible_scans < 16; ++i) {
+    for (size_t i = 0; i < inputs.lineage.size(); ++i) {
         const auto &region = inputs.lineage[i];
         const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
         if (!join || region.root != region.boundary || join->is_nested_loop() || join->has_computed_keys()) continue;
@@ -62,25 +121,69 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             })) continue;
 
         auto source_input = join->stream();
-        const auto probe_output = source_input->region()->output();
-        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source_input)) {
-            const auto node = narrow->region();
-            if (!access.cast<const e::ProjectExec>(node) && !access.cast<const e::FilterExec>(node)) break;
-            const auto expressions = node->expressions();
-            // Opening fewer files must not suppress errors or reorder a
-            // nondeterministic expression in the original probe scan.
-            if (std::any_of(expressions.begin(), expressions.end(),
-                    [](const auto &expr) { return !expr->deterministic() || expr->throwable(); })) break;
+        auto probe_output = source_input->region()->output();
+        auto source_region = region.parents.at(join->sides().stream_index);
+        // GROUP BY may rename the merged key in a separate Project.
+        // Keep the ordinary scan and direct shuffle paths unchanged.
+        if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source_input);
+                narrow && access.cast<const NativeAggregatePlanningRDD>(narrow->parent())) {
+            const auto &projection = inputs.lineage.at(source_region);
+            if (!access.cast<const e::ProjectExec>(narrow->region()) || probe_output.size() != 1 ||
+                projection.root != narrow || projection.boundary != narrow->parent() ||
+                projection.parents.size() != 1 || consumers.at(source_region) != 1) continue;
+            const auto key = scan_key(narrow, probe_output.front());
             source_input = narrow->parent();
+            probe_output = source_input->region()->output();
+            if (!key || probe_output.size() != 1 || key->expr_id() != probe_output.front()->expr_id()) continue;
+            source_region = projection.parents.front();
         }
-        const auto source = access.cast<const NativeDataSourcePlanningRDD>(source_input);
-        if (!source || source->cache_generation() || !source->input()->definition().snapshot) continue;
+        // GlobalKeys certifies an unchanged key tuple from a specific LocalKeys
+        // producer. Both roles can also carry aggregate states, so exclude those.
+        const auto grouped = access.cast<const NativeAggregatePlanningRDD>(source_input);
+        const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(grouped ? grouped->parent() : source_input);
+        if (grouped && (!shuffle || probe_keys.size() != 1 || probe_output.size() != 1 ||
+                grouped->phase_binding()->phase() != c::AggregateMode::PartialMerge ||
+                grouped->phase_binding()->distinct_role() != NativeCountDistinctRole::GlobalKeys ||
+                !grouped->phase_binding()->request().aggregate_expressions.empty())) continue;
+        if (!shuffle && eligible_scans >= 16) continue;
+        if (shuffle) {
+            if (grouped) {
+                const auto &merge = inputs.lineage.at(source_region);
+                if (merge.root != grouped || merge.boundary != grouped || merge.parents.size() != 1 ||
+                    consumers.at(source_region) != 1) continue;
+                source_region = merge.parents.front();
+                source_input = shuffle;
+            }
+            const auto &reader = inputs.lineage.at(source_region);
+            if (!access.cast<const c::Inner>(actual->join_type()) || !shuffle->hash_binding() ||
+                shuffle->partition_specs().size() != size_t(shuffle->handle()->num_partitions()) ||
+                reader.root != source_input ||
+                reader.boundary != source_input || reader.parents.size() != 1 ||
+                consumers.at(source_region) != 1 || row_filters.size() >= 16) continue;
+            const auto build_scan = stable_scan(join->build());
+            if (!build_scan || build_scan->cache_generation()) continue;
+            source_region = reader.parents.front();
+            source_input = shuffle->parent();
+            if (grouped) {
+                const auto partial = grouped->phase_binding()->distinct_producer();
+                const auto &local = inputs.lineage.at(source_region);
+                if (!partial || partial != source_input || local.root != partial || local.boundary != partial ||
+                    local.parents.size() != 1 || consumers.at(source_region) != 1 ||
+                    partial->phase_binding()->phase() != c::AggregateMode::Partial ||
+                    partial->phase_binding()->distinct_role() != NativeCountDistinctRole::LocalKeys ||
+                    !partial->phase_binding()->request().aggregate_expressions.empty()) continue;
+                source_input = partial->parent();
+                source_region = local.parents.front();
+            }
+        }
+        const auto source = stable_scan(source_input);
+        if (!source || source->cache_generation() || (!shuffle && !source->input()->definition().snapshot)) continue;
         const auto &source_schema = source->input()->definition().schema;
         const auto source_output = source->region()->output();
-        const auto source_region = region.parents.at(join->sides().stream_index);
+
         // A shared or separately materialized probe might also feed a path
         // that needs rows rejected by this join.
-        if (inputs.lineage.at(source_region).boundary != source_input || consumers.at(source_region) != 1) continue;
+        if (inputs.lineage.at(source_region).boundary != source || consumers.at(source_region) != 1) continue;
         const auto source_node = description.outputs.at(source_region).ref.node;
         const auto source_computation = computation_ids.find(source_node);
         if (source_computation == computation_ids.end()) continue;
@@ -122,32 +225,55 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
         if (!target || ambiguous || target->first == producer->id) continue;
         const auto scan = std::find_if(stages.begin(), stages.end(),
             [&](const auto &stage) { return stage.id == target->first; });
-        std::set<uint32_t> join_tasks;
-        for (const auto &trace : lowered.input_origins)
-            if (trace.stage == target->first && trace.origin.computation == join_computation->second &&
-                trace.origin.port == join_port->second) join_tasks.insert(trace.task);
-        if (scan == stages.end() || join_tasks != tasks || scan->tasks.size() != tasks.size() ||
+        if (scan == stages.end() || scan->tasks.size() != tasks.size() ||
             !std::all_of(scan->tasks.begin(), scan->tasks.end(), [&](const auto &task) {
-                return tasks.count(task.id) && consumes_complete_broadcast(task, *producer, build_port, broadcast->exchange) &&
-                    std::any_of(task.input_ports.begin(), task.input_ports.end(), [&](const auto &port) {
-                        return port.kind == PartitionReadKind::Source && port.port == target->second;
-                    });
+                return tasks.count(task.id) && std::any_of(task.input_ports.begin(), task.input_ports.end(),
+                    [&](const auto &port) { return port.kind == PartitionReadKind::Source && port.port == target->second; });
             })) continue;
+        std::set<uint32_t> join_tasks;
+        std::optional<uint32_t> join_stage;
+        for (const auto &trace : lowered.input_origins) {
+            if (!shuffle && trace.stage != target->first) continue;
+            if (trace.origin.computation != join_computation->second || trace.origin.port != join_port->second) continue;
+            if (join_stage && *join_stage != trace.stage) { ambiguous = true; break; }
+            join_stage = trace.stage;
+            join_tasks.insert(trace.task);
+        }
+        if (!join_stage || ambiguous) continue;
+        const auto consumer = std::find_if(stages.begin(), stages.end(),
+            [&](const auto &stage) { return stage.id == *join_stage; });
+        if (consumer == stages.end() || consumer->tasks.size() != join_tasks.size() ||
+            !std::all_of(consumer->tasks.begin(), consumer->tasks.end(), [&](const auto &task) {
+                return join_tasks.count(task.id) && consumes_complete_broadcast(task, *producer, build_port, broadcast->exchange);
+            })) continue;
+        if (shuffle) {
+            if (scan->id == *join_stage || source_schema.size() > 256 ||
+                std::any_of(source_schema.begin(), source_schema.end(),
+                    [](const auto &field) { return internal_storage_type(field.type); }) ||
+                !exclusive_scan_shuffle(*scan, target->second, source_schema, stages, *join_stage)) continue;
+        } else if (scan->id != *join_stage || join_tasks != tasks) continue;
         std::set<uint32_t> emitted_fields;
         for (size_t key_index = 0; key_index < probe_keys.size(); ++key_index) {
-            const auto probe_key = probe_output.at(probe_keys[key_index])->expr_id();
+            auto probe_key = probe_output.at(probe_keys[key_index]);
+            if (grouped) probe_key = scan_key(source_input, probe_key);
+            if (!probe_key) continue;
             const auto column = std::find_if(source_output.begin(), source_output.end(),
-                [&](const auto &attr) { return attr->expr_id() == probe_key; });
+                [&](const auto &attr) { return attr->expr_id() == probe_key->expr_id(); });
             if (column == source_output.end()) continue;
             const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
             if (key.type.kind != TypeKind::BigInt && key.type.kind != TypeKind::Integer) continue;
             const auto build_column = build_output.layout->business_to_storage().at(build_keys[key_index]);
             if (build_column >= schema.size() || schema[build_column].type != key.type ||
                 !emitted_fields.insert(key.id).second) continue;
+            if (shuffle) {
+                row_filters.push_back({producer->id, build_port, build_column, scan->id, target->second,
+                    source->output_to_source_column().at(column - source_output.begin()), broadcast->exchange});
+                break; // One necessary equality is sufficient for a safe prefilter.
+            }
             result.push_back({*source->input()->definition().snapshot, key.id, producer->id, build_port,
                 build_column, target->first, target->second, broadcast->exchange});
         }
-        if (!emitted_fields.empty()) ++eligible_scans;
+        if (!shuffle && !emitted_fields.empty()) ++eligible_scans;
     }
     return result;
 }
@@ -201,7 +327,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<p::NodeId,uint32_t> computation_ids;
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
-    const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty();
+    const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty() || !job_broadcasts.empty();
     const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
     std::optional<NativeRDDCompiledRegion> prepared_inputless;
     bool ambiguous_inputless = false;
@@ -419,8 +545,9 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         observer_bindings.push_back(std::move(binding));
     }
     std::vector<NativeBroadcastPartitionPruning> partition_pruning;
+    std::vector<NativeBroadcastRowFilter> row_filters;
     if (result_metadata)
-        partition_pruning = broadcast_partition_pruning(inputs, descriptions, computation_ids, native_input_ports, lowered);
+        partition_pruning = broadcast_scan_candidates(inputs, descriptions, computation_ids, native_input_ports, lowered, row_filters);
     CompiledQuery query(std::move(lowered.execution));
     // Changed read-domain declarations invalidate the old stage fingerprint.
     // Reuse only matching immutable evidence; changed stages revalidate here.
@@ -488,7 +615,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     }
     if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     issue_read_bindings(result_binding,query,inputs,descriptions,native_input_ports,lowered);
-    return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(partition_pruning)},std::move(result_binding)};
+    return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(partition_pruning),std::move(row_filters)},std::move(result_binding)};
 }
 
 } // namespace lemo

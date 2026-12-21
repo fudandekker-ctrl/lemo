@@ -559,35 +559,53 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled,
             assert observed.intersection(paths) == expected_paths, (sql, enabled, observed, expected_paths)
 
 
-def independent_partition_case(root, log, query, reads_drained, metadata_uri, enabled):
+def independent_partition_case(root, log, query, reads_drained, metadata_uri, enabled, *, static, join, reuse_only):
     sql = ('SELECT p.part_key, p.v FROM prune.dpp_events p JOIN prune.dpp_keys i '
            'ON p.part_key = i.k WHERE i.keep = 1')
     files = {task.file.file_path.removeprefix('file://'): task.file.partition[0]
              for task in StaticTable.from_metadata(metadata_uri).scan().plan_files()}
     assert len(files) == 3, files
-    worker_offsets = {path: path.stat().st_size for path in root.glob('worker-*.log')}
+
+    def read(sql, expected):
+        workers = {path: path.stat().st_size for path in root.glob('worker-*.log')}
+        rows = Counter(map(tuple, query(sql)))
+        reads_drained()
+        assert rows == Counter({('2', '2'): 1}), (sql, rows)
+        deadline = time.monotonic() + 3
+        while True:
+            observed = {event['path'].removeprefix('file://')
+                        for path, start in workers.items() for event in trace_events(path, start)
+                        if event.get('event') == 'managed_parquet_footer'} & files.keys()
+            if expected.issubset(observed) or time.monotonic() >= deadline:
+                break
+            time.sleep(.02)
+        assert observed == expected, (sql, observed, expected)
+        return sorted(observed), list(rows.elements())
+
+    hit = {path for path, key in files.items() if key == 2}
+    assert len(hit) == 1, files
+    direct, _ = read('SELECT part_key,v FROM prune.dpp_events WHERE part_key = 2',
+                     hit if static == 'on' else set(files))
+    residual, _ = read('SELECT part_key,v FROM prune.dpp_events WHERE part_key = 2 OR v = 99', set(files))
     offset = log.stat().st_size
-    rows = Counter(map(tuple, query(sql)))
-    reads_drained()
+    observed, rows = read(sql, hit if enabled else set(files))
     master_events = trace_events(log, offset)
+    policies = [e for e in master_events if e.get('event') == 'iceberg_pruning_policy']
+    assert policies and all((e['query_iceberg_partition_pruning_enabled'],
+                             e['query_iceberg_join_partition_pruning_enabled']) == (static, join)
+                            for e in policies), policies
+    dynamic = [e for e in master_events if e.get('event') == 'dynamic_pruning_policy']
+    assert dynamic and all((e['dynamic_partition_pruning'], e['query_dpp_reuse_broadcast_only'],
+                            e['query_exchange_reuse_enabled'], e['use_stats'], float(e['fallback_filter_ratio']),
+                            e['file_selectors']) == ('on', reuse_only, 'off', 'on', 0.5, int(static == join == 'on'))
+                           for e in dynamic), dynamic
     published = [event for event in master_events if event.get('event') == 'independent_dpp_keys_published']
     assert not any(event.get('event') == 'iceberg_partition_pruning' and
                    event.get('source') == 'managed:prune:dpp_events' and event.get('phase') == 'dispatch'
                    for event in master_events), (sql, master_events)
-    expected_paths = {path for path, key in files.items() if not enabled or key == 2}
-    deadline = time.monotonic() + 3
-    while True:
-        observed = {event['path'].removeprefix('file://')
-                    for path, offset in worker_offsets.items() for event in trace_events(path, offset)
-                    if event.get('event') == 'managed_parquet_footer'}
-        observed &= files.keys()
-        if expected_paths.issubset(observed) or time.monotonic() >= deadline:
-            break
-        time.sleep(.02)
-    assert rows == Counter({('2', '2'): 1}), (sql, rows)
-    assert observed == expected_paths, (sql, enabled, observed, expected_paths)
     assert len(published) == int(enabled) and (not enabled or published[0]['keys'] == 1), (sql, published)
-    return rows, observed
+    return {'worker_files': observed, 'direct_files': direct, 'residual_files': residual,
+            'published': len(published), 'rows': rows}
 
 
 def q55(root, previous, dataset, client, query, reads_drained, location, faults):

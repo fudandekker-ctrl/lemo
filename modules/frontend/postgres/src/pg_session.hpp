@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/common/query_partitions.h"
 #include "pg_gateway_runtime.hpp"
 
 namespace lemo::pg_detail {
@@ -16,7 +17,7 @@ template<class Client> struct BasicSession {
 
     BasicSession(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={})
         :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
-        limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
+        limits.validate();require(valid_query_partitions(partitions) && !principal.empty() && principal.size()<=256,"invalid session options");
         if (!write_operation.empty()) {
             require(statement.insert_target.has_value(), "operation identity requires an INSERT target");
             operation = std::move(write_operation);

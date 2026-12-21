@@ -198,7 +198,7 @@ function renderDetail() {
   $('query-binding').hidden=!q?.binding;
   $('query-binding').innerHTML=q?.binding?bindingCard(q.binding,'本次查询 · 已固定快照'):'';
   if(!q){$('detail').innerHTML=queryEmpty('让查询跑起来','提交 SQL 后，在这里查看真实结果与执行过程。');return;}
-  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'PG SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
+  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'PG SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.query_partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
   $('detail').innerHTML=({result:renderResult,plan:renderPlan,logs:renderLogs,statistics:renderStatistics}[activeTab])(q);
 }
 async function loadQuery(id, restore=false) {
@@ -209,7 +209,7 @@ async function loadQuery(id, restore=false) {
   if(restore){
     $('catalog').value=q.source?q.source.split('.')[0]:'';directoryTables($('catalog').value);
     $('catalog-table').value=q.source || '';chooseSource(q.source || '',false).catch(e=>notify(e.message));
-    $('sql').value=q.sql;$('frontend').value=q.frontend;$('partitions').value=q.partitions;$('strategy').value=q.strategy;dirty=true;lineNumbers();updateSourceHint();setView('workbench');setTab(q.mode==='explain'?'plan':'result');}
+    $('sql').value=q.sql;$('frontend').value=q.frontend;$('query_partitions').value=q.query_partitions;$('strategy').value=q.strategy;dirty=true;lineNumbers();updateSourceHint();setView('workbench');setTab(q.mode==='explain'?'plan':'result');}
   renderDetail();
 }
 async function submit(mode) {
@@ -220,7 +220,7 @@ async function submit(mode) {
   try{
     const source=selectedSource;
     const binding=null;
-    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,source,frontend:'pg',partitions:Number($('partitions').value),strategy:$('strategy').value})});
+    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,source,frontend:'pg',query_partitions:Number($('query_partitions').value),strategy:$('strategy').value})});
     selected=q.id;detail={...q,attempts:[],stages:[]};lastDetail='';setTab(mode==='explain'?'plan':'result');setView('workbench');renderDetail();await poll();
   }catch(error){notify(error.message);}finally{submitting=false;$('explain').disabled=false;$('execute').disabled=false;}
 }

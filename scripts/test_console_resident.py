@@ -126,7 +126,8 @@ class Fixture:
         with sqlite3.connect((self.root/'catalog'/'catalog.db').as_uri()+'?mode=ro',uri=True) as database:
             return database.execute('SELECT transaction_id,state FROM ice_read_transactions ORDER BY catalog,transaction_id').fetchall()
     def query(self,sql,mode='execute'):
-        job=self.api('/api/queries',{'sql':sql,'mode':mode,'partitions':4})
+        job=self.api('/api/queries',{'sql':sql,'mode':mode,'query_partitions':4})
+        assert job['query_partitions']==4 and 'partitions' not in job,job
         deadline=time.monotonic()+45
         while time.monotonic()<deadline:
             detail=self.api('/api/queries/'+job['id'])

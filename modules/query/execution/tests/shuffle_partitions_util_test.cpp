@@ -94,6 +94,19 @@ static int run_contract() {
     return 0;
 }
 
+TEST(SparkShufflePartitionsUtil, SplitMergesOnlyBelowTheSmallOrCombinedLimit) {
+    const auto starts = [](int64_t left, int64_t right) {
+        return ShufflePartitionsUtil::split_size_list_by_target_size(
+            {left, right}, 100, ShufflePartitionsUtil::small_partition_factor);
+    };
+    const std::vector<int32_t> separate{0, 1}, merged{0};
+    EXPECT_EQ(starts(100, 20), separate);
+    EXPECT_EQ(starts(101, 20), separate);
+    EXPECT_EQ(starts(99, 20), merged);
+    EXPECT_EQ(starts(101, 19), merged);
+    EXPECT_EQ(starts(19, 101), merged);
+}
+
 TEST(SparkShufflePartitionsUtil, PartitionCoalescingAndPartialReducerSpecs) {
     const int status = run_contract();
     if (!HasFailure()) {

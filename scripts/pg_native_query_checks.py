@@ -189,7 +189,7 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
             assert not analyze and join_strategy in ('shuffle', 'broadcast-right')
             bound=root/'native-explicit-strategy.bound'
             bound.write_text(query('SELECT lemo_compile('+literal(body)+')')[0][0])
-            command=['--native-query',bound,'--shared-table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
+            command=['--native-query',bound,'--shared-table','orders='+str(file),'--query_partitions','5','--join-strategy',join_strategy]
             for name,path in native_files.items():command.extend(['--shared-table',name+'='+str(path)])
             physical=explain_native(command)
             assert_native_explain(physical)

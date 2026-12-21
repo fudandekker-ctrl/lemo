@@ -72,7 +72,58 @@ TEST_P(ApplicationMasterAdmission, RefusesBeforeStartingServicesOrCreatingRoleSt
     EXPECT_TRUE(std::filesystem::is_empty(root));
 }
 INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
-    MasterCase{"Boolean", "--query-exchange-reuse-enabled", "maybe", "requires on|off"},
+    MasterCase{"AdmissionDisabled", "--task-admission-timeout-ms", "0", "missing registered sources"},
+    MasterCase{"AdmissionMaximum", "--task-admission-timeout-ms", "3600000", "missing registered sources"},
+    MasterCase{"AdmissionBelow", "--task-admission-timeout-ms", "-1", "Coordinator timeout must be 0..3600000 ms"},
+    MasterCase{"AdmissionAbove", "--task-admission-timeout-ms", "3600001", "Coordinator timeout must be 0..3600000 ms"},
+    MasterCase{"ExecutionDisabled", "--task-execution-timeout-ms", "0", "missing registered sources"},
+    MasterCase{"ExecutionMaximum", "--task-execution-timeout-ms", "3600000", "missing registered sources"},
+    MasterCase{"ExecutionBelow", "--task-execution-timeout-ms", "-1", "Coordinator timeout must be 0..3600000 ms"},
+    MasterCase{"ExecutionAbove", "--task-execution-timeout-ms", "3600001", "Coordinator timeout must be 0..3600000 ms"},
+    MasterCase{"RetainMinimum", "--query-result-retain-concurrency", "1", "missing registered sources"},
+    MasterCase{"RetainMaximum", "--query-result-retain-concurrency", "4", "missing registered sources"},
+    MasterCase{"RetainBelow", "--query-result-retain-concurrency", "0", "result retain concurrency must be 1..4"},
+    MasterCase{"RetainAbove", "--query-result-retain-concurrency", "5", "result retain concurrency must be 1..4"},
+    MasterCase{"IcebergPlanner", "--query-iceberg-scan-planner", "maybe", "--query-iceberg-scan-planner requires master|metadata"},
+    MasterCase{"RetiredIcebergPlanner", "--managed-iceberg-scan", "off", "retired parameter --managed-iceberg-scan; use --query-iceberg-scan-planner"},
+    MasterCase{"IcebergPrune", "--query-iceberg-partition-pruning-enabled", "maybe", "--query-iceberg-partition-pruning-enabled requires on|off"},
+    MasterCase{"RetiredIcebergPrune", "--iceberg-partition-pruning", "off", "retired parameter --iceberg-partition-pruning; use --query-iceberg-partition-pruning-enabled"},
+    MasterCase{"IcebergJoin", "--query-iceberg-join-partition-pruning-enabled", "maybe", "--query-iceberg-join-partition-pruning-enabled requires on|off"},
+    MasterCase{"RetiredIcebergJoin", "--iceberg-join-partition-pruning", "off", "retired parameter --iceberg-join-partition-pruning; use --query-iceberg-join-partition-pruning-enabled"},
+    MasterCase{"DppReuse", "--query-dpp-reuse-broadcast-only", "maybe", "--query-dpp-reuse-broadcast-only requires on|off"},
+    MasterCase{"SplitOff", "--query-source-row-group-splitting-enabled", "off", "missing registered sources"},
+    MasterCase{"SplitInvalid", "--query-source-row-group-splitting-enabled", "maybe", "requires on|off"},
+    MasterCase{"PackingOff", "--query-source-small-file-packing-enabled", "0", "missing registered sources"},
+    MasterCase{"PackingInvalid", "--query-source-small-file-packing-enabled", "yes", "requires on|off"},
+    MasterCase{"ScanTargetZero", "--query-source-partition-bytes", "0", "requires a positive byte count"},
+    MasterCase{"ScanTargetOne", "--query-source-partition-bytes", "1", "missing registered sources"},
+    MasterCase{"ScanTargetOverflow", "--query-source-partition-bytes", "18446744073709551616", "requires a positive byte count"},
+    MasterCase{"ScanCostNegative", "--query-source-file-open-cost-bytes", "-1", "requires a nonnegative byte count"},
+    MasterCase{"ScanCostSuffix", "--query-source-file-open-cost-bytes", "1MB", "requires a nonnegative byte count"},
+    MasterCase{"ScanCostZero", "--query-source-file-open-cost-bytes", "0", "missing registered sources"},
+    MasterCase{"ScanCostMax", "--query-source-file-open-cost-bytes", "18446744073709551615", "missing registered sources"},
+    MasterCase{"RetiredSplit", "--query-aqe-rule", "non-equi-split=on", "unknown AQE rule: non-equi-split"},
+    MasterCase{"RetiredSplitOff", "--query-aqe-rule", "non-equi-split=off", "unknown AQE rule: non-equi-split"},
+    MasterCase{"RetiredPairs", "--query-aqe-non-equi-target-pairs", "1", "unknown Coordinator option"},
+    MasterCase{"RetiredShortPairs", "--aqe-non-equi-target-pairs", "1", "unknown Coordinator option"},
+    MasterCase{"AdaptiveMalformed", "--query-aqe-enabled", "maybe", "--query-aqe-enabled requires on|off"},
+    MasterCase{"RuleMalformed", "--query-aqe-rule", "coalesce=auto", "--query-aqe-rule requires NAME=on|off"},
+    MasterCase{"CoalesceOff", "--query-aqe-rule", "coalesce=off", "missing registered sources"},
+    MasterCase{"AdaptiveBroadcastOff", "--query-aqe-rule", "broadcast=off", "missing registered sources"},
+    MasterCase{"SkewOff", "--query-aqe-rule", "skew=off", "missing registered sources"},
+    MasterCase{"MalformedRule", "--query-optimizer-rule", "window-group-limit=auto", "--query-optimizer-rule requires NAME=on|off"},
+    MasterCase{"RetiredFilterPushdown", "--query-optimizer-rule", "filter-pushdown=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredUnusedColumns", "--query-optimizer-rule", "unused-columns=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredJoinOrder", "--query-optimizer-rule", "join-order=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredBuildSideProbeSide", "--query-optimizer-rule", "build-side-probe-side=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredTopN", "--query-optimizer-rule", "top-n=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredInClause", "--query-optimizer-rule", "in-clause=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredKernelGrouping", "--query-optimizer-rule", "grouping-sets=on", "unknown native optimizer rule"},
+    MasterCase{"RetiredGrouping", "--query-optimizer-rule", "distributed-grouping-sets=off", "unknown native optimizer rule"},
+    MasterCase{"RetiredPushdown", "--query-optimizer-rule", "closed-input-pushdown=off", "unknown native optimizer rule"},
+    MasterCase{"Boolean", "--query-exchange-reuse-enabled", "maybe", "--query-exchange-reuse-enabled requires on|off"},
+    MasterCase{"HashReuse", "--query-hash-partition-reuse-enabled", "maybe", "--query-hash-partition-reuse-enabled requires on|off"},
+    MasterCase{"AggregateStates", "--query-state-aggregates-enabled", "maybe", "--query-state-aggregates-enabled requires on|off"},
     MasterCase{"KnownBooleanWithoutSources", "--query-exchange-reuse-enabled", "true", "missing registered sources"},
     MasterCase{"Mode", "--master-auto-rewrite-mode", "unknown", "independent|embedded"},
     MasterCase{"Percentage", "--master-auto-rewrite-resource-percent", "101", "0..100"},
@@ -80,6 +131,18 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"Rate", "--master-auto-rewrite-bytes-per-second", "0", "bytes per second"},
     MasterCase{"Interval", "--master-auto-rewrite-interval-ms", "999", "1000..3600000"},
     MasterCase{"FileCount", "--master-auto-rewrite-min-files", "33", "2..32"},
+    MasterCase{"NegativeRows", "--query-non-equi-broadcast-max-rows", "-1", "--query-non-equi-broadcast-max-rows requires"},
+    MasterCase{"MaxRows", "--query-non-equi-broadcast-max-rows", "18446744073709551615", "missing registered sources"},
+    MasterCase{"OverflowRows", "--query-non-equi-broadcast-max-rows", "18446744073709551616", "--query-non-equi-broadcast-max-rows requires"},
+    MasterCase{"BroadcastOff", "--query-auto-broadcast-enabled", "off", "missing registered sources"},
+    MasterCase{"BroadcastTrue", "--query-auto-broadcast-enabled", "true", "missing registered sources"},
+    MasterCase{"BroadcastMalformed", "--query-auto-broadcast-enabled", "maybe", "--query-auto-broadcast-enabled requires"},
+    MasterCase{"ThresholdNegative", "--query-broadcast-threshold-bytes", "-1", "missing registered sources"},
+    MasterCase{"ThresholdMinimum", "--query-broadcast-threshold-bytes", "-9223372036854775808", "missing registered sources"},
+    MasterCase{"ThresholdMaximum", "--query-broadcast-threshold-bytes", "9223372036854775807", "missing registered sources"},
+    MasterCase{"ThresholdUnderflow", "--query-broadcast-threshold-bytes", "-9223372036854775809", "--query-broadcast-threshold-bytes requires"},
+    MasterCase{"ThresholdOverflow", "--query-broadcast-threshold-bytes", "9223372036854775808", "--query-broadcast-threshold-bytes requires"},
+    MasterCase{"ThresholdMalformed", "--query-broadcast-threshold-bytes", "abc", "--query-broadcast-threshold-bytes requires"},
     MasterCase{"Join", "--query-join-strategy", "hash", "auto|shuffle|broadcast-right"},
     MasterCase{"Source", "--master-internal-table", "orders=", "NAME=SOURCE"},
     MasterCase{"ReservedSource", "--master-internal-table", "managed:orders=/unused", "reserved managed source"},
@@ -101,7 +164,17 @@ TEST(ApplicationCli, MetadataLocalActionsValidateBeforeRpc) {
     rejects(lemo::run_metadata_cli, {"lemo", "metadata-rpc", "127.0.0.1:1", "begin-read \"cat\" \"ns\" \"table\" \"operation\" not-a-revision"}, "missing revision");
 }
 TEST(ApplicationCli, SubmitOptionsRejectBeforeOpeningPlanFilesOrMakingRpc) {
-    rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist", "--query-principal", "reader", "--query-partitions", "0"}, "invalid partitions");
+    for (const auto *count : {"0", "4097", "10000", "10001", "4x"}) {
+        rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist",
+            "--query-principal", "reader", "--query_partitions", count}, "query_partitions must be in 1..4096");
+        rejects(run_cluster_cli, {"lemo", "cluster-sql", "127.0.0.1:1", "unused", "--query-native-plan-file", "/does-not-exist",
+            "--query-principal", "reader", "--query_partitions", count}, "query_partitions must be in 1..4096");
+        rejects(run_cluster_cli, {"lemo", "cluster-import-files", "127.0.0.1:1", "reader", "target",
+            "operation", count, "unused"}, "query_partitions must be in 1..4096");
+    }
+    for (const auto *old : {"--partitions", "--query-partitions"})
+        rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist",
+            "--query-principal", "reader", old, "2"}, "use --query_partitions");
     rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist", "--query-principal", "reader", "--query-principal", "another"}, "duplicate parameter");
 }
 }

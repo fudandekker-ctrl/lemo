@@ -656,7 +656,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 以上两条的原始报告与过程路径可从该节的 Git 历史追溯。当前制品的通过状态和旧失败根因仍待核实。
 
-`shuffle_materialization` 的 `worker_policy_contract` 分别验证显式文件输出和默认受管输出，每种介质覆盖 immediate/partitioned buffering。文件模式保留物理 Parquet 文件及 row-group 断言；受管模式以小负载不落盘、发布对象下载、摘要及下载后的 row-group 验证替代磁盘路径假设。两者均核对 Worker 构造后的进程设置变更不影响既有实例，以及查询关闭后结果租约的读取和释放；夹具退出恢复调用方环境。该覆盖不代表大负载 spill、跨主机容量或受管块的故障注入已验证。
+`shuffle_materialization` 的 `worker_policy_contract` 分别验证显式文件输出和默认受管输出，并拒绝已退役的缓冲设置。两种内部写入参数只在 `sample` 中对照。文件模式保留物理 Parquet 文件及 row-group 断言；受管模式以小负载不落盘、发布对象下载、摘要及下载后的 row-group 验证替代磁盘路径假设。两者均核对 Worker 构造后的进程设置变更不影响既有实例，以及查询关闭后结果租约的读取和释放；夹具退出恢复调用方环境。该覆盖不代表大负载 spill、跨主机容量或受管块的故障注入已验证。
 
 `native_physical_joins` 的 Full Join 恢复夹具通过删除已选编号 build 的实际 Parquet 输出注入丢失。包含该场景时，两个真实 Worker 在构造期间显式采用 direct 文件输出并关闭受管输出内存，随后恢复调用方环境设置；否则默认受管块不保证存在该磁盘路径，故障可能尚未注入就失败。测试仍要求实际删除文件、重试生产者并与原 SQL oracle 对照。该场景验证文件输出的恢复，不代表默认受管块存储的失效注入已覆盖；后者需要独立的介质无关故障入口，不能以放宽删除断言或移除场景替代。
 

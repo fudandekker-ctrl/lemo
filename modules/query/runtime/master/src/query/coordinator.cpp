@@ -349,6 +349,20 @@ struct NetworkCoordinator::Impl {
             task_scheduler->detach();
             throw;
         }
+        if (lemo_query_trace_enabled() && !(domain && domain->scheduler_)) capture_log([&] {
+            LogRecord record("master", "coordinator", "DEBUG", "scheduling_policy");
+            record.context(query_context())
+                .field("task_execution_timeout_ms", options.task_timeout_ms)
+                .field("task_admission_timeout_ms", options.admission_timeout_ms)
+                .field("rpc_timeout_ms", options.rpc_timeout_ms)
+                .field("remote_result_rpc_timeout_ms", master_detail::remote_result_rpc_timeout_ms)
+                .field("max_attempts", options.max_attempts)
+                .field("max_consecutive_stage_attempts", task_scheduler->max_consecutive_stage_attempts())
+                .field("configured_max_stage_attempts", options.max_stage_attempts)
+                .field("max_stage_attempts", task_scheduler->max_stage_attempts())
+                .field("query_result_retain_concurrency", options.result_retention_concurrency);
+            diagnostics->events.append(std::move(record));
+        });
         if(domain) {
             domain->scheduler_=task_scheduler;domain->active_=true;
             domain->closing_hooks_=std::move(domain_hooks);
@@ -1482,7 +1496,7 @@ struct NetworkCoordinator::Impl {
                 if(renew)return NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
                     .renew_result_async(file.incarnation,file.key,lease_ms,stop,std::move(completed));
                 const auto &input=inputs[i];
-                return NetworkClient(file.owner,std::max(3000,options.task_timeout_ms))
+                return NetworkClient(file.owner,master_detail::remote_result_rpc_timeout_ms)
                     .retain_result_async(file.incarnation,input.selected->local,static_cast<uint32_t>(input.output),
                         file.sha256,lease_ms,stop,std::move(completed));
             });

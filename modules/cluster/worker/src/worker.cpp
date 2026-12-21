@@ -1,4 +1,6 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/query_trace.h"
 #include "result_fingerprint.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/protocol/remote_task.hpp"
@@ -95,8 +97,16 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceCo
         hdfs_results_=std::make_shared<HdfsResultStore>(result_root,root.filename().string(),8ULL*1024*1024*1024,
             (root.filename().string().rfind("session-",0)==0?root.parent_path():root)/"hdfs-candidates");
     const auto output_memory=budget("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
-    if(output_memory)output_store_=std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks",output_memory,
-        budget("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
+    const auto output_disk = output_memory ?
+        budget("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0) : 0;
+    if (output_memory) output_store_ = std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks", output_memory, output_disk);
+    if (lemo_query_trace_enabled()) capture_log([&] {
+        LogRecord record("worker", "shuffle_io", "DEBUG", "shuffle_output_policy");
+        record.field("worker_shuffle_output_memory_bytes", output_memory)
+            .field("worker_shuffle_output_disk_bytes", output_disk)
+            .field("managed_output", bool(output_store_));
+        emit_log(std::clog, std::move(record));
+    });
 }
 WorkerResourceConfig WorkerNode::configuration() const { std::lock_guard<std::mutex> lock(mutex_); return configuration_; }
 void WorkerNode::request_output_spill() { if(output_store_)output_store_->request_spill(); }

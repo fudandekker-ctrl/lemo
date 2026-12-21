@@ -1,4 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
+#include "log_capture.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/worker/shuffle_io.hpp"
 #include "../src/shuffle_inputs.hpp"
 #include "lemo/transport/client.hpp"
@@ -102,11 +104,23 @@ void worker_cases(const fs::path &root) {
             check(mode==Peer::Deadline?(success==2 && failure==0):(success==1 && failure==1),"cancelled batch repeated a completion");}
         mirror.stop();mirror.join();
     }
-    setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","0",1);
+    setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","invalid",1);
     Peer peer(Peer::Good);ShuffleReadBudget serial(1024*1024);
     std::vector<ShuffleReadRequest> requests;
     for(uint32_t i=0;i<2;++i)requests.push_back({i,{peer.address,"block",payload.size()},root/("off-"+std::to_string(i)),fingerprint_bytes(payload).sha256});
+    bool refused=false;
+    try { ShuffleReader{}.fetch_many(requests,serial,{},{}); }
+    catch(const std::invalid_argument &error) {
+        refused=std::string(error.what()).find("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED")!=std::string::npos;
+    }
+    check(refused && !peer.batches && !peer.singles,"invalid batch fetch policy reached transport");
+    setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","0",1);
+    test::WorkerLogCapture logs;
+    const auto previous_trace = lemo_query_trace_exchange(1);
     ShuffleReader{}.fetch_many(requests,serial,{},{});unsetenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");
+    lemo_query_trace_exchange(previous_trace);
+    check(logs.text().find(R"("worker_shuffle_batch_fetch_enabled":0)")!=std::string::npos,
+        "disabled fetch policy was not observable");
     check(!peer.batches && peer.singles==2,"disabled batch fetch changed conservative path");
 }
 void callback_failure(const fs::path &root) {

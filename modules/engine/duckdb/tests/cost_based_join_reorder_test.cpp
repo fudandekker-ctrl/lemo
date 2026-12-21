@@ -125,6 +125,10 @@ void source_shapes(Fixture &f) {
     auto expected=project(output,join(join(f.t1,f.t3,be),f.t2,ab));
     auto result=planning_node<c::CostBasedJoinReorder>(o)->apply(original);
     check(result->fast_equals(*expected), "source three-table fixture: cost1000 beats4000, with exact left/right conditions/output");
+    auto exact = o;
+    exact.dp_threshold = 3;
+    check(planning_node<c::CostBasedJoinReorder>(exact)->apply(original)->fast_equals(*expected),
+        "three inputs at the exact DP threshold remain eligible");
     assert_closed(result,{ab,be},output);
     check(intermediate_cost(result,o).card==1000 && intermediate_cost(original,o).card==4000, "independent intermediate-cost recurrence excludes final root");
     auto direct=c::JoinReorderDP::search(o,{f.t1,f.t2,f.t3},c::ExpressionSet({ab,be}),output);

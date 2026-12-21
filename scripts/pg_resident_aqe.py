@@ -84,7 +84,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         expected = Counter(db.execute(join_sql).fetchall())
         bound = root / 'dual-hash-policy.bound'
         bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(join_sql) + ')')[0][0])
-        options = ['--native-query', bound, '--partitions', '3', '--join-strategy', 'shuffle']
+        options = ['--native-query', bound, '--query_partitions', '3', '--join-strategy', 'shuffle']
         for label, policy in [('aqe-off', ['--aqe', 'off']), ('coalesce-off', ['--aqe-rule', 'coalesce=off'])]:
             job = root / ('dual-hash-' + label)
             output = execute_native(job, options + policy)

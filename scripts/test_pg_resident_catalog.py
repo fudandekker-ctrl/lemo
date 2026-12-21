@@ -59,7 +59,26 @@ class Proxy:
     def close(self):
         self.proxy.close()
 
+# Master arguments, row groups, packing, target, open cost, before and after packing.
+SCAN_POLICIES = {
+    'scan_policy_defaults': ([], 'on', 'on', 128<<20, 4<<20, 2, 1),
+    'scan_policy_groups': (['--query-source-partition-bytes','1'], 'on', 'on', 1, 4<<20, 4, 4),
+    'scan_policy_whole': (['--query-source-partition-bytes','1','--query-source-row-group-splitting-enabled','off'],
+                          'off', 'on', 1, 4<<20, 2, 2),
+    'scan_policy_unpacked': (['--query-source-small-file-packing-enabled','off'], 'on', 'off', 128<<20, 4<<20, 2, 2),
+    'scan_policy_cost': (['--query-source-file-open-cost-bytes',str(128<<20)], 'on', 'on', 128<<20, 128<<20, 2, 2),
+}
+
+# Task execution timeout override and the resulting remote cursor read timeout in ms.
+RESULT_DEADLINES = {
+    'remote_read_default': (None, 60000),
+    'remote_read_disabled_task_timeout': (0, 60000),
+    'remote_read_extended_task_timeout': (120000, 60000),
+}
+
 CATALOG_CASES = (
+    *RESULT_DEADLINES,
+    *SCAN_POLICIES,
     'row_description',
     'projection_aliases',
     'bound_column_reads',
@@ -118,10 +137,16 @@ def main():
         raise RuntimeError('service startup deadline')
     try:
         upstream=SqlCatalog('fixture',uri='sqlite:///'+str(root/'iceberg.sqlite'),warehouse=(root/'warehouse').as_uri());upstream.create_namespace('sales')
-        table=upstream.create_table('sales.orders',schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties={'format-version':'2'})
+        properties = {'format-version':'2'}
+        if case in SCAN_POLICIES:
+            properties['write.parquet.row-group-limit'] = '2'
+        table=upstream.create_table('sales.orders',schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
         with table.update_schema() as update:update.delete_column('discard')
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
         table.append(pa.Table.from_pylist([{'amount':10,'key':1,'label':'你好'},{'amount':20,'key':2,'label':'two'},{'amount':None,'key':None,'label':'null'}],schema=arrow))
+        if case in SCAN_POLICIES:
+            table.append(pa.Table.from_pylist([{'amount':40,'key':4,'label':'four'},
+                {'amount':20,'key':2,'label':'two'}, {'amount':60,'key':6,'label':'six'}],schema=arrow))
         first_uri=table.metadata_location
         timing_phase('catalog_start')
         catalog=start([binary,'catalog-serve','127.0.0.1:0',root/'catalog.sqlite',root/'catalog'],'catalog')
@@ -132,12 +157,22 @@ def main():
             assert response.startswith('LEMO_CATALOG 1 ok'),response
         commit('initial',0,first_uri)
         timing_phase('master_start')
-        master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500'],'coordinator')
+        policy = []
+        if case in SCAN_POLICIES:
+            policy = ['--query-aqe-enabled','off', *SCAN_POLICIES[case][0]]
+        if case in RESULT_DEADLINES:
+            task_timeout, expected_read = RESULT_DEADLINES[case]
+            if task_timeout is not None:
+                policy = ['--task-execution-timeout-ms', str(task_timeout)]
+        master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
         timing_phase('worker_start')
-        start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
+        start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker')
+        # The response-loss proxy replays message bodies without query trace metadata.
+        if case not in SCAN_POLICIES and case not in RESULT_DEADLINES:
+            proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
-        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--frontend-pg-dependency-directory',args.deps,'--frontend-pg-module-path',args.module,'--frontend-pg-master-endpoint',proxy.endpoint,'--frontend-pg-socket-directory',sockets,'--frontend-pg-port','55439','--frontend-pg-listen-address','','--frontend-pg-password-file',password,'--frontend-pg-local-auth-method','trust'])
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--frontend-pg-dependency-directory',args.deps,'--frontend-pg-module-path',args.module,'--frontend-pg-master-endpoint',proxy.endpoint if proxy else master,'--frontend-pg-socket-directory',sockets,'--frontend-pg-port','55439','--frontend-pg-listen-address','','--frontend-pg-password-file',password,'--frontend-pg-local-auth-method','trust'])
         timing_phase('frontend_start_bootstrap')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
         timing_phase('source_binding')
@@ -149,6 +184,72 @@ def main():
             deadline=time.monotonic()+timeout
             while 'LEMO_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
+        def records(name):
+            # Ignore a trailing partial line, including any partial UTF-8 character.
+            return [json.loads(line) for line in (root/name).read_bytes().split(b'\n')[:-1]
+                    if line.startswith(b'{')]
+
+        if case in RESULT_DEADLINES:
+            query('SET trace = on')
+            rows = query('SELECT amount,key,label FROM business.lake')
+            expected = [['10','1','你好'], ['20','2','two'], [None,None,'null']]
+            assert Counter(map(tuple,rows)) == Counter(map(tuple,expected)), (case,rows)
+            request = query('SHOW lemo.session_last_query_id')[0][0]
+            deadline = time.monotonic() + 5
+            while True:
+                opened = [e for e in records('coordinator.log') if e.get('event') == 'result_cursor_opened'
+                          and e.get('request_id') == request]
+                if opened:
+                    assert len(opened) == 1 and opened[0]['remote_result_read_timeout_ms'] == expected_read, (case,opened)
+                    trace = opened[0]['trace_parent'].split('-')[1]
+                    reads = [e for e in records('worker.log') if e.get('event') == 'rpc_span'
+                             and e.get('trace_id') == trace and e.get('side') == 'SERVER'
+                             and e.get('method') == '/lemo.wire.Worker/ReadResult']
+                    if reads:
+                        assert all(e['status_observed'] and e['grpc_status'] == 0 for e in reads), (case,reads)
+                        return
+                assert time.monotonic() < deadline, (case,request,opened)
+                time.sleep(.02)
+        if case in SCAN_POLICIES:
+            from plan_description import source_stages, task_counts
+            _, groups, packing, target, cost, before, after = SCAN_POLICIES[case]
+            query('SET lemo.query_partitions=1')
+            query('SET trace = on')
+            sql = 'SELECT amount,key,label FROM business.lake'
+            plan = '\n'.join(row[0] for row in query('EXPLAIN (ANALYZE FALSE) '+sql))
+            (root/'scan-plan.txt').write_text(plan)
+            counts = task_counts(plan)
+            assert [counts[stage] for stage in source_stages(plan)] == [after], (case,plan)
+            actual = query(sql)
+            expected = [['10','1','你好'], ['20','2','two'], [None,None,'null'],
+                        ['40','4','four'], ['20','2','two'], ['60','6','six']]
+            assert Counter(map(tuple,actual)) == Counter(map(tuple,expected)), (case,actual)
+            deadline = time.monotonic() + 5
+            while True:
+                master_events = records('coordinator.log')
+                decisions = [e for e in master_events if e.get('event') == 'source_partitions']
+                links = [e for e in master_events if e.get('event') == 'rpc_task_link']
+                completed = [e for e in links if e['state'] == 'succeeded']
+                executions = [e for e in records('worker.log') if e.get('event') == 'task_execution_timing']
+                if len(decisions) >= 2 and len(completed) >= after and len(executions) >= after:
+                    break
+                assert time.monotonic() < deadline, (case, decisions, links, executions)
+                time.sleep(.02)
+            # Only SELECT should launch tasks in this isolated, single-stage fixture.
+            traces = [e['trace_parent'].split('-')[1] for e in decisions]
+            assert len(traces) == len(set(traces)) == 2, (case, decisions)
+            assert all((e['query_source_row_group_splitting_enabled'], e['query_source_small_file_packing_enabled'],
+                e['query_source_partition_bytes'], e['query_source_file_open_cost_bytes'], e['fixed_ranges'],
+                e['before_packing'], e['scan_partitions']) == (groups, packing, target, cost, 2, before, after)
+                for e in decisions), (case, decisions)
+            assert {e['trace_id'] for e in links} == {traces[1]}, (case, links)
+
+            def attempts(events):
+                return Counter((e['query_id'], e['stage_id'], e['task_id'], e['attempt_id']) for e in events)
+            assert len({(e['query_id'], e['stage_id']) for e in completed}) == 1, (case, completed)
+            assert len(completed) == len({e['task_id'] for e in completed}) == after, (case, completed)
+            assert attempts(completed) == attempts(executions), (case, completed, executions)
+            return
         if args.shared_read_cases:
             from e2e_shared_environment import serve_shared_cases
             from pg_catalog_read_cases import run_catalog_read_case

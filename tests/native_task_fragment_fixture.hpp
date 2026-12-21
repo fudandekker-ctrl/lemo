@@ -42,7 +42,7 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     config.SetOptionByName(duckdb::Identifier("enable_external_access"),duckdb::Value::BOOLEAN(false));
     config.SetOptionByName(duckdb::Identifier("autoload_known_extensions"),duckdb::Value::BOOLEAN(false));
     config.SetOptionByName(duckdb::Identifier("autoinstall_known_extensions"),duckdb::Value::BOOLEAN(false));
-    apply_native_optimizer_options(config,{});
+    configure_native_planning_kernel(config);
     duckdb::DuckDB database(nullptr,&config);
     duckdb::Connection connection(database);
     if (!time_zone.empty()) {

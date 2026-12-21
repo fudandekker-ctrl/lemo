@@ -876,10 +876,13 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
         const auto expected=values(oracle,"SELECT p.value FROM read_parquet(["+
             sql_string(first.string())+","+sql_string(second.string())+"]) p JOIN read_parquet("+
             sql_string(build.string())+") b USING (key) WHERE b.marker=1 ORDER BY p.value");
-        for (const bool broadcast_only : {true,false}) {
+        for (const auto &[broadcast_only, dpp_enabled] :
+                {std::pair{true, true}, std::pair{false, false}, std::pair{false, true}}) {
+            const bool independent = dpp_enabled && !broadcast_only;
             NativePlanningOptions options;
             options.auto_broadcast=false;
             auto prepared=prepare_native_read_query(query,4,options,true,true,false,broadcast_only);
+            prepared.conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.enabled", dpp_enabled ? "true" : "false");
             prepared.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
             NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
                 NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
@@ -891,18 +894,18 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
                         {{p::fixed_source_uri(first.string()),1},{p::fixed_source_uri(second.string()),2}}});
                 return result;
             };
-            PreparedJobs jobs(directory.path/("dpp-"+suffix+(broadcast_only?"-baseline":"-enabled")),workers);
+            PreparedJobs jobs(directory.path/("dpp-"+suffix+(broadcast_only?"-baseline":dpp_enabled?"-enabled":"-disabled")),workers);
             auto compiled=app.compile(query,{{"probe",probe},{"dimension",fixed_dimension}},prepared.conf,configure,
                 prepared.identity,prepared.session,[]{},block.output_schema,&jobs);
-            check(jobs.subquery_calls==(broadcast_only?0u:1u),
+            check(jobs.subquery_calls==(independent?1u:0u),
                 "the independent DPP case must run exactly one real preparation Result");
-            check(jobs.adaptive_subquery_calls == size_t(!broadcast_only && !integer),
+            check(jobs.adaptive_subquery_calls == size_t(independent && !integer),
                 "the BIGINT DPP case requires its source-selected AQE Result action");
             std::set<std::string> selected;
             for (const auto &stage : compiled.query.stages) for (const auto &task : stage.tasks)
                 for (const auto &input : task.inputs) if (!input.uri.empty()) selected.insert(p::fixed_source_uri(input.uri));
             check(selected.count(p::fixed_source_uri(first.string())) &&
-                selected.count(p::fixed_source_uri(second.string()))==size_t(broadcast_only),
+                selected.count(p::fixed_source_uri(second.string()))==size_t(!independent),
                 "only independent DPP may exclude the nonmatching fixed-source file");
             const auto result=jobs.result(std::move(compiled.query));
             check(values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") ORDER BY value")==expected,
@@ -1675,8 +1678,21 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             check(overflow,"BIGINT sort keys must fail on overflow, never sort by the source column instead");
             continue;
         }
-        auto compiled=app.compile(query,{{"sort_input",fixed}},conf,configure_source,
+        // Exercise the real query options on the same ordered slice, with
+        // hidden keys and OFFSET. Keep threshold boundary cases independent.
+        const bool rule_case = mode == 0 && projection == 1 && (slice == 2 || slice == 4);
+        auto compiled = [&] {
+            if (rule_case) {
+                NativePlanningOptions options;
+                options.optimizer.rules[NativeOptimizerRule::DistributedTopN] = topk;
+                options.source_small_file_packing = false;
+                auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+                return app.compile(query, {{"sort_input", fixed}}, prepared.conf, prepared.configure,
+                    prepared.identity, prepared.session, [] {}, {}, &jobs);
+            }
+            return app.compile(query,{{"sort_input",fixed}},conf,configure_source,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        }();
         if(topk) {
             check(jobs.calls==0 && compiled.query.stages.size()==unsigned(mode==8?1:2),
                 "below-threshold hidden LIMIT must use TopK without Range sampling");

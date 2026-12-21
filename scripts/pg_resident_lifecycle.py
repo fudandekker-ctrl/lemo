@@ -448,7 +448,7 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
 
     if subcase is None or subcase.startswith('bounded_settings_'):
         for parameter, minimum, maximum in (
-            ('lemo.query_partitions', 1, 10000),
+            ('lemo.query_partitions', 1, 4096),
             ('lemo.query_result_batch_rows', 1, 1024),
             ('lemo.query_result_batch_bytes', 256, 1048576),
         ):

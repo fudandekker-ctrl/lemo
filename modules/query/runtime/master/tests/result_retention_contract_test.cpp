@@ -39,6 +39,31 @@ TEST(ResultRetentionContracts, RetentionRecordsAttemptsBeforeLaunchAndRenewsEver
         EXPECT_EQ(retained[index], 1U); EXPECT_EQ(renewed[index], 1U);
     }
 }
+TEST(ResultRetentionContracts, FirstFailedReplyFencesAdmissionAfterExactlyOneWindowOfDistinctOwners) {
+    for (const unsigned window : {1u, 2u, 3u, 4u}) {
+        SCOPED_TRACE(window);
+        Batch batch({"a", "a", "b", "c", "d", "e"}, window, 1h);
+        std::vector<size_t> attempts, launches;
+        // The owner consumes replies only after filling the initial window.
+        // The first failure prevents admitting the next owner or reusing "a".
+        const auto failure = batch.run({}, [&](size_t index) { attempts.push_back(index); },
+            [&](size_t index, bool renewal, const lemo::CancellationContext &, std::function<void()> completed) {
+                EXPECT_FALSE(renewal);
+                launches.push_back(index);
+                std::promise<std::string> result;
+                auto reply = result.get_future();
+                if (index == 0) result.set_exception(std::make_exception_ptr(std::runtime_error("hold failed")));
+                else result.set_value("held");
+                completed();
+                return reply;
+            });
+        ASSERT_TRUE(failure);
+        EXPECT_EQ(failure->index, 0u);
+        const std::vector<size_t> order{0, 2, 3, 4};
+        EXPECT_EQ(launches, (std::vector<size_t>{order.begin(), order.begin() + window}));
+        EXPECT_EQ(attempts, launches);
+    }
+}
 TEST(ResultRetentionContracts, RetentionPreservesFailingIndexAndOriginalReplyException) {
     Batch batch({"a", "b", "c"}, 2, 24h);
     struct Failure { std::shared_ptr<const int> identity; };

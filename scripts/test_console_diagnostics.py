@@ -108,7 +108,7 @@ class DiagnosticContracts(unittest.TestCase):
                 connection.execute.return_value=iter([([{'name':'n'}],[['1']])])
                 if failed:connection.execute.side_effect=RuntimeError('query failed')
                 console.pg=Mock();console.pg.connect.return_value=connection
-                job={'id':'job','sql':'SELECT 1','mode':'execute','partitions':2,
+                job={'id':'job','sql':'SELECT 1','mode':'execute','query_partitions':2,
                      'folder':Path(directory),'status':'queued','execution_id':None}
                 def associate(current):
                     self.assertEqual(current['status'],'running')

@@ -1,4 +1,6 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/query_trace.h"
+#include "log_capture.hpp"
 #include <spawn.h>
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "../../../../tests/native_task_plan_fixture.hpp"
@@ -144,7 +146,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     summary<<bytes<<' '<<payload_digest<<' '<<write_seconds<<' '<<publication_seconds<<' '<<fetch_seconds<<' '<<scan_seconds<<'\n';
     require(bool(summary),"cannot write comparison summary");
     std::ostringstream json;
-    json<<"{\"buffering\":\""<<(buffered?"partitioned":"immediate")<<"\",\"mode\":\""<<mode<<"\",\"rows\":"<<rows<<",\"buckets\":"<<buckets<<",\"string_repeat\":"<<width
+    json<<"{\"internal_mode_argument\":\""<<(buffered?"partitioned":"immediate")<<"\",\"mode\":\""<<mode<<"\",\"rows\":"<<rows<<",\"buckets\":"<<buckets<<",\"string_repeat\":"<<width
         <<",\"skew\":"<<(skew?"true":"false")<<",\"write_seconds\":"<<write_seconds
         <<",\"publication_seconds\":"<<publication_seconds<<",\"fetch_seconds\":"<<fetch_seconds
         <<",\"scan_seconds\":"<<scan_seconds<<",\"process_cpu_seconds\":"<<cpu(after)-cpu(before)
@@ -292,9 +294,11 @@ void native_join_contract(const fs::path &root,bool consolidated=false) {
         "native dependency fixture changed the input bag");
 
 }
-void worker_policy_contract(const fs::path &root, bool buffered, bool file_backed) {
+void worker_policy_contract(const fs::path &root, bool file_backed) {
     struct Environment {
-        const std::vector<const char *> names{"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", "LEMO_WORKER_DISK_CACHE_BYTES"};
+        const std::vector<const char *> names{"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "LEMO_SHUFFLE_BUFFERING", "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", "LEMO_WORKER_DISK_CACHE_BYTES",
+            "LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES", "LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES",
+            "LEMO_WORKER_BROADCAST_CACHE_BYTES", "LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES"};
         std::vector<std::optional<std::string>> saved;
         Environment() {
             for (const auto name : names) {
@@ -319,17 +323,44 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
     catch(const std::invalid_argument &) {rejected=true;}
     require(rejected,"Worker accepted invalid storage policy");
     unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
-    for (const auto &bad : {"", "auto", "Partitioned"}) {
-        setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",bad,1);
-        rejected=false;
-        try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-buffering"); }
-        catch(const std::invalid_argument &) {rejected=true;}
-        require(rejected,"Worker accepted invalid buffering policy");
+    require(setenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES","0",1)==0,"cannot set zero staging budget");
+    rejected=false;
+    try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-staging"); }
+    catch(const std::exception &error) {
+        rejected=std::string(error.what()).find("Shuffle staging budget must be positive")!=std::string::npos;
     }
-    if (buffered) setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","partitioned",1);
-    else unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
+    require(rejected,"Worker accepted zero staging budget");
+    unsetenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
+    for (const auto *name : {"LEMO_SHUFFLE_BUFFERING", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE"}) {
+        for (const auto *value : {"immediate", "partitioned", ""}) {
+            require(setenv(name,value,1)==0,"cannot set retired buffering policy");
+            rejected=false;
+            try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-buffering"); }
+            catch(const std::invalid_argument &error) {
+                rejected=std::string(error.what())==std::string("retired environment setting ")+name+"; remove it";
+            }
+            require(rejected,"Worker accepted retired buffering policy");
+            unsetenv(name);
+        }
+    }
+    require(setenv("LEMO_WORKER_BROADCAST_CACHE_BYTES","2097152",1)==0 &&
+            setenv("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES","16777216",1)==0 &&
+            setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES","8388608",1)==0,
+        "cannot set independent shuffle budgets");
+    test::WorkerLogCapture logs;
+    const auto previous_trace = lemo_query_trace_exchange(1);
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"default-worker");
-    setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",buffered ? "immediate" : "partitioned",1);
+    lemo_query_trace_exchange(previous_trace);
+    const auto policy = logs.text();
+    require(policy.find(R"("worker_shuffle_storage_mode":"direct")") != std::string::npos &&
+            policy.find(R"("worker_shuffle_input_memory_bytes":8388608)") != std::string::npos &&
+            policy.find(R"("worker_shuffle_input_staging_bytes":8589934592)") != std::string::npos &&
+            policy.find(R"("worker_broadcast_cache_bytes":2097152)") != std::string::npos &&
+            policy.find(file_backed ? R"("worker_shuffle_output_memory_bytes":0)" :
+                                      R"("worker_shuffle_output_memory_bytes":536870912)") != std::string::npos &&
+            policy.find(file_backed ? R"("worker_shuffle_output_disk_bytes":0)" :
+                                      R"("worker_shuffle_output_disk_bytes":16777216)") != std::string::npos,
+        "shuffle policy log differs from initialized budgets");
     // The existing Worker retains both layout and media chosen at construction.
     require(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",file_backed ? "536870912" : "0",1)==0,
         "cannot change output fixture environment");
@@ -463,7 +494,6 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
         require(client.control_cache(server.incarnation(),cache).state=="closed","new registration cache did not release");
     }
     unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
-    unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
 }
 }
 int main(int argc,char **argv) {
@@ -485,9 +515,9 @@ int main(int argc,char **argv) {
         const std::vector<Scenario> scenarios{{8,1,false},{128,1,false},{128,32,true}};
         for(size_t i=0;i<scenarios.size();++i) {
             const auto &scenario=scenarios[i];
+            // Both internal mode arguments must keep the mandatory managed batch path.
+            std::string buffered_identity;
             for(const auto &buffering : {"immediate", "partitioned"}) {
-                std::map<std::string,std::string> expected;
-                std::string buffered_identity;
                 for(unsigned round=0;round<2;++round) {
                     const std::vector<std::string> modes=round ? std::vector<std::string>{"consolidated","direct"} :
                         std::vector<std::string>{"direct","consolidated"};
@@ -498,22 +528,14 @@ int main(int argc,char **argv) {
                         uint64_t bytes=0; std::string digest; std::ifstream in(directory/"summary.txt");
                         require(bool(in>>bytes>>digest) && bytes>0,"comparison summary missing");
                         const auto identity=std::to_string(bytes)+":"+digest;
-                        const auto previous=expected.emplace(mode,identity);
-                        require(previous.second || previous.first->second==identity,"same writer mode produced unstable bucket payloads");
-                        // Consolidated uses bounded buffering to write each segment
-                        // once. Immediate direct may choose a different row-group
-                        // layout; sample() proves the complete typed bag and buckets.
-                        if(std::string(buffering)=="partitioned") {
-                            if(buffered_identity.empty())buffered_identity=identity;
-                            require(buffered_identity==identity,"buffered storage modes produced different payloads");
-                        }
+                        if(buffered_identity.empty())buffered_identity=identity;
+                        require(buffered_identity==identity,"internal mode or layout changed Shuffle payloads");
                     }
                 }
             }
         }
-        for (bool buffered : {false,true}) for (bool file_backed : {false,true})
-            worker_policy_contract(root/(std::string(buffered ? "partitioned-policy-" : "immediate-policy-")+
-                (file_backed ? "file" : "managed")),buffered,file_backed);
+        for (bool file_backed : {false,true})
+            worker_policy_contract(root/(file_backed ? "policy-file" : "policy-managed"),file_backed);
         native_join_contract(root/"native-join");
         native_join_contract(root/"native-join-consolidated",true);
         external_cluster_contract(root/"external-cluster");

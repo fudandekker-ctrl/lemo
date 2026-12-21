@@ -1,3 +1,4 @@
+#include "lemo/common/query_partitions.h"
 #include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/catalyst/rules/rule_executor_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
@@ -77,6 +78,7 @@
 #include "lemo/rdd/partition_pruning_rdd.hpp"
 #include "lemo/spark_task/native_rdd_compute.hpp"
 #include "lemo/native_planning/state.hpp"
+#include <limits>
 #include <numeric>
 #include <algorithm>
 #include <duckdb/common/types/data_chunk.hpp>
@@ -1192,6 +1194,11 @@ e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::Pla
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 namespace {
+static bool optimizer_rule_enabled(const NativePlanningOptions &options, NativeOptimizerRule rule) {
+    const auto entry = options.optimizer.rules.find(rule);
+    return entry == options.optimizer.rules.end() || entry->second;
+}
+
 NativeReadPlanningApplication::Configure native_read_partition_configuration(
     uint32_t partitions, const NativePlanningOptions &native_options, bool exchange_reuse_enabled) {
     const auto count = static_cast<int32_t>(partitions);
@@ -1204,7 +1211,8 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
     const auto row_cap = native_options.non_equi_broadcast_max_rows;
     const auto states = native_options.state_aggregates;
     const auto reuse_hash = native_options.reuse_hash_partitioning;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
+    const auto topn = optimizer_rule_enabled(native_options, NativeOptimizerRule::DistributedTopN);
+    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash, topn](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         configuration.source_preparation_aqe = true;
@@ -1217,6 +1225,9 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         }
         options.planner.join_selection.non_equi_broadcast_max_rows = row_cap;
         options.planner.state_aggregates = states;
+        // SpecialLimits only selects TakeOrdered for limits strictly below
+        // this threshold. The ordinary Sort and Limit still own the slice.
+        if (!topn) options.planner.top_k_sort_fallback_threshold = 0;
         options.preparations.requirements.reuse_hash_partitioning = reuse_hash;
         // This query's explicit native partition budget also
         // supplies the Session-owned Range/LocalTable leaf policy.
@@ -1232,19 +1243,41 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
             Captures(row_groups, packing, target_bytes, open_cost, partitions, single_source),
             +[](execution::PlanningOwnerAccess &, const Captures &captures,
                     physical::SourcePartitionDomain domain) {
-                if (std::get<5>(captures)) {
+                const auto split_groups = std::get<0>(captures);
+                const auto pack_files = std::get<1>(captures);
+                const auto target = std::get<2>(captures);
+                const auto cost = std::get<3>(captures);
+                const auto parallelism = std::get<4>(captures);
+                const auto single = std::get<5>(captures);
+                const auto trace = [&](size_t before_packing, size_t after_packing) {
+                    log_planning_decision("planning", "source_partitions", [&](LogRecord &record) {
+                        record.field("query_source_row_group_splitting_enabled", split_groups ? "on" : "off")
+                            .field("query_source_small_file_packing_enabled", pack_files ? "on" : "off")
+                            .field("query_source_partition_bytes", target)
+                            .field("query_source_file_open_cost_bytes", cost)
+                            .field("query_partitions", parallelism)
+                            .field("single_source_partition", single ? "on" : "off")
+                            .field("fixed_ranges", domain.ranges.size())
+                            .field("before_packing", before_packing)
+                            .field("scan_partitions", after_packing);
+                    });
+                };
+                if (single) {
                     auto whole = physical::fixed_source_domain_partitions(domain);
                     for(size_t i=1;i<whole.size();++i)
                         whole.front().slices.insert(whole.front().slices.end(),whole[i].slices.begin(),whole[i].slices.end());
                     whole.resize(1);
                     physical::validate_source_domain_partitions(domain,whole);
+                    trace(1, whole.size());
                     return whole;
                 }
-                auto result = std::get<0>(captures) ?
-                    physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
+                auto result = split_groups ?
+                    physical::parquet_source_domain_partitions(domain, target) :
                     physical::fixed_source_domain_partitions(domain);
-                if (std::get<1>(captures)) result = physical::pack_source_domain_partitions(domain, std::move(result),
-                    std::get<2>(captures), std::get<3>(captures), std::get<4>(captures));
+                const auto before_packing = result.size();
+                if (pack_files)
+                    result = physical::pack_source_domain_partitions(domain, std::move(result), target, cost, parallelism);
+                trace(before_packing, result.size());
                 return result;
             });
         return configuration;
@@ -1259,16 +1292,49 @@ NativeReadQueryPreparation prepare_native_read_query(
     if (options.source_layout)
         throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
     validate_native_query(query);
-    if (partitions == 0 || partitions > 4096)
-        throw std::invalid_argument("Spark read partition count must be 1..4096");
+    if (!valid_query_partitions(partitions))
+        throw std::invalid_argument(query_partitions_error);
     auto conf = sql::internal::SQLConf::create_native_safe();
+    const bool window_limit = optimizer_rule_enabled(options, NativeOptimizerRule::WindowGroupLimit);
+    if (!window_limit) {
+        auto excluded = conf->optimizer_excluded_rules().value_or("");
+        if (!excluded.empty()) excluded += ',';
+        excluded += "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";
+        conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+    }
+    log_planning_decision("planning", "limit_candidates", [&](LogRecord &record) {
+        record.field("window_group_limit", window_limit ? "on" : "off")
+            .field("distributed_topn", optimizer_rule_enabled(options, NativeOptimizerRule::DistributedTopN) ? "on" : "off");
+    });
     // The CLI's initial broadcast policy is independent of adaptive broadcast.
     // Freeze the existing runtime fallback before changing the initial threshold.
     const auto adaptive_broadcast = conf->adaptive_auto_broadcast_join_threshold()
         .value_or(conf->auto_broadcast_join_threshold());
-    conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold", std::to_string(adaptive_broadcast));
-    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold",
-        std::to_string(options.auto_broadcast ? options.auto_broadcast_threshold_bytes : int64_t(-1)));
+    conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold",
+        std::to_string(options.adaptive_broadcast ? adaptive_broadcast : int64_t(-1)));
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", options.adaptive_skew ? "true" : "false");
+    // SQLConf parses the unsigned magnitude via a signed long. INT64_MIN
+    // has no representable magnitude but still means "disable broadcast".
+    const auto threshold = options.auto_broadcast_threshold_bytes;
+    const auto initial = options.auto_broadcast && threshold != std::numeric_limits<int64_t>::min()
+        ? threshold : int64_t(-1);
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", std::to_string(initial));
+    log_planning_decision("planning", "physical_policy", [&](LogRecord &record) {
+        const char *strategy = "unknown";
+        switch (options.join_strategy) {
+            case JoinStrategy::Auto: strategy = "auto"; break;
+            case JoinStrategy::Shuffle: strategy = "shuffle"; break;
+            case JoinStrategy::BroadcastRight: strategy = "broadcast-right"; break;
+        }
+        record.field("query_join_strategy", strategy)
+            .field("query_auto_broadcast_enabled", options.auto_broadcast ? "on" : "off")
+            .field("query_broadcast_threshold_bytes", std::to_string(options.auto_broadcast_threshold_bytes))
+            .field("initial_threshold_bytes", std::to_string(conf->auto_broadcast_join_threshold()))
+            .field("query_non_equi_broadcast_max_rows", options.non_equi_broadcast_max_rows)
+            .field("query_exchange_reuse_enabled", exchange_reuse_enabled ? "on" : "off")
+            .field("query_hash_partition_reuse_enabled", options.reuse_hash_partitioning ? "on" : "off")
+            .field("query_state_aggregates_enabled", options.state_aggregates ? "on" : "off");
+    });
     // Initial requirements and AQE share the frozen query partition budget.
     conf->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");

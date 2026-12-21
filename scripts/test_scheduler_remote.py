@@ -146,7 +146,7 @@ class RemoteScheduler(unittest.TestCase):
                 cli('cluster-drain', address, member['id'])
             ids = [label + '-q' + str(i) for i in range(queries)]
             for query in ids:
-                cli('cluster-submit', address, query, '--query-native-plan-file','/state/fixture.native','--query-principal','many', '--query-partitions', tasks)
+                cli('cluster-submit', address, query, '--query-native-plan-file','/state/fixture.native','--query-principal','many', '--query_partitions', tasks)
             wait(lambda: all(ready_counts().get(query) == tasks for query in ids))
             queued_sample = capture(label + '-queued')
             start_time = time.monotonic()

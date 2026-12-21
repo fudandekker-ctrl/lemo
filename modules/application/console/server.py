@@ -243,11 +243,15 @@ class Console:
         return binding
 
     def submit(self,request):
-        sql=request.get('sql');mode=request.get('mode','execute');partitions=request.get('partitions',4)
+        sql=request.get('sql');mode=request.get('mode','execute');query_partitions=request.get('query_partitions',2)
         if not isinstance(sql,str) or not sql.strip() or len(sql.encode())>65536 or '\0' in sql:
             raise ValueError('请输入单条 SQL（最大 64 KiB）')
-        if mode not in ('execute','explain') or type(partitions) is not int or not 1<=partitions<=64:
-            raise ValueError('无效的操作或分区数')
+        if mode not in ('execute','explain'):
+            raise ValueError('无效的操作')
+        if 'partitions' in request:
+            raise ValueError('请使用 query_partitions')
+        if type(query_partitions) is not int or not 1<=query_partitions<=4096:
+            raise ValueError('query_partitions 必须是 1 到 4096 之间的整数')
         with self.lock:
             if self.closed.is_set():raise ValueError('Web 已停止')
             if self.pg is None:raise ValueError('frontend 尚未就绪')
@@ -255,7 +259,7 @@ class Console:
                 raise ValueError('等待中的 SQL 已达 8 条')
             self.query_threads[:]=[thread for thread in self.query_threads if thread.is_alive()]
             identity=uuid.uuid4().hex;folder=self.root/identity;folder.mkdir()
-            job={'id':identity,'sql':sql,'frontend':'pg','mode':mode,'partitions':partitions,'strategy':'shuffle',
+            job={'id':identity,'sql':sql,'frontend':'pg','mode':mode,'query_partitions':query_partitions,'strategy':'shuffle',
                  'status':'queued','created_at':time.time(),'started_at':None,'finished_at':None,'error':'',
                  'preview_error':'','source':request.get('source',''),'binding':None,'folder':folder,
                  'execution_id':None,'sqlstate':'','compile_plan':'','backend_pid':None}
@@ -298,7 +302,7 @@ class Console:
                     self.cancels[job['id']]=cancel
                 connection.query('SET default_transaction_read_only=on')
                 connection.query('SET statement_timeout=120000')
-                connection.query('SET lemo.query_partitions='+str(job['partitions']))
+                connection.query('SET lemo.query_partitions='+str(job['query_partitions']))
                 # Compile-only is also a capability gate: one supported business SELECT, no task submission.
                 plan=connection.query('SELECT pg_catalog.lemo_compile($1)',(job['sql'],))[0][0]
                 self._set(job,compile_plan=plan)
@@ -348,7 +352,7 @@ class Console:
         else:
             sql='外部 frontend 查询（SQL 文本未采集）'
         return {**q,'mode':'execute','sql':sql,
-                'sql_query_id':own['id'] if own else None,'frontend':'pg','partitions':own['partitions'] if own else None,
+                'sql_query_id':own['id'] if own else None,'frontend':'pg','query_partitions':own['query_partitions'] if own else None,
                 'plan_origin':'execution',**plan_summary(q['plan']),'stages':parse_plan(q['plan']),'attempts':attempts(q['events'],q.get('observed_at')),
                 'logs':q['events'],'result':None,'binding':None,'observation_note':'最近 16 个释放查询；计划与事件各最多 32 KiB，可能截断'}
 

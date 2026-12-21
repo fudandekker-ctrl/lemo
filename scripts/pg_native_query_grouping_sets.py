@@ -91,7 +91,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             statement = shared_scalar_aggregates(source, oversized_sets)
             bound = root / (label + '.bound')
             bound.write_text(query('SELECT lemo_compile(' + literal(statement) + ')')[0][0])
-            options = ['--native-query', bound, '--partitions', '2']
+            options = ['--native-query', bound, '--query_partitions', '2']
             output = execute_native(root / label, options)
             plan = observed_native_plan(options, output)
             (root / (label + '-observed-plan.txt')).write_text(plan)
@@ -160,12 +160,11 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         assert_distributed_grouping(json.loads(multiple_explain)[0]['Distributed Plan'])
         native_advanced_check(repeated_count_reference(multiple_source), actual=query(multiple_statement))
         grouping_wire = root / 'oversized_grouping.wire'
-        rule_off = ['--native-query', grouping_wire, '--partitions', '5',
-                    '--native-optimizer-rule', 'distributed-grouping-sets=off']
+        options = ['--native-query', grouping_wire, '--query_partitions', '5']
         grouping_wire.write_text(query('SELECT lemo_compile('+literal(single_input + oversized_sets)+')')[0][0])
-        explain_native(rule_off)
+        explain_native(options)
         grouping_wire.write_text(query('SELECT lemo_compile('+literal(multiple_statement)+')')[0][0])
-        assert_distributed_grouping(explain_native(rule_off))
+        assert_distributed_grouping(explain_native(options))
 
     def check_finite_window_upstream_demand():
         oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * grouping_set_occurrences) + ')'
@@ -217,27 +216,23 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
                 for section in sections), plan
 
         top_n_off = ['--native-optimizer-rule', 'distributed-topn=off']
-        upstream_options = ['--native-query', grouping_wire, '--partitions', '2']
-        for sets, policy in [(oversized_sets, []),
-                             (' GROUP BY GROUPING SETS ((),(),())',
-                              ['--native-optimizer-rule', 'distributed-grouping-sets=off',
-                               '--native-optimizer-rule', 'grouping-sets=off'])]:
-            options = upstream_options + policy
+        options = ['--native-query', grouping_wire, '--query_partitions', '2']
+        small_sets = ' GROUP BY GROUPING SETS ((),(),())'
+        for sets in (oversized_sets, small_sets):
             body = grouped_counts(top_n(union_source), sets)
             grouping_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-            # Spark chooses the bounded physical candidate independently of the
-            # DuckDB optimizer flags. Every Gather here must read those candidates.
-            assert_topn_before_gather(explain_native(options + top_n_off))
+            fallback = explain_native(options + top_n_off)
+            assert 'local limit 4 offset 0' not in fallback and 'Sort' in fallback, fallback
             assert_topn_before_gather(explain_native(options))
-            one_bucket = ['--native-query', grouping_wire, '--partitions', '1'] + policy
-            assert_topn_before_gather(explain_native(one_bucket + ['--native-optimizer-rule', 'top-n=off']))
-            if policy:
+            one_bucket = ['--native-query', grouping_wire, '--query_partitions', '1']
+            assert_topn_before_gather(explain_native(one_bucket))
+            if sets == small_sets:
                 check_upstream_result('grouping-upstream-topn', body, options, reference='SELECT 4::BIGINT FROM range(3)')
 
             gathered_state = grouped_counts('SELECT count(amount) FROM ' + union_source, sets)
             grouping_wire.write_text(query('SELECT lemo_compile(' + literal(gathered_state) + ')')[0][0])
             explain_native(options + top_n_off)
-            if policy:
+            if sets == small_sets:
                 check_upstream_result('grouping-upstream-count', gathered_state, options + top_n_off)
 
             bounded_limit = grouped_counts('SELECT amount FROM ' + union_source + ' LIMIT 4', sets)
@@ -265,13 +260,11 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
 
     def check_native_keyed_fallback():
         grouping_wire = root / 'oversized_grouping.wire'
-        rule_off = ['--native-query', grouping_wire, '--partitions', '5',
-                    '--native-optimizer-rule', 'distributed-grouping-sets=off']
         keyed_fallback = ('SELECT user_id,GROUPING(user_id) AS mask,count(*) FROM business.native_values '
                           'GROUP BY GROUPING SETS ((user_id),(),(user_id))')
         grouping_wire.write_text(query('SELECT lemo_compile('+literal(keyed_fallback)+')')[0][0])
-        native_fallback = rule_off + ['--native-optimizer-rule', 'grouping-sets=off']
-        output = execute_native(root / 'keyed-native-fallback', native_fallback)
+        options = ['--native-query', grouping_wire, '--query_partitions', '5']
+        output = execute_native(root / 'keyed-native', options)
         result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
         rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
         assert [str(field[1]) for field in db.description] == ['BIGINT', 'INTEGER', 'BIGINT'], db.description

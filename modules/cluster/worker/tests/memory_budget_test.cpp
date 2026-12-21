@@ -34,6 +34,11 @@ std::shared_ptr<const ManagedBuffer> fill(ShuffleBlockStore &store,uint64_t byte
 }
 void admission() {
     using worker_detail::MemoryAdmission;
+    require(MemoryAdmission::effective_limit(0, 0) == 0, "absent bounds enabled RSS gating");
+    require(MemoryAdmission::effective_limit(1024, 0) == 1024, "configured bound ignored");
+    require(MemoryAdmission::effective_limit(0, 768) == 768, "cgroup-only bound ignored");
+    require(MemoryAdmission::effective_limit(1024, 768) == 768, "larger configured bound displaced cgroup");
+    require(MemoryAdmission::effective_limit(512, 768) == 512, "larger cgroup displaced configured bound");
     MemoryAdmission gate(1000);
     require(gate.allow(100,100),"normal admission rejected");
     require(!gate.allow(900),"high watermark admitted work");
@@ -84,7 +89,8 @@ void cgroups(const fs::path &root) {
     require(MemoryAdmission::cgroup_limit(groups,mounts)==0,"unrelated subtree mount applied to current process");
     write(groups,"0::/../escape\n");require(MemoryAdmission::cgroup_limit(groups,mounts)==0,"membership escaped mounted subtree");
     Environment environment;environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","1024");
-    require(MemoryAdmission::environment_limit()<=1024,"explicit process limit was raised");
+    const auto bound = MemoryAdmission::environment_limit();
+    require(bound && bound<=1024,"explicit process limit was raised");
     environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","0");bool invalid=false;
     try {MemoryAdmission::environment_limit();}catch(const std::invalid_argument &error){invalid=std::string(error.what())=="Worker process memory limit requires a positive decimal byte count";}
     require(invalid,"zero process limit silently disabled protection");

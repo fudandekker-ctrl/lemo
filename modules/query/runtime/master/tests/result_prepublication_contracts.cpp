@@ -5,11 +5,14 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/worker/client.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <iomanip>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <set>
 #include <thread>
@@ -19,8 +22,32 @@ namespace fs = std::filesystem;
 // No payload, ResultStore validation or SQL computation is performed here.
 namespace {
 using Clock = std::chrono::steady_clock;
+using WallClock = std::chrono::system_clock;
+class LeaseWorker final : public WorkerFixture {
+    static int64_t deadline_ms(grpc::CallbackServerContext *context) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(context->deadline().time_since_epoch()).count();
+    }
+public:
+    using WorkerFixture::WorkerFixture;
+    std::atomic<int64_t> hold_deadline{0}, renewal_deadline{0};
+
+    grpc::ServerUnaryReactor *RetainResult(grpc::CallbackServerContext *context,
+        const wire::RetainResultRequest *request, wire::Ack *response) override {
+        hold_deadline = deadline_ms(context);
+        return WorkerFixture::RetainResult(context, request, response);
+    }
+    grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *context,
+        const wire::ResultLeaseRequest *request, wire::Ack *response) override {
+        renewal_deadline = deadline_ms(context);
+        return WorkerFixture::RenewResult(context, request, response);
+    }
+};
+
 struct LeaseSample {
     std::mutex mutex;
+    std::condition_variable entered;
+    std::set<std::string> active_owners;
+    unsigned hold_peak = 0, renew_peak = 0;
     std::map<std::string,ResultManifest> tasks;
     std::map<std::string,std::string> origins;
     std::vector<std::string> phases;
@@ -32,16 +59,17 @@ struct LeaseSample {
 int64_t micros(Clock::time_point a, Clock::time_point b) {
     return std::chrono::duration_cast<std::chrono::microseconds>(b-a).count();
 }
-void sample(const fs::path &root, unsigned files, unsigned owners, unsigned delay_ms, unsigned round) {
+void sample(const fs::path &root, unsigned files, unsigned owners, unsigned delay_ms, unsigned round,
+            unsigned window = 0, std::optional<int> task_timeout_ms = std::nullopt) {
     fs::create_directories(root);
     LeaseSample observation;
     std::vector<std::unique_ptr<NetworkServer>> servers;
-    std::vector<std::unique_ptr<WorkerFixture>> fixtures;
+    std::vector<std::unique_ptr<LeaseWorker>> fixtures;
     std::vector<SchedulingWorker> workers;
     for(unsigned owner=0;owner<owners;++owner) {
         servers.push_back(std::make_unique<NetworkServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/std::to_string(owner)));
         auto *server=servers.back().get();
-        fixtures.push_back(std::make_unique<WorkerFixture>(*server,[&,server](uint8_t command,const std::string &payload)->RpcResponse {
+        fixtures.push_back(std::make_unique<LeaseWorker>(*server,[&,server](uint8_t command,const std::string &payload)->RpcResponse {
             std::istringstream input(payload);std::string incarnation;input>>std::quoted(incarnation);
             check(incarnation==server->incarnation(),"lease sample changed Worker incarnation");
             if(command==worker_rpc::inventory_command) {
@@ -84,7 +112,13 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
                 } else {check(verb=="renew","unexpected lease phase");input>>std::quoted(key);}
                 const auto begin=Clock::now();
                 {
-                    std::lock_guard<std::mutex> lock(observation.mutex);
+                    std::unique_lock<std::mutex> lock(observation.mutex);
+                    if (window) {
+                        check(observation.active_owners.insert(incarnation).second, "same owner received concurrent leases");
+                        auto &peak = verb == "hold" ? observation.hold_peak : observation.renew_peak;
+                        peak = std::max(peak, observation.active + 1);
+                        observation.entered.notify_all();
+                    }
                     observation.phases.push_back(verb);observation.peak=std::max(observation.peak,++observation.active);
                     if(verb=="hold") {
                         if(observation.first_hold==Clock::time_point{} || begin<observation.first_hold)observation.first_hold=begin;
@@ -95,11 +129,18 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
                         check(observation.renewed.emplace(key,server->incarnation()).second,"duplicate renewal key");
                         if(observation.first_renew==Clock::time_point{} || begin<observation.first_renew)observation.first_renew=begin;
                     }
+                    if (window) {
+                        check(observation.active <= window, "result retention exceeded the configured window");
+                        check(observation.entered.wait_for(lock, std::chrono::seconds(2), [&] {
+                            return (verb == "hold" ? observation.hold_peak : observation.renew_peak) == window;
+                        }), "first requests did not fill the configured window");
+                    }
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
                 const auto end=Clock::now();
                 {
                     std::lock_guard<std::mutex> lock(observation.mutex);--observation.active;
+                    if (window) observation.active_owners.erase(incarnation);
                     if(verb=="hold"){++observation.completed_holds;observation.last_hold=std::max(observation.last_hold,end);observation.hold_us+=micros(begin,end);}
                     else {observation.last_renew=std::max(observation.last_renew,end);observation.renew_us+=micros(begin,end);}
                 }
@@ -121,8 +162,29 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
     for(auto &task:plan.stages.front().tasks)task.output_ports={{0,OutputLayout::Single,1,0,0}};
     plan.result_stage=0;validate_plan(plan);
     auto scheduler=std::make_shared<TaskSchedulerImpl>();
-    NetworkCoordinator coordinator(root/"query",{},hooks,scheduler);
+    NetworkOptions settings;
+    if (task_timeout_ms) settings.task_timeout_ms = *task_timeout_ms;
+    if (window) settings.result_retention_concurrency = window;
+    NetworkCoordinator coordinator(root/"query",settings,hooks,scheduler);
+    const auto before = WallClock::now();
     const auto start=Clock::now();const auto result=coordinator.execute_result(plan,QueryResultDelivery::RemotePartitions);const auto published=Clock::now();
+    const auto after = WallClock::now();
+    if (task_timeout_ms) {
+        // Bound the actual RPC start by the enclosing operation, allowing for gRPC wire rounding.
+        const auto within = [&](int64_t deadline, int expected_ms) {
+            const auto sent = WallClock::time_point(std::chrono::milliseconds(deadline - expected_ms));
+            // grpc_core::Timeout::FromMillis rounds these deadlines up to 10 ms or 100 ms.
+            const int quantum = expected_ms < 10000 ? 10 : 100;
+            return sent >= before - std::chrono::milliseconds(10) && sent <= after + std::chrono::milliseconds(quantum + 10);
+        };
+        const auto &worker = *fixtures.front();
+        const auto start_ms = std::chrono::duration_cast<std::chrono::milliseconds>(before.time_since_epoch()).count();
+        std::cout << "LEASE_DEADLINE task_ms=" << settings.task_timeout_ms << " hold_from_start_ms="
+                  << worker.hold_deadline - start_ms << " renew_from_start_ms=" << worker.renewal_deadline - start_ms
+                  << " operation_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(after - before).count() << '\n';
+        check(within(worker.hold_deadline, 60000), "unexpected initial result retention deadline");
+        check(within(worker.renewal_deadline, 3000), "Task execution deadline leaked into renewal");
+    }
     check(result.remote_files.size()==files && observation.phases.size()==2*files,"selected lease RPC count changed");
     for(unsigned i=0;i<2*files;++i)check(observation.phases[i]==(i<files?"hold":"renew"),"renewal preceded complete retention");
     uint64_t bytes=0;std::set<std::string> actual_owners;
@@ -131,6 +193,11 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
     check(bytes==1024 && observation.held.size()==files && observation.renewed.size()==files,"selected result metadata changed");
     for(const auto &file:result.remote_files)check(observation.held.at(file.key)==file.incarnation &&
         observation.renewed.at(file.key)==file.incarnation,"selected key did not complete retention and renewal");
+    if (window) {
+        check(observation.hold_peak == window && observation.renew_peak == window &&
+            observation.active_owners.empty() && !observation.active, "retention did not drain the configured window");
+        return;
+    }
     std::cout<<"LEASE_COST warmup="<<(round==0)<<" files="<<files<<" owners="<<owners<<" delay_ms="<<delay_ms<<" sample="<<round
         <<" hold_us="<<micros(observation.first_hold,observation.last_hold)<<" renew_us="<<micros(observation.first_renew,observation.last_renew)
         <<" span_us="<<micros(observation.first_hold,observation.last_renew)<<" handler_us="<<observation.hold_us+observation.renew_us
@@ -138,6 +205,11 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
 }
 }
 void remote_result_cost(const fs::path &root) {
+    sample(root / "deadline-disabled", 1, 1, 0, 0, 1, 0);
+    sample(root / "deadline-default", 1, 1, 0, 0, 1, 60000);
+    sample(root / "deadline-extended", 1, 1, 0, 0, 1, 120000);
+    for (unsigned window : {1u, 2u, 3u, 4u})
+        sample(root / ("window-" + std::to_string(window)), 16, 4, 5, 0, window);
     for(unsigned round=0;round<6;++round) {
         for(unsigned files:{1u,4u,16u})for(unsigned delay:{0u,5u})
             sample(root/(std::to_string(round)+"-"+std::to_string(files)+"-"+std::to_string(delay)),files,1,delay,round);

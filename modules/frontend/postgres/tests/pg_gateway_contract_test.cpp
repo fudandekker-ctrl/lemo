@@ -78,7 +78,7 @@ TEST(PgGateway, MetadataAdmissionRejectsBeforeRpc) {
     LemoPgError error{};
     using Rpc = std::unique_ptr<void, decltype(&lemo_pg_rpc_free)>;
     const std::string oversized(512 * 1024 + 1, 'x');
-    for (auto partitions : {0u, 10001u}) {
+    for (auto partitions : {0u, 4097u, 10000u, 10001u}) {
         Rpc handle(lemo_pg_explain_start("127.0.0.1:1", "invalid", "reader", partitions, &error), lemo_pg_rpc_free);
         EXPECT_FALSE(handle);
         EXPECT_STREQ(error.message, "invalid plan explanation input");

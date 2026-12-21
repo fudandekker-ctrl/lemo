@@ -1872,7 +1872,7 @@ def run_integer_types(*, subcase, client, db, failed, inspected_native_plan, int
                 assert composition.splitlines()[0] == 'LEMO_NATIVE_COMPOSITION', composition
                 source_kind={'tinyint':14,'utinyint':15,'usmallint':16,'uinteger':17,'ubigint':18}[typ]
                 assert 'field 2 "value" '+str(source_kind)+' ' in composition,composition
-                options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                options = ['--native-query', saved, '--query_partitions', '3', '--join-strategy', 'shuffle',
                            '--shared-table', name+'='+str(integer_files[name])]
                 physical = inspected_native_plan(saved, options)
                 saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
@@ -1974,7 +1974,7 @@ def run_temporal_types(*, subcase, client, db, failed, inspected_native_plan, li
             record={'sql':sql,'rows':len(actual)}
             if index in (0,2,3):
                 saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                options = ['--native-query', saved, '--query_partitions', '3', '--join-strategy', 'shuffle',
                            '--shared-table', name+'='+str(temporal_files[name])]
                 physical = inspected_native_plan(saved, options)
                 saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
@@ -2103,7 +2103,7 @@ def run_timestamp_types(*, subcase, client, db, failed, inspected_native_plan, l
         actual=query(sql);assert actual==expected,(sql,actual,expected)
         if index in (0, 1, 2, 3):
             saved=root/('timestamp-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-            options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+            options = ['--native-query', saved, '--query_partitions', '3', '--join-strategy', 'shuffle',
                        '--shared-table', 'timestamp_values='+str(timestamp_file)]
             physical = inspected_native_plan(saved, options)
             saved.with_suffix('.txt').write_text(physical)
@@ -2284,7 +2284,7 @@ def run_blob_types(*, subcase, blob_file, blob_values, client, db, failed, inspe
         record={'sql':sql,'rows':len(actual)}
         if index in (0, 6, 9):
             saved=root/('blob-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-            options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+            options = ['--native-query', saved, '--query_partitions', '3', '--join-strategy', 'shuffle',
                        '--shared-table', 'blob_values='+str(blob_file)]
             physical = inspected_native_plan(saved, options)
             plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
@@ -2396,7 +2396,7 @@ def run_uuid_types(*, subcase, client, db, failed, inspected_native_plan, litera
         record={'sql':sql,'rows':len(actual)}
         if index in (0, 7, 10):
             saved=root/('uuid-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-            options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+            options = ['--native-query', saved, '--query_partitions', '3', '--join-strategy', 'shuffle',
                        '--shared-table', 'uuid_values='+str(uuid_file)]
             physical = inspected_native_plan(saved, options)
             plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)

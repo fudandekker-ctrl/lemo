@@ -119,6 +119,20 @@ void requested_strategy_configuration() {
     check(forced->build_side() == c::BuildRight, "forced broadcast preserves the requested right build side");
     rejects([&] { select(make_selection(config,defaults,support,orderable),f.join(make<c::FullOuter>())); });
     config.requested_strategy = e::RequestedJoinStrategy::Auto;
+    auto unknown = f.join(make<c::Inner>(), c::JoinHint::NONE, false);
+    as<j::BroadcastNestedLoopJoinExec>(select(make_selection(config,defaults,support,orderable),unknown));
+    config.non_equi_broadcast_max_rows = std::numeric_limits<uint64_t>::max();
+    as<j::CartesianProductExec>(select(make_selection(config,defaults,support,orderable),unknown));
+    auto known = make<StatsPlan>("known", 1000, std::numeric_limits<int64_t>::max());
+    auto predicate = make<c::GreaterThan>(f.left->output()[0], known->output()[0], binding());
+    auto large = make<c::Join>(f.left, known, make<c::Inner>(), predicate, c::JoinHint::NONE);
+    as<j::BroadcastNestedLoopJoinExec>(select(make_selection(config,defaults,support,orderable),large));
+    config.join_selection.auto_broadcast_join_threshold = -1;
+    as<j::CartesianProductExec>(select(make_selection(config,defaults,support,orderable),large));
+    config.requested_strategy = e::RequestedJoinStrategy::BroadcastRight;
+    as<j::BroadcastNestedLoopJoinExec>(select(make_selection(config,defaults,support,orderable),unknown));
+    as<j::BroadcastHashJoinExec>(select(make_selection(config,defaults,support,orderable),f.join()));
+    config = e::JoinSelectionConfig{};
     config.non_equi_broadcast_max_rows = 10;
     as<j::CartesianProductExec>(select(make_selection(config,defaults,support,orderable),f.join(make<c::Inner>(),c::JoinHint::NONE,false)));
     for (const int64_t rows : {int64_t(0), int64_t(10), int64_t(11)}) {

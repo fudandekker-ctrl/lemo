@@ -98,6 +98,14 @@ macro(lemo_register_integration_tests_part_088)
         "${LEMO_METADATA_ORACLE}" "${LEMO_HUDI_TEST_ORACLE}")
       set_tests_properties(external_catalog_lifecycle PROPERTIES TIMEOUT 240)
     endif()
+    lemo_add_e2e_workflows(pg_catalog_result_deadlines --cases
+      remote_read_default remote_read_disabled_task_timeout remote_read_extended_task_timeout
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_catalog_result_deadlines PROPERTIES TIMEOUT 120)
+    lemo_add_e2e_workflows(pg_catalog_scan_policy --cases
+      scan_policy_defaults scan_policy_groups scan_policy_whole scan_policy_unpacked scan_policy_cost
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_catalog_scan_policy PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_resident_catalog --cases
       row_description projection_aliases bound_column_reads compiled_source_identity
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
@@ -404,7 +412,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case distributed-subqueries)
     set_tests_properties(pg_distributed_subqueries_demand PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_distributed_subqueries_boundaries --subcases
-      scalar_case_demand scalar_zero_demand scalar_finite_input scalar_unmatched_checked_join
+      scalar_case_demand scalar_zero_demand scalar_finite_input scalar_unmatched_checked_join grouped_runtime_filter
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case distributed-subqueries)
     set_tests_properties(pg_distributed_subqueries_boundaries PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_distributed_subqueries_worker_coverage --subcases
@@ -1306,7 +1314,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-pinned-queries)
     set_tests_properties(pg_resident_pinned_queries PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_statistics_contract --subcases
-      footer_complete_null_filter footer_complete_empty_range footer_missing_null_filter footer_missing_empty_range
+      footer_complete_null_filter footer_complete_empty_range footer_missing_null_filter footer_missing_empty_range scan_policy_metadata
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case statistics-contract)
     set_tests_properties(pg_statistics_contract PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_statistics_contract_admission --subcases
@@ -1322,7 +1330,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case optimizer)
     set_tests_properties(pg_optimizer_aqe PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_optimizer_next --subcases
-      four_way_join_explain_and_pg_rows join_order_off join_order_on_and_retired_resume
+      four_way_join_explain_and_pg_rows four_way_shuffle four_way_auto_and_retired_resume
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case optimizer-next)
     set_tests_properties(pg_optimizer_next PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_optimizer_next_alternatives --subcases

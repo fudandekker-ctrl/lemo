@@ -64,7 +64,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         (root / 'constant-ntile-sampled-explain.txt').write_text(pending_plan)
         constant_wire = root / 'constant-ntile.bound'
         constant_wire.write_text(query('SELECT lemo_compile(' + literal(constant) + ')')[0][0])
-        constant_options = ['--native-query', constant_wire, '--partitions', '2', '--aqe', 'off']
+        constant_options = ['--native-query', constant_wire, '--query_partitions', '2', '--aqe', 'off']
         constant_output = execute_native(root / 'constant-ntile-execution', constant_options)
         constant_plan = observed_native_plan(constant_options, constant_output)
         (root / 'constant-ntile-observed-plan.txt').write_text(constant_plan)
@@ -101,7 +101,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         full_window = global_window(dynamic, two_sources)
         wire = root / 'complete-global-window.bound'
         wire.write_text(query('SELECT lemo_compile(' + literal(full_window) + ')')[0][0])
-        options = ['--native-query', wire, '--aqe', 'off', '--partitions']
+        options = ['--native-query', wire, '--aqe', 'off', '--query_partitions']
         for label, body, buckets in [('global-window-two-inputs-one-bucket', full_window, '1'),
                                      ('global-window-two-inputs-two-buckets', full_window, '2'),
                                      ('global-window-single', global_window(dynamic, single_source), '1')]:
@@ -120,7 +120,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
 
     def check_materialized_cte_windows():
         wire = root / 'complete-global-window.bound'
-        options = ['--native-query', wire, '--aqe', 'off', '--partitions']
+        options = ['--native-query', wire, '--aqe', 'off', '--query_partitions']
         cte_window = ('SELECT user_id,amount,ntile(CAST(COALESCE(abs(user_id),1)+1 AS INTEGER)) '
                       'OVER (ORDER BY user_id,amount) AS n FROM ')
         split_rows = 'SELECT id::BIGINT AS user_id,amount FROM business.window_cte_split'

@@ -1,4 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/query_trace.h"
 #include "control_fixture.hpp"
 #include "../../../../../tests/scheduler_backend_fixture.hpp"
 #include "../../../../../tests/schema_fixture.hpp"
@@ -911,6 +912,13 @@ public:
     std::atomic<unsigned> inventories{0};
     NativeWorkerFixture(NetworkServer &server, std::function<RpcResponse(uint8_t,const std::string &)> handler)
         : WorkerFixture(server,std::move(handler)), server_(server) {}
+    std::atomic<int64_t> submit_deadline_ms{0};
+    grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
+        const wire::SubmitTaskRequest *request, wire::Ack *response) override {
+        submit_deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            context->deadline().time_since_epoch()).count();
+        return WorkerFixture::SubmitTask(context, request, response);
+    }
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
         const wire::WorkerSession *request, wire::WorkerInventory *response) override {
         return server_.dispatch(context,[this,request,response] {
@@ -1108,6 +1116,10 @@ void stage_retry_budgets(const fs::path &root) {
     invalid_options={};invalid_options.max_stage_attempts=0;invalid("zero-total",invalid_options);
     invalid_options={};invalid_options.max_consecutive_stage_attempts=UINT32_MAX;invalid("overflow-consecutive",invalid_options);
     invalid_options={};invalid_options.max_stage_attempts=UINT32_MAX;invalid("overflow-total",invalid_options);
+    invalid_options={};invalid_options.rpc_timeout_ms=0;invalid("zero-rpc",invalid_options);
+    invalid_options={};invalid_options.rpc_timeout_ms=60001;invalid("overflow-rpc",invalid_options);
+    invalid_options={};invalid_options.max_attempts=0;invalid("zero-task",invalid_options);
+    invalid_options={};invalid_options.max_attempts=1001;invalid("overflow-task",invalid_options);
     NetworkOptions independent;independent.max_attempts=1;
     independent.max_consecutive_stage_attempts=3;independent.max_stage_attempts=1;
     // Spark's effective total is max(total, consecutive): two failures then a
@@ -1997,7 +2009,28 @@ void coordinator_dispatch(const fs::path &root) {
     DispatchPipelineLimits limits;limits.worker_sends=2;
     auto owner = std::make_shared<TaskSchedulerImpl>(limits);
     NetworkOptions options; options.rpc_timeout_ms = 5000;
+    options.max_stage_attempts = 1;
+    options.result_retention_concurrency = 2;
+    struct PolicyTrace {
+        int previous = lemo_query_trace_exchange(1);
+        ~PolicyTrace() { lemo_query_trace_exchange(previous); }
+    } trace;
     NetworkCoordinator coordinator(root / "query", options, hooks, owner);
+    drain_logging();
+    std::ifstream events(root / "query" / "events.log");
+    const std::string policy(std::istreambuf_iterator<char>(events), {});
+    for (const auto *field : {R"("event":"scheduling_policy")", R"("rpc_timeout_ms":5000,)",
+                              R"("remote_result_rpc_timeout_ms":60000,)",
+                              R"("task_execution_timeout_ms":60000,)", R"("task_admission_timeout_ms":60000,)",
+                              R"("max_attempts":3,)", R"("max_consecutive_stage_attempts":3,)",
+                              R"("configured_max_stage_attempts":1,)", R"("max_stage_attempts":3,)",
+                              R"("query_result_retain_concurrency":2)"})
+        check(policy.find(field) != std::string::npos, field);
+    const auto wall_ms = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    const auto earliest_submit = wall_ms();
     std::vector<fs::path> inputs;
     for (unsigned i = 0; i < 12; ++i) {
         inputs.push_back(root / ("source-" + std::to_string(i)));
@@ -2026,6 +2059,10 @@ void coordinator_dispatch(const fs::path &root) {
         }
     };
     wait([&] { return sends == 2 && reservations == 2; });
+    // Compare absolute deadlines to bracket network latency rather than requiring a fast response.
+    const auto deadline_ms = rpc_fixture.submit_deadline_ms.load();
+    check(deadline_ms >= earliest_submit + 4900 && deadline_ms <= wall_ms() + 5100,
+        "SubmitTask RPC did not inherit the configured five-second control timeout");
     // An unrelated query on the same owner can prepare and send while
     // both Coordinator submission replies remain blocked.
     std::atomic<bool> selected{false};
@@ -2896,7 +2933,7 @@ void sparse_task_events(const fs::path &root) {
     std::cout << "Sparse events " << count << " running tasks/50ms: " << idle_checks << " cancellation checks, " << idle_steps << " task steps\n";
     query->detach();
 }
-void event_deadlines(const fs::path &root, bool admission, bool disabled = false) {
+void event_deadlines(const fs::path &root, bool admission, bool disabled = false, bool disable_other = false) {
     TaskSchedulerImpl owner;
     auto backend = std::make_unique<PushedStatusBackend>(); auto *remote = backend.get();
     if (admission) remote->nodes[0].slots = 0;
@@ -2918,7 +2955,15 @@ void event_deadlines(const fs::path &root, bool admission, bool disabled = false
     callbacks.confirm_result = [disabled](const auto &, const auto &, const auto &, const auto &) { if (disabled) return PreparedTaskResult{ [] {} }; throw std::runtime_error("deadline selected output"); return PreparedTaskResult{ {}}; };
     NetworkOptions options; options.max_attempts = 1;
     options.admission_timeout_ms = admission ? 40 : 1000; options.task_timeout_ms = 40;
-    if (disabled) { options.task_timeout_ms = 0; options.admission_timeout_ms = 0; options.rpc_timeout_ms = 1; }
+    if (disabled) {
+        options.task_timeout_ms = admission ? 40 : 0;
+        options.admission_timeout_ms = admission ? 0 : 40;
+        options.rpc_timeout_ms = 1;
+    }
+    if (disable_other) {
+        if (admission) options.task_timeout_ms = 0;
+        else options.admission_timeout_ms = 0;
+    }
     const auto name = admission ? "admission-deadline" : "notice-deadline";
     auto query = owner.create_query(name, options, ledger,lemo::test::with_dispatch(callbacks), std::move(backend));
     query->initialize(); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
@@ -2965,6 +3010,15 @@ void event_deadlines(const fs::path &root, bool admission, bool disabled = false
         "deadline polled push task, replayed submit or released unknown execution");
     owner.status_updates(worker, {{1, {name, 1, 91, 0}, "succeeded"}});
     query->detach();
+    check(remote->cancels == (admission ? 0u : 1u) && remote->reads == 0 && releases == 0,
+        "timeout did not retire precisely the submitted attempt or accepted a late result");
+    unsigned closes = 0;
+    query->close_queries(query->cleanup_workers(), [&](const auto &target, bool closed, std::exception_ptr error) {
+        check(!error && closed && target.registration == worker.registration && target.incarnation == worker.incarnation,
+            "timeout lost the original Worker registration before close");
+        ++closes;
+    });
+    check(closes == (admission ? 0u : 1u), "timeout retained a foreign or missing cleanup owner");
 }
 void indexed_status_queries(const fs::path &root) {
     TaskSchedulerImpl owner;

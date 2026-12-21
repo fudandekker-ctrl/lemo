@@ -1,3 +1,4 @@
+#include "lemo/common/query_partitions.h"
 #include "parameter_spellings.hpp"
 #include "query_observation.hpp"
 #include "lemo/storage/file_io_engine.hpp"
@@ -121,13 +122,17 @@ bool run_cluster_cli(int argc,char **argv) {
 #endif
     if (command=="master" || compaction_child || standalone) {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE [--master-metadata-endpoint ENDPOINT | --master-legacy-catalog-endpoint ENDPOINT] [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE [--master-metadata-endpoint ENDPOINT | --master-legacy-catalog-endpoint ENDPOINT] [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
-        uint64_t non_equi_broadcast_max_rows=lemo::NativePlanningOptions{}.non_equi_broadcast_max_rows;
+        const lemo::NativePlanningOptions defaults;
+        uint64_t non_equi_broadcast_max_rows = defaults.non_equi_broadcast_max_rows;
+        lemo::ScopedQueryCompilerOptions::SourceOptions scan_options{
+            defaults.source_row_group_splitting, defaults.source_small_file_packing,
+            defaults.source_partition_bytes, defaults.source_file_open_cost_bytes};
         std::map<std::string,std::string> catalog_tables,managed_namespaces;
         std::optional<lemo::Endpoint> catalog_endpoint;bool iceberg_metadata=false, master_iceberg_scan=false;
         bool iceberg_partition_pruning=true, iceberg_join_partition_pruning=true;
@@ -192,69 +197,88 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
             }
             else if(option=="--query-exchange-reuse-enabled") {
-                require(value=="on" || value=="off","--exchange-reuse requires on|off");
+                require(value=="on" || value=="off","--query-exchange-reuse-enabled requires on|off");
                 exchange_reuse=value=="on";
             }
             else if(option=="--query-hash-partition-reuse-enabled") {
-                require(value=="on" || value=="off","--reuse-hash-partitioning requires on|off");
+                require(value=="on" || value=="off","--query-hash-partition-reuse-enabled requires on|off");
                 reuse_hash_partitioning=value=="on";
             }
+            else if (option == "--query-source-row-group-splitting-enabled" ||
+                     option == "--query-source-small-file-packing-enabled") {
+                require(value == "on" || value == "off", option + " requires on|off");
+                if (option == "--query-source-row-group-splitting-enabled")
+                    scan_options.row_group_splitting = value == "on";
+                else scan_options.small_file_packing = value == "on";
+            }
+            else if (option == "--query-source-partition-bytes" || option == "--query-source-file-open-cost-bytes") {
+                uint64_t bytes = 0;
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, bytes);
+                const bool target = option == "--query-source-partition-bytes";
+                require(parsed.ec == std::errc{} && parsed.ptr == end && (!target || bytes > 0),
+                    option + (target ? " requires a positive byte count" : " requires a nonnegative byte count"));
+                if (target) scan_options.partition_bytes = bytes;
+                else scan_options.file_open_cost_bytes = bytes;
+            }
             else if(option=="--query-state-aggregates-enabled") {
-                require(value=="on" || value=="off","--state-aggregates requires on|off");
+                require(value=="on" || value=="off","--query-state-aggregates-enabled requires on|off");
                 state_aggregates=value=="on";
             }
             else if(option=="--query-auto-broadcast-enabled") {
-                require(value=="on" || value=="off","--auto-broadcast requires on|off");
+                require(value=="on" || value=="off","--query-auto-broadcast-enabled requires on|off");
                 auto_broadcast=value=="on";
             }
             else if(option=="--query-broadcast-threshold-bytes") {
-                size_t parsed=0;
-                auto_broadcast_threshold_bytes=std::stoll(value,&parsed);
-                require(parsed==value.size(),"--auto-broadcast-threshold-bytes requires an integer byte count");
+                size_t parsed = 0;
+                try {
+                    auto_broadcast_threshold_bytes = std::stoll(value, &parsed);
+                } catch (const std::invalid_argument &) {
+                    parsed = 0;
+                } catch (const std::out_of_range &) {
+                    parsed = 0;
+                }
+                require(parsed && parsed == value.size(), "--query-broadcast-threshold-bytes requires an integer byte count");
             }
             else if(option=="--query-non-equi-broadcast-max-rows") {
                 const auto end = value.data() + value.size();
                 const auto parsed = std::from_chars(value.data(), end, non_equi_broadcast_max_rows);
                 require(parsed.ec == std::errc{} && parsed.ptr == end,
-                    "--non-equi-broadcast-max-rows requires a nonnegative integer");
+                    "--query-non-equi-broadcast-max-rows requires a nonnegative integer");
             }
             else if(option=="--query-optimizer-rule") {
-                const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
-                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--native-optimizer-rule requires NAME=on|off");
+                const auto equal=value.find('=');require(equal!=std::string::npos,"--query-optimizer-rule requires NAME=on|off");
+                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--query-optimizer-rule requires NAME=on|off");
                 lemo::set_native_optimizer_rule(native_optimizer,value.substr(0,equal),state=="on");
             }
             else if(option=="--query-join-strategy") {
-                require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--join-strategy requires auto|shuffle|broadcast-right and may occur once");
+                require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--query-join-strategy requires auto|shuffle|broadcast-right and may occur once");
                 strategy_set=true;strategy=value=="shuffle"?lemo::JoinStrategy::Shuffle:value=="broadcast-right"?lemo::JoinStrategy::BroadcastRight:lemo::JoinStrategy::Auto;
             }
-        else if (option == "--query-aqe-rule") {
-            const auto equal = value.find('=');
-            if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
-                throw std::invalid_argument("--aqe-rule requires NAME=on|off");
-            lemo::set_adaptive_rule(execution_options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
-        }
-            else if(option=="--query-aqe-non-equi-target-pairs") {
-                auto &target = execution_options.aqe_rules.non_equi_target_pairs;
-                const auto end = value.data() + value.size();
-                const auto parsed = std::from_chars(value.data(), end, target);
-                require(parsed.ec == std::errc{} && parsed.ptr == end && target,
-                    "--aqe-non-equi-target-pairs requires a positive integer");
+            else if (option == "--query-aqe-rule") {
+                const auto equal = value.find('=');
+                require(equal != std::string::npos && (value.substr(equal+1) == "on" || value.substr(equal+1) == "off"),
+                    "--query-aqe-rule requires NAME=on|off");
+                lemo::set_adaptive_rule(execution_options.aqe_rules, value.substr(0, equal), value.substr(equal+1) == "on");
             }
-            else if(option=="--query-aqe-enabled"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
+            else if (option == "--query-aqe-enabled") {
+                require(value == "on" || value == "off", "--query-aqe-enabled requires on|off");
+                execution_options.aqe_enabled = value == "on";
+            }
             else if(option=="--master-legacy-catalog-endpoint" || option=="--master-metadata-endpoint") {
                 require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");
                 catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--master-metadata-endpoint";
             }
             else if(option=="--query-iceberg-scan-planner") {
-                require(value=="master" || value=="metadata","--managed-iceberg-scan requires master|metadata");
+                require(value=="master" || value=="metadata","--query-iceberg-scan-planner requires master|metadata");
                 master_iceberg_scan=value=="master";
             }
             else if(option=="--query-iceberg-partition-pruning-enabled") {
-                require(value=="on" || value=="off","--iceberg-partition-pruning requires on|off");
+                require(value=="on" || value=="off","--query-iceberg-partition-pruning-enabled requires on|off");
                 iceberg_partition_pruning=value=="on";
             }
             else if(option=="--query-iceberg-join-partition-pruning-enabled") {
-                require(value=="on" || value=="off","--iceberg-join-partition-pruning requires on|off");
+                require(value=="on" || value=="off","--query-iceberg-join-partition-pruning-enabled requires on|off");
                 iceberg_join_partition_pruning=value=="on";
             }
             else if(option=="--query-dpp-reuse-broadcast-only") {
@@ -322,9 +346,9 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!catalog_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --catalog");
         if (master_iceberg_scan) {
-            require(iceberg_metadata, "--managed-iceberg-scan master requires --metadata");
+            require(iceberg_metadata, "--query-iceberg-scan-planner master requires --master-metadata-endpoint");
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
-                    "--managed-iceberg-scan master requires the Avro extension");
+                    "--query-iceberg-scan-planner master requires the Avro extension");
         }
         require(internal_tables.empty() || iceberg_metadata,"internal tables require --metadata");
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
@@ -469,7 +493,7 @@ bool run_cluster_cli(int argc,char **argv) {
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
         const lemo::FixedQuerySources fixed_sources(resolve, authorize,
             iceberg_partition_pruning, iceberg_join_partition_pruning);
-        auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe(native_optimizer);
+        auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe();
         auto spark_read_application = lemo::make_native_read_application(planning_runtime);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
@@ -478,7 +502,8 @@ bool run_cluster_cli(int argc,char **argv) {
             planning_runtime, spark_read_application, fixed_sources,
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, exchange_reuse,
-             reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only});
+             reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
+             execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options});
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
@@ -627,12 +652,12 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-import-files") {
         require(argc >= 8 && argc <= 10007,
-            "cluster-import-files MASTER PRINCIPAL TARGET OPERATION PARTITIONS [--preserve-file] FILE [FILE ...]");
+            "cluster-import-files MASTER PRINCIPAL TARGET OPERATION QUERY_PARTITIONS [--preserve-file] FILE [FILE ...]");
         uint32_t partitions = 0;
         const std::string count = argv[6];
         const auto parsed = std::from_chars(count.data(),count.data()+count.size(),partitions);
         require(parsed.ec == std::errc{} && parsed.ptr == count.data()+count.size() &&
-            partitions > 0 && partitions <= 10000,"invalid import partition count");
+            lemo::valid_query_partitions(partitions),lemo::query_partitions_error);
         lemo::ClusterClient client(coordinator,3000);
         lemo::StatementPlan importing;
         importing.insert_target = client.read_context(argv[3],{argv[4]}).at(0);
@@ -702,16 +727,17 @@ bool run_cluster_cli(int argc,char **argv) {
         client.release_query(id);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
         const int first_option=command=="cluster-sql"?4:3;
-        require(argc>=first_option+4 && (argc-first_option)%2==0,"cluster-submit COORDINATOR --query-native-plan-file FILE --query-principal ROLE [--query-partitions N]; cluster-sql COORDINATOR NEW_JOB --query-native-plan-file FILE --query-principal ROLE");
-        std::string principal; fs::path bound_path; uint32_t partitions=2;
+        require(argc>=first_option+4 && (argc-first_option)%2==0,"cluster-submit COORDINATOR --query-native-plan-file FILE --query-principal ROLE [--query_partitions N]; cluster-sql COORDINATOR NEW_JOB --query-native-plan-file FILE --query-principal ROLE [--query_partitions N]");
+        std::string principal; fs::path bound_path; uint32_t partitions=LEMO_QUERY_PARTITIONS_DEFAULT;
         ParameterSpellings spellings("submit");
         for (int i=first_option;i<argc;i+=2) {
             const std::string key=spellings.parse(argv[i]),value=argv[i+1];
             if(key=="--query-native-plan-file" && bound_path.empty()) bound_path=value;
             else if(key=="--query-principal" && principal.empty()) principal=value;
-            else if (key=="--query-partitions") {
+            else if (key=="--query_partitions") {
                 const auto p=std::from_chars(value.data(),value.data()+value.size(),partitions);
-                require(p.ec==std::errc{} && p.ptr==value.data()+value.size() && partitions>0 && partitions<=10000,"invalid partitions");
+                require(p.ec==std::errc{} && p.ptr==value.data()+value.size() &&
+                    lemo::valid_query_partitions(partitions),lemo::query_partitions_error);
             } else throw std::invalid_argument("unknown query option");
         }
         require(!bound_path.empty() && !principal.empty(),"native query and principal required");

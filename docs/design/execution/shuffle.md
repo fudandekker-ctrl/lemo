@@ -321,7 +321,7 @@ Consolidated 的发布顺序为：
 
 已编码的 Worker Shuffle 输出页受独立存储上限约束，DuckDB 实例预算覆盖原生计算和编码缓冲。两类驻留均计入进程 RSS，见[Worker内存保护](../worker.md#worker-process-memory-admission)。
 
-常规 Writer 的多桶 Hash/Range Shuffle 在 Direct 和 Consolidated 下共用可 spill 的原生批次路径，涵盖 `immediate` 和 `partitioned`。Single、单桶及非 Shuffle 的 Immediate 表输出沿用原生 sink。分桶后，带类型的数据追加到每桶的有界 DuckDB `ColumnDataCollection`，使用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算。临时追加状态在每次追加后释放 pins，使 BufferManager 能在内存压力下驱逐各桶的块。
+常规 Writer 的多桶 Hash/Range Shuffle 在 Direct 和 Consolidated 下共用可 spill 的原生批次路径，Worker 无可关闭此保护的设置。Single、单桶及非 Shuffle 的 Immediate 表输出沿用原生 sink。分桶后，带类型的数据追加到每桶的有界 DuckDB `ColumnDataCollection`，使用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算。临时追加状态在每次追加后释放 pins，使 BufferManager 能在内存压力下驱逐各桶的块。
 
 批次按 Parquet `desired_batch_size`、`CopyFunctionBatchAnalyzer` 和 `CopyBatchSlicer` 选择行数及字节范围，字节目标取 DuckDB 实例内存预算的 1/8。达到目标或 finish 收尾时，串行 sink 将原集合直接交给 `prepare_batch`，再由 `flush_batch` 写出行组并释放编码状态。各桶只保留尾批。字节目标约束单次准备的输入，编码临时对象、受管输出、网络及其他并发 Task 的开销仍由 Worker 层统筹。最低工作集或临时磁盘额度不足时，写出可失败且候选不会发布。
 
@@ -330,7 +330,7 @@ Consolidated 的发布顺序为：
 Spark v4.0.1 的对照提供受管缓冲、内存压力下 spill、按分区排空及失败时中止提交的约束。Lemo 使用 DuckDB 类型化列集合和实例内存治理，最终文件由 Writer 直接生成。spill 回读和编码仍有 IO 与内存开销，独立编码运行文件合并及流式 Exchange 仍待实现。
 
 
-测试入口 `partitioned_output` 覆盖内存内、32 MiB 预算真实 spill、禁止 spill、取消、Range 空桶与文件失败；`partitioned_output_types` 覆盖现有 19 种类型的 Hash 往返。`shuffle_materialization` 比较 immediate/partitioned 与 Direct/Consolidated 的组合，核对 Worker 启动配置、实际 row group、结果保留和清理。指标边界以[计量指南](../../testing/benchmarking.md#shuffle-storage-comparison)为准，固定本机对照不能证明生产性能收益。
+测试入口 `partitioned_output` 覆盖内存内、32 MiB 预算真实 spill、禁止 spill、取消、Range 空桶与文件失败；`partitioned_output_types` 覆盖现有 19 种类型的 Hash 往返。`shuffle_materialization` 验证内部写入模式参数不改变多桶批次策略，并对比 Direct/Consolidated 布局，核对 Worker 启动配置、实际 row group、结果保留和清理。指标边界以[计量指南](../../testing/benchmarking.md#shuffle-storage-comparison)为准，固定本机对照不能证明生产性能收益。
 
 ### 固定上游实现依据与保留差异
 

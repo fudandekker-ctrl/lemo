@@ -76,7 +76,7 @@ def main():
         phase['name']=label
         before=proc_stats(Path('/host-proc'),master_pid)
         begin_wall=time.time();begin=time.monotonic()
-        text=cli('cluster-submit',endpoint,'--query-native-plan-file',ROOT/'fixture.native','--query-principal','scale-'+kind,'--query-partitions',tasks)
+        text=cli('cluster-submit',endpoint,'--query-native-plan-file',ROOT/'fixture.native','--query-principal','scale-'+kind,'--query_partitions',tasks)
         query=text.split('query_id=',1)[1].split()[0]
         row=dict(name=label,workers=count,workload=kind,repeat=repeat,tasks=tasks,query_id=query,submitted_unix=begin_wall)
         result['rounds'].append(row);save()

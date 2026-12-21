@@ -88,7 +88,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
         textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
         assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual,textual
         cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
-        cli_plan=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
+        cli_plan=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--query_partitions','5'])
         assert_native_explain(cli_plan)
 
     def check_scan_result_descriptions():
@@ -181,7 +181,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
             for body in [single_scan,single_group,single_global]:
                 distributed_explain(body)
             cli_wire.write_text(single_wire)
-            single_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
+            single_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--query_partitions','5'])
             assert_native_explain(single_cli)
 
     def check_prepared_single_input_plan():

@@ -103,7 +103,7 @@ function context(handler){
     submitting:false,selectedSource:'',lastDetail:'old',connectionLost:false,
     inspectedExecution:null,executionDetail:null,executionVersion:0,inspectedTable:'',
     schemaReady:false,currentBinding:null,resolveVersion:0,activeView:'workbench',notices:[],
-    $:id=>elements[id]??=( {value:id==='sql'?'SELECT 1':id==='partitions'?'4':'shuffle',focus(){}} ),
+    $:id=>elements[id]??=( {value:id==='sql'?'SELECT 1':id==='query_partitions'?'2':'shuffle',focus(){}} ),
     busy:status=>status==='running',notify:message=>c.notices.push(message)};
   for(const name of ['setTab','setView','updateNavigation','renderDetail','renderSchema','renderMetrics','renderWorkers',
                     'renderHistory','renderExecutions','renderRoles','renderMonitoring','renderTables','renderExecution'])c[name]=()=>{};
@@ -116,7 +116,12 @@ function snapshot(queries){return {session:'same',queries,catalogs:[]};}
   const stale=new Promise(resolve=>reply=resolve);
   const c=context(async(path,options)=>{
     if(path==='/api/state')return stale;
-    if(options?.method==='POST')return {id:'new',status:'running'};
+    if(options?.method==='POST'){
+      const body=JSON.parse(options.body);
+      assert.strictEqual(body.query_partitions,2);
+      assert(!('partitions' in body));
+      return {id:'new',status:'running'};
+    }
     assert.strictEqual(path,'/api/queries/new');return {id:'new',status:'running'};
   });
   const pending=c.poll();await c.submit('execute');

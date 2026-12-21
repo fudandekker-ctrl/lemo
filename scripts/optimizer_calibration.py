@@ -27,7 +27,7 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
         root_id = int(outputs[0])
         for mode in ('footer',):
             command = [binary, 'explain', '--native-query', root / (name + '.bound'),
-                       '--partitions', '3',
+                       '--query_partitions', '3',
                        '--optimizer-rule', 'remove-identity-project=off']
             for table, path in tables:
                 command += ['--shared-table', table + '=' + str(path)]

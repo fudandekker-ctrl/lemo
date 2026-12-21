@@ -323,7 +323,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 
 ## 可选执行准备模块
 
-`query/execution_preparation.hpp` 拥有无输出选择权和派发权的准备接口，`master/optional_preparation.hpp` 继续维护不可续期的提交期限。DAG 仍是 Stage 转移所有者；Coordinator 仅派生有界选中域并调用附件。`runtime_filter` 是该接口的独立使用者，依赖只读计划与 query 执行交接契约，不链接 master 执行实现；`optimizer/runtime_filter.cpp` 拥有候选选择，`native_planning/filter_proof.cpp` 拥有原生语义证明，`native_planning/scan_preparation.cpp` 拥有原生键域消费适配，`worker/scan_preparation.cpp` 组合既有缓存/读取预算。默认开启、显式关闭、准入、成本与上游差异统一见[可选扫描准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)。新增 module 的 include 依赖由 `check_module_boundaries.py` 约束，不放宽原角色的反向依赖。
+`query/execution_preparation.hpp` 拥有无输出选择权和派发权的准备接口，`master/optional_preparation.hpp` 继续维护不可续期的提交期限。DAG 仍是 Stage 转移所有者；Coordinator 仅派生有界选中域并调用附件。`runtime_filter` 是该接口的独立使用者，依赖只读计划与 query 执行交接契约，不链接 master 执行实现；[执行图附件](../../modules/query/integration/src/rdd_graph/attachments.cpp)负责广播扫描候选和资格证明，[查询准备](../../modules/query/integration/src/query_preparation.cpp)按开关绑定，[原生扫描准备](../../modules/query/native_fragment/src/scan_preparation.cpp)拥有原生键域消费适配，`worker/scan_preparation.cpp` 组合既有缓存/读取预算。默认开启、显式关闭、准入、成本与上游差异统一见[可选扫描准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)。新增 module 的 include 依赖由 `check_module_boundaries.py` 约束，不放宽原角色的反向依赖。
 
 ## 现有角色
 
