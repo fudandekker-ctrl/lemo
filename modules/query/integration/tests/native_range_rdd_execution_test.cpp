@@ -721,7 +721,14 @@ public:
                     return exchange.kind == ExchangeKind::RoundRobin;
                 });
         });
-        const auto result=coordinator.execute_exchanges(std::move(query).bind_execution(coordinator.query_id()));
+        auto result=coordinator.execute_exchanges(std::move(query).bind_execution(coordinator.query_id()));
+        if (targets.size() > 1) {
+            check(result.outputs.size() == targets.size(), "multi-target action lost a receipt");
+            batch_outputs = result.outputs;
+            // The consumer must use the Stage identity, not the position.
+            std::reverse(result.outputs.begin(), result.outputs.end());
+            if (duplicate_receipt) result.outputs.back() = result.outputs.front();
+        }
         if (round_robin) {
             check(result.outputs.size() == 1 && result.outputs.front(), "RoundRobin prefix lost its selected output");
             round_robin_output = result.outputs.front();
@@ -848,6 +855,8 @@ public:
     }
     std::function<void(const TaskIdentity &)> before_result_reserve;
     const auto &result_attempts() const { return jobs_.back()->attempts(); }
+    std::vector<std::shared_ptr<const Materialization>> batch_outputs;
+    bool duplicate_receipt = false;
     std::shared_ptr<const Materialization> round_robin_output;
     size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0,subquery_calls=0;
     size_t adaptive_subquery_calls = 0;
@@ -1464,10 +1473,15 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         }
     }
 }
-void grouped_broadcast_stream(bool final_shuffle, bool build_left, bool group_build = false) {
+enum class GroupedBuild { Plain, Grouped, Loss, DuplicateReceipt, Cancel };
+void grouped_broadcast_stream(bool final_shuffle, bool build_left, GroupedBuild mode = GroupedBuild::Plain) {
+    const bool group_build = mode != GroupedBuild::Plain;
     Directory directory;
+    std::optional<test::FileBackedShuffleFixture> files;
+    if (mode == GroupedBuild::Loss) files.emplace();
     WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-a");
     WorkerServer second({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-b");
+    if (files) files->restore();
     first.start();
     second.start();
     const std::vector<Endpoint> workers{first.endpoint(), second.endpoint()};
@@ -1535,8 +1549,68 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, bool group_bu
         return value;
     };
     PreparedJobs jobs(directory.path, workers, false);
-    const auto compiled = app.compile(test::resource_query_fixture(), {}, conf, configure_query,
-        {p::PlanId(native_physical::compilation_identity()), 0}, p::SessionId(native_physical::compilation_identity()), [] {}, {}, &jobs);
+    const auto check_cancelled = [&] {
+        if (mode == GroupedBuild::Cancel && !jobs.batch_outputs.empty()) throw Cancelled();
+    };
+    auto compile = [&] {
+        return app.compile(test::resource_query_fixture(), {}, conf, configure_query,
+            {p::PlanId(native_physical::compilation_identity()), 0}, p::SessionId(native_physical::compilation_identity()), check_cancelled, {}, &jobs);
+    };
+    if (mode == GroupedBuild::Cancel) {
+        EXPECT_THROW((void)compile(), Cancelled);
+        EXPECT_EQ(jobs.batch_outputs.size(), 2U);
+        EXPECT_EQ(jobs.prefix_calls, 1U);
+        directory.success = !::testing::Test::HasFailure();
+        return;
+    }
+    if (mode == GroupedBuild::DuplicateReceipt) {
+        jobs.duplicate_receipt = true;
+        try {
+            (void)compile();
+            FAIL() << "duplicate receipt admitted";
+        } catch (const ClusterQueryError &error) {
+            EXPECT_EQ(error.sqlstate, "0A000");
+            EXPECT_STREQ(error.what(), "prepared completion differs from its actual native action");
+        }
+        EXPECT_EQ(jobs.batch_outputs.size(), 2U);
+        EXPECT_EQ(jobs.prefix_calls, 1U);
+        directory.success = !::testing::Test::HasFailure();
+        return;
+    }
+    const auto compiled = compile();
+    std::optional<TaskIdentity> lost;
+    if (group_build) {
+        ASSERT_EQ(jobs.batch_outputs.size(), 2U);
+        EXPECT_NE(jobs.batch_outputs.front()->statistics.stage_id, jobs.batch_outputs.back()->statistics.stage_id);
+        for (const auto &output : jobs.batch_outputs) EXPECT_EQ(output->blocks.producers.size(), 3U);
+    } else EXPECT_TRUE(jobs.batch_outputs.empty());
+    if (mode == GroupedBuild::Loss) {
+        const auto &stages = compiled.query.stages;
+        const auto result = std::find_if(stages.begin(), stages.end(),
+            [&](const auto &stage) { return stage.id == compiled.query.result_stage; });
+        ASSERT_NE(result, stages.end());
+        ASSERT_EQ(result->tasks.size(), 1U);
+        const std::vector<std::pair<fs::path, std::string>> locations{
+            {directory.path / "worker-a", first.incarnation()}, {directory.path / "worker-b", second.incarnation()}};
+        for (const auto &input : result->tasks.front().inputs) {
+            if (!input.producer || !input.shuffle) continue;
+            for (const auto &output : jobs.batch_outputs) {
+                if (output->statistics.stage_id != input.producer->stage_id) continue;
+                for (const auto &manifest : output->blocks.producers) for (const auto &file : manifest->outputs) {
+                    if (lost || !file.rows || !file.bytes || file.port != input.producer->port) continue;
+                    for (const auto &[root, incarnation] : locations) {
+                        const auto block = root / ("session-" + incarnation) / "tasks" / remote_task_key(manifest->identity) /
+                            "output" / output_file_name(file.port, file.partition);
+                        if (!fs::is_regular_file(block)) continue;
+                        ASSERT_TRUE(fs::remove(block));
+                        lost = manifest->identity;
+                        break;
+                    }
+                }
+            }
+        }
+        ASSERT_TRUE(lost);
+    }
     const auto result = jobs.result(compiled.query);
     // Grouping removes input duplicates. Both matches for 2 survive only on an ungrouped build.
     using Rows = std::vector<std::vector<std::string>>;
@@ -1546,7 +1620,26 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, bool group_bu
     EXPECT_EQ(jobs.hash_map_widths, widths);
     if (final_shuffle) {
         single_sort_result(compiled.query, jobs);
-        EXPECT_EQ(jobs.prefix_calls, group_build ? 3U : 2U);
+        EXPECT_EQ(jobs.prefix_calls, 2U);
+        if (lost) {
+            size_t failures = 0, retries = 0, repairs = 0;
+            for (const auto &attempt : jobs.result_attempts()) {
+                if (attempt.identity.stage_id == compiled.query.result_stage) {
+                    if (attempt.state == "fetch_failed" && attempt.failure &&
+                            attempt.failure->category == TaskFailureCategory::Fetch) ++failures;
+                    if (attempt.identity.attempt_id && attempt.state == "selected") ++retries;
+                } else if (attempt.identity.attempt_id && attempt.state == "selected") {
+                    EXPECT_EQ(attempt.identity.stage_id, lost->stage_id);
+                    EXPECT_EQ(attempt.identity.task_id, lost->task_id);
+                    ++repairs;
+                }
+            }
+            EXPECT_EQ(failures, 1U);
+            EXPECT_EQ(retries, 1U);
+            EXPECT_EQ(repairs, 1U);
+            directory.success = !::testing::Test::HasFailure();
+            return;
+        }
         if (group_build) {
             // Two three-map Hash stages and their one-task broadcast are already selected.
             EXPECT_EQ(jobs.prefix_tasks.size(), 7U);
@@ -1563,11 +1656,15 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, bool group_bu
     } else {
         EXPECT_EQ(jobs.sample_widths, std::vector<size_t>{1});
     }
+    directory.success = !::testing::Test::HasFailure();
 }
 TEST(GroupedSort, MaterializedBuildRight) { grouped_broadcast_stream(true, false); }
 TEST(GroupedSort, MaterializedBuildLeft) { grouped_broadcast_stream(true, true); }
 TEST(GroupedSort, MaterializedBuildFinalOptimizationOff) { grouped_broadcast_stream(false, false); }
-TEST(GroupedSort, ReuseGroupedBuildAcrossJobs) { grouped_broadcast_stream(true, false, true); }
+TEST(GroupedSort, ReuseGroupedBuildAcrossJobs) { grouped_broadcast_stream(true, false, GroupedBuild::Grouped); }
+TEST(GroupedSort, PreparedHashBatchLoss) { grouped_broadcast_stream(true, false, GroupedBuild::Loss); }
+TEST(GroupedSort, PreparedHashBatchCancelBeforeDelivery) { grouped_broadcast_stream(true, false, GroupedBuild::Cancel); }
+TEST(GroupedSort, PreparedHashBatchDuplicateReceipt) { grouped_broadcast_stream(true, false, GroupedBuild::DuplicateReceipt); }
 enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
 util::CallSite sort_fixture_call_site() {
     return {"native_range sort exchanges fixture", __FILE__};

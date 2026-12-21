@@ -19,13 +19,16 @@ class NativeSparkPlanRDDBackend;
 class NativePreparedExchangeData;
 // Execution-frame leases only. Neither a GC field nor a qualified native
 // provider may retain this object or its producer/managed submission root.
-struct NativePreparedExchangeJob {
-    CompiledQuery query;
-    std::vector<uint32_t> targets;
+struct NativePreparedExchangeTarget {
     std::shared_ptr<NativePreparedExchangeData> source;
     execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
     execution::adaptive::MaterializationProducerGuard producer;
     bool settled = false;
+};
+struct NativePreparedExchangeJob {
+    CompiledQuery query;
+    std::vector<uint32_t> targets;
+    std::vector<NativePreparedExchangeTarget> owners;
 };
 struct NativePreparedResultJob {
     execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;

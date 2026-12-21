@@ -1796,7 +1796,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 c::PlanningFailureHandle failure;
                 try { failure = c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error)); }
                 catch (...) { /* Pending owners can still close their original futures. */ }
-                for (auto &exchange : exchanges) if (!exchange.settled) {
+                for (auto &job : exchanges) for (auto &exchange : job.owners) if (!exchange.settled) {
                     try {
                         if (failure) exchange.producer.failure(failure);
                         else exchange.producer.close();

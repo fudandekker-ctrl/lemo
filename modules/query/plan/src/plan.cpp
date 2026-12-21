@@ -1,4 +1,5 @@
 #include "lemo/plan/plan.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "shuffle_read_analysis.hpp"
 
 #include <algorithm>
@@ -28,7 +29,7 @@ void validate_plan_header(const ExecutionPlan &plan) {
     const bool zero_result = std::any_of(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
         return stage.id == plan.result_stage && stage.tasks.empty() && !stage.table_output;
     });
-    require((plan.partition_count > 0 || zero_result) && plan.partition_count <= 10000 &&
+    require((plan.partition_count > 0 || zero_result) && fits_plan_partition_limit(plan.partition_count) &&
             plan.partition_rule == PartitionRule::DuckDBHash, "unsupported partition specification");
     for (const auto &snapshot : plan.snapshots)
         require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&

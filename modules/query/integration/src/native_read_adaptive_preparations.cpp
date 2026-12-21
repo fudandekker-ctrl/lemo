@@ -23,11 +23,13 @@
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
+#include <map>
 #include <thread>
 #include <set>
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/query/native_job.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/plan/shuffle_read_layout.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
@@ -264,29 +266,25 @@ public:
         return issued.get() == value.get() && !issued.owner_before(value) && !value.owner_before(issued);
     }
 private:
-    NativePreparedExchangeData(CompiledQuery query, uint32_t target, uint32_t port,
-            std::shared_ptr<PreparedRuntime> runtime)
-        : query_(std::move(query)), validation_(query_->validation), target_(target), port_(port), runtime_(std::move(runtime)) {
-        require_prepared(query_->native_job && validation_ && !query_->adaptive && !query_->preparation &&
-            !query_->lifecycle && !query_->result_action_factory && !query_->subquery_preparation,
-            "prepared action retained an unqualified execution owner");
-        if (query_->native_job->action == NativeJobCompilation::Action::Result) {
-            auto native = std::make_shared<NativeJobCompilation>(*query_->native_job);
-            native->action = NativeJobCompilation::Action::ExchangePreparation;
-            native->preparation_stages = {target_};
-            query_->native_job = std::move(native);
-        }
-        require_prepared(query_->native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
-            query_->native_job->preparation_stages == std::vector<uint32_t>{target_} &&
-            !query_->native_job->make_result_observer,
+    explicit NativePreparedExchangeData(std::shared_ptr<PreparedRuntime> runtime) : runtime_(std::move(runtime)) {}
+    void bind(const CompiledQuery &query, uint32_t target, uint32_t port) {
+        require_prepared(!validation_ && query.native_job && query.validation && !query.adaptive && !query.preparation &&
+            !query.lifecycle && !query.result_action_factory && !query.subquery_preparation &&
+            query.native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
+            !query.native_job->make_result_observer &&
+            std::count(query.native_job->preparation_stages.begin(), query.native_job->preparation_stages.end(), target) == 1,
             "prepared action requires its exact Exchange target without a Result observer");
-        for (const auto &stage : query_->stages) if (stage.id == target_) {
+        validation_ = query.validation;
+        target_ = target;
+        port_ = port;
+        for (const auto &stage : query.stages) if (stage.id == target) {
             for (const auto &task : stage.tasks) maps_.push_back(task.id);
         }
     }
+    bool taken_ = false;
     std::optional<CompiledQuery> query_;
     std::shared_ptr<const ExecutionPlanValidation> validation_;
-    uint32_t target_, port_;
+    uint32_t target_ = 0, port_ = 0;
     std::vector<uint32_t> maps_;
     std::shared_ptr<PreparedRuntime> runtime_;
     std::weak_ptr<NativePreparedExchangeData> issued_;
@@ -425,36 +423,107 @@ public:
                 !access.cast<const c::SinglePartition>(reader->routing_partitioning()) &&
                 !ordinary_round_robin(exchange)))
             throw e::UnsupportedQueryExecutionPath("prepared source requires Single, ordinary Hash, RoundRobin or completed Range reader");
-        // The ordinary Result description is never submitted by the prefix.
-        // Keep its public schema harmless even if a caller strips the Job
-        // attachment or replays the EP: aggregate state remains only on the
-        // actual Exchange writer, under the existing transport contract.
-        const auto one=c::NodeFactory<c::Literal>::make(access,duckdb::Value::INTEGER(1));
-        const auto value=c::NodeFactory<c::Alias>::make(access,one,"__exchange_preparation_schema");
-        const auto project=c::NodeFactory<e::ProjectExec>::make(access,e::ProjectExec::NamedList{value},reader->region());
-        const auto schema_only=backend()->project(project,reader);
-        auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, schema_only, *session()->sql_conf());
-        auto lowered = [&] {
-            StartupTrace timing("master", "spark_read.lower_prepared_shuffle");
+        auto runtime = PreparedRuntime::create(access.identity_key(exchange), reader->handle()->shuffle_id(),
+            reader->parent()->get_num_partitions(), reader->handle()->num_partitions());
+        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(runtime)));
+        data->issued_ = data;
+        entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), access.member(reader), c::qualify_native(data),
+            access.member(outcome(access, data->runtime_->signal())), {}});
+        const auto actual = access.cast<const e::exchange::ShuffleExchangeExec>(exchange);
+        // Defer ordinary automatic Hash writers until the controller has submitted
+        // the complete round. All other origins retain their individual actions.
+        if (!reader->hash_binding() || !actual || actual->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS)
+            lower_shuffles(access, {&entries_.back()});
+        return entries_.back();
+    }
+    bool lower_shuffles(e::PlanningOwnerAccess &access, const std::vector<const Entry *> &batch) const {
+        auto active = session()->activate_query();
+        StartupTrace timing("master", "spark_read.lower_prepared_shuffle");
+        e::SparkPlan::Children children;
+        std::vector<e::PlanningRDD::Ptr> branches;
+        std::vector<uint32_t> cuts;
+        for (const auto *entry : batch) {
+            const auto reader = access.local(entry->reader);
+            const auto one = c::NodeFactory<c::Literal>::make(access, duckdb::Value::INTEGER(1));
+            const auto value = c::NodeFactory<c::Alias>::make(access, one, "__exchange_preparation_schema");
+            const auto project = c::NodeFactory<e::ProjectExec>::make(access, e::ProjectExec::NamedList{value}, reader->region());
+            children.push_back(project);
+            branches.push_back(backend()->project(project, reader));
+            cuts.push_back(ids()->exchange(reader->handle()->shuffle_id()));
+        }
+        // This Result is only a lineage description. Even a replay without the
+        // preparation action sees constant columns, never aggregate carriers.
+        const auto lower = [&] {
+            auto root = branches.front();
+            if (batch.size() > 1) {
+                const auto united = c::NodeFactory<e::UnionExec>::make(access, children);
+                root = backend()->union_all(united, std::move(branches));
+            }
+            auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, root, *session()->sql_conf());
             return lower_native_exchange_preparation(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
                 physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), ids().get(),
                 &exchange_compilation_);
-        }();
-        uint32_t target = 0, port = 0;
-        size_t matches = 0;
-        const auto cut = ids()->exchange(reader->handle()->shuffle_id());
-        for (const auto &stage : lowered.stages) for (const auto &output : stage.exchanges) if (output.id == cut) {
-            target = stage.id; port = output.port; ++matches;
+        };
+        // Only the optional combined shape may be declined. Individual
+        // lowering, cancellation, binding and receipt errors always propagate.
+        std::optional<CompiledQuery> candidate;
+        if (batch.size() == 1) candidate.emplace(lower());
+        else {
+            try { candidate.emplace(lower()); }
+            catch (const PlanCapacityExceeded &) { return false; }
+            catch (const NativePartitionProofUnavailable &) { return false; }
+            catch (const physical::InvalidPhysicalPlan &) { return false; }
+            catch (const e::UnsupportedNativePreparation &) { return false; }
+            catch (const e::UnsupportedQueryExecutionPath &) { return false; }
         }
-        require_prepared(matches == 1, "prepared Shuffle has no unique native writer");
-        auto runtime = PreparedRuntime::create(access.identity_key(exchange), reader->handle()->shuffle_id(),
-            reader->parent()->get_num_partitions(), reader->handle()->num_partitions());
-        CompiledQuery action(std::move(lowered));
-        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target, port, runtime));
-        data->issued_ = data;
-        entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), access.member(reader), c::qualify_native(data),
-            access.member(outcome(access, runtime->signal())), {}});
-        return entries_.back();
+        auto &action = *candidate;
+        require_prepared(action.native_job && action.native_job->action == NativeJobCompilation::Action::Result &&
+            action.native_job->definition == action.validation && action.native_job->preparation_stages.empty(),
+            "prepared Shuffle lost its native Result definition");
+        auto native = std::make_shared<NativeJobCompilation>(*action.native_job);
+        native->action = NativeJobCompilation::Action::ExchangePreparation;
+        std::vector<uint32_t> ports;
+        for (auto cut : cuts) {
+            const auto before = ports.size();
+            for (const auto &stage : action.stages) for (const auto &output : stage.exchanges) if (output.id == cut) {
+                if (batch.size() > 1 && (stage.exchanges.size() != 1 || output.kind != ExchangeKind::Hash)) return false;
+                native->preparation_stages.push_back(stage.id);
+                ports.push_back(output.port);
+            }
+            require_prepared(ports.size() == before + 1, "prepared Shuffle has no unique native writer");
+        }
+        if (batch.size() > 1) {
+            // Every non-target producer must be the exact, already materialized
+            // definition of an earlier turn in this SQL Stage namespace.
+            std::set<uint32_t> ready;
+            for (const auto &entry : entries_) {
+                if (entry.data.get()->taken_ && !entry.submissions.empty() &&
+                        access.local(entry.submissions.front())->stage()->is_materialized())
+                    ready.insert(entry.data.get()->target_);
+            }
+            std::set<uint32_t> roots(native->preparation_stages.begin(), native->preparation_stages.end());
+            if (roots.size() != batch.size()) return false;
+            std::map<int32_t, uint32_t> execution_ids;
+            for (const auto &stage : native->stages) execution_ids.emplace(stage.id, stage.execution_stage);
+            for (const auto &stage : native->stages) {
+                if (stage.id == native->result_stage) {
+                    std::set<uint32_t> direct;
+                    for (auto parent : stage.parents) direct.insert(execution_ids.at(parent));
+                    if (direct != roots || stage.parents.size() != batch.size()) return false;
+                    continue;
+                }
+                if (roots.count(stage.execution_stage)) {
+                    if (ready.count(stage.execution_stage) || !stage.shuffle_id || stage.broadcast) return false;
+                } else if (!ready.count(stage.execution_stage)) return false;
+                for (auto parent : stage.parents)
+                    if (!ready.count(execution_ids.at(parent))) return false;
+            }
+        }
+        action.native_job = native;
+        for (size_t i = 0; i < batch.size(); ++i)
+            batch[i]->data.get()->bind(action, native->preparation_stages[i], ports[i]);
+        batch.front()->data.get()->query_ = std::move(action);
+        return true;
     }
     const Entry &broadcast(e::PlanningOwnerAccess &access, e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const {
         if (const auto previous = find(access, exchange)) return *previous;
@@ -515,8 +584,9 @@ public:
         auto runtime = PreparedRuntime::create(access.identity_key(exchange), -1, parent->get_num_partitions(), 1);
         const auto target_id = target->id;
         const auto result_port = action.result_port;
-        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target_id,
-            result_port, runtime));
+        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(runtime));
+        data->bind(action, target_id, result_port);
+        data->query_ = std::move(action);
         data->issued_ = data;
         entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), {}, c::qualify_native(data),
             access.member(outcome(access, runtime->signal())), {}});
@@ -782,45 +852,94 @@ void NativeReadPreparedServices::failed_cache(e::PlanningOwnerAccess &access, Na
     entry.deliver(access);
 }
 std::vector<NativePreparedExchangeJob> NativeReadPreparedServices::take_jobs(e::PlanningOwnerAccess &access) const {
-    const auto state = access.local(state_); std::vector<NativePreparedExchangeJob> result;
+    const auto state = access.local(state_);
+    std::vector<const State::Entry *> pending;
     for (const auto &entry : state->entries_) {
         const auto &data = entry.data.get();
-        if (!data->query_ || entry.submissions.empty()) continue;
-        const auto submission = access.local(entry.submissions.front());
-        auto producer = a::MaterializationProducerGuard::create(access, access.local(entry.outcome));
-        result.push_back({std::move(*data->query_), {data->target_}, data, access.export_root(submission), std::move(producer)});
-        data->query_.reset();
+        if (data->taken_ || entry.submissions.empty()) continue;
         if (data->runtime_->cancelled()) throw Cancelled();
+        pending.push_back(&entry);
+    }
+    std::vector<NativePreparedExchangeJob> result;
+    const auto take = [&](const std::vector<const State::Entry *> &batch) {
+        auto &action = batch.front()->data.get()->query_;
+        require_prepared(bool(action), "prepared Exchange lost its lowered action");
+        auto targets = action->native_job->preparation_stages;
+        result.push_back({std::move(*action), std::move(targets), {}});
+        action.reset();
+        for (const auto *entry : batch) {
+            const auto &data = entry->data.get();
+            auto producer = a::MaterializationProducerGuard::create(access, access.local(entry->outcome));
+            result.back().owners.push_back({data, access.export_root(access.local(entry->submissions.front())), std::move(producer)});
+            data->taken_ = true;
+        }
+    };
+    // The Union result must fit both the child limit and the plan header. Mixed turns,
+    // explicit repartitions and duplicate dependencies stay on the serial path.
+    const auto independent_candidates = [&] {
+        if (pending.size() < 2 || pending.size() > 128) return false;
+        std::set<int32_t> dependencies;
+        uint64_t partitions = 0;
+        for (const auto *entry : pending) {
+            if (entry->data.get()->validation_) return false;
+            const auto reader = access.local(entry->reader);
+            if (!reader || !reader->hash_binding() ||
+                    !dependencies.insert(reader->handle()->shuffle_id()).second) return false;
+            partitions += reader->get_num_partitions();
+            if (!fits_plan_partition_limit(partitions)) return false;
+        }
+        return true;
+    };
+    if (independent_candidates() && state->lower_shuffles(access, pending)) {
+        take(pending);
+        return result;
+    }
+    for (const auto *entry : pending) {
+        if (!entry->data.get()->validation_) state->lower_shuffles(access, {entry});
+        take({entry});
     }
     return result;
 }
 void NativeReadPreparedServices::completed(e::PlanningOwnerAccess &access, NativePreparedExchangeJob &job,
         const PreparedExchangeOutputs &receipt) const {
-    const auto state = access.local(state_); const auto &data = job.source;
-    require_prepared(data && receipt.definition && execution_plan_matches_validation(receipt.definition->plan(), data->validation_) &&
-        receipt.outputs.size() == 1 && receipt.outputs.front() && receipt.outputs.front()->generation &&
-        receipt.outputs.front()->statistics.query_id == receipt.definition->query() &&
-        receipt.outputs.front()->statistics.plan_sha256 == receipt.definition->sha256() &&
-        receipt.outputs.front()->statistics.stage_id == data->target_ &&
+    const auto state = access.local(state_);
+    require_prepared(!job.owners.empty() && receipt.definition &&
+        execution_plan_matches_validation(receipt.definition->plan(), job.owners.front().source->validation_) &&
+        receipt.outputs.size() == job.owners.size() &&
         receipt.default_parallelism > 0 && receipt.default_parallelism <= uint32_t(INT32_MAX),
         "prepared completion differs from its actual native action");
-    require_prepared(state->execution_query_.empty() || state->execution_query_==receipt.definition->query(),
+    require_prepared(state->execution_query_.empty() || state->execution_query_ == receipt.definition->query(),
         "prepared actions crossed SQL execution domains");
-    state->execution_query_=receipt.definition->query();
+    // Receipts are sorted by execution Stage, not by submission. Check the
+    // entire domain before settling any individual materialization.
+    std::map<uint32_t, const Materialization *> selected;
+    for (const auto &output : receipt.outputs) {
+        require_prepared(output && output->generation && output->statistics.query_id == receipt.definition->query() &&
+            output->statistics.plan_sha256 == receipt.definition->sha256() &&
+            selected.emplace(output->statistics.stage_id, output.get()).second,
+            "prepared completion differs from its actual native action");
+    }
+    for (const auto &owner : job.owners)
+        require_prepared(owner.source->validation_ == job.owners.front().source->validation_ &&
+            selected.count(owner.source->target_), "prepared completion differs from its actual native action");
+    state->execution_query_ = receipt.definition->query();
     state->parallelism_ = int32_t(receipt.default_parallelism);
-    std::optional<e::NativeBroadcastPayload> broadcast;
-    const auto submission = access.borrow(job.submission);
-    if (const auto stage = access.cast<const a::BroadcastQueryStageExec>(submission->stage())) {
-        auto active = state->session()->activate_query();
-        broadcast = stage->broadcast()->execute_broadcast_payload();
+    for (auto &owner : job.owners) {
+        const auto &data = owner.source;
+        std::optional<e::NativeBroadcastPayload> broadcast;
+        const auto submission = access.borrow(owner.submission);
+        if (const auto stage = access.cast<const a::BroadcastQueryStageExec>(submission->stage())) {
+            auto active = state->session()->activate_query();
+            broadcast = stage->broadcast()->execute_broadcast_payload();
+        }
+        const auto value = data->runtime_->publish(*selected.at(data->target_), data->maps_, data->port_, std::move(broadcast));
+        owner.producer.success(value);
+        owner.settled = true;
+        const auto entry = std::find_if(state->entries_.begin(), state->entries_.end(),
+            [&](const auto &entry) { return entry.data.get() == data; });
+        require_prepared(entry != state->entries_.end(), "prepared completion lost its owner record");
+        for (const auto &record : entry->submissions) access.local(record)->deliver_ready();
     }
-    const auto value = data->runtime_->publish(*receipt.outputs.front(), data->maps_, data->port_, std::move(broadcast));
-    job.producer.success(value); job.settled = true;
-    for (const auto &entry : state->entries_) if (entry.data.get() == data) {
-        for (const auto &submission : entry.submissions) access.local(submission)->deliver_ready();
-        return;
-    }
-    throw std::logic_error("prepared completion lost its owner record");
 }
 a::ResultQueryStageExec::Handler NativeReadPreparedServices::result_handler() const {
     auto access = e::CurrentAccess::get();
@@ -856,7 +975,7 @@ void NativeReadPreparedServices::close(e::PlanningOwnerAccess &access, std::exce
         if (failure) producer.failure(failure);
         else producer.close();
     };
-    for (const auto &entry : state->entries_) if (entry.data.get()->query_) settle(access.local(entry.outcome));
+    for (const auto &entry : state->entries_) if (!entry.data.get()->taken_) settle(access.local(entry.outcome));
     std::exception_ptr delivery_error;
     for (const auto &entry : state->cache_entries_) {
         if (!entry.taken) settle(access.local(entry.outcome));

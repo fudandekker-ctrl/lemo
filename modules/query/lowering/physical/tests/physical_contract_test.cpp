@@ -1679,6 +1679,20 @@ TEST(PhysicalLayout, NarrowContract) {
     narrow_contract();
 }
 
+TEST(PhysicalLayout, CombinedShuffleResultFitsPlanHeader) {
+    lemo::ExecutionPlan plan;
+    for (const auto count : {4096U, 10000U}) {
+        plan.partition_count = count;
+        EXPECT_TRUE(lemo::fits_plan_partition_limit(count));
+        EXPECT_NO_THROW(lemo::validate_plan_header(plan));
+    }
+    for (const auto count : {10001U, 3U * 4096U}) {
+        plan.partition_count = count;
+        EXPECT_FALSE(lemo::fits_plan_partition_limit(count));
+        EXPECT_THROW(lemo::validate_plan_header(plan), std::runtime_error);
+    }
+}
+
 TEST(PhysicalLayout, RddPartitionCapacityDiagnostic) {
     rdd_partition_capacity_diagnostic();
 }
