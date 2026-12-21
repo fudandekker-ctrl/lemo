@@ -43,6 +43,7 @@
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -516,10 +517,22 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
     std::unordered_set<const c::AnyTreeNode *> visited;
     std::unordered_set<const BaseSubqueryExec *> qualified_pruning_subqueries;
     std::unordered_set<const BaseSubqueryExec *> merged_producers;
-    std::function<void(const c::AnyTreeNode::AnyPtr &)> visit;
-    visit = [&](const c::AnyTreeNode::AnyPtr &tree) {
+    std::unordered_set<const exchange::ReusedExchangeExec *> broadcast_views;
+    std::unordered_set<const exchange::BroadcastExchangeExec *> broadcast_producers;
+    std::function<void(const c::AnyTreeNode::AnyPtr &, bool)> visit_edge;
+    const auto visit = [&](const c::AnyTreeNode::AnyPtr &tree) { visit_edge(tree, false); };
+    visit_edge = [&](const c::AnyTreeNode::AnyPtr &tree, bool broadcast_build) {
         if (!tree) throw std::invalid_argument("null inner child in native batch preparation");
+        // A shared node can occur under multiple parents. Check the incoming
+        // edge before deduplicating the subtree, including stream positions.
+        if (const auto view = access.cast<const exchange::ReusedExchangeExec>(tree)) {
+            if (!broadcast_build ||
+                    !view->get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_BROADCAST_OCCURRENCE).value_or(false))
+                throw UnsupportedNativePreparation("Exchange reuse is not installed");
+            broadcast_views.insert(&*view);
+        }
         if (!visited.insert(&*tree).second) return;
+        std::optional<size_t> build_index;
         if (const auto expression = access.cast<const c::Expression>(tree)) {
             validate_expression(*expression);
             if (const auto scalar = access.cast<const ScalarSubquery>(expression); scalar && scalar->merged()) {
@@ -537,8 +550,14 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 throw UnsupportedNativePreparation("PlanLater must be resolved by the Planner");
             if (access.cast<const adaptive::QueryStageExec>(node))
                 throw UnsupportedNativePreparation("AQE query stages are outside native batch preparation");
-            if (access.cast<const exchange::ReusedExchangeExec>(node))
-                throw UnsupportedNativePreparation("Exchange reuse is not installed");
+            if (const auto hash = access.cast<const joins::BroadcastHashJoinExec>(node);
+                    hash && options.exchange_reuse && !hash->is_null_aware_anti_join() &&
+                    access.cast<const c::Inner>(hash->join_type())) {
+                build_index = joins::NativeBroadcastJoinSides(hash->build_side()).build_index;
+                const auto build = hash->children()[*build_index];
+                if (const auto producer = access.cast<const exchange::BroadcastExchangeExec>(build))
+                    broadcast_producers.insert(&*producer);
+            }
             if (const auto subquery = access.cast<const BaseSubqueryExec>(node)) {
                 if (!qualified_pruning_subqueries.count(&*subquery) && !merged_producers.count(&*subquery) &&
                         !is_bounded_scalar_subquery(node))
@@ -613,10 +632,16 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
         // subplans). Preflight must not hide unsupported work in those fields.
         for (const auto &child : tree->inner_children())
             if (!prepared_scan_subqueries.count(&*child)) visit(child);
-        for (const auto &child : tree->display_children())
-            if (!prepared_scan_subqueries.count(&*child)) visit(child);
+        const auto children = tree->display_children();
+        for (size_t i = 0; i < children.size(); ++i)
+            if (!prepared_scan_subqueries.count(&*children[i])) visit_edge(children[i], build_index == i);
     };
     visit(plan);
+    for (const auto *view : broadcast_views) {
+        const auto producer = access.cast<const exchange::BroadcastExchangeExec>(view->child());
+        if (!producer || !broadcast_producers.count(&*producer))
+            throw UnsupportedNativePreparation("native broadcast reuse lost its original Hash Join producer");
+    }
 }
 void validate_native_batch_preparation_output(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options) {
@@ -924,6 +949,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
         // Exchange when it removes an identity-only occurrence view.
         reused = catalyst::NodeFactory<RemoveRedundantProjects>::make(access,
             options.remove_redundant_projects)->apply(reused);
+        reused = rule->reuse_native_broadcasts(reused);
         if (!exchange::ValidateRequirements::validate(*reused))
             throw UnsupportedNativePreparation("native CTE/exchange sharing changed required properties");
         result = std::move(reused);

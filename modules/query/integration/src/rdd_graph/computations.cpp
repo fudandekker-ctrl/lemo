@@ -1,3 +1,4 @@
+#include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -1403,9 +1404,12 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                                 lineage.at(region.parents[build_port]).root->region());
                             const auto view=broadcast->region()->children()[build_port];
                             const auto stage=e::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(view);
-                            require((numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild) ||
+                            const auto reused=e::CurrentAccess::get().cast<const e::exchange::ReusedExchangeExec>(view);
+                            const bool shared_hash = broadcast_hash && reused &&
+                                lineage.at(region.parents[build_port]).root == broadcast->build();
+                            require(shared_hash || (numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild) ||
                                 (stage && stage->is_materialized()),
-                                "shared broadcast declaration requires its materialized Stage or Full BNLJ producer");
+                                "shared broadcast requires a matching reused build, materialized Stage or Full BNLJ producer");
                         }
                         require(build.exchanges.size()==1 && build.exchanges[0].kind==ExchangeKind::Broadcast,
                             "native broadcast build lost its declared Exchange");

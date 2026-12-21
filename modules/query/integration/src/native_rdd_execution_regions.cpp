@@ -4,6 +4,7 @@
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -378,6 +379,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
     std::unordered_map<const NativeBatchShuffleDependency *,uint64_t> shuffle_producer_scopes;
     std::unordered_map<const e::exchange::BroadcastExchangeExec *,uint64_t> broadcast_producer_scopes;
+    std::unordered_map<const NativeBatchPlanningRDD *, uint64_t> ordinary_build_scopes;
     using RDD = e::PlanningBorrow<const NativeBatchPlanningRDD>;
     using Shuffle = e::PlanningBorrow<const NativeShuffledPlanningRDD>;
     struct Parent {
@@ -385,6 +387,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         bool fresh_scope = false;
         Shuffle shuffle;
         const e::exchange::BroadcastExchangeExec *broadcast = nullptr;
+        bool ordinary_build = false;
+        bool reused_build = false;
     };
     struct Frame {
         EvaluationKey key;
@@ -718,6 +722,10 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     const auto exchange=native_broadcast_exchange(view);
                     require(bool(exchange),"native Broadcast stage has no actual producer");
                     build.broadcast=&*exchange;
+                } else if (!join->is_nested_loop()) {
+                    auto access = e::CurrentAccess::get();
+                    build.ordinary_build = bool(access.cast<const e::exchange::BroadcastExchangeExec>(view));
+                    build.reused_build = bool(access.cast<const e::exchange::ReusedExchangeExec>(view));
                 }
                 frame.parents={same_scope(join->stream()),build};
                 frame.swap_parent_results=join->build_left();
@@ -785,7 +793,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 if (entry.second) ++next_evaluation_scope;
                 scope = entry.first->second;
             } else if (parent.fresh_scope) {
-                scope = next_evaluation_scope++;
+                // A reused view can only consume an already visited producer
+                // backed by the exact same query-local build RDD. An unseen
+                // build, including a fresh empty wrapper, stays independent.
+                if (parent.ordinary_build) ordinary_build_scopes.emplace(&*rdd, next_evaluation_scope);
+                const auto found = ordinary_build_scopes.find(&*rdd);
+                scope = parent.reused_build && found != ordinary_build_scopes.end()
+                    ? found->second : next_evaluation_scope++;
             }
             const auto key = evaluation_key(rdd, scope);
             if (const auto found = completed.find(key); found != completed.end()) {

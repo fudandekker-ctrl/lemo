@@ -561,7 +561,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            const auto input = join->children()[sides.build_index];
+            const auto view = plan_cast<const exchange::ReusedExchangeExec>(input);
+            const auto build = plan_cast<const exchange::BroadcastExchangeExec>(
+                view ? SparkPlan::Ptr(view->child()) : input);
             // NAAJ retains the same complete build handoff. The actual RDD
             // validates the null-aware broadcast mode; Task lowers it to native
             // three-valued MARK + NOT/Filter, including the empty RHS domain.

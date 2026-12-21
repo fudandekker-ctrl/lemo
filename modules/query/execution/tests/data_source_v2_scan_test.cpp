@@ -40,6 +40,8 @@
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -47,6 +49,7 @@
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include <atomic>
@@ -525,6 +528,84 @@ TEST(SparkDataSourceV2Scan, DataSourceScanLazyValuesAndResultIdentity) {
     }
 }
 
+
+TEST(SparkDataSourceV2Scan, BroadcastReuseKeepsOneFixedBatchAndLocalOutputs) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        using Plan = e::SparkPlan;
+        using Broadcast = e::exchange::BroadcastExchangeExec;
+        using View = e::exchange::ReusedExchangeExec;
+        const auto state = make<State>();
+        const auto first = build_scan(state);
+        const auto second = make<v::BatchScanExec>(relation(state)->output(), first->scan(),
+            Plan::Expressions{}, std::nullopt, first->table());
+        const auto join = [&](const Plan::Ptr &build, size_t column) {
+            const auto stream = build_scan(make<State>());
+            return make<e::joins::BroadcastHashJoinExec>(Plan::Expressions{stream->output()[0]},
+                Plan::Expressions{build->output()[column]}, make<c::Inner>(), c::BuildRight,
+                std::nullopt, stream, build);
+        };
+        const auto plan = make<e::UnionExec>(Plan::Children{join(first, 0), join(second, 0),
+            join(build_scan(state), 0), join(second, 1),
+            join(make<e::FilterExec>(make<c::IsNotNull>(first->output()[0]), first), 0),
+            join(make<e::FilterExec>(make<c::IsNotNull>(second->output()[1]), second), 0)});
+        const auto build_at = [](const Plan::Ptr &root, size_t i) {
+            return root->children()[i]->children()[1];
+        };
+        e::NativeBatchPreparationOptions options;
+        options.exchange_reuse = false;
+        const auto separate = e::prepare_native_batch_plan(plan, options);
+        check(cast<Broadcast>(build_at(separate, 1)) && build_at(separate, 0) != build_at(separate, 1),
+            "disabling exchange reuse must leave independent broadcast owners");
+        options.exchange_reuse = true;
+        const auto shared = e::prepare_native_batch_plan(plan, options);
+        const auto view = cast<View>(build_at(shared, 1));
+        check(view && view->child() == build_at(shared, 0) && cast<Broadcast>(view->child()),
+            "the second reader must reference the live first producer");
+        check(view->output()[0]->expr_id() == second->output()[0]->expr_id() &&
+            view->output()[0]->expr_id() != first->output()[0]->expr_id(),
+            "broadcast reuse must retain occurrence-local identity");
+        check(cast<Broadcast>(build_at(shared, 2)) && cast<Broadcast>(build_at(shared, 3)),
+            "different Batch objects or hash key ordinals cannot share a broadcast");
+        check(cast<Broadcast>(build_at(shared, 4)) && cast<Broadcast>(build_at(shared, 5)),
+            "different predicates over the same Batch must keep separate builds");
+        // NOT(a > b) and a <= b canonicalize alike. A potentially
+        // throwing comparison keeps its original mode through preparation.
+        c::NativeComparisonBinding binding;
+        binding.input_type = d::LogicalType::INTEGER;
+        binding.consistent = binding.ordering = binding.can_throw = true;
+        binding.volatile_expression = false;
+        const auto keyed = [&](const Plan::Ptr &build, bool negate) {
+            const auto stream = build_scan(make<State>());
+            const auto a = build->output()[0], b = build->output()[1];
+            c::Expression::Ptr key = make<c::LessThanOrEqual>(a, b, binding);
+            if (negate) key = make<c::Not>(make<c::GreaterThan>(a, b, binding));
+            return make<e::joins::BroadcastHashJoinExec>(
+                Plan::Expressions{make<c::GreaterThan>(stream->output()[0], stream->output()[1], binding)},
+                Plan::Expressions{key}, make<c::Inner>(), c::BuildRight, std::nullopt, stream, build);
+        };
+        const auto modes = e::prepare_native_batch_plan(make<e::UnionExec>(
+            Plan::Children{keyed(first, true), keyed(second, false)}), options);
+        const auto left = cast<Broadcast>(build_at(modes, 0)), right = cast<Broadcast>(build_at(modes, 1));
+        check(left && right && !(*left->mode() == *right->mode()) &&
+            *left->mode()->canonicalized() == *right->mode()->canonicalized(),
+            "canonical equality alone cannot satisfy the consumer's actual broadcast mode");
+
+        const auto stream = build_scan(make<State>());
+        const auto outer = make<e::joins::BroadcastHashJoinExec>(Plan::Expressions{stream->output()[0]},
+            Plan::Expressions{view->output()[0]}, make<c::LeftOuter>(), c::BuildRight, std::nullopt, stream, view);
+        const auto mixed = make<e::UnionExec>(Plan::Children{shared->children()[0], shared->children()[1], outer});
+        rejects([&] { e::validate_native_batch_preparation_input(mixed, options); }, "reuse is not installed");
+        auto foreign = make<View>(view->output(), view->child());
+        auto reader = shared->children()[1]->make_copy({shared->children()[1]->children()[0], foreign});
+        auto unchecked = make<e::UnionExec>(Plan::Children{shared->children()[0], reader});
+        rejects([&] { e::validate_native_batch_preparation_input(unchecked, options); }, "reuse is not installed");
+        rejects([&] { e::validate_native_batch_preparation_output(shared->children()[1], options); },
+            "lost its original");
+        options.exchange_reuse = false;
+        rejects([&] { e::validate_native_batch_preparation_output(shared, options); }, "reuse is not installed");
+    });
+}
 
 TEST(SparkDataSourceV2Scan, UnsupportedPushdownKeepsExactResidualsWithoutBuildingScan) {
     lemo::execution::PlanningHeapHost heap;

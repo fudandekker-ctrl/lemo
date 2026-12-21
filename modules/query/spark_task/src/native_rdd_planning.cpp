@@ -69,6 +69,16 @@ struct RegionCloneTrace {
 template<bool Trace>
 execution::SparkPlan::Ptr clone_native_region_impl(execution::SparkPlan::Ptr node, RegionCloneTrace *trace) {
     if constexpr (Trace) trace->visit(*node);
+    // ReusedExchange is a leaf with a hidden producer. A detached RDD
+    // snapshot must not keep the executable producer or its LazyTry alive.
+    auto access = execution::CurrentAccess::get();
+    if (const auto view = access.cast<const execution::exchange::ReusedExchangeExec>(node);
+            view && access.cast<const execution::exchange::BroadcastExchangeExec>(view->child())) {
+        auto detached = access.cast<const execution::exchange::BroadcastExchangeExec>(
+            clone_native_region_impl<Trace>(view->child(), trace));
+        if constexpr (Trace) ++trace->copied;
+        return catalyst::NodeFactory<execution::exchange::ReusedExchangeExec>::make(access, view->output(), detached);
+    }
     const bool retained = bool(execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) ||
         bool(execution::CurrentAccess::get().cast<const execution::adaptive::AQEShuffleReadExec>(node)) ||
         bool(execution::CurrentAccess::get().cast<const execution::adaptive::QueryStageExec>(node));
@@ -152,8 +162,8 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto aggregate=execution::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
         const auto sort_aggregate=execution::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
-        if (const auto broadcast = execution::CurrentAccess::get().cast<const e::exchange::BroadcastExchangeExec>(node)) {
-            result.push_back(broadcast); return;
+        if (native_broadcast_exchange(node)) {
+            result.push_back(node); return;
         }
         if (const auto join=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
             require(e::joins::NativeBroadcastJoinSides(join->build_side()).supports(join->join_type()),

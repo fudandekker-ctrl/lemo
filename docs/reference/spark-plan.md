@@ -564,7 +564,7 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 [接口](../../modules/query/execution/include/lemo/execution/native_preparations.hpp)及[实现](../../modules/query/execution/src/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→必需原生表达式键槽→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。键槽在普通与AQE准备入口共用，范围见[NULL-safe集合键 owner](#native-null-safe-set-keys)。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；本入口拒绝直接安装 AQE，已有 Hash Exchange 和[有界标量复用](#reuse-exchange-and-subquery)各按资格执行。公开低层build仅供装配检查，不是替代安全准备入口。
 
-预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage、ReusedExchangeExec 及未知内部节点。除[同输入聚合合并](#native-scalar-aggregate-merge)的专用列引用外，普通标量仅允许已降低的单列 ScalarSubquery，底层必须是 SubqueryExec(maxNumRows=2)，可经 ReusedSubqueryExec 引用同一生产者。正常准备先递归核验独立生产者的真实子树，复用叶自身不沿保留字段再次遍历；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
+预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage、未经[广播复用规则](#fixed-broadcast-reuse)限定的 ReusedExchangeExec 及未知内部节点。除[同输入聚合合并](#native-scalar-aggregate-merge)的专用列引用外，普通标量仅允许已降低的单列 ScalarSubquery，底层必须是 SubqueryExec(maxNumRows=2)，可经 ReusedSubqueryExec 引用同一生产者。正常准备先递归核验独立生产者的真实子树，复用叶自身不沿保留字段再次遍历；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
 
 [专属测试](../../modules/query/execution/tests/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批专属组合及相邻规则/Planner/QueryExecution/模块共七项已通过集中检查，该报告另有历史证据缺失导致的documentation失败。独立审查发现的streaming Range防线漏检已补实际字段门禁及正反例；不把本批结果外推为生产接线完成。
 
@@ -1373,6 +1373,13 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 [PlanSubqueries](../../modules/query/execution/src/plan_subqueries.cpp) 处理同一物理节点中相邻的确定性、非相关标量。需同时打开两层子查询复用，未排除 MergeScalarSubqueries。外层物理树已经包含 Exchange 时保留独立标量，以满足终端 Shuffle 的 AQE 单列映射要求。由 [NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 证明同一固定输入对象、全列扫描、直接列投影及按列位置映射后相同的整型过滤条件。仅处理无分组的 COUNT(*) 和既有定点 AVG 降低形态。排除 DISTINCT、聚合内过滤、嵌套计划和顺序相关计算。每组至多 16 个不同输出。资格不足走独立计划，实际绑定或执行错误正常传播。
 
 仅当实际规划出无分组批量 HashAggregateExec 时才共享一个最多收集两行的 SubqueryExec。每个消费者保留自己的 ExprId、输出类型与列序号。普通标量仍要求单列。收集走原有分布式聚合、准备 Job 和 DuckDB 结果通道，复用范围限于本次计划。空输入由聚合生成 COUNT 为零、AVG 为 NULL 的一行。见 [固定数据与 DuckDB 对照](../../scripts/pg_resident_read_cases.py) 中的 `scalar_columns`、`scalar_null_input`、`scalar_empty_input` 和 `scalar_distinct_bounds`，同时检查准备 Job 数。
+
+<a id="fixed-broadcast-reuse"></a>
+**固定输入广播复用试验**
+
+[ReuseExchangeAndSubquery](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp) 参照 Spark 4.0.1 的同名规则、Exchange.scala 和 ReuseExchangeAndSubquerySuite 的 SPARK-32041。原生路径在 Shuffle 引用投影清理之后按物理节点身份遍历一次，在本树内对照规范化广播模式和完整构建计划。要求绑定的构建键确定且无子计划，还须核对实际绑定模式相等，避免规范化等价的键破坏原分布要求。限开启 Exchange 复用的普通 Inner BroadcastHashJoin。构建端必须是同一 Batch 的无运行时过滤扫描，可带确定且不可抛错的投影或过滤。另允许这样的扫描通过非 skew、无额外条件的 LeftSemi SortMergeJoin 筛选，要求右侧是同一已共享的 Shuffle 生产者且两侧为直接列键。有 Range Shuffle 的外层计划留给原 AQE 准备路径。
+
+首个实际 BroadcastExchange 保留在树上。后续 ReusedExchangeExec 按位置保留消费者的输出身份，并核对类型、排序规则、可空性和类型注解。关闭复用或资格不符时独立构建。准备校验逐边检查视图仅作为允许的构建端，拒绝未标记或丢失生产者的广播视图。与 Spark 通用包装的差异在于原生 RDD 快照还须分离隐藏的物理生产者。[区域发现](../../modules/query/integration/src/native_rdd_execution_regions.cpp) 只为指向同一实际构建 RDD 的复用视图使用已访问的构建范围。[计算图](../../modules/query/integration/src/rdd_graph/computations.cpp) 沿用原广播输出和读取端口，独立空输入包装不合并。物化、失败及重试仍归已有 Stage 和 Task，未引入跨请求缓存。具名用例见 [BroadcastReuseKeepsOneFixedBatchAndLocalOutputs](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
 
