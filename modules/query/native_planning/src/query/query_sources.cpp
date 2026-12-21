@@ -81,6 +81,22 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
             record.field("source_port",uint64_t(logical.port)).field("column_id",uint64_t(field.id))
                 .field("column",field.name).field("usable",uint64_t(usable));
+            if (fixed.snapshot && !fixed.file_statistics.empty()) {
+                uint64_t ranges = 0, nulls = 0, ndvs = 0;
+                for (const auto &[path, stats] : fixed.file_statistics) {
+                    const auto it = stats.columns.find(field.id);
+                    if (it == stats.columns.end() || it->second.type != field.type) continue;
+                    const auto &column = it->second;
+                    ranges += statistics_has_exact_range(column, field.type) ||
+                              statistics_has_exact_decimal_range(column, field.type);
+                    nulls += column.null_count.has_value();
+                    ndvs += column.distinct_count.has_value();
+                }
+                record.field("fixed_files", uint64_t(fixed.file_statistics.size()))
+                    .field("files_with_exact_range", ranges)
+                    .field("files_with_null_count", nulls)
+                    .field("files_with_distinct_count", ndvs);
+            }
             if(found==fixed.statistics->columns.end()) {
                 record.field("reason","missing-column-statistics")
                     .field("evidence",statistics_unavailable_name(fixed.statistics->column_evidence.unavailable));

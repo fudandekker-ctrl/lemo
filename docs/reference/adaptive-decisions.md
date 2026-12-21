@@ -4,7 +4,7 @@
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [D14](#batch-fetch) · [D15](#worker-admission) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [Exchange 估算台账](#exchange-estimation) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [D09](#shuffle-coalescing) · [D10](#adaptive-broadcast) · [D11](#skew-join) · [D12](#rebalance-split) · [D13](#local-read) · [D14](#batch-fetch) · [D15](#worker-admission) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -106,6 +106,25 @@
 **重开条件。** [逻辑聚合估算](../../modules/query/catalyst/src/plans/logical/stats_estimation/aggregate_estimation.cpp)要求子计划行数和分组列计数统计，计算全局组数。同一个键可在多个扫描任务中各写一份局部结果。不能直接用全局组数、扫描输入行数或事后统计决定写出桶数。若有持续读取拖尾、空闲槽位或可复现的内存压力，先核对规划时可用的局部输出行数和状态宽度估算，在相同预算下补测并发代价。若收益可重复，先区分默认 2 与显式 2，未知估算沿用现有配置。不得复用数值 2 表示自动或新增第二个分区数名称。
 
 **上游对照。** Spark 4.0.1 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L1339-L1362) 区分初始数与合并后分区。DuckDB 2.0.0 [RadixHTConfig](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/radix_partitioned_hashtable.cpp) 按线程选初始位数，外存分区考虑内存和页成本，核对了 `external_repartition_radix_grow.test_slow` 的低内存用例说明。这是算子内部机制。Doris 3.0.3-rc01 [Coordinator](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/qe/Coordinator.java#L1740-L1758) 区分并行配置与扫描实例，[CoordinatorTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/qe/CoordinatorTest.java#L91-L163) 在共置 Join 场景检查实例数受可用桶限制。只借鉴容量与工作量分开观察的做法，没有将实例数或引擎内部位数映射成 H01。
+
+<a id="exchange-estimation"></a>
+### D01 的 Exchange 估算台账
+
+这里的编号是 D01 的交付步骤，不增加自适应决策总数。每次只推进一项。分开记录规划时已有事实、估计值、上界和物化后实测。未获得可靠估计时沿用 H01，显式分区数始终优先。
+
+| 编号 | 目标 | 状态 | 判断与验收边界 |
+|---|---|---|---|
+| D01-E01 | 扫描列统计传递 | 已完成（本地旧 Catalog） | [本地 Iceberg 固定文件](scan-planning.md#显式来源列统计)按字段身份带入范围、NULL 数和可用 NDV。缺失保持未知，固定输入、分区选择和结果不变 |
+| D01-E02 | 局部聚合输出行数 | 待实施 | 按扫描任务覆盖范围评估单整数键。分别验证密集、稀疏、跨文件重叠、空输入、NULL、切片与溢出。不能把全局组数当各任务输出之和 |
+| D01-E03 | Exchange 写出字节 | 待实施 | 区分聚合状态宽度、编码和分块开销。固定行数改变桶数，对比写出字节，不用源文件大小代替 |
+| D01-E04 | 对照估计与实测 | 待实施 | 关联同一 Exchange 和有效物化代际，记录覆盖率、误差、回退原因和规划开销。运行后数据只用于验证 |
+| D01-E05 | 初始分区数推导 | 等待证据 | 前置估算质量达标后再评估。先区分默认和显式 2，复用上面的收益与回退门槛 |
+
+**立项依据。** 离线核对百万行复测报告中全部 10 个场景的 64 份 Parquet 文件，键列都有标记为精确的上下界和 NULL 数，均未写 NDV。两组百万行输入的文件大小相差 2.46 倍，2 桶写出量相差约 324 倍。本批无 NULL、每个文件独立扫描，逐文件取行数与整数范围跨度（含端点）中的较小值再求和，恰好等于局部输出行数。稀疏键可能使这个上界远高于实际组数，尚未用作估计。
+
+**D01-E01 实现边界。** DuckDB 2.0.0 的 [Parquet 元信息实现](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_metadata.cpp)分别暴露端点精确性、NULL 数及可选 NDV，参考[上游测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/parquet_metadata.test)。沿用 Lemo 已有页脚解析和证据规则，单独保留逐文件事实，不改全表列范围、CBO 开关、Exchange 选择或 AQE。未运行上游测试。
+
+**D01-E01 验收。** 在 `e848ba608` 基础上的 Release 候选，主程序、PG 模块和实验脚本 SHA-256 前缀为 `67479ac40777`、`a9109fdeb0a3`、`9b0279d46d9c`。`20261221T121643Z-05f1bd4a` 的页脚、固定来源、运行时裁剪、分区域和取消共六个入口通过。`20261221T121723Z-96feb5e9` 的 10 个场景通过，规划日志中键列按 Iceberg 字段 3 关联，范围与 NULL 数覆盖所有文件，NDV 保持未知。对照上一轮相同文件摘要、SQL 和 Worker 配置，去除快照身份及来源 URI 后 40 份初始计划一致。240 次查询结果均符合独立预期，逐次扫描任务数、局部行数与写出字节相同。随后修正 DECIMAL 精确范围的日志计数，`20261221T122455Z-d764f16b` 覆盖来源注册及范围资格。最终主程序 `6105cbbda3d2` 在 `20261221T122517Z-3571158b` 复跑高基数开启 AQE 的 24 次查询，四份初始计划按同一口径与基线一致。未测新增元信息读取的独立耗时，未扩展受管表和远端路径。
 
 <a id="row-groups"></a>
 ## D02 扫描行组切分 · 保留现状

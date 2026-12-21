@@ -1,4 +1,7 @@
 #include "gtest_runner.hpp"
+#include "lemo/common/query_trace.h"
+#include <iostream>
+#include <sstream>
 #include "source_statistics_contracts.hpp"
 #include "../src/query/query_internal.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -22,6 +25,39 @@ template<class F> void refuses(F action, const char *reason) {
     catch (const std::invalid_argument &error) {
         EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what();
     }
+}
+
+TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceRanges) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const lemo::Schema schema{{37, "amount", {lemo::TypeKind::Decimal, 9, 2}, true}};
+    lemo::TableDefinition fixed({"first.parquet", "second.parquet"}, schema);
+    fixed.snapshot = lemo::SourceSnapshot{"table", 1, "metadata", 2};
+    fixed.statistics.emplace();
+    fixed.statistics->rows = 6;
+    for (const auto &file : fixed.files) {
+        auto &stats = fixed.file_statistics[file.string()];
+        stats.rows = 3;
+        auto &column = stats.columns[37];
+        column.type = schema.front().type;
+        column.decimal_range = lemo::DecimalStatisticsRange{-123, 234};
+        column.range_evidence = {lemo::StatisticsOrigin::ParquetFooter, lemo::StatisticsUnavailable::None};
+        column.range_exact = file == fixed.files.front();
+    }
+    std::ostringstream log;
+    struct RestoreTrace {
+        std::streambuf *buffer;
+        int previous;
+        ~RestoreTrace() {
+            lemo_query_trace_exchange(previous);
+            std::clog.rdbuf(buffer);
+        }
+    } restore{std::clog.rdbuf(log.rdbuf()), lemo_query_trace_exchange(1)};
+    bridge::register_source(connection, {1, "decimal-source", schema}, fixed, lemo::NativePlanningOptions{});
+    const auto text = log.str();
+    EXPECT_NE(text.find(R"("fixed_files":2)"), std::string::npos) << text;
+    EXPECT_NE(text.find(R"("files_with_exact_range":1)"), std::string::npos) << text;
+    EXPECT_NE(text.find(R"("usable":0)"), std::string::npos) << text;
 }
 
 TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldContracts) {

@@ -54,6 +54,40 @@ TEST_F(ParquetContract, FooterFactsUseFixedRowsAndPhysicalFileSize) {
     EXPECT_THROW(parquet_row_groups(*db_,file.string(),5001,1),std::runtime_error);
     EXPECT_EQ(parquet_row_groups(file,5000).size(),groups.size());
 }
+TEST_F(ParquetContract, FileColumnsUseIcebergIdsAndPreserveUnknownDistinctCount) {
+    const auto file = parquet("SELECT * FROM (VALUES (3::INTEGER), (9001), (NULL)) t(k)");
+    auto stats = parquet_statistics(*db_, file.string());
+    uint64_t remaining = 1;
+    collect_parquet_file_columns(*db_, file.string(), {{37, "k", {TypeKind::Integer}, true}}, stats, remaining);
+    ASSERT_EQ(stats.columns.size(), 1u);
+    const auto &key = stats.columns.at(37);
+    EXPECT_TRUE(statistics_has_exact_range(key, {TypeKind::Integer}));
+    EXPECT_EQ(key.minimum, 3);
+    EXPECT_EQ(key.maximum, 9001);
+    EXPECT_EQ(key.null_count, 1u);
+    EXPECT_FALSE(key.distinct_count);
+    EXPECT_EQ(remaining, 0u);
+}
+
+TEST_F(ParquetContract, FileColumnsShareBudgetAndRejectPartialRowGroupFacts) {
+    const auto file = parquet("SELECT i k FROM range(5000) t(i)");
+    const Schema schema{{37, "k", {}, true}};
+    auto stats = parquet_statistics(*db_, file.string());
+    uint64_t remaining = 1;
+    collect_parquet_file_columns(*db_, file.string(), schema, stats, remaining);
+    EXPECT_EQ(remaining, 0u);
+    EXPECT_EQ(stats.rows, 5000u);
+    EXPECT_EQ(stats.column_evidence.unavailable, StatisticsUnavailable::BudgetExceeded);
+    EXPECT_FALSE(stats.columns.at(37).minimum);
+    EXPECT_FALSE(stats.columns.at(37).null_count);
+    TableStatistics next;
+    next.rows = 17;
+    collect_parquet_file_columns(*db_, "must-not-open.parquet", schema, next, remaining);
+    EXPECT_EQ(next.column_evidence.unavailable, StatisticsUnavailable::BudgetExceeded);
+    EXPECT_TRUE(next.columns.empty());
+    EXPECT_EQ(next.rows, 17u);
+}
+
 struct GroupBudget {const char *name;uint64_t budget;bool valid;};
 class ParquetBudget : public ParquetContract,public testing::WithParamInterface<GroupBudget> {};
 TEST_P(ParquetBudget, BudgetValidationRunsBeforeOpeningFile) {

@@ -316,6 +316,15 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
     return base;
 }
 }
+void collect_parquet_file_columns(DuckDBExecutor &executor, const std::string &location,
+                                  const Schema &schema, TableStatistics &file, uint64_t &remaining) {
+    if (remaining > 10000) throw std::invalid_argument("footer statistics budget exceeds limit");
+    if (!file.rows_known || !file.columns.empty()) return;
+    // An empty file has no column chunks to charge, but materializing a
+    // derived entry per field for every empty file would be unbounded.
+    if (!file.rows) return;
+    file = footer_columns(executor, location, schema, file, remaining);
+}
 void collect_parquet_metadata_statistics(ParquetMetadataView source,uint64_t max_entries,std::string_view source_name) {
     if(max_entries>10000) throw std::invalid_argument("footer statistics budget exceeds limit");
     if(!source.statistics) return; // Do not invent rows/bytes when the base facts are absent.

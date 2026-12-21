@@ -96,6 +96,10 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 `discover_parquet_table(files)` 与 `discover_object_parquet_table(uris, io)` 发现 Schema、页脚行数、压缩存储字节及有预算的页脚 NULL/包含范围等已有事实，不读取数据页或扫描补齐列统计。缺失的 NDV、NULL 数、平均宽度、常见值频率保持未知，不提供额外全量分析入口。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。
 
+[旧 Catalog 的本地 Iceberg 扫描](../../modules/query/table_access/src/scan.cpp)在逻辑和物理 Schema 一致时，对通过列名、类型、顺序和字段 ID 校验的文件，复用当前可取消的 DuckDB 执行器读取列元信息。非空文件额外查询一次 `parquet_metadata`，沿用[格式层](../../modules/storage/formats/src/parquet.cpp)的列块解析与整份固定输入共 10,000 项的预算，最多支持 256 列。超预算不采用部分行组的列事实，保留文件行数和存储字节。空文件跳过列采集。含对象 URI 的输入、受管快照路径和逻辑类型映射路径不走这项新增采集。
+
+列事实随 `TableDefinition.file_statistics` 进入[来源注册](../../modules/query/native_planning/src/query/query_sources.cpp)，按文件身份、字段 ID 和类型核对。跟踪开启时，`source_range_decision` 的 `fixed_files`、`files_with_exact_range`、`files_with_null_count` 和 `files_with_distinct_count` 分别报告固定文件数及三种事实的覆盖文件数。`usable` 仍表示全来源范围能否供原生规划使用。文件统计不会自动成为全表统计或裁剪后行组的精确值，也不跨文件累加 NDV。后续估算进度见 [D01 台账](adaptive-decisions.md#exchange-estimation)。
+
 重复路径保留袋重数，同一文件的页脚复用；全来源 NDV 不能累加各文件/行组 NDV。保留来源固定时必要的文件、Schema、行数和大小核验，以及合法已有统计。核对这些信息不是内容摘要或事务快照，本地文件仍须遵守不可变约定。空/全 NULL 的可证明事实可由元信息推导，不能用缺项伪造零值。
 
 支持的整数和有限 DATE 范围可来自页脚；DATE 以 epoch 天数表示，含无限日期、不支持类型或缺失/非法端点时保持未知。列统计按字段身份与类型校验；不改变公共 BoundPlan/Task 编码。执行过程中自然产生的实际输出统计仍沿既有输出验收取得，不为规划另跑业务数据扫描。估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。

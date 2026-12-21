@@ -146,6 +146,16 @@ def measure(root, query, records, case, dataset, worker_pids):
         assert time.monotonic() < deadline, (case, len(completed), len(timed), expected_tasks)
         time.sleep(.05)
 
+    # The Catalog fixture has unpartitioned, single-row-group files. The
+    # key is Iceberg field 3 (not its physical ordinal). No file stores NDV.
+    key_stats = [e for e in master if e['event'] == 'source_range_decision'
+                 and e['column_id'] == 3 and e['column'] == 'key']
+    assert key_stats, case
+    for event in key_stats:
+        assert event['fixed_files'] == event['files_with_exact_range'] == files, event
+        assert event['files_with_null_count'] == files and event['files_with_distinct_count'] == 0, event
+        assert not event['usable'] and event['reason'] == 'missing-column-statistics', event
+
     io = Counter()
     for event in workers:
         if event['event'] == 'shuffle_input_io':

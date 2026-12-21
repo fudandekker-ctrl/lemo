@@ -514,6 +514,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         return result;
     }
     result.table.statistics = TableStatistics{};
+    uint64_t remaining_columns = 10000;
+    const bool local_columns = result.table.object_uris.empty() && schema == storage_schema;
     uint64_t remaining_groups = 10000;
     for (const auto &identity : identities) {
         const auto file = io.scan_location(identity);
@@ -550,6 +552,13 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             return true;
         });
         require(ordinal == schema.size(), "Parquet field count mismatch");
+        // Keep file-local observations separate from full-table optimizer
+        // facts. Only collect after name, type, order and Iceberg ID checks.
+        if (local_columns) {
+            check_cancelled();
+            collect_parquet_file_columns(executor, file, schema,
+                                         result.table.file_statistics.at(identity), remaining_columns);
+        }
     }
     check_cancelled();
     return result;
