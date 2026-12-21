@@ -529,8 +529,8 @@ void optimizer_rule_configuration() {
     const std::vector<std::pair<std::string, std::string>> rules{
         {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
         {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
-        {"window-group-limit", "InferWindowGroupLimit"}};
-    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "all", "none"}) {
+        {"window-group-limit", "InferWindowGroupLimit"}, {"merge-count-branches", "lemo.native.MergeCountBranches"}};
+    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "merge-count-branches", "all", "none"}) {
         NativePlanningOptions options;
         for (const auto &[name, rule] : rules)
             set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
@@ -552,7 +552,8 @@ void optimizer_rule_configuration() {
             const auto calls = tracker->rules();
             const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
             for (const auto &[name, rule] : rules) {
-                if (bool(calls.count(prefix + rule)) != (disabled != name && disabled != "all"))
+                const auto full_name = name == "merge-count-branches" ? rule : prefix + rule;
+                if (bool(calls.count(full_name)) != (disabled != name && disabled != "all"))
                     throw std::runtime_error("unexpected optimizer invocation for " + rule + " with disabled=" + disabled);
             }
             check(calls.count(prefix + "RewritePredicateSubquery"), "required predicate lowering must still run");

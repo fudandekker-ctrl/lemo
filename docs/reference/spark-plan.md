@@ -1376,6 +1376,15 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 仅当实际规划出无分组批量 HashAggregateExec 时才共享一个最多收集两行的 SubqueryExec。每个消费者保留自己的 ExprId、输出类型与列序号。普通标量仍要求单列。收集走原有分布式聚合、准备 Job 和 DuckDB 结果通道，复用范围限于本次计划。空输入由聚合生成 COUNT 为零、AVG 为 NULL 的一行。见 [固定数据与 DuckDB 对照](../../scripts/pg_resident_read_cases.py) 中的 `scalar_columns`、`scalar_null_input`、`scalar_empty_input` 和 `scalar_distinct_bounds`，同时检查准备 Job 数。
 
+<a id="merge-count-branches"></a>
+**无分组 COUNT 分支合并**
+
+[MergeCountBranches](../../modules/query/integration/src/merge_count_branches.cpp) 是原生读优化器的可选早期规则。仅检查根 Project 下由无条件 Inner Join 组合的 2 至 16 个单行分支。每个分支必须直接输出一个无分组、无 DISTINCT、未带 FILTER 的原生 COUNT(*)，下接过滤和固定来源。按相同次序核对每个 NativeFixedInput 对象、固定快照与列槽位，不用表名或估计行数代替身份。当前固定扫描构建器只在提供分片策略、开启 Exchange 复用且无独立分区选择目录时共享输入对象，其余情况保留原分支。只接受确定且可证明不抛错的有限比较与布尔组合。差异项必须全部属于同一个输入位置，不能把不同的连接条件放进聚合。关闭使用 Master 的 <code>--query-optimizer-rule merge-count-branches=off</code>。缺少资格时保留原树。
+
+在列映射后逐项比较合取条件。公共项和各分支剩余谓词的并集共同过滤输入，各项 COUNT FILTER 独立保留自己的剩余谓词及输出身份。重叠区间分别计数，UNKNOWN 不计数，输入为空仍返回一行零。分析、权限、原生读前后校验以及分布式聚合、失败与恢复机制沿用原路径。见[聚合组合测试](../../scripts/pg_native_query_aggregates.py)。
+
+参考 Spark 4.0.1 的 [MergeScalarSubqueries.tryMergePlans](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/MergeScalarSubqueries.scala#L262) 和[不同过滤条件与聚合过滤测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/MergeScalarSubqueriesSuite.scala#L261)。上游的标量子查询规则要求映射后过滤条件相同。这里借用先映射列再比较的约束，另外利用无分组计数恰好输出一行的性质处理 FROM 分支，未扩大标量子查询复用域。
+
 <a id="fixed-broadcast-reuse"></a>
 **固定输入广播复用试验**
 

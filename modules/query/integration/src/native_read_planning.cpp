@@ -30,6 +30,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_read_session.hpp"
+#include "merge_count_branches.hpp"
 #include "native_disk_cache_runtime.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/cli/native_result_stage.hpp"
@@ -1558,6 +1559,10 @@ NativeReadQueryPreparation prepare_native_read_query(
     exclude(Rule::JoinOrder, "ReorderJoin");
     exclude(Rule::JoinOrder, "CostBasedJoinReorder");
     exclude(Rule::WindowGroupLimit, "InferWindowGroupLimit");
+    if (options.optimizer.disabled(Rule::MergeCountBranches)) {
+        if (!excluded.empty()) excluded += ',';
+        excluded += MergeCountBranches::name;
+    }
     if (!excluded.empty()) conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
     log_planning_decision("planning", "limit_candidates", [&](LogRecord &record) {
         record.field("window_group_limit", !options.optimizer.disabled(Rule::WindowGroupLimit) ? "on" : "off")

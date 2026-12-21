@@ -311,6 +311,59 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         assert errors and 'out of range' in errors[0]['M'], errors
 
     def check_shared_aggregate_output_slots():
+        # native_values contains two matches for key 1, one NULL key and one NULL amount.
+        branches = {
+            'merge_overlapping_counts': ("""
+                SELECT b.n AS second_count, a.n AS first_count, c.n AS missing
+                FROM (SELECT count(*) n FROM business.native_values WHERE amount >= 10) a,
+                     (SELECT count(*) n FROM business.native_values WHERE amount < 30) b,
+                     (SELECT count(*) n FROM business.native_values WHERE amount > 100) c
+            """, [2, 5, 0], (1, 0)),
+            'merge_join_counts': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values f, business.native_values d
+                   WHERE f.user_id=d.user_id AND f.amount >= 10) a,
+                  (SELECT count(*) n FROM business.native_values f, business.native_values d
+                   WHERE f.user_id=d.user_id AND f.amount < 11) b
+            """, [6, 2], (2, 0)),
+            'keep_distinct_count_sources': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values WHERE user_id = 1) a,
+                  (SELECT count(*) n FROM business.native_empty WHERE user_id = 2) b
+            """, [2, 0], (1, 1)),
+            'keep_nullable_count_argument': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values WHERE user_id = 1) a,
+                  (SELECT count(amount) n FROM business.native_values WHERE user_id = 2) b
+            """, [2, 0], (2, 0)),
+            'keep_different_join_keys': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values f, business.native_values d
+                   WHERE f.user_id=d.user_id AND f.amount >= 10) a,
+                  (SELECT count(*) n FROM business.native_values f, business.native_values d
+                   WHERE f.amount=d.amount AND f.amount < 30) b
+            """, [6, 2], (4, 0)),
+            'keep_throwable_count_filter': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values WHERE amount + 1 > 10) a,
+                  (SELECT count(*) n FROM business.native_values WHERE amount + 1 > 11) b
+            """, [5, 4], (2, 0)),
+            'merge_empty_counts': ("""
+                SELECT a.n, b.n FROM
+                  (SELECT count(*) n FROM business.native_values WHERE amount > 100) a,
+                  (SELECT count(*) n FROM business.native_values WHERE amount < 0) b
+            """, [0, 0], (1, 0)),
+        }
+        for case_id, (body, expected, sources) in branches.items():
+            if subcase in (None, 'shared_aggregate_output_slots', case_id):
+                rows = query(body)
+                assert rows == [[str(value) for value in expected]], (case_id, rows)
+                native_advanced_check(body, actual=rows)
+                plan = distributed_explain(body)
+                assert 'input_summary_records_omitted' not in plan, plan
+                observed = tuple(sum(int(row[key]) for row in input_summaries(plan))
+                                 for key in ('source_records', 'empty_records'))
+                assert observed == sources, (case_id, observed, plan)
         cases = (
             ('duplicate_count_outputs', 'SELECT count(*) AS a,count(*) AS b FROM business.native_values'),
             # The first and third CASE expressions are complete arguments.
@@ -329,7 +382,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         for case_id, body in cases:
             if subcase in (None, 'shared_aggregate_output_slots', case_id):
                 native_advanced_check(body)
-        return tuple(case_id for case_id, _ in cases)
+        return tuple(branches) + tuple(case_id for case_id, _ in cases)
     def check_advanced_distinct_filter_and_statistics():
         native_advanced_from=' FROM business.native_values'
         native_advanced_distinct='count(DISTINCT amount) AS n,CAST(sum(DISTINCT amount) AS BIGINT) AS total,CAST(avg(DISTINCT amount) AS DOUBLE PRECISION) AS mean'

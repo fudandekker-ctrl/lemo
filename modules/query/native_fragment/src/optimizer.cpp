@@ -10,6 +10,7 @@ void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string
     if(name=="filter-pushdown"){options.rules[NativeOptimizerRule::FilterPushdown]=enabled;return;}
     if(name=="unused-columns"){options.rules[NativeOptimizerRule::UnusedColumns]=enabled;return;}
     if(name=="join-order"){options.rules[NativeOptimizerRule::JoinOrder]=enabled;return;}
+    if(name=="merge-count-branches"){options.rules[NativeOptimizerRule::MergeCountBranches]=enabled;return;}
     if(name=="runtime-filter"){options.rules[NativeOptimizerRule::RuntimeFilter]=enabled;return;}
     if(name=="distributed-topn"){options.rules[NativeOptimizerRule::DistributedTopN]=enabled;return;}
     if(name=="window-group-limit"){options.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;return;}

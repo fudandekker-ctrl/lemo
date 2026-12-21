@@ -909,6 +909,8 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-aggregates)
     set_tests_properties(pg_native_query_aggregates PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_aggregates_composition --subcases
+      merge_overlapping_counts merge_join_counts merge_empty_counts keep_throwable_count_filter
+      keep_distinct_count_sources keep_nullable_count_argument keep_different_join_keys
       duplicate_count_outputs conditional_argument_roots count_in_having_and_order window_sum_of_counts cross_join_independent_counts nullable_source_selection
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-aggregates)
     set_tests_properties(pg_native_query_aggregates_composition PROPERTIES TIMEOUT 180)

@@ -4,7 +4,8 @@ target_link_libraries(lemo_native_read_result_headers INTERFACE
   lemo_query_integration_headers lemo_query_execution_contracts lemo_plan lemo_catalyst)
 
 # Own the Spark read session and its planning collaborators.
-lemo_module(lemo_spark_read_session modules/query/integration/src/native_read_session.cpp)
+lemo_module(lemo_spark_read_session modules/query/integration/src/native_read_session.cpp
+  modules/query/integration/src/merge_count_branches.cpp)
 target_link_libraries(lemo_spark_read_session
   PUBLIC lemo_query_integration_headers lemo_spark_execution lemo_duckdb_types lemo_sql_configuration
   PRIVATE lemo_spark_read_adapters lemo_catalyst_ingress lemo_catalyst_duckdb lemo_spark_task)
