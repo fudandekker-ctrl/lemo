@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 初始广播 Join 对照
+
+`python3 scripts/run_tests.py --tests pg_initial_broadcast` 显式选择本机 PG、旧 Catalog 和 Iceberg 左外等值 Join 实验，串行运行。可用 `--case larger_two_forced` 选择单项。`tiny`、`larger` 分别使用 256 和 32,768 行右表，`one`、`two` 表示 Worker 数。`auto` 使用默认配置，`disabled` 只将初始阈值设为 -1，`forced` 只指定 broadcast-right。固定四分区，关闭 AQE 和小文件合并。左表 65,536 行分四个文件，含重复键、空键和未匹配键。右表单文件、键唯一。
+
+每项独立启动，预热一次、连续计时四次，再单独做 EXPLAIN 和一次带 trace 的诊断。耗时仅含客户端发送查询到取完结果。每次核对总行数、匹配行数和两侧金额之和，耗时不作通过条件。用例 `artifacts` 下的 `initial-broadcast.json` 保存文件内容摘要、资源、计时、阶段输出及诊断接收端，`join-plan.txt` 保存计划。诊断期间用现有采样器约每 100 ms 记录一次进程信息到 `diagnostic-rss.jsonl`。只汇总所有目标 Worker 都有样本的时点，可能漏掉瞬时峰值。无样本记缺测。副本量与内存口径见[实验记录](../reference/adaptive-decisions.md#initial-broadcast)。
+
 ## 小文件合并对照
 
 `python3 scripts/run_tests.py --tests pg_small_file_packing` 显式选择本机 PG、Iceberg 与双 Worker 串行实验。可用 `--case mixed_default` 选择单项。每个用例独立生成相同的 81,920 行，`few` 为 16 个等行数文件，`many` 为 80 个等行数文件，`mixed` 为 80 个交替写入 128 和 1,920 行的文件。后缀 `low`、`default`、`high` 分别显式设置打开成本 1、4、16 MiB，`few_off` 单独关闭合并。行组切分和 AQE 关闭，扫描目标 128 MiB，查询分区数 2。

@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing) 与 [D04 Join 顺序搜索](#join-budget) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 4 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget) 与 [D05 初始广播选择](#initial-broadcast) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 5 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -47,7 +47,7 @@
 | D02 扫描行组切分 | S01、S03 [保留现状](#row-groups) | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
 | D03 小文件合并 | S02–S04 [保留现状](#packing) | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
 | D04 Join 顺序搜索 | O03、O14–O16、O26–O27 [保留现状](#join-budget) | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
-| D05 初始广播选择 | P01–P04 已有自动选择。待评估估算偏差 | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
+| D05 初始广播选择 | P01–P04 [保留现状](#initial-broadcast) | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
 | D06 聚合阶段 | P07 有状态资格限制。待评估局部预聚合收益 | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
 | D07 动态分区裁剪 | S05–S10 有资格、复用和统计判断。待评估额外作业代价 | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 已能绑定部分广播键。待评估是否值得准备 | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
@@ -173,6 +173,42 @@
 **复验。** 运行 `python3 scripts/run_tests.py --suite all --tests catalyst_cost_based_join_reorder native_shuffled_join_rdd_execution`。CTest 报告可能截断标准输出，下一次构建前保留本次构建目录的 `Testing/Temporary/LastTest.log`，本次副本在上述报告目录的 `join-budget.log`。用 `join_budget` 的查询和中间阶段编号关联 `stage_state` 完成事件，`join_search` 记录规则时间，均排除第 0 轮。报告 `20261221T062615Z-d496c9b6` 的 native_optimizer_read、native_optimizer_rules 和 pg_optimizer_next 三个四表场景通过。PG 对照验证公开规则与结果，未打开内部搜索配置。
 
 **上游依据。** Spark 4.0.1 [CostBasedJoinReorder](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala#L38-L89)及 [JoinReorderSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/joinReorder/JoinReorderSuite.scala#L118-L311)是现有资格判断、输出次序和提示边界的对照。DuckDB 2.0.0 [PlanEnumerator](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/join_order/plan_enumerator.cpp#L583-L610)按表数或候选对预算转近似搜索，核对了 `required_cross_product_activation.test` 的阈值对照。Doris 3.0.3-rc01 [JoinOrderJob](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/jobs/joinorder/JoinOrderJob.java#L82-L99)枚举失败后尝试简化图再枚举，[GraphSimplifierTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/nereids/jobs/joinorder/hypergraph/GraphSimplifierTest.java#L76-L166)覆盖星形、环和团。此次只借鉴区分图形和统计搜索量的方法，未引入贪心或图简化回退。
+
+<a id="initial-broadcast"></a>
+## D05 初始广播选择 · 保留现状
+
+**初筛。** 关闭 AQE 和小文件合并。固定 P01 为 auto 比较 P03 默认 10 MiB 与 -1，在不同 Worker 数量和右表大小下观察左外等值 Join。以默认设置为基准，同布局四轮按序至少三轮更快、请求耗时中位数至少下降 10%，其他布局回退不超过 5%，才进一步验证调整默认策略的必要性。各档独立启动，非随机配对。两档均走 Shuffle，另加 P01 显式 broadcast-right 对照，观察变更物理策略的效果。非等值行数限制单独验证。
+
+**统计边界。** [查询准备](../../modules/query/integration/src/native_read_planning.cpp)先冻结运行时阈值，再应用初始阈值。[初始选择](../../modules/query/execution/src/join_selection.cpp)保留显式策略和类型约束，自动广播还要满足[逻辑字节估算非负且不超过阈值](../../modules/query/catalyst/src/optimizer/join_selection_helper.cpp)。非等值自动候选另受 P04 行数限制。
+
+[旧 Catalog](../../modules/query/integration/src/read/fixed_sources.cpp)的本次固定扫描有行数和存储字节。[NativeFixedScan](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)对此仅报告行数和可用列统计，不以 Parquet 压缩大小替代逻辑字节。[扫描统计转换](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)缺少逻辑大小时使用保守默认值。没有整表统计、具有快照和 selected_file_rows 的另一条路径可按行宽估算，本轮 PG 未走该路径。另用[原生双 Worker](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)的已知统计和 CBO 设置核对无提示时按阈值选择左右构建侧及关闭时的归并 Join。
+
+**本地实验。** [正式入口](../testing/runner.md#初始广播-join-对照)报告 `20261221T064724Z-bb1bcb64`，基于 `9a02bcdd8`，本机 Debug 主程序、PG 模块与每个 Worker 的资源同 [D01](#first)。左表 65,536 行分四个文件，右表单文件。相同规模各档的两表内容摘要一致。各档预热一次、计时四次，另跑诊断。右表两种存储大小分别为 3,771 和 397,296 字节。默认与禁用都产生两个四桶 Hash Exchange，强制右侧只产生一个广播 Exchange，三档末尾均有单分区汇总。
+
+下表按右表行数和 Worker 数分组。耗时单位毫秒。右表输出为诊断查询生产阶段物化字节，接收端为四个 Join 任务的右表输入所在 Worker 去重数。RSS 是同一次诊断中所有 Worker 进程驻留集之和的采样最大值，单位 MiB，包含进程基线，可能重复计共享页。每次仅 2–3 个样本，不能证明哈希表峰值或安全余量。后缀对应 `runs/pg-resident-catalog-<后缀>/initial-broadcast.json`。
+
+| 行数 / Worker | 策略 | 请求 R1–R4 → 中位数 | 右表输出 | 接收端 | RSS | 后缀 |
+|---|---|---|---:|---:|---:|---|
+| 256 / 1 | 默认 | 264.3 / 207.2 / 206.8 / 214.1 → **210.7** | 4,695 | 1 | 165.5 | `dfklox8x` |
+| 256 / 1 | 禁用 | 265.3 / 205.3 / 205.3 / 207.3 → **206.3** | 4,695 | 1 | 162.1 | `dafswaj2` |
+| 256 / 1 | 强制右侧 | 239.1 / 180.6 / 186.8 / 193.0 → **189.9** | 3,437 | 1 | 155.2 | `ii0t_yo5` |
+| 256 / 2 | 默认 | 273.4 / 205.3 / 212.0 / 212.2 → **212.1** | 4,695 | 2 | 321.2 | `mwfscmt1` |
+| 256 / 2 | 禁用 | 275.7 / 205.3 / 257.6 / 207.9 → **232.7** | 4,695 | 2 | 320.4 | `8e3yfl83` |
+| 256 / 2 | 强制右侧 | 258.9 / 233.1 / 178.6 / 180.4 → **206.8** | 3,437 | 2 | 305.7 | `monzp_no` |
+| 32768 / 1 | 默认 | 267.7 / 222.3 / 211.0 / 210.0 → **216.7** | 374,722 | 1 | 166.4 | `5gl_si0f` |
+| 32768 / 1 | 禁用 | 274.2 / 223.0 / 214.9 / 215.4 → **219.2** | 374,722 | 1 | 166.3 | `nm6iw4b0` |
+| 32768 / 1 | 强制右侧 | 261.2 / 193.0 / 185.5 / 181.6 → **189.2** | 373,551 | 1 | 157.7 | `wrw1ivw8` |
+| 32768 / 2 | 默认 | 322.5 / 213.7 / 259.7 / 258.4 → **259.1** | 374,722 | 2 | 325.0 | `91r5xj7h` |
+| 32768 / 2 | 禁用 | 305.2 / 246.9 / 191.3 / 244.0 → **245.5** | 374,722 | 2 | 319.4 | `b3no27wf` |
+| 32768 / 2 | 强制右侧 | 262.0 / 206.8 / 207.9 / 204.0 → **207.4** | 373,551 | 2 | 320.0 | `sbtmg2kc` |
+
+**判定。** 保留自动策略与 10 MiB 阈值。这次默认与禁用未改变计划，两者间的耗时差不能归因于广播。强制广播在 32,768 行右表下单、双 Worker 中位耗时分别降低 12.7% 和 20.0%，各四轮均快。双 Worker 上换序复验同样文件，先强制广播（`20261221T065037Z-ebcde8f0`，`ccp5r6wc`）310.84 / 246.52 / 193.91 / 193.84 → 220.22，后默认（`20261221T065056Z-635df37f`，`kte0m_pj`）302.15 / 242.66 / 242.54 / 241.09 → 242.60。改善 9.2%，只两轮更快，未重复达到初筛门槛。单 Worker 同样换序，先强制广播（`20261221T065647Z-3602978d`，`81u56a38`）242.13 / 183.78 / 197.94 / 183.01 → 190.86，后默认（`20261221T065702Z-78d7d952`，`6p89j4r2`）247.42 / 191.84 / 193.65 / 196.74 → 195.19。三轮更快但仅改善 2.2%。强制策略有局部收益信号，无法据此标定自动阈值。
+
+**副本与重开条件。** 按[每个接收 Worker 一份](../../modules/cluster/worker/src/shuffle_io.cpp)估算，双 Worker 两种右表的广播副本总量分别为 6,874 和 747,102 字节，未扣除本地复用，不能当作网络流量。若要重开，先在有可信逻辑字节的受管表上用 Release 测量接近阈值的窄表、宽表与并发压力，交替比较实际传输、建表峰值、探测侧节省的 Shuffle 和总耗时。未知统计继续走保守路径，不从本次强制对照推导通用广播规则。
+
+**验证范围。** 正式报告中 12 个新场景和 8 个 Catalog 回归通过。catalyst_join_selection_helper、spark_join_selection、native_fixed_scan_contract、native_read_planning、native_shuffled_join_rdd_execution 对照了阈值边界、未知统计、非等值行数保护、显式优先级和实际执行。runner 自测 117/118，既有 PG 清单计数断言失败，报告整体失败。另见 `20261221T065021Z-a0b8548a` 的 [worker_shuffle_contract](../../modules/cluster/worker/tests/execution_shuffle_contracts.cpp)，覆盖广播读取失败、取消与释放。
+
+**上游依据。** Spark 4.0.1 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala#L290-L368)、[SparkStrategies](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala#L234-L325)及 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala#L156-L223)分别对照大小、构建侧、提示和物理候选。DuckDB 2.0.0 [BuildProbeSideOptimizer](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/build_probe_side_optimizer.cpp#L186-L265)用行宽与基数估算本地建表成本。Doris 3.0.3-rc01 [CostModelV1](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/cost/CostModelV1.java#L421-L439)在广播代价中考虑构建侧大小和执行实例数。这里分别观测物化量与接收端，不把本地哈希表估算或其他系统的成本系数直接用作 P03。
 
 <a id="sources"></a>
 ## 上游依据与适用边界
