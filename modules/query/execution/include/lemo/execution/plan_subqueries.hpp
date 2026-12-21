@@ -19,6 +19,18 @@
 #pragma once
 #include "lemo/execution/query_execution.hpp"
 namespace lemo::execution {
+// Source and aggregate implementation evidence belongs to the native Session.
+// A group lives only during this invocation, never across prepare or retry.
+class ScalarAggregatePlanner {
+public:
+    struct Group {
+        catalyst::LogicalPlan::Ptr plan;
+        std::vector<size_t> members;
+    };
+    virtual std::vector<Group> merge_scalar_aggregates(const catalyst::LogicalPlan::Children &) const = 0;
+protected:
+    ~ScalarAggregatePlanner() = default;
+};
 class PlanSubqueries final : public catalyst::Rule<SparkPlan> {
     struct GCArgs { std::string name; cppgc::Member<const QueryExecutionSession> session; };
     friend struct catalyst::NodeFactory<PlanSubqueries>;

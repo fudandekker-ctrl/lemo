@@ -2496,7 +2496,8 @@ print(json.dumps(result))
             from pg_resident_read_cases import run_conditional_decimal_avg
             def run_read_case(case_root, oracle):
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
-                run_conditional_decimal_avg(subcase=args.subcase, native_baseline=native_baseline, native_oracle=native_oracle, root=case_root)
+                run_conditional_decimal_avg(subcase=args.subcase, native_baseline=native_baseline,
+                    native_oracle=native_oracle, root=case_root, coordinator_log=root/'coordinator.log')
             if args.shared_native_cases:
                 run_shared_resident_cases(run_read_case)
             else:

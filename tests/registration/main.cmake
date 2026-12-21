@@ -624,7 +624,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-set-operations)
     set_tests_properties(pg_native_query_set_operations_prepared PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scopes --subcases
-      correlated_count_subquery nullable_in_markers relation_alias_binding nonrecursive_with recursive_cte_boundaries
+      correlated_count_subquery nullable_in_markers closed_set_and_outer_binding relation_alias_binding nonrecursive_with recursive_cte_boundaries
       composition_and_ordering distributed_sets_and_union materialized_shared_scope fallible_shared_cte_demand pruned_shared_cte_expression
       prepared_scope_and_permissions
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scopes)
@@ -1995,6 +1995,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case conditional-decimal-avg)
     set_tests_properties(pg_conditional_decimal_avg PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_conditional_decimal_avg_avg --subcases
+      scalar_columns scalar_null_input scalar_empty_input scalar_distinct_bounds
       d5_2_avg_case_with_global_count d5_2_avg_case_with_row_predicate d5_2_avg_coalesce_empty_then_aggregate d5_2_avg_scalar_all_null_rows d5_2_avg_values_coalesce
       d7_2_avg_case_with_global_count d7_2_avg_case_with_row_predicate d7_2_avg_coalesce_empty_then_aggregate d7_2_avg_scalar_all_null_rows d7_2_avg_values_coalesce
       d9_9_avg_case_with_global_count d9_9_avg_case_with_row_predicate d9_9_avg_coalesce_empty_then_aggregate d9_9_avg_scalar_all_null_rows d9_9_avg_values_coalesce

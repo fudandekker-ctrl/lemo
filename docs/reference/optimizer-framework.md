@@ -120,6 +120,8 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 <a id="scalar-subquery-merging"></a>
 ## MergeScalarSubqueries 与临时引用（仅源码）
 
+原生固定输入另有[物理准备阶段的有界聚合合并试验](spark-plan.md#native-scalar-aggregate-merge)。它沿用下述 Spark 实现的输入属性映射、过滤相等、实现资格及消费者序号，在已绑定扫描上验证输入身份，直接读取内部结果列，不引入 CTE 的 struct 输出，也不为这里的通用逻辑规则提供 JVM 聚合分类。
+
 按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 MergeScalarSubqueries.scala 全文翻译规则、Header 缓存和 ScalarSubqueryReference。缓存只活在一次 apply 的当前 owner frame，保存输出属性、计划、独立 merged 标记及传递 reference 集合；不成为跨查询缓存、调度状态、已完成结果或新的物化权威。
 
 第一遍按 transformUpWithSubqueries / transformExpressionsUp 访问确定、非相关 ScalarSubquery，先查 canonical-identical 计划，再尝试递归合并；缓存索引与 header ordinal 由临时叶子表达式保留，原 ExprId/native type/annotations 不丢失。候选在自身直接或传递 reference 集合中时不合并；相同计划只复用映射，真正结构合并才更新 merged 和属性集合。merged 不能由属性数量推断：不同 Project 可合并成只有一个成员的 header。临时引用无执行/eval API，不得成为 EP 计算表达式。

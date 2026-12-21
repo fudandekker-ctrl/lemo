@@ -564,7 +564,7 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 [接口](../../modules/query/execution/include/lemo/execution/native_preparations.hpp)及[实现](../../modules/query/execution/src/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→必需原生表达式键槽→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。键槽在普通与AQE准备入口共用，范围见[NULL-safe集合键 owner](#native-null-safe-set-keys)。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；本入口拒绝直接安装 AQE，已有 Hash Exchange 和[有界标量复用](#reuse-exchange-and-subquery)各按资格执行。公开低层build仅供装配检查，不是替代安全准备入口。
 
-预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage、ReusedExchangeExec 及未知内部节点。普通标量仅允许已降低的单列 ScalarSubquery，底层必须是 SubqueryExec(maxNumRows=2)，可经 ReusedSubqueryExec 引用同一生产者。正常准备先递归核验独立生产者的真实子树，复用叶自身不沿保留字段再次遍历；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
+预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/外来/未限定物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage、ReusedExchangeExec 及未知内部节点。除[同输入聚合合并](#native-scalar-aggregate-merge)的专用列引用外，普通标量仅允许已降低的单列 ScalarSubquery，底层必须是 SubqueryExec(maxNumRows=2)，可经 ReusedSubqueryExec 引用同一生产者。正常准备先递归核验独立生产者的真实子树，复用叶自身不沿保留字段再次遍历；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。Session的PlanSubqueries在此低层入口之前装入，见[B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)；低层入口不自行构造子查询或收集结果。InsertAdaptiveSparkPlan/JVM代码生成不由该profile承接，普通计算继续由完整DuckDB Task承担。完整通用准备与限定native路径分开，不把前后分布检查当作执行验收。
 
 [专属测试](../../modules/query/execution/tests/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批专属组合及相邻规则/Planner/QueryExecution/模块共七项已通过集中检查，该报告另有历史证据缺失导致的documentation失败。独立审查发现的streaming Range防线漏检已补实际字段门禁及正反例；不把本批结果外推为生产接线完成。
 
@@ -1367,6 +1367,13 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 [原生资格](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)限单列、最多收集两行的普通标量子查询。要求确定性、规范化计划相等，结果类型（含排序规则）、类型注解与可空性相同。固定扫描须无运行时过滤且 Batch 身份相同，Range 须显式指定分片数。允许的中间算子为投影、过滤、Union、排序、受支持的等值 Join、普通 Exchange 和无顺序依赖的原生 Hash 聚合。只准入整数、布尔、定点和日期字面量，避免正负零或区间值被等价比较合并。可重排谓词的子项可能抛错时独立计算。无法证明结果槽身份的 Sort 聚合、嵌套子查询、LIMIT、采样、动态裁剪、独立 AQE 阶段和未识别的输入不参与该复用。没有跨请求结果表。开关、不同输入与受限子树见[原生准备测试](../../modules/query/execution/tests/native_preparations_test.cpp)。
 
+<a id="native-scalar-aggregate-merge"></a>
+**同输入聚合合并试验**
+
+[PlanSubqueries](../../modules/query/execution/src/plan_subqueries.cpp) 处理同一物理节点中相邻的确定性、非相关标量。需同时打开两层子查询复用，未排除 MergeScalarSubqueries。外层物理树已经包含 Exchange 时保留独立标量，以满足终端 Shuffle 的 AQE 单列映射要求。由 [NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 证明同一固定输入对象、全列扫描、直接列投影及按列位置映射后相同的整型过滤条件。仅处理无分组的 COUNT(*) 和既有定点 AVG 降低形态。排除 DISTINCT、聚合内过滤、嵌套计划和顺序相关计算。每组至多 16 个不同输出。资格不足走独立计划，实际绑定或执行错误正常传播。
+
+仅当实际规划出无分组批量 HashAggregateExec 时才共享一个最多收集两行的 SubqueryExec。每个消费者保留自己的 ExprId、输出类型与列序号。普通标量仍要求单列。收集走原有分布式聚合、准备 Job 和 DuckDB 结果通道，复用范围限于本次计划。空输入由聚合生成 COUNT 为零、AVG 为 NULL 的一行。见 [固定数据与 DuckDB 对照](../../scripts/pg_resident_read_cases.py) 中的 `scalar_columns`、`scalar_null_input`、`scalar_empty_input` 和 `scalar_distinct_bounds`，同时检查准备 Job 数。
+
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
 
 已核读固定`ReuseExchangeAndSubquerySuite.scala`全部两个SPARK-32041案例，以及`SubquerySuite.scala:2038–2076`的whole-plan嵌套复用案例。它们要求被复用的对象仍有真实代表，不能让主计划与子查询分别改写导致悬空代表。本地[spark_reuse_exchange_and_subquery](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)使用实际PP/Exchange/PlanExpression接口及明确标记夹具，覆盖四开关、嵌套全图共享/代表可达、哈希冲突、apply表隔离、重复应用、正式Shuffle输出重映射与包装prepare/execute成功/失败缓存；不运行上游JVM suite，不以树形断言宣称已执行对应SQL。
@@ -2076,7 +2083,7 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 本项属于 `CORE-EXECUTION-SUBQUERIES` 完整模块包，不单独作为一次标量接口交付。固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `execution/subquery.scala` 全文；按 ExecSubqueryExpression、ScalarSubquery、InSubqueryExec、PlanSubqueries 的原职责和依赖翻译。实际读取 `SubquerySuite.scala:90–105,140–163,485–505` 的空/NULL、单行及多行错误主题和 `basicPhysicalOperators.scala:891–895` 的两行工厂；源码及测试文件摘要与移植索引匹配，未运行上游测试。普通准备、collection 后端和 PG 子查询支持分别核验，不由节点存在推导完成。
 
-实现沿既有 `ExecSubqueryExpression` / `BaseSubqueryExec`：消费已经完成的单列原生结果，保留 ExprId 和实际类型/字段注释，空结果形成该类型的 NULL，多行保留标量子查询错误，提取成功后才发布已更新状态；未完成时不能取得结果。复制、替换子计划和 canonicalization 不携带旧 transient 结果，Member/Trace 负责子计划、runtime 和结果的规划图寿命。
+实现沿既有 `ExecSubqueryExpression` / `BaseSubqueryExec`：普通标量消费已经完成的单列原生结果，[合并的全局聚合](#native-scalar-aggregate-merge)按独立列序号取值。两者均保留 ExprId 和实际类型/字段注释，空结果形成该类型的 NULL，多行保留标量子查询错误，提取成功后才发布已更新状态；未完成时不能取得结果。复制、替换子计划和 canonicalization 不携带旧 transient 结果，Member/Trace 负责子计划、runtime 和结果的规划图寿命。
 
 本地取值通过 entry 层原生 provider 从既有 DuckDB collection 提取一个值并形成 Literal；不新增行存储、通用值 codec 或单机计算器。execution 层不反向链接 entry/native_planning，原生表达式编译器也不取得 execution 依赖；准备后通过显式 `to_literal()` 边界交给原编译器。该接口不提交工作、不等待 future、不选择 Attempt。普通标量的实际准备Job/collection交接已沿[B01/B04接缝](catalyst-rules.md#optimizer-basic-sql-closure)接入显式Spark读入口；IN广播、完整通用默认装配及真实运行证据仍分开核验，不能以fixture provider宣称生产闭环。
 

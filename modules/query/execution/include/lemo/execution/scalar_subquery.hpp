@@ -48,20 +48,41 @@ public:
     virtual PlanningBorrow<const catalyst::Literal> single_value(CollectedSubqueryResult::Ptr,
         const duckdb::LogicalType &, catalyst::TypeAnnotationsPtr) const = 0;
 };
+// Only PlanSubqueries can assign a column of a merged global aggregate.
+class MergedScalarColumn final {
+    friend class PlanSubqueries;
+    explicit MergedScalarColumn(size_t column) : column_(column) {}
+public:
+    size_t index() const { return column_; }
+private:
+    size_t column_;
+};
+class MergedScalarRuntime {
+public:
+    virtual PlanningBorrow<const catalyst::Literal> value_at(CollectedSubqueryResult::Ptr,
+        const duckdb::LogicalType &, catalyst::TypeAnnotationsPtr, size_t) const = 0;
+protected:
+    ~MergedScalarRuntime() = default;
+};
 class ScalarSubquery final : public catalyst::SupportQueryContextExpression<catalyst::LeafLike<ExecSubqueryExpression>> {
     using Base = catalyst::SupportQueryContextExpression<catalyst::LeafLike<ExecSubqueryExpression>>;
     using Stored = std::tuple<cppgc::Member<const BaseSubqueryExec>, catalyst::ExprId,
         cppgc::Member<const ScalarSubqueryRuntime>, cppgc::Member<const catalyst::Literal>>;
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedQueryContext context; Stored fields; };
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedQueryContext context; Stored fields;
+        std::optional<MergedScalarColumn> column; };
     friend struct catalyst::NodeFactory<ScalarSubquery>;
-    static GCArgs prepare(PlanningOwnerAccess &, PlanPtr, catalyst::ExprId, ScalarSubqueryRuntime::Ptr = {});
+    static GCArgs prepare(PlanningOwnerAccess &, PlanPtr, catalyst::ExprId, ScalarSubqueryRuntime::Ptr = {},
+        std::optional<MergedScalarColumn> = {});
 public:
     ScalarSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Base(access, std::move(args.origin), std::move(args.children), std::move(args.context)), fields_(std::move(args.fields)) {}
+        : Base(access, std::move(args.origin), std::move(args.children), std::move(args.context)),
+          column_(args.column), fields_(std::move(args.fields)) {}
     PlanPtr plan() const override { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     catalyst::ExprId expr_id() const override { return fields_.get<1>(); }
-    duckdb::LogicalType data_type() const override { return plan()->output().at(0)->data_type(); }
-    catalyst::TypeAnnotationsPtr type_annotations() const override { return plan()->output().at(0)->type_annotations(); }
+    bool merged() const { return column_.has_value(); }
+    size_t ordinal() const { return column_ ? column_->index() : 0; }
+    duckdb::LogicalType data_type() const override { return plan()->output().at(ordinal())->data_type(); }
+    catalyst::TypeAnnotationsPtr type_annotations() const override { return plan()->output().at(ordinal())->type_annotations(); }
     bool nullable() const override { return true; }
     std::shared_ptr<const catalyst::QueryContext> init_query_context() const override { return origin().context(); }
     bool updated() const { return bool(fields_.get<3>()); }
@@ -82,6 +103,7 @@ protected:
     bool same_parameters(const catalyst::Expression &) const override;
     size_t parameter_hash() const override;
 private:
+    const std::optional<MergedScalarColumn> column_;
     ScalarSubqueryRuntime::Ptr runtime() const { return catalyst::CurrentAccess::get().local(fields_.get<2>()); }
     mutable catalyst::PlanningFields<cppgc::Member<const BaseSubqueryExec>, catalyst::ExprId,
         cppgc::Member<const ScalarSubqueryRuntime>, cppgc::Member<const catalyst::Literal>> fields_;

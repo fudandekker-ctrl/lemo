@@ -492,7 +492,7 @@ void validate_expression(const c::Expression &node) {
     if (dynamic_cast<const c::PlanExpressionNode *>(&node) && !dynamic_cast<const ScalarSubquery *>(&node))
         throw UnsupportedNativePreparation("logical/physical subquery preparation requires an installed ordinary scalar descriptor");
     if (const auto *scalar=dynamic_cast<const ScalarSubquery *>(&node)) {
-        if (!is_bounded_scalar_subquery(scalar->plan()))
+        if (!scalar->merged() && !is_bounded_scalar_subquery(scalar->plan()))
             throw UnsupportedNativePreparation("scalar subquery requires its actual bounded ordinary SubqueryExec");
     }
     const auto &patterns = node.tree_pattern_bits();
@@ -515,12 +515,19 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
     // Preflight-local identity keys; the active frame pins every visited node.
     std::unordered_set<const c::AnyTreeNode *> visited;
     std::unordered_set<const BaseSubqueryExec *> qualified_pruning_subqueries;
+    std::unordered_set<const BaseSubqueryExec *> merged_producers;
     std::function<void(const c::AnyTreeNode::AnyPtr &)> visit;
     visit = [&](const c::AnyTreeNode::AnyPtr &tree) {
         if (!tree) throw std::invalid_argument("null inner child in native batch preparation");
         if (!visited.insert(&*tree).second) return;
-        if (const auto expression = access.cast<const c::Expression>(tree))
+        if (const auto expression = access.cast<const c::Expression>(tree)) {
             validate_expression(*expression);
+            if (const auto scalar = access.cast<const ScalarSubquery>(expression); scalar && scalar->merged()) {
+                if (!options.subquery_reuse)
+                    throw UnsupportedNativePreparation("merged scalar requires subquery reuse");
+                merged_producers.insert(&*scalar->plan());
+            }
+        }
         const auto logical = access.cast<const c::LogicalPlan>(tree);
         if (logical && logical->is_streaming())
             throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
@@ -533,7 +540,8 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
             if (const auto subquery = access.cast<const BaseSubqueryExec>(node)) {
-                if (!qualified_pruning_subqueries.count(&*subquery) && !is_bounded_scalar_subquery(node))
+                if (!qualified_pruning_subqueries.count(&*subquery) && !merged_producers.count(&*subquery) &&
+                        !is_bounded_scalar_subquery(node))
                     throw UnsupportedNativePreparation("physical subquery execution requires a bounded ordinary scalar SubqueryExec");
             }
             if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(&*node);

@@ -2186,10 +2186,82 @@ static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,Range
 static void native_reset_scope_ids(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);scope->native_id=0;scope->native_loop_id=0;ListCell *cell;foreach(cell,scope->native_sublinks)native_reset_scope_ids(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)native_reset_scope_ids(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_reset_scope_ids(scope->children[i],seen);
 }
+/* Like PG's contain_vars_of_level_walker, inspect expressions at their
+ * owning Query. Reject every capture, including a grandparent reference.
+ * Child queries are checked separately through their actual RTE edges. */
+static bool native_needs_outer_binding(Node *node, void *unused) {
+    if (!node) return false;
+    check_stack_depth();
+    if (IsA(node, Var)) return ((Var *)node)->varlevelsup != 0;
+    if (IsA(node, Aggref) && ((Aggref *)node)->agglevelsup) return true;
+    if (IsA(node, GroupingFunc) && ((GroupingFunc *)node)->agglevelsup) return true;
+    if (IsA(node, Param) || IsA(node, SubLink) || IsA(node, Query) ||
+        IsA(node, PlaceHolderVar) || IsA(node, CurrentOfExpr)) return true;
+    /* A nested DuckDB Binder can preserve SQLNULL where a root must
+     * resolve it. Keep potentially context-dependent inputs nested. */
+    if (IsA(node, Const)) return ((Const *)node)->constisnull || ((Const *)node)->consttype == UNKNOWNOID;
+    return expression_tree_walker(node, native_needs_outer_binding, unused);
+}
+
+static bool native_closed_description_tree(QueryScope *scope) {
+    Query *q = scope->query;
+    ListCell *cell;
+    int index = 0;
+    check_stack_depth();
+    if (scope->cte_name || scope->ctes || scope->native_recursive || scope->native_sublinks ||
+        q->hasRecursive || q->hasSubLinks || q->hasTargetSRFs || q->hasWindowFuncs) return false;
+    foreach(cell, q->rtable) {
+        RangeTblEntry *r = lfirst(cell);
+        ++index;
+        if (r->lateral || r->tablesample) return false;
+        if (r->rtekind == RTE_SUBQUERY) {
+            QueryScope *child = scope->children[index];
+            if (!child || child->parent != scope || child->query != r->subquery ||
+                !native_closed_description_tree(child)) return false;
+        } else if (r->rtekind != RTE_RELATION && r->rtekind != RTE_JOIN) return false;
+    }
+    return !query_tree_walker(q, native_needs_outer_binding, NULL,
+                              QTW_IGNORE_RT_SUBQUERIES | QTW_IGNORE_CTE_SUBQUERIES);
+}
+
+static bool native_closed_description(QueryScope *scope) {
+    for (QueryScope *owner = scope->parent; owner; owner = owner->parent) {
+        ListCell *cell;
+        if (owner->native_recursive || owner->query->hasRecursive) return false;
+        foreach(cell, owner->query->rtable) {
+            RangeTblEntry *r = lfirst(cell);
+            if (r->lateral && r->rtekind == RTE_SUBQUERY && r->subquery == scope->query) return false;
+        }
+    }
+    return native_closed_description_tree(scope);
+}
+
+/* The complete graph already passed permissions, parameter and mapping
+ * checks. Project its fixed bindings by RTE occurrence, never by name.
+ * scope_relations renumbers the subtree for this build only. */
+static void native_project_description(QueryScope *scope, List *relations, PlanContext *context) {
+    List *local = NIL, *seen = NIL;
+    ListCell *cell;
+    int next = 0;
+    scope_relations(scope, &local, &seen);
+    foreach(cell, relations) {
+        if (next < list_length(local) && lfirst(cell) == list_nth(local, next)) {
+            context->bindings[next++] = context->bindings[foreach_current_index(cell)];
+        }
+    }
+    if (next != list_length(local)) lemo_pg_unsupported("native description binding identity");
+    context->sources = next;
+}
+
 static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe){
     const uint64 startup_begin=lemo_pg_startup_clock_ns();
     QueryScope *observed_scope=scope,*lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;List *lexical_seen=NIL;context->analysis.native_lexical_analysis=native_needs_lexical_graph(lexical_root,&lexical_seen);if(context->analysis.native_lexical_analysis)scope=lexical_root;
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);native_analysis_bindings(scope,relations,context);
+    if (scope != observed_scope && (observe || context->analysis.native_set_probe_scope) &&
+        native_closed_description(observed_scope)) {
+        scope = observed_scope;
+        native_project_description(scope, relations, context);
+    }
     context->validating=true;context->analysis.native_analysis=true;context->analysis.observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
     uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;

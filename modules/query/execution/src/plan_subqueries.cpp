@@ -20,6 +20,11 @@
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include <unordered_map>
 namespace lemo::execution {
 namespace c = catalyst;
 SparkPlan::Ptr PlanSubqueries::apply(const Ptr &plan) const {
@@ -34,11 +39,64 @@ SparkPlan::Ptr PlanSubqueries::apply(const Ptr &plan) const {
         if (const auto backend = session->native_rdd_backend()) subquery->bind_rdd_backend(backend);
         return subquery;
     };
+    std::unordered_map<const c::Expression *, c::Expression::Ptr> merged;
+    const auto *planner = dynamic_cast<const ScalarAggregatePlanner *>(&*session);
+    // Prepared AQE maps scalar consumers above a terminal shuffle to
+    // single-column plans. Keep those inputs intact for adaptive planning.
+    if (planner && plan->tree_pattern_bits().contains_pattern(c::TreePattern::SCALAR_SUBQUERY) &&
+            !plan->exists([&](const Ptr &node) { return bool(access.cast<const exchange::Exchange>(node)); })) {
+        const auto options = session->native_batch_preparation_options();
+        const auto runtime = session->scalar_subquery_runtime();
+        const auto conf = session->sql_conf();
+        if (options && options->subquery_reuse && conf->subquery_reuse_enabled() &&
+                conf->optimizer_excluded_rules().value_or("").find("MergeScalarSubqueries") == std::string::npos &&
+                runtime && dynamic_cast<const MergedScalarRuntime *>(&*runtime)) {
+            plan->foreach([&](const Ptr &node) {
+                std::vector<PlanningBorrow<const c::ScalarSubquery>> scalars;
+                c::LogicalPlan::Children inputs;
+                bool eligible = true;
+                for (const auto &expression : node->expressions()) {
+                    if (!expression->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION)) continue;
+                    expression->foreach([&](const c::Expression::Ptr &item) {
+                        if (!dynamic_cast<const c::PlanExpressionNode *>(&*item)) return;
+                        const auto scalar = access.cast<const c::ScalarSubquery>(item);
+                        if (!scalar || scalar->is_correlated() || scalar->hint() || !scalar->join_cond().empty() ||
+                                scalar->may_have_count_bug().value_or(false) || !scalar->deterministic() ||
+                                merged.count(&*item)) {
+                            eligible = false;
+                            return;
+                        }
+                        scalars.push_back(scalar);
+                        inputs.push_back(scalar->plan());
+                    });
+                }
+                if (!eligible || inputs.size() < 2) return;
+                for (const auto &group : planner->merge_scalar_aggregates(inputs)) {
+                    const auto executed = QueryExecution::prepare_executed_plan(session, group.plan);
+                    // Only the actual planner can certify the native implementation.
+                    const auto hash = access.cast<const aggregate::HashAggregateExec>(executed);
+                    if (!hash || hash->is_streaming() || !hash->grouping_expressions().empty()) continue;
+                    const auto output = executed->output();
+                    if (output.size() != group.members.size()) throw std::logic_error("merged scalar width changed");
+                    const auto producer = bind_collection(SubqueryExec::create_for_scalar_subquery(access,
+                        "scalar-subquery#" + std::to_string(scalars.at(group.members.front())->expr_id().id), executed));
+                    for (size_t i = 0; i < output.size(); ++i) {
+                        const auto scalar = scalars.at(group.members[i]);
+                        if (!output[i]->fast_equals(*scalar->plan()->output().front()))
+                            throw std::logic_error("merged scalar output identity changed");
+                        merged.emplace(&*scalar, c::NodeFactory<ScalarSubquery>::make(access, producer, scalar->expr_id(),
+                            runtime, std::optional<MergedScalarColumn>(MergedScalarColumn(i))));
+                    }
+                }
+            });
+        }
+    }
     return plan->transform_all_expressions_with_pruning([](const c::TreePatternBits &bits) {
         return bits.contains_pattern(c::TreePattern::SCALAR_SUBQUERY) ||
             bits.contains_pattern(c::TreePattern::IN_SUBQUERY);
     }, c::unknown_rule_id, [&](const c::Expression::Ptr &expression) -> std::optional<c::Expression::Ptr> {
         if (const auto scalar = access.cast<const c::ScalarSubquery>(expression)) {
+            if (const auto it = merged.find(&*scalar); it != merged.end()) return it->second;
             const auto executed = QueryExecution::prepare_executed_plan(session, scalar->plan());
             const auto subquery = bind_collection(SubqueryExec::create_for_scalar_subquery(access,
                 "scalar-subquery#" + std::to_string(scalar->expr_id().id), executed));

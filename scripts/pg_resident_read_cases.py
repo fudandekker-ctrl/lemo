@@ -10,8 +10,31 @@ from pg_native_query_checks import assert_composition as assert_native_wire_comp
 import shlex
 
 
-def run_conditional_decimal_avg(*, subcase, native_baseline, native_oracle, root):
+def run_conditional_decimal_avg(*, subcase, native_baseline, native_oracle, root, coordinator_log):
     average_evidence=[]
+    # The two averages have the same result type but different values.
+    # Keep the bounds distinct in the last case to catch cross-filter reuse.
+    for case_id, first, second in (
+        ('scalar_columns', '0 AND 0', '0 AND 0'),
+        ('scalar_null_input', '2 AND 2', '2 AND 2'),
+        ('scalar_empty_input', '5 AND 6', '5 AND 6'),
+        ('scalar_distinct_bounds', '0 AND 0', '1 AND 1'),
+    ):
+        if subcase not in (None, case_id):
+            continue
+        sql = ', '.join(
+            f'(SELECT {value} FROM business.demand_avg WHERE id BETWEEN {bounds}) AS c{i}'
+            for i, (value, bounds) in enumerate((
+                ('AVG(d7_2)', first), ('COUNT(*)', first), ('AVG(d5_2)', second))))
+        sql = 'SELECT ' + sql
+        with coordinator_log.open() as log:
+            log.seek(0, 2)
+            record = native_baseline(sql, reference=sql.replace('business.demand_avg', 'demand_avg'))
+            jobs = sum(1 for line in log if 'planning_job_started' in line and
+                       json.loads(line[line.index('{'):]).get('event') == 'planning_job_started')
+        assert jobs == (1 if first == second else 2), (sql, jobs)
+        record['planning_jobs'] = jobs
+        average_evidence.append(record)
     # Unconstrained NULL must not turn fractional CASE/COALESCE input
     # into DECIMAL(38,0) before SUM. Explicit fixed types still bind.
     for precision,scale in [(5,2),(7,2),(9,9),(18,18)]:

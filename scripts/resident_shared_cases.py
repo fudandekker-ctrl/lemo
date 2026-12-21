@@ -2622,6 +2622,7 @@ REVIEWED_SEED_CASES = {
         'empty_outer_where',
     }),
     'native-query-scopes': frozenset({
+        'closed_set_and_outer_binding',
         'composition_and_ordering',
         'correlated_count_subquery',
         'distributed_sets_and_union',

@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/cli/native_read_contracts.hpp"
+#include "lemo/execution/plan_subqueries.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
 #include "lemo/cli/native_adaptive_revision_factory.hpp"
@@ -24,8 +25,10 @@
 
 namespace lemo {
 namespace native_rdd_execution_detail { class RangeCompilationReuse; }
-class NativeReadSession final : public execution::QueryExecutionSession {
+class NativeReadSession final : public execution::QueryExecutionSession, public execution::ScalarAggregatePlanner {
 public:
+    std::vector<execution::ScalarAggregatePlanner::Group> merge_scalar_aggregates(
+        const catalyst::LogicalPlan::Children &) const override;
     using Ptr = execution::PlanningBorrow<const NativeReadSession>;
     static Ptr create(execution::PlanningOwnerAccess &, NativeReadConnectionAttachment,
         execution::PlanningBorrow<const catalyst::CatalogManager>, execution::PlanningBorrow<const catalyst::HintErrorHandler>,

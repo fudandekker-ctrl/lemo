@@ -55,6 +55,24 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
             assert Counter(map(tuple, query(mark))) == expected
         print('PASS nullable IN subquery markers with matches, misses, NULLs and empty builds', flush=True)
 
+    def check_closed_set_and_outer_binding():
+        # The UNION inputs are independent. The last scalar captures the
+        # outer key and must keep its original binding despite alias reuse.
+        sql = """
+            SELECT o.user_id,
+                   (SELECT max(k) FROM (
+                       SELECT o.user_id AS k FROM business.orders o WHERE o.user_id < 4
+                       UNION ALL
+                       SELECT o.user_id FROM business.native_values o WHERE o.user_id = 1
+                   ) u),
+                   (SELECT count(*) FROM business.native_values i WHERE i.user_id = o.user_id)
+            FROM business.orders o WHERE o.user_id IN (1, 2) ORDER BY o.user_id
+        """
+        expected = [(1, 3, 2), (2, 3, 1)]
+        assert native_ordered_expected(sql) == expected
+        actual = query(sql)
+        assert actual == [list(map(str, row)) for row in expected], actual
+
     def check_relation_alias_binding():
         ddl=query("SELECT pg_catalog.lemo_source_ddl('business','orders_type_alias','orders')")[0][0]
         query(ddl)
@@ -239,6 +257,7 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
     checks = {
         'correlated_count_subquery': check_correlated_count_subquery,
         'nullable_in_markers': check_nullable_in_markers,
+        'closed_set_and_outer_binding': check_closed_set_and_outer_binding,
         'relation_alias_binding': check_relation_alias_binding,
         'nonrecursive_with': check_nonrecursive_with,
         'recursive_cte_boundaries': check_recursive_cte_boundaries,

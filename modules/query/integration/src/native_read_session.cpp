@@ -47,6 +47,15 @@
 #include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/data_source_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+#include "lemo/catalyst/expressions/decimal_expressions.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <algorithm>
 #include <thread>
 namespace lemo {
@@ -709,6 +718,156 @@ e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_on
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<NativeMetadataOnlyQueryHost>::make(access, fields_.get<0>().get());
 }
+namespace {
+bool same_scalar_filter(const c::Expression::Ptr &left, const c::Expression::Ptr &right,
+        const c::AttributeMap<c::AttributePtr> &mapping) {
+    const auto &lhs = *left, &rhs = *right;
+    if (typeid(lhs) != typeid(rhs)) return false;
+    auto access = e::CurrentAccess::get();
+    if (const auto attribute = access.cast<const c::Attribute>(right)) {
+        const auto target = mapping.get(*attribute);
+        return target && access.cast<const c::Attribute>(left)->expr_id() == (*target)->expr_id() &&
+            left->data_type().EqualsIncludingCollation(right->data_type());
+    }
+    if (access.cast<const c::Literal>(right)) return right->data_type().IsIntegral() && left->fast_equals(*right);
+    if (const auto comparison = access.cast<const c::BinaryComparison>(right)) {
+        const auto other = access.cast<const c::BinaryComparison>(left);
+        if (!(comparison->native_binding() == other->native_binding()) ||
+                !comparison->left()->data_type().IsIntegral()) return false;
+    } else if (!access.cast<const c::And>(right) && !access.cast<const c::IsNotNull>(right)) return false;
+    const auto a = left->children(), b = right->children();
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!same_scalar_filter(a[i], b[i], mapping)) return false;
+    return true;
+}
+
+bool mergeable_scalar_result(const c::Expression::Ptr &value) {
+    auto access = e::CurrentAccess::get();
+    const auto function = [&](const c::Expression::Ptr &expr, const std::string &name) {
+        const auto call = access.cast<const c::AggregateExpression>(expr);
+        if (!call || call->mode() != c::AggregateMode::Complete || call->is_distinct() || call->filter())
+            return e::PlanningBorrow<const c::NativeAggregateFunction>{};
+        const auto fn = access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
+        return fn && fn->binding_matches_input() && !fn->order_dependent() && fn->definition()->name() == name
+            ? fn : e::PlanningBorrow<const c::NativeAggregateFunction>{};
+    };
+    if (const auto count = function(value, "count_star")) return count->children().empty();
+    const auto division = access.cast<const c::Divide>(value);
+    if (!division || division->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    const auto left = access.cast<const c::Cast>(division->left());
+    const auto right = access.cast<const c::Cast>(division->right());
+    if (!left || !right || left->data_type() != duckdb::LogicalType::DOUBLE ||
+            right->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    const auto decimal = access.cast<const c::MakeDecimal>(left->child());
+    const auto count = function(right->child(), "count");
+    if (!decimal || !count || count->children().size() != 1) return false;
+    const auto sum = function(decimal->child(), "sum");
+    if (!sum || sum->children().size() != 1) return false;
+    const auto unscaled = access.cast<const c::UnscaledValue>(sum->children()[0]);
+    return unscaled && access.cast<const c::Attribute>(unscaled->child()) &&
+        unscaled->child()->fast_equals(*count->children()[0]);
+}
+}
+// Spark 4.0.1 MergeScalarSubqueries: map attributes by input position and
+// retain a result ordinal per consumer. At this boundary scans have already
+// been bound. Only direct projections of one full, unpartitioned-key scan
+// may be stripped. Never infer equivalence from a table name or a hash.
+std::vector<e::ScalarAggregatePlanner::Group> NativeReadSession::merge_scalar_aggregates(
+        const c::LogicalPlan::Children &plans) const {
+    auto access = e::CurrentAccess::get();
+    using Named = c::NamedExpressionPtr;
+    using Scan = e::PlanningBorrow<const c::DataSourceScanRelation>;
+    using Filter = e::PlanningBorrow<const c::Filter>;
+    struct Bucket {
+        e::PlanningBorrow<const NativeFixedInput> input;
+        Scan scan;
+        Filter filter;
+        std::vector<Named> fields;
+        std::vector<size_t> positions;
+    };
+    std::vector<Bucket> buckets;
+    for (size_t index = 0; index < plans.size(); ++index) {
+        const auto &plan = plans[index];
+        const auto top = access.cast<const c::Project>(plan);
+        if (!top || !plan->resolved() || plan->is_streaming() || !plan->deterministic() ||
+                plan->output().size() != 1 || plan->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION)) continue;
+        const auto aggregate = access.cast<const c::Aggregate>(top->child());
+        const auto alias = access.cast<const c::Alias>(top->project_list()[0]);
+        if (!aggregate || aggregate->hint() || !aggregate->grouping_expressions().empty() ||
+                aggregate->output().size() != 1 || !alias || !alias->child()->fast_equals(*aggregate->output()[0])) continue;
+        const auto result = access.cast<const c::Alias>(aggregate->aggregate_expressions().front());
+        if (!result || !mergeable_scalar_result(result->child())) continue;
+        const auto project = access.cast<const c::Project>(aggregate->child());
+        if (!project) continue;
+        const auto filter = access.cast<const c::Filter>(project->child());
+        if (!filter || filter->condition()->throwable()) continue;
+        const auto scan = access.cast<const c::DataSourceScanRelation>(filter->child());
+        if (!scan || scan->key_grouped_partitioning() || scan->ordering()) continue;
+        const auto table = access.cast<const NativeQueryTable>(scan->relation()->table());
+        if (!table) continue;
+        const auto &source = *table;
+        if (typeid(source) != typeid(NativeQueryTable)) continue;
+        const auto input = validate_native_fixed_scan(*scan->scan(), table->relation());
+        const auto columns = scan->output();
+        if (columns.size() != input->definition().schema.size()) continue;
+        const auto projected = project->project_list();
+        if (!std::all_of(projected.begin(), projected.end(), [&](const auto &item) {
+            return std::any_of(columns.begin(), columns.end(), [&](const auto &column) {
+                return column->fast_equals(*item);
+            });
+        })) continue;
+
+        Bucket fresh{input, scan, filter, {}, {}};
+        const size_t end = buckets.size();
+        // Only adjacent consumers of the same operator may share work.
+        // Never revisit a bucket appended while processing this input.
+        const bool adjacent = end && buckets.back().positions.back() + 1 == index;
+        for (size_t k = adjacent ? end - 1 : end; k <= end; ++k) {
+            auto &bucket = k == end ? fresh : buckets[k];
+            if (&*bucket.input != &*input || bucket.fields.size() >= 16) continue;
+            const auto target = bucket.scan->output();
+            c::AttributeMap<c::AttributePtr>::Entries entries;
+            for (size_t i = 0; i < columns.size(); ++i)
+                entries.emplace_back(columns[i], target.at(i));
+            const c::AttributeMap<c::AttributePtr> mapping(std::move(entries));
+            if (!same_scalar_filter(bucket.filter->condition(), filter->condition(), mapping)) continue;
+            bool mapped = true;
+            const auto value = result->child()->transform([&](const c::Expression::Ptr &node)
+                    -> std::optional<c::Expression::Ptr> {
+                if (const auto attribute = access.cast<const c::Attribute>(node)) {
+                    const auto replacement = mapping.get(*attribute);
+                    if (!replacement || !attribute->data_type().EqualsIncludingCollation((*replacement)->data_type()))
+                        mapped = false;
+                    else return *replacement;
+                }
+                return {};
+            });
+            if (!mapped || !value->resolved()) break;
+            const auto output = top->output().front();
+            const auto field = c::NodeFactory<c::Alias>::make(access, value, output->name(), output->expr_id(),
+                output->qualifier(), alias->explicit_metadata(), alias->non_inheritable_metadata_keys());
+            if (!field->to_attribute()->fast_equals(*output)) break;
+            if (std::any_of(bucket.fields.begin(), bucket.fields.end(), [&](const Named &prior) {
+                return prior->expr_id() == output->expr_id() || access.cast<const c::Alias>(prior)->child()->semantic_equals(*value);
+            })) break;
+            bucket.fields.push_back(field);
+            bucket.positions.push_back(index);
+            if (k == end) buckets.push_back(std::move(fresh));
+            break;
+        }
+    }
+    std::vector<Group> groups;
+    for (const auto &bucket : buckets) {
+        if (bucket.fields.size() < 2) continue;
+        const auto combined = c::NodeFactory<c::Aggregate>::make(access, c::LogicalPlan::Expressions{},
+            bucket.fields, bucket.filter);
+        if (!combined->resolved()) continue;
+        validate_native_optimizer_read_plan(*connection(), combined, c::OptimizerReadPhase::After);
+        groups.push_back({combined, bucket.positions});
+    }
+    return groups;
+}
+
 e::PlanningBorrow<const e::ScalarSubqueryRuntime> NativeReadSession::scalar_subquery_runtime() const {
     auto access = e::CurrentAccess::get(); return access.local(std::get<9>(fields_.get<7>()));
 }
