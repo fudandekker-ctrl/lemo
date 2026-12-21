@@ -89,15 +89,12 @@ uint64_t shuffle_staging_limit() {
     return limit;
 }
 MaterializedShuffleMode shuffle_storage_mode() {
+    for (const auto *name : {"LEMO_SHUFFLE_BUFFERING", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE"}) {
+        if (lemo::get_environment(name))
+            throw std::invalid_argument(std::string("retired environment setting ") + name + "; remove it");
+    }
     const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     return parse_materialized_shuffle_mode(value ? value : "direct");
-}
-PartitionWriteMode shuffle_write_mode() {
-    const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
-    const std::string mode = value ? value : "immediate";
-    if (mode == "immediate") return PartitionWriteMode::Immediate;
-    if (mode == "partitioned") return PartitionWriteMode::Buffered;
-    throw std::invalid_argument("Shuffle buffering must be immediate or partitioned");
 }
 bool local_shuffle_reads_enabled() {
     const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED");
@@ -239,7 +236,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
-    const PartitionWriteMode write_mode = shuffle_write_mode();
     Socket root_lock;
     NetworkServer transport;
     UploadRegistrar upload_registrar;
@@ -266,7 +262,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::unique_ptr<worker_detail::ResultStore> results;
     std::condition_variable retained_changed;
     std::thread retained_reaper;
-    ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
+    const uint64_t input_staging_bytes = shuffle_staging_limit();
+    ShuffleReadBudget read_budget{input_staging_bytes, 4};
     const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
     worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata> broadcast_metadata{"LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES"};
@@ -342,7 +339,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             capture_log([&] { log_stderr("worker","runtime","WARN","root_restart_proof_unavailable",error.what()); });
         }
         reap_runtime_sessions(root,"session-"+session);
-        shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(shuffle_memory_limit(),session);
+        const auto input_memory = shuffle_memory_limit();
+        shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(input_memory,session);
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         capture_log([&]{fs::create_directories(root/"logs");});
@@ -353,7 +351,18 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto cache_bytes = lemo::get_environment("LEMO_WORKER_DISK_CACHE_BYTES");
         disk_cache = std::make_unique<worker_detail::DiskCacheControl>(session_root / "disk-cache",
             transport,cache_bytes ? integer(cache_bytes, INT64_MAX) : 1024ULL * 1024 * 1024);
-        broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit(), worker_context());
+        const auto broadcast_disk = broadcast_cache_limit();
+        broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_disk, worker_context());
+        if (lemo_query_trace_enabled()) capture_log([&] {
+            LogRecord record("worker", "shuffle_io", "DEBUG", "shuffle_policy");
+            record.context(worker_context())
+                .field("worker_shuffle_storage_mode", output_mode == MaterializedShuffleMode::Direct ? "direct" : "consolidated")
+                .field("worker_shuffle_local_read_enabled", local_shuffle_reads)
+                .field("worker_shuffle_input_memory_bytes", input_memory)
+                .field("worker_shuffle_input_staging_bytes", input_staging_bytes)
+                .field("worker_broadcast_cache_bytes", broadcast_disk);
+            emit_log(std::clog, std::move(record));
+        });
         resources=std::make_unique<worker_detail::ResourceConfiguration>(root,mutex,task_ready,stopping,
             worker_detail::ResourceConfiguration::Hooks{
                 [this] {return cluster_managed;},
@@ -362,6 +371,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 [this](uint32_t slots) {grow_threads(slots);}},
             [] {return WorkerNode::environment_configuration();});
         node=std::make_unique<WorkerNode>(session_root,resources->status_locked().effective);
+        if (lemo_query_trace_enabled()) capture_log([&] {
+            const auto &status = resources->status_locked();
+            const auto &config = status.effective;
+            LogRecord record("worker", "resources", "DEBUG", "worker_resource_policy");
+            record.context(worker_context())
+                .field("resource_revision", status.revision)
+                .field("worker_resource_mode", config.mode)
+                .field("worker_slots", config.slots)
+                .field("worker_engine_threads", config.threads)
+                .field("worker_engine_memory_bytes", config.memory_bytes)
+                .field("worker_engine_process_partial_enabled", config.process_partial)
+                .field("worker_engine_max_temp_bytes_configured", config.max_temp_bytes.has_value())
+                .field("worker_process_memory_bytes", memory_admission.limit());
+            if (config.max_temp_bytes) record.field("worker_engine_max_temp_bytes", *config.max_temp_bytes);
+            emit_log(std::clog, std::move(record));
+        });
         resources->initialize();
         artifacts=std::make_unique<worker_detail::ArtifactLifecycle>(session_root/"tasks",mutex,transport,
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
@@ -1537,7 +1562,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             {
                 summary.last_phase = "fragment_execution";
                 try {
-                    node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
+                    node->execute(spec, *executor, PartitionWriteMode::Immediate, &written_hashes, runtime_inputs,*entry->log_context,
                         output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
                         [&](const ResultManifest &manifest, const std::string &path, uint64_t file_id) {
                             require(bool(upload_registrar),"managed upload registrar is unavailable");

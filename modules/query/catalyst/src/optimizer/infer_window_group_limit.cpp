@@ -23,6 +23,27 @@
 #include <cstring>
 namespace lemo::catalyst {
 namespace {
+// Native ROW_NUMBER is BIGINT. Match only a direct, bounded literal on
+// the rank itself. Keep IntegerLiteral and general type coercion unchanged.
+std::optional<int32_t> native_row_number_limit(const Expression::Ptr &condition, const AttributePtr &rank) {
+    auto access = CurrentAccess::get();
+    const auto comparison = access.cast<const BinaryComparison>(condition);
+    if (!comparison) return {};
+    const bool left = comparison->left()->semantic_equals(*rank);
+    if (!left && !comparison->right()->semantic_equals(*rank)) return {};
+    const bool strict = left ? bool(access.cast<const LessThan>(condition)) :
+                               bool(access.cast<const GreaterThan>(condition));
+    if (!strict && !access.cast<const EqualTo>(condition) &&
+        !(left ? bool(access.cast<const LessThanOrEqual>(condition)) :
+                 bool(access.cast<const GreaterThanOrEqual>(condition)))) return {};
+    const auto literal = access.cast<const Literal>(left ? comparison->right() : comparison->left());
+    if (!literal || literal->value().IsNull() ||
+        !literal->data_type().EqualsIncludingCollation(duckdb::LogicalType::BIGINT)) return {};
+    const auto value = literal->value().GetValue<int64_t>();
+    if (value <= (strict ? 1 : 0) || value > 1000) return {};
+    return static_cast<int32_t>(value) - (strict ? 1 : 0);
+}
+
 int32_t previous_integer(int32_t value) {
     // Scala Int subtraction wraps; avoid signed-overflow UB in C++.
     const uint32_t bits = static_cast<uint32_t>(value) - uint32_t{1};
@@ -88,7 +109,10 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
             const auto *alias = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = named; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             const auto *expression = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = alias->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!supports(expression->window_function())) continue;
-            const auto limit = extract_limits(filter->condition(), alias->to_attribute());
+            auto limit = extract_limits(filter->condition(), alias->to_attribute());
+            if (!limit && options_value().backend && window->window_expressions().size() == 1 &&
+                window->partition_spec().size() == 1 && CurrentAccess::get().cast<const RowNumber>(expression->window_function()))
+                limit = native_row_number_limit(filter->condition(), alias->to_attribute());
             if (limit) (dynamic_cast<const RowNumber *>([&] { const auto planning_checked_borrow = expression->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? row_numbers : others)
                 .emplace_back(*limit, expression->window_function());
         }

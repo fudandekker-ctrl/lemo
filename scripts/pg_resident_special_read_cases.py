@@ -89,7 +89,7 @@ def run_distributed_global_windows(*, args, db, execute_native, explain_native, 
         explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
         record=native_oracle(sql,ordered=False,integer_slots=(1,2) if name=="ntile" else (1,) if name.startswith("ntile_") else ())
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options)
         output=execute_native(root/(name+'-distributed'),options)
         if name in ('ntile','ntile_constant_empty'):
@@ -160,7 +160,7 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
         record=native_oracle(sql,ordered=False)
         expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
         exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
         if distributed:
@@ -193,14 +193,32 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
         for reuse in ['on','off']:
-            options=['--native-query',saved,'--partitions','3','--aqe','off','--reuse-hash-partitioning',reuse,
+            options=['--native-query',saved,'--query_partitions','3','--aqe','off','--reuse-hash-partitioning',reuse,
                      '--native-optimizer-rule','unused-columns=off','--native-optimizer-rule','filter-pushdown=off']
             output=execute_native(root/('switches-'+reuse),options)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
             assert sorted(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall(),key=repr)==sorted(expected,key=repr),reuse
-        output=execute_native(root/'adaptive-window',['--native-query',saved,'--partitions','3','--aqe','on'])
+        output=execute_native(root/'adaptive-window',['--native-query',saved,'--query_partitions','3','--aqe','on'])
         result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
         assert sorted(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall(),key=repr)==sorted(expected,key=repr)
+        ranked = ('SELECT id,n FROM (SELECT id,ROW_NUMBER() OVER '
+                  '(PARTITION BY active ORDER BY id) AS n FROM business.items) q WHERE n=2')
+        bound = root/'row-number-filter.bound'
+        bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(ranked)+')')[0][0])
+        expected = db.execute(ranked.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+        assert expected and all(n == 2 for _, n in expected)
+        for mode in ('on','off'):
+            options = ['--native-query',bound,'--query_partitions','3','--aqe','off',
+                       '--native-optimizer-rule','window-group-limit='+mode]
+            plan = explain_native(options)
+            (root/('row-number-filter-'+mode+'-plan.txt')).write_text(plan)
+            formats = [tokens[tokens.index('format')+1] for tokens in map(str.split, plan.splitlines())
+                       if tokens and tokens[0] in ('region_fragment', 'format')]
+            assert bool({'89','97'}.intersection(formats)) == (mode == 'on'), (mode, plan)
+            output = execute_native(root/('row-number-filter-'+mode), options)
+            result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+            rows = db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+            assert sorted(rows,key=repr) == sorted(expected,key=repr), (mode, rows, expected)
     if args.subcase in (None, 'window_worker_coverage'):
         deadline=time.monotonic()+5
         while len(window_workers)<2:
@@ -220,7 +238,53 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
     print('PASS partitioned-window complete groups, native order/frames, NULL/NaN/zero, empty/global and switches',flush=True)
     return
 
+def planning_events(root, output, event):
+    request = next(line.split('=', 1)[1] for line in output.splitlines()
+                   if line.startswith('accepted query_id='))
+    deadline = time.monotonic() + 5
+    while True:
+        for log in root.glob('coordinator-policy-*.log'):
+            # Asynchronous sinks can leave a partial UTF-8 line while writing.
+            records = [json.loads(line) for line in log.read_bytes().split(b'\n')[:-1]
+                       if line.startswith(b'{') and (b'"query_state"' in line or event.encode() in line)]
+            traces = {e['trace_parent'] for e in records if e.get('event') == 'query_state'
+                      and e.get('request_id') == request and e.get('state') == 'succeeded'}
+            if traces:
+                assert len(traces) == 1, (request, traces)
+                events = [e for e in records if e.get('event') == event and e.get('trace_parent') in traces]
+                if events:
+                    return events
+        assert time.monotonic() < deadline, (request, event, root)
+        time.sleep(.02)
+
+
 def run_distributed_subqueries(*, args, db, execute_native, explain_native, literal, native_oracle, observed_native_plan, observed_result_stage, query, root, typed):
+    if args.subcase in (None, 'grouped_runtime_filter'):
+        from unittest.mock import patch
+        for name,probe,eligible in [
+                ('distinct','SELECT DISTINCT amount FROM business.items',True),
+                ('group','SELECT amount FROM business.items GROUP BY amount',True),
+                ('computed','SELECT DISTINCT amount%20 AS amount FROM business.items',False),
+                ('multiple','SELECT DISTINCT amount,id FROM business.items',False),
+                ('aggregate','SELECT amount,COUNT(*) AS n FROM business.items GROUP BY amount',False)]:
+            sql=f'SELECT l.*,r.id AS build_id FROM ({probe}) l JOIN business.items r ON l.amount=r.amount WHERE r.id<9'
+            saved=root/(name+'.bound')
+            saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
+            expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+            assert expected
+            for mode in ('on','off'):
+                options=['--native-query',saved,'--query_partitions','3','--join-strategy','broadcast-right',
+                         '--aqe','off','--native-optimizer-rule','runtime-filter='+mode]
+                with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
+                    output=execute_native(root/(name+'-'+mode),options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                assert Counter(observed)==Counter(expected),(name,mode,observed,expected)
+                events = planning_events(root, output, 'broadcast_scan_preparation')
+                assert events and all(e['runtime_filter']==mode and e['row_candidates']==int(eligible) and
+                                      e['row_bindings']==int(eligible and mode=='on') for e in events),(name,mode,events)
+                print('PASS grouped_runtime_filter',name,mode,flush=True)
+        if args.subcase:return
     any_probe='CASE WHEN o.active IS NULL THEN NULL::bigint ELSE o.amount END'
     quantified_input=(
         'SELECT CASE WHEN i.id<2 THEN NULL::bigint ELSE i.amount END '
@@ -263,7 +327,7 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         record=native_oracle(bounded_cardinality_sql,ordered=False)
         scalar_bound=root/'scalar-zero-or-one.bound'
         scalar_bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(bounded_cardinality_sql)+')')[0][0])
-        scalar_plan=explain_native(['--native-query',scalar_bound,'--partitions','3','--aqe','off'])
+        scalar_plan=explain_native(['--native-query',scalar_bound,'--query_partitions','3','--aqe','off'])
         scalar_result=int(next(line.split()[1] for line in scalar_plan.splitlines() if line.startswith('result_stage ')))
         assert explain_task_counts(scalar_plan)[scalar_result]==3,scalar_plan
         # The root can be fused into a Region, so inspect its actual
@@ -296,7 +360,7 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         record=native_oracle(sql,ordered=False)
         oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         job=root/(name+'-execution')
         if name=='scalar_global':
             explain_native(options, expected_error="subquery requires the query's preparation Job executor")
@@ -337,7 +401,7 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         error_sql=('SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id%2=o.id%2) FROM '+outer)
         native_oracle(error_sql,error=('XX000','more than one row'))
         saved=root/'cardinality-error.bound';saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(error_sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options)
         result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
         count=explain_task_counts(described)[result_stage]
@@ -381,7 +445,7 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         if name=='scalar_unmatched_checked_join':
             saved=root/'scalar-unmatched.bound'
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-            options=['--native-query',saved,'--partitions','3','--aqe','off']
+            options=['--native-query',saved,'--query_partitions','3','--aqe','off']
             output=execute_native(root/'scalar-unmatched',options)
             (root/'scalar-unmatched-plan.txt').write_text(observed_native_plan(options,output))
         record=native_oracle(sql,ordered=False,error=expected_error,reference_error=reference_error)
@@ -479,7 +543,7 @@ def run_distributed_set_ops(*, args, client, db, execute_native, explain_native,
         ntile_columns={'runtime_ntile_union':(2,), 'runtime_ntile_original':(3,)}
         record=native_oracle(sql,reference=oracle,ordered=False,integer_slots=ntile_columns.get(name,()))
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
         exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
         if distributed:
@@ -539,7 +603,7 @@ def run_distributed_set_ops(*, args, client, db, execute_native, explain_native,
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(except_all)+')')[0][0])
         oracle = except_all.replace('business.items','read_parquet('+literal(typed)+')')
         for reuse in ['on','off']:
-            options=['--native-query',saved,'--partitions','3','--aqe','on','--reuse-hash-partitioning',reuse,
+            options=['--native-query',saved,'--query_partitions','3','--aqe','on','--reuse-hash-partitioning',reuse,
                      '--native-optimizer-rule','unused-columns=off','--native-optimizer-rule','filter-pushdown=off']
             output=execute_native(root/('switches-'+reuse),options)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -588,7 +652,7 @@ def run_distributed_order(*, args, db, execute_native, explain_native, literal, 
     for name,sql,reference in scenarios:
         record=native_oracle(sql,ordered=True,reference=reference)
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
         output=execute_native(root/name,options)
         sampled='range_boundaries pending execution-time sampling' in described
@@ -628,6 +692,12 @@ def run_distributed_order(*, args, db, execute_native, explain_native, literal, 
         records.append(record);print('PASS distributed-order '+name,flush=True)
     (root/'distributed-order-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'workers':2},indent=2)+'\n')
     return
+
+def distributed_topn_policy(mode, *, default_aqe):
+    # The policy pool uses the ordered argument tuple as its reuse key.
+    policy = [] if default_aqe else ['--aqe', 'off']
+    return policy + ['--native-optimizer-rule', 'distributed-topn='+mode]
+
 
 def run_distributed_topn(*, args, client, db, execute_native, explain_native, literal, native_oracle, observed_native_plan, query, root, select_distributed_scenarios, typed, policy_log_roots=()):
     scenarios=[
@@ -676,7 +746,11 @@ def run_distributed_topn(*, args, client, db, execute_native, explain_native, li
         ('ties','SELECT label FROM business.items ORDER BY label NULLS FIRST OFFSET 2 ROWS FETCH FIRST 2 ROWS WITH TIES',
          'SELECT label FROM (SELECT label,row_number() OVER (ORDER BY label NULLS FIRST) AS rn,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items) q WHERE rn>2 AND r<=4 ORDER BY label NULLS FIRST'),
     ]
+    # Reuse the two-row control alongside the three-row error with default AQE.
+    control = next(sql for name, sql, _ in scenarios if name == 'deferred_case')
     scenarios = select_distributed_scenarios(scenarios, args.subcase, ('selected_case_error', 'order_case_error'))
+    if args.subcase in (None, 'selected_case_error'):
+        scenarios.append(('aqe_deferred_case', control, None))
     # Payload deferral must not hide errors in selected rows or keys.
     for name,sql in [
         ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
@@ -687,9 +761,8 @@ def run_distributed_topn(*, args, client, db, execute_native, explain_native, li
         _,errors,_,_=client.query(sql)
         assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        for mode in ['on','off','sort','sort_off']:
-            options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
-            if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
+        for mode in ('on','off'):
+            options=['--native-query',saved,'--query_partitions','3',*distributed_topn_policy(mode, default_aqe=True)]
             try:execute_native(root/(name+'-'+mode),options)
             except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
             else:raise AssertionError((name,mode,'required evaluation error was hidden'))
@@ -699,9 +772,9 @@ def run_distributed_topn(*, args, client, db, execute_native, explain_native, li
         record=native_oracle(sql,ordered=True,reference=reference)
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
-        for mode in (['on','off','sort','sort_off'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
-            options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
-            if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
+        for mode in ('on','off'):
+            policy = distributed_topn_policy(mode, default_aqe=name=='aqe_deferred_case')
+            options=['--native-query',saved,'--query_partitions','3',*policy]
             described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
             output=execute_native(root/(name+'-'+mode),options)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -710,6 +783,11 @@ def run_distributed_topn(*, args, client, db, execute_native, explain_native, li
             assert len(actual)==len(expected) and all(len(row)==len(other) and all(
                 a==b or (isinstance(a,float) and isinstance(b,float) and math.isnan(a) and math.isnan(b))
                 for a,b in zip(row,other)) for row,other in zip(actual,expected)),(name,mode,actual,expected)
+            if name=='basic':
+                if mode=='on':
+                    assert 'local limit 7 offset 0' in described and 'global limit 4 offset 3' in described, described
+                else:
+                    assert 'CollectLimit 7, 3' in described and 'RangePartitioning' in described, described
             if name=='basic' and mode=='on':
                 handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
                 actual_plan=observed_native_plan(options,output)
@@ -768,7 +846,7 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
     records=[]; executions=set(); workers=set(); offset_inputs=set(); offset_workers=set()
     for name,sql,ordered,candidate in scenarios:
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
         if name=='offset_nested':
             assert 'range_boundaries pending execution-time sampling' in described and 'GlobalLimit -1, 3' in described,(name,described)
@@ -876,7 +954,7 @@ def run_distributed_generators(*, args, db, execute_native, explain_native, lite
     records=[];executions=set();workers=set();seen_stage_ids=set()
     for name,sql,parallel in scenarios:
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        options=['--native-query',saved,'--partitions','3','--aqe','off']
+        options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
         if parallel:
             result_stage=next(int(line.split()[1]) for line in described.splitlines() if line.startswith('result_stage '))
@@ -901,7 +979,7 @@ def run_distributed_generators(*, args, db, execute_native, explain_native, lite
         )
         saved = root / 'addition-overflow.bound'
         saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(overflow_sql)+')')[0][0])
-        options = ['--native-query', saved, '--partitions', '3', '--aqe', 'off']
+        options = ['--native-query', saved, '--query_partitions', '3', '--aqe', 'off']
         explain_native(options)
         try:
             execute_native(root/'addition-overflow', options)
@@ -968,7 +1046,7 @@ def run_distributed_aggregates(*, args, db, execute_native, explain_native, lite
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
         for mode in ['on','off']:
-            options=['--native-query',saved,'--partitions','3','--aqe','off','--state-aggregates',mode]
+            options=['--native-query',saved,'--query_partitions','3','--aqe','off','--state-aggregates',mode]
             # An ungrouped Complete aggregate still cannot gather raw
             # multi-partition input. Expanded grouping sets have actual
             # grouping keys, including the synthetic grouping identity.
@@ -982,7 +1060,7 @@ def run_distributed_aggregates(*, args, db, execute_native, explain_native, lite
                     single_sql = sql.replace('business.items', 'business.aggregate_single')
                     single_saved = root / 'global-single.bound'
                     single_saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(single_sql)+')')[0][0])
-                    single = ['--native-query', single_saved, '--partitions', '1', '--aqe', 'off', '--state-aggregates', 'off']
+                    single = ['--native-query', single_saved, '--query_partitions', '1', '--aqe', 'off', '--state-aggregates', 'off']
                     single_plan = explain_native(single)
                     single_counts = explain_task_counts(single_plan)
                     assert source_stages(single_plan) and all(single_counts[stage] == 1 for stage in source_stages(single_plan)), single_plan
@@ -1187,12 +1265,25 @@ def run_calendar_expression(*, args, client, dates_file, db, endpoint, error_evi
     print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
     return
 
-def run_statistics_contract(*, args, binary, explain_native, literal, query, root, statistics_tables, table_ids):
+def run_statistics_contract(*, args, binary, db, execute_native, observed_native_plan, explain_native, literal, query, root, statistics_tables, table_ids):
     if args.subcase is not None and args.subcase not in (
         'footer_complete_null_filter', 'footer_complete_empty_range', 'footer_missing_null_filter', 'footer_missing_empty_range',
-        'removed_option_on', 'removed_option_off',
+        'removed_option_on', 'removed_option_off', 'scan_policy_metadata',
     ):
         raise ValueError(f'unknown statistics-contract subcase: {args.subcase}')
+    if args.subcase in (None, 'scan_policy_metadata'):
+        # The metadata service returns paths, without row-group ranges.
+        sql = 'SELECT k,s FROM business.footer_complete'
+        bound = root/'scan-policy.bound'
+        bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
+        options = ['--native-query', bound, '--query-source-partition-bytes', '1', '--aqe', 'off']
+        output = execute_native(root/'metadata', options)
+        plan = observed_native_plan(options, output)
+        counts = explain_task_counts(plan)
+        assert [counts[stage] for stage in source_stages(plan)] == [1], plan
+        result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+        actual = db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+        assert Counter(actual) == Counter([(1,'a'), (2,None), (None,'bbbb'), (4,'c')]), actual
     for name, path in statistics_tables:
         if args.subcase in (None, name + '_null_filter'):
             sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
@@ -1244,12 +1335,10 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         if args.subcase not in (None, case_id):
             continue
         saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        command=['--native-query',saved,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--partitions','3']
-        normal=explain_native(command);costed=explain_native(command+['--native-optimizer-rule','join-order=off','--native-optimizer-rule','build-side-probe-side=off'])
-        # Physical selection/proof belongs to native_physical_optimizations.
-        # Explain exposes materialized native stages, not the retired selector trace.
-        assert 'native_fragment' in costed and ' local_plan' not in costed,costed
-        (root/('cbo-'+str(index)+'.txt')).write_text(costed)
+        command=['--native-query',saved,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--query_partitions','3']
+        normal=explain_native(command)
+        assert 'native_fragment' in normal and ' local_plan' not in normal,normal
+        (root/('cbo-'+str(index)+'.txt')).write_text(normal)
         forced=explain_native(command+['--join-strategy','shuffle'])
         assert 'auto MapJoin build=' not in forced and 'native_fragment' in forced,forced
         assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
@@ -1282,7 +1371,7 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'
         missing_plan=root/'cbo-missing-width.bound'
         missing_plan.write_text(query('SELECT pg_catalog.lemo_compile('+literal(missing_sql)+')')[0][0])
-        missing_command=['--native-query',missing_plan,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--partitions','3']
+        missing_command=['--native-query',missing_plan,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--query_partitions','3']
         missing=explain_native(missing_command)
         (root/'cbo-missing-width.txt').write_text(missing)
         assert 'native_fragment' in missing and ' local_plan' not in missing,missing
@@ -1290,11 +1379,11 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
     if args.subcase in (None, 'unknown_rule_rejection'):
         bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--query-aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
         assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
-        for name in ('distributed-grouping-sets', 'closed-input-pushdown', 'runtime-filter'):
+        for name in ('distributed-grouping-sets', 'closed-input-pushdown', 'grouping-sets'):
             bad = subprocess.run([binary, 'master', '127.0.0.1:0', root / name,
                                   '--query-optimizer-rule', name + '=off'],
                                  capture_output=True, text=True, timeout=30)
-            assert bad.returncode and 'unsupported optimizer rule in Spark planning: ' + name in bad.stderr, bad
+            assert bad.returncode and 'unknown native optimizer rule: ' + name in bad.stderr, bad
     if args.subcase in (None, 'nested_ordered_results'):
         assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
     replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
@@ -1306,7 +1395,7 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         if args.subcase not in (None, case_id):
             continue
         job=root/('aqe-'+mode)
-        arguments=['--native-query',replay_plan,'--shared-table','orders='+str(file),'--shared-table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode in ('coalesce', 'observer-off') else 'off')]
+        arguments=['--native-query',replay_plan,'--shared-table','orders='+str(file),'--shared-table','money='+str(money),'--query_partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode in ('coalesce', 'observer-off') else 'off')]
         if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','coalesce=on'])
         previous_trace=os.environ.get('LEMO_QUERY_TRACE_ENABLED')
         os.environ['LEMO_QUERY_TRACE_ENABLED']='0' if mode == 'observer-off' else '1'
@@ -1328,16 +1417,16 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
 
 def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_native, literal, money, observed_native_plan, optimizer_tables, query, root, typed):
     if args.subcase is not None and args.subcase not in (
-        'four_way_join_explain_and_pg_rows', 'join_order_off', 'join_order_on_and_retired_resume', 'non-equi-join-cost',
+        'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume', 'non-equi-join-cost',
         'non-equi-join-equality-candidate', 'exported-group-state', 'range', 'empty',
         'date', 'outer', 'full', 'null-safe',
     ):
         raise ValueError(f'unknown optimizer-next subcase: {args.subcase}')
     query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
-    if args.subcase in (None, 'four_way_join_explain_and_pg_rows', 'join_order_off', 'join_order_on_and_retired_resume'):
+    if args.subcase in (None, 'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume'):
         sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
         bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-        command=['--native-query',bound,'--partitions','3']
+        command=['--native-query',bound,'--query_partitions','3']
         for name,path in optimizer_tables:command.extend(['--shared-table',name+'='+str(path)])
         oracle=sql
         for name,path in optimizer_tables:oracle=oracle.replace('business.'+name,'read_parquet('+literal(path)+')')
@@ -1347,20 +1436,44 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             (root/'join-order-explain.txt').write_text(described)
             assert 'native_fragment' in described,described
             assert ' local_plan' not in described,described
-            forced=explain_native(command+['--native-optimizer-rule','join-order=on','--join-strategy','shuffle'])
+            forced=explain_native(command+['--join-strategy','shuffle'])
             assert 'CBO left-deep DP' not in forced,forced
             assert query(sql)==[[None if value is None else str(value) for value in row] for row in expected]
-        for case_id, enabled in (('join_order_off', 'off'), ('join_order_on_and_retired_resume', 'on')):
+        for case_id, strategy in (('four_way_shuffle', 'shuffle'), ('four_way_auto_and_retired_resume', 'auto')):
             if args.subcase not in (None, case_id):
                 continue
-            job=root/('join-order-'+enabled)
-            output=execute_native(job,command+['--native-optimizer-rule','join-order='+enabled])
-            (root/('join-order-'+enabled+'.txt')).write_text(output)
+            if strategy == 'auto':
+                # Compare logical rule exclusion with identical physical strategy and inputs.
+                for mode in ('on', 'off'):
+                    replay_root = root / ('join-order-' + mode)
+                    replay_output = execute_native(replay_root, command+['--native-optimizer-rule','join-order='+mode])
+                    replay_result = next(shlex.split(line.split('=',1)[1])[0]
+                                         for line in replay_output.splitlines() if line.startswith('result='))
+                    assert db.execute('SELECT * FROM read_parquet('+literal(replay_result)+')').fetchall() == expected, (mode,replay_output)
+                    assert not (replay_root/'execution.context').exists()
+                    assert not any(path.suffix in ('.reservation','.remote','.selected') for path in (replay_root/'tasks').glob('*'))
+            job=root/('join-order-'+strategy)
+            from unittest.mock import patch
+            options=command+['--join-strategy',strategy]
+            if strategy=='shuffle':
+                options.extend(['--auto-broadcast','off','--auto-broadcast-threshold-bytes','4096',
+                                '--non-equi-broadcast-max-rows','18446744073709551615'])
+            with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
+                output=execute_native(job,options)
+            policies = planning_events(root, output, 'physical_policy')
+            expected_policy=('off','4096','-1',2**64-1) if strategy=='shuffle' else ('on','10485760','10485760',10000)
+            assert policies and all(event['query_join_strategy']==strategy and
+                all(event[key]=='on' for key in ('query_exchange_reuse_enabled','query_hash_partition_reuse_enabled',
+                                                'query_state_aggregates_enabled')) and
+                (event['query_auto_broadcast_enabled'],event['query_broadcast_threshold_bytes'],
+                 event['initial_threshold_bytes'],event['query_non_equi_broadcast_max_rows'])==expected_policy
+                for event in policies),(strategy,policies)
+            (root/('join-order-'+strategy+'.txt')).write_text(output)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
-            assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
+            assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(strategy,output)
             assert not (job/'execution.context').exists()
             assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
-            if enabled=='on':
+            if strategy=='auto':
                 assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()
                 query_id='unsupported-retired-resume'
                 replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,endpoint])),capture_output=True,text=True,timeout=30)
@@ -1451,7 +1564,7 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(small_sql) + ')')[0][0])
             shuffle_rows = {}
             for state in ('on', 'off'):
-                options = ['--native-query', bound, '--partitions', '2', '--aqe', 'off', '--state-aggregates', state]
+                options = ['--native-query', bound, '--query_partitions', '2', '--aqe', 'off', '--state-aggregates', state]
                 job = root / (name + '-' + state)
                 output = execute_native(job, options)
                 observed = observed_native_plan(options, output)
@@ -1889,7 +2002,7 @@ def run_aggregate_demand(*, args, check, client, db, error_evidence, evidence, e
         expected=check(replay_sql);shared=query('SELECT pg_catalog.lemo_compile('+literal(replay_sql)+')')[0][0]
         shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert_native_wire_composition(shared)
         replay_output = execute_native(root/'shared-aggregate-demand-replay',
-                                       ['--native-query', shared_bound, '--partitions', '3'])
+                                       ['--native-query', shared_bound, '--query_partitions', '3'])
         result_path = next(shlex.split(line.split('=', 1)[1])[0] for line in replay_output.splitlines()
                            if line.startswith('result='))
         replay_rows = db.execute('SELECT * FROM read_parquet('+literal(result_path)+')').fetchall()

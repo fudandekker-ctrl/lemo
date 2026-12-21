@@ -189,7 +189,7 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
                 distributed_explain(body,pending_range=True)
                 bound=root/'ordered-topk-union.bound'
                 bound.write_text(query('SELECT lemo_compile('+literal(body)+')')[0][0])
-                physical=inspected_native_plan(bound,['--native-query',bound,'--partitions','5'])
+                physical=inspected_native_plan(bound,['--native-query',bound,'--query_partitions','5'])
                 assert physical.startswith('LEMO_PLAN 1\n') and ' native_fragment\n' in physical,physical
                 routes = {
                     line.split()[1]

@@ -1,4 +1,5 @@
 #include "lemo/adaptive/native_planning.hpp"
+#include "replication_cost.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <cmath>
@@ -273,11 +274,10 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
             const auto reads = uint64_t(l.blocks.size()) * b.size() + uint64_t(r.blocks.size()) * a.size();
             if (reads > 100000 - input_count) break;
             input_count += reads;
-            if (a.size() - 1 > options.replication_bytes / std::max<uint64_t>(1,r.bytes) ||
-                b.size() - 1 > options.replication_bytes / std::max<uint64_t>(1,l.bytes)) break;
-            const auto extra = add(r.bytes * (a.size() - 1), l.bytes * (b.size() - 1));
-            if (extra > options.replication_bytes - candidate.replication) break;
-            candidate.replication += extra;
+            const auto cost = adaptive_detail::split_replication_cost(
+                candidate.replication, l.bytes, r.bytes, a.size(), b.size());
+            if (!cost.fits(options.replication_bytes)) break;
+            candidate.replication = *cost.bytes;
             candidate.tasks += count;
             candidate.groups.emplace_back(std::move(a), std::move(b));
         }
@@ -403,13 +403,13 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
             const auto &maps=*probe_domain.maps;
             trace.build_port=*selected;
             trace.probe_tasks=maps.size();
-            if(!maps.empty() && build_bytes<=UINT64_MAX/maps.size())
-                trace.broadcast_replication_bytes=build_bytes*maps.size();
+            const auto cost = adaptive_detail::replication_cost(0, build_bytes, maps.size());
+            if (!maps.empty()) trace.broadcast_replication_bytes = cost.bytes;
             trace.broadcast_reason=maps.empty()?"empty-probe":
                 maps.size()>=sink.tasks.size()?"no-task-reduction":"replication-budget";
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
-            if(!maps.empty() && maps.size()<sink.tasks.size() && build_bytes<=options.replication_bytes/maps.size()) {
+            if(!maps.empty() && maps.size()<sink.tasks.size() && cost.fits(options.replication_bytes)) {
                 trace.broadcast_reason="output-schema-changed";
                 auto replacement=request;replacement.kind=physical::PhysicalNodeKind::BroadcastJoin;
                 auto broadcast = physical::make_broadcast_join(join.description(), join.parameters(), build_port);
@@ -522,11 +522,11 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
         split|=groups[0].size()>1 || groups[1].size()>1;
         const auto left_bytes=bucket_sizes[0].at(*bucket),right_bytes=bucket_sizes[1].at(*bucket);
         trace.skew_reason="replication-budget";
-        if(groups[1].size()-1>options.replication_bytes/std::max<uint64_t>(1,left_bytes) ||
-           groups[0].size()-1>options.replication_bytes/std::max<uint64_t>(1,right_bytes))return {};
-        replication=add(replication,add(left_bytes*(groups[1].size()-1),right_bytes*(groups[0].size()-1)));
-        trace.skew_extra_replication_bytes=replication;
-        if(replication>options.replication_bytes)return {};
+        const auto cost = adaptive_detail::split_replication_cost(
+            replication, left_bytes, right_bytes, groups[0].size(), groups[1].size());
+        trace.skew_extra_replication_bytes = cost.bytes;
+        if (!cost.fits(options.replication_bytes)) return {};
+        replication = *cost.bytes;
         trace.skew_reason="candidate-capacity-limit";
         for(const auto &a:groups[0])for(const auto &b:groups[1]) {
             const auto count=a.size()+b.size();

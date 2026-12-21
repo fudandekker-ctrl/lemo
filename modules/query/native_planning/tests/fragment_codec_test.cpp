@@ -1404,7 +1404,7 @@ void set_partition_contracts() {
 void composite_set_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
     NativeTaskSource left{1,"tuple-set-left",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
     auto right=left;right.port=2;right.identity="tuple-set-right";
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
@@ -1444,7 +1444,7 @@ void composite_set_contracts() {
 void composite_distinct_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
     NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for(bool ordered:{false,true})for(bool reverse:{false,true}) {
@@ -1592,7 +1592,7 @@ void add_codec_order(d::unique_ptr<d::LogicalOperator> &child) {
 void ordered_hash_window_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
     NativeTaskSource source{1,"ordered-hash-window",{{7,"k",{},true},{9,"v",{},true},{11,"payload",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     const auto make=[&](const std::string &partitions,const std::string &function) {
@@ -1777,7 +1777,7 @@ void window_frame_demand_contracts() {
 void composite_window_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
     NativeTaskSource source{1,"tuple-window",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for(const auto &sql:{
@@ -2453,37 +2453,27 @@ void pruned_map_filter_contracts() {
 }
 void optimizer_contract(){
     lemo::NativeOptimizerOptions options;duckdb::DBConfig config;
-    lemo::apply_native_optimizer_options(config,options);
-    require(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
-        config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
-        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
-    const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
-        {"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
-        {"top-n",duckdb::OptimizerType::TOP_N},
-        {"in-clause",duckdb::OptimizerType::IN_CLAUSE},{"grouping-sets",duckdb::OptimizerType::GROUPING_SETS}};
-    for(const auto &[name,type]:rules){
-        lemo::set_native_optimizer_rule(options,name,false);lemo::apply_native_optimizer_options(config,options);
-        require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
-        lemo::set_native_optimizer_rule(options,name,true);lemo::apply_native_optimizer_options(config,options);
-        require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
-    }
-    for (const auto *name : {"filter-pushdown", "unused-columns", "join-order", "distributed-topn", "window-group-limit"})
-        lemo::set_native_optimizer_rule(options, name, false);
-    lemo::apply_native_optimizer_options(config, options);
-    require(lemo::disabled_native_optimizer_rules(options).empty() &&
-        !config.IsOptimizerDisabled(duckdb::OptimizerType::FILTER_PUSHDOWN) &&
-        !config.IsOptimizerDisabled(duckdb::OptimizerType::UNUSED_COLUMNS) &&
-        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),
-        "global planning switches leaked into the DuckDB kernel");
-    for (const auto *name : {"closed-input-pushdown", "distributed-grouping-sets", "runtime-filter"}) {
-        for (bool enabled : {false, true}) {
-            bool unsupported = false;
-            try { lemo::set_native_optimizer_rule(options, name, enabled); }
-            catch (const std::invalid_argument &error) {
-                unsupported = std::string(error.what()).find("unsupported optimizer rule") == 0;
-            }
-            require(unsupported, std::string("accepted inactive optimizer control: ") + name);
-        }
+    lemo::configure_native_planning_kernel(config);
+    using Type = duckdb::OptimizerType;
+    for (auto rule : {Type::FILTER_PUSHDOWN, Type::UNUSED_COLUMNS, Type::JOIN_ORDER,
+                      Type::BUILD_SIDE_PROBE_SIDE, Type::TOP_N})
+        require(!config.IsOptimizerDisabled(rule), "planning kernel lost an enabled default");
+    for (auto rule : {Type::IN_CLAUSE, Type::GROUPING_SETS, Type::WINDOW_SELF_JOIN, Type::TOP_N_WINDOW_ELIMINATION})
+        require(config.IsOptimizerDisabled(rule), "planning kernel lost a fixed protection");
+    lemo::set_native_optimizer_rule(options, "distributed-topn", false);
+    lemo::set_native_optimizer_rule(options, "window-group-limit", true);
+    lemo::set_native_optimizer_rule(options, "runtime-filter", false);
+    require(options.rules.size() == 3 && !options.rules.at(lemo::NativeOptimizerRule::DistributedTopN) &&
+            options.rules.at(lemo::NativeOptimizerRule::WindowGroupLimit) &&
+            !options.rules.at(lemo::NativeOptimizerRule::RuntimeFilter), "independent planning rules collided");
+    for (const auto *name : {"build-side-probe-side",
+                             "top-n", "in-clause", "closed-input-pushdown", "grouping-sets",
+                             "distributed-grouping-sets"}) for(bool enabled:{false,true}) {
+        const auto before = options.rules;
+        bool retired = false;
+        try { lemo::set_native_optimizer_rule(options, name, enabled); }
+        catch (const std::invalid_argument &) { retired = true; }
+        require(retired && options.rules == before, "retired optimizer switch must fail without changing policy");
     }
     bool rejected=false;try{lemo::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");

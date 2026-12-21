@@ -9,7 +9,7 @@
 
 - [查询准备](../../modules/query/integration/src/native_read_planning.cpp)在新 SQLConf 的 `spark.sql.optimizer.excludedRules` 追加全限定规则名。[Optimizer::batches](../../modules/query/catalyst/src/optimizer/optimizer.cpp) 跨批次排除并保护必要规则。其他合法改写仍可产生相似计划。AQE 的独立排除配置不变。
 - [SpecialLimits::plan_take_ordered](../../modules/query/execution/src/spark_strategies.cpp) 只接受小于阈值的候选。关闭时将查询的物理 Planner 阈值设为零，沿已有 Sort 和 Limit 路径规划。保留逻辑 Window 的独立规则和必要物理准备。
-- [Master 规划实例](../../modules/query/native_fragment/src/runtime.cpp)只比较本实例 DuckDB 禁用集合。局部选项影响该实例的 DBConfig，不随 Task 下发。原 distributed-grouping-sets 只覆盖内核配置，closed-input-pushdown 无生产消费者。InjectRuntimeFilter 在缺失 [Session 后端](../../modules/query/execution/include/lemo/execution/query_execution.hpp) 时[保留原计划](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)，不能据规则存在宣称旧 runtime-filter 可用。
+- [Master 规划实例](../../modules/query/native_fragment/src/runtime.cpp)使用固定 DuckDB 禁用集合，查询策略不随 Task 下发。原 distributed-grouping-sets 只覆盖内核配置，closed-input-pushdown 无生产消费者。InjectRuntimeFilter 在缺失 [Session 后端](../../modules/query/execution/include/lemo/execution/query_execution.hpp) 时[保留原计划](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)。独立的 [runtime-filter](query-parameters.md#group-filter-check) 控制广播键域行过滤。
 
 **OPT-SWITCH-01**（Bug，logical-optimizer，查询规划，L1）。基线 `5d7014ae8` 的注册和生产消费者静态核对确认全局开关落入 DuckDB 或未被读取。范围为原 12 个名称及调用方，不新增 Bloom 后端、执行阶段或协议。关闭条件为规则调用、内核隔离、物理回退、语义结果及旧参数拒绝通过验证和独立审查。依据为固定 Spark 4.0.1 [Optimizer](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)、[规则排除测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/OptimizerRuleExclusionSuite.scala) 和 [SpecialLimits](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)。本地适配保留 CLI 短名和查询级 Planner 设置。验证入口为 [native_optimizer_rules、native_read_planning](../../modules/query/integration/tests/native_read_planning_test.cpp)、[native_fragment_codec](../../modules/query/native_planning/tests/fragment_codec_test.cpp) 与 PG 对照场景。待同步总览。
 
@@ -95,9 +95,9 @@ TIMESTAMP_TZ 目录常量要求实际 TimeZone 与源要求相同，缺失/不�
 实际实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` OptimizeMetadataOnlyQuery 全文（SHA256 `80c50f41c0cead9d5857c6962bf9d955204f17e173ed2f16250721032f7e1aef`）及对应 suite 全文（SHA256 `22a75dba5133ce25c5ad59cf0aa641c57e9a1470b48eb06e2b94f336de47089a`），均核 inventory。测试源码主题包括开关、partition/distinct、Min/Max/First/Last、非分区/普通聚合/GroupingSet/Union 排除、子查询过滤、分区列顺序与千分区边界；未运行。固定 DuckDB 2.0.0 first_last_any/minmax 实际 factory 与原生常量 Cast/collection.Append 已核读。本包只写代码，未编译、测试、新增 tests 或 review，真实 catalog/文件生产链及相关运行验证未关闭。
 
 <a id="runtime-filter-injection"></a>
-## 固定 Spark 运行时 Bloom 注入规则（仅源码）
+## 固定 Spark 运行时 Bloom 注入规则（缺后端时跳过）
 
-按固定 Apache Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 InjectRuntimeFilter.scala 全文翻译。该规则拥有选择创建侧/应用侧、等值 join 传递、便宜表达式资格、统计阈值、已有 DPP/Bloom 去重和单查询计数；不会拥有调度、Attempt、物化 ready 或数据源元信息提交。它与本页既有广播文件 + Native SEMI 生产路径分别核验；既有生产路径的结果不能证明本源码批次的 Bloom 实现。
+按固定 Apache Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 InjectRuntimeFilter.scala 全文翻译。该规则拥有选择创建侧/应用侧、等值 join 传递、便宜表达式资格、统计阈值、已有 DPP/Bloom 去重和单查询计数；不会拥有调度、Attempt、物化 ready 或数据源元信息提交。广播键域行过滤与 Bloom 注入是不同机制，生产接线见[O12 调用链](query-parameters.md#logical)。
 
 | 源决策 | 当前源码合同 |
 |---|---|
@@ -115,7 +115,7 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 
 来源实际核读固定 InjectRuntimeFilter 全文、BloomFilterAggregate.scala 的构造/检查/NULL/merge/输出段、BloomFilterMightContain.scala 的输入/NULL/lookup 合同、hash.scala 的 XxHash64/seed，以及 common/sketch/BloomFilter.java 的 sizing 算法。固定源码 bare cache 的 HEAD 已核为上述精确 commit；没有引入 JVM 生产依赖。测试源码实读 sql/core 的 InjectRuntimeFilterSuite 300–331、390–420、421–443、444–520、520–558 的基本/传递 join、预算/DPP/阈值/复杂表达式/LeftSemi/Aggregate/Window 主题；BloomFilterAggregateQuerySuite 64–86/354–378 的参数、空输入/NULL/局部聚合主题。仅源码阅读，未运行上游 suites。
 
-现有证据限于源码，尚无对应的编译、运行或独立审查结果；不把规则存在、缺 provider 时返回原计划或历史 Native SEMI 结果登记为生产 Bloom 闭合。
+[O18–O25 验收范围](query-parameters.md#bloom-scope)覆盖内部配置、资格门槛、绑定请求和缺少原生后端时的回退。测试在聚合绑定处停止，未执行生产 Bloom 注入或计算。
 
 <a id="scalar-subquery-merging"></a>
 ## MergeScalarSubqueries 与临时引用（仅源码）

@@ -215,6 +215,25 @@ void extraction() {
 }
 void shapes() {
     Fixture f; auto rule=make<c::InferWindowGroupLimit>();
+    {
+        auto access = CurrentAccess::get();
+        c::InferWindowGroupLimitOptions options;
+        options.backend = lemo::make_native_window_functions_backend(access, f.lease);
+        auto native = make<c::InferWindowGroupLimit>(options);
+        auto window = f.window(c::RankingWindowKind::RowNumber, {}, true);
+        auto rank = window->window_expressions()[0]->to_attribute();
+        auto bound = make<c::Literal>(d::Value::BIGINT(3));
+        for (const auto &predicate : c::Expression::Children{
+                make<c::LessThan>(rank, bound), make<c::GreaterThan>(bound, rank)}) {
+            auto input = make<c::Filter>(predicate, window);
+            auto filtered = cast<const c::Filter>(native->apply(input));
+            auto retained = cast<const c::Window>(filtered->child());
+            auto group = cast<const c::WindowGroupLimit>(retained->child());
+            check(group && group->limit() == 2 && filtered->condition() == predicate,
+                "strict native BIGINT bound must decrement once and retain the original filter");
+            check(rule->apply(input) == input, "native BIGINT adaptation requires the native backend");
+        }
+    }
     for(auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) {
         auto window=f.window(kind,{},true); auto input=make<c::Filter>(condition(f,window,2,2),window);
         auto out=cast<const c::Filter>(rule->apply(input)); auto rewritten=cast<const c::Window>(out->child());

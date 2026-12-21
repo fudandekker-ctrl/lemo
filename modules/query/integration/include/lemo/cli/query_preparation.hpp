@@ -17,6 +17,9 @@ class MetadataReadScope;
 class MetadataReadManager;
 class NativePlanningRuntime;
 class NativeReadPlanningApplication;
+struct NativeReadCompilationResult;
+void bind_broadcast_scan_preparation(NativeReadCompilationResult &, const PartitionFileSelectors &,
+    bool dynamic_pruning, const NativeOptimizerOptions &);
 enum class SourceAccess;
 
 // Read-only source descriptions; no execution read transaction is acquired.
@@ -51,6 +54,14 @@ struct ScopedQueryCompilerOptions {
     bool adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse;
     bool reuse_hash_partitioning, exchange_reuse, state_aggregates;
     bool dpp_reuse_broadcast_only = true;
+    bool adaptive_broadcast = true;
+    bool adaptive_skew = true;
+    struct SourceOptions {
+        bool row_group_splitting;
+        bool small_file_packing;
+        uint64_t partition_bytes;
+        uint64_t file_open_cost_bytes;
+    } source;
 };
 class ScopedQueryCompiler final {
 public:

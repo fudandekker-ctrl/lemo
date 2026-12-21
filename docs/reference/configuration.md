@@ -51,8 +51,9 @@
 | 入口 | 目标映射示例 | 是否已接入 |
 |---|---|---|
 | 配置语义名 | `query_partitions` | 本文规范标识 |
-| CLI | `--query-partitions` | 提交命令已接入；旧 `--partitions` 已拒绝 |
+| CLI | `--query_partitions` | 提交命令只接受此名称，拒绝 `--partitions` 和 `--query-partitions` |
 | 环境变量 | `LEMO_QUERY_PARTITIONS` | 当前没有这个入口；映射规则不授予新入口 |
+| [Console](../guides/deployment/console.md) | `query_partitions` | 页面与 API 默认 2，范围 1..4096 |
 | PG GUC | `lemo.query_partitions` | 已接入；旧 `lemo.partitions` 已移除 |
 
 同一参数仅在有实际消费者的入口公开。Worker 资源不能经普通 SQL SET 修改；内部状态不开放写入。规则名和表/Catalog 名等参数值保留自己的语法，不把 CLI 值中的连字符也改成下划线。
@@ -76,7 +77,7 @@
 
 ## 迁移与兼容边界
 
-以下各表是“旧入口 → 规范语义名”对照。CLI 使用语义名的连字符形式，环境使用 LEMO_ 加大写语义名，PG 使用 lemo. 加语义名；仅在原本提供的入口公开。
+以下各表是“旧入口 → 规范语义名”对照。查询分区数的 CLI 直接使用语义名 `--query_partitions`，其余 CLI 使用语义名的连字符形式，环境使用 LEMO_ 加大写语义名，PG 使用 lemo. 加语义名；仅在原本提供的入口公开。
 
 - CLI：master、worker、cluster-submit/cluster-sql、PG 启动器和 Console 的表内旧拼写已退役，报错提示规范名称；规范标量重复拒绝，重复型来源、角色和逐规则选项保持原集合规则。测试内的局部计划参数记法不属于这些公开角色入口。
 - 环境：仅接受规范 LEMO 名称；旧名称即使与规范名称同值也拒绝。旧 presence、exact-one 和宽松布尔的外部值解释已退役，迁移时按原实际含义换成规范 true/false，不能机械照抄旧空字符串。
@@ -110,12 +111,12 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--internal-table` | `master_internal_table` | NAME=TABLE，可重复 | 受管内表映射 |
 | `--internal-warehouse` | `master_internal_warehouse_directory` | 无；路径 | 旧内表 warehouse 配置 |
 | `--managed-namespace` | `master_managed_namespace` | PG_SCHEMA=CATALOG.NAMESPACE，可重复 | 受管命名空间映射 |
-| `--managed-iceberg-scan` | `query_iceberg_scan_planner` | metadata / master，默认 metadata 路径 | 选择扫描准备位置；master 路径需 --metadata 和扩展能力 |
+| `--managed-iceberg-scan` | `query_iceberg_scan_planner` | metadata / master，默认 metadata 路径 | 选择扫描准备位置；master 路径需要 Avro 扩展。独立 Master 需 `--master-metadata-endpoint`，standalone 自带元数据服务且拒绝外部端点 |
 | `--extensions` | `master_extension_directory` | .deps/duckdb_extensions | 固定 DuckDB 扩展目录 |
 
 ## Master 查询规划
 
-高级配置；作用于后续编译。开关分别独立，不关闭必要准备或安全校验。行为见[优化开关](../guides/deployment/cluster.md#优化开关使用手册)和[优化器合同](optimizer-framework.md)。
+高级配置，作用于后续编译。可选开关不得关闭必要准备或安全校验。各规则的实际控制范围与证据见[查询参数评估与验收](query-parameters.md)。行为见[优化开关](../guides/deployment/cluster.md#优化开关使用手册)和[优化器合同](optimizer-framework.md)。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -124,41 +125,48 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--reuse-hash-partitioning` | `query_hash_partition_reuse_enabled` | on/off；默认 on | 利用已证明的分区 |
 | `--state-aggregates` | `query_state_aggregates_enabled` | on/off；默认 on | 合格聚合的 Partial/Merge/Final |
 | `--auto-broadcast` | `query_auto_broadcast_enabled` | on/off；默认 on | 初始自动广播候选 |
-| `--auto-broadcast-threshold-bytes` | `query_broadcast_threshold_bytes` | 10485760；负值关闭候选 | 估算广播字节阈值 |
-| `--non-equi-broadcast-max-rows` | `query_non_equi_broadcast_max_rows` | 10000；非负整数；0 仅允许已知零行 | 非等值广播行数上限 |
-| `--native-optimizer-rule` | `query_optimizer_rule` | NAME=on/off，可重复；未指定沿当前规则默认策略 | 逐规则覆盖，不承诺所有规则默认同值 |
+| `--auto-broadcast-threshold-bytes` | `query_broadcast_threshold_bytes` | 10485760；有符号 64 位整数，负值关闭候选 | 初始自动广播允许非负估算值等于阈值，AQE 独立设置 |
+| `--non-equi-broadcast-max-rows` | `query_non_equi_broadcast_max_rows` | 10000；0 至 18446744073709551615 | 非等值 Inner/Cross 自动广播要求行数已知且不超过上限，0 只允许已知零行 |
+| `--native-optimizer-rule` | `query_optimizer_rule` | NAME=on/off，可重复；未指定沿当前规则默认策略 | 逐规则覆盖，当前六项默认开启 |
 | `--aqe` | `query_aqe_enabled` | on/off；默认 on | AQE 总开关 |
-| `--aqe-rule` | `query_aqe_rule` | NAME=on/off，可重复；四项均默认 on | AQE 子规则 |
-| `--aqe-non-equi-target-pairs` | `query_aqe_non_equi_target_pairs` | 100000000；正整数 | 非等值拆分目标候选行对数 |
-| `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | 固定 Iceberg 分区裁剪 |
-| `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | Join 驱动裁剪 |
+| `--aqe-rule` | `query_aqe_rule` | NAME=on/off，可重复；三项均默认 on | AQE 子规则 |
+| `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | Master 扫描总开关，关闭会跳过静态值域和动态文件选择器 |
+| `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | 总开关开启时控制 Join 等值传播及动态文件选择器。单独关闭仍保留直接过滤 |
 
-Master 直启参数 `--query-dpp-reuse-broadcast-only on|off` 对应 Spark 的 `spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`，默认 `on`。使用 `off` 并关闭 Exchange 复用时，启用 AQE 和 Master 管理的 Iceberg 分区裁剪的查询可进入独立 DPP 的规划门禁。普通双 Hash Shuffle Join 可走独立准备作业，运行验收待完成。见 [DPP 生产消费者](spark-aqe.md#dpp-与缓存-querystage-的生产消费者)。
+以下[固定扫描](scan-planning.md#数据流与接口)参数仅在 Master 启动时设置，按次传入查询规划。两个字节值均为无符号 64 位十进制整数，不带单位后缀。默认保持现有扫描策略。默认受管表读取只拿到文件列表时，这四项不会改变任务数。按文件大小合并需要固定大小，按行组切分还需要固定行组信息。
 
-`--query-optimizer-rule` 当前接受以下 9 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
+| Master 参数 | 默认值 | 作用 |
+|---|---|---|
+| `--query-source-row-group-splitting-enabled` | on | on/off。按完整 Parquet 行组切分，缺少可靠范围时保留整文件 |
+| `--query-source-small-file-packing-enabled` | on | on/off。只合并大小已知且没有行范围的整文件 |
+| `--query-source-partition-bytes` | 134217728 | 必须大于零。行组切分目标与小文件合并目标上限 |
+| `--query-source-file-open-cost-bytes` | 4194304 | 可为零。仅在合并小文件时计入每个文件的打开成本 |
+
+Master 直启参数 `--query-dpp-reuse-broadcast-only on|off` 对应 Spark 的 `spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`，默认 `on`。使用 `off` 并关闭 Exchange 复用时，启用 AQE 和 Master 管理的 Iceberg 分区裁剪的查询可进入独立 DPP 的规划门禁。独立准备还需要两个 Iceberg 裁剪开关均开启、固定快照与分区字段匹配且预计节省量大于准备开销。启用跟踪后，`iceberg_pruning_policy` 记录两个开关和提取值域的来源数量，`dynamic_pruning_policy` 记录广播复用限制、交换复用、统计策略及可用文件选择器数量。是否实际发布键由 `independent_dpp_keys_published` 确认。见[裁剪对照](query-parameters.md#prune-check)。见 [DPP 生产消费者](spark-aqe.md#dpp-与缓存-querystage-的生产消费者)。
+
+`--query-optimizer-rule` 当前接受以下 6 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
 
 ```text
-filter-pushdown  unused-columns  join-order  build-side-probe-side
-top-n  in-clause  grouping-sets
-distributed-topn  window-group-limit
+filter-pushdown  unused-columns  join-order
+runtime-filter  distributed-topn  window-group-limit
 ```
 
-`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/query/compilation/include/lemo/compilation/adaptive_options.hpp)。
+`--query-aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`；注册见 [adaptive_options.hpp](../../modules/query/compilation/include/lemo/compilation/adaptive_options.hpp)。
 
 ## Master 任务与结果
 
-高级启动配置。Task 接纳期限从等待接纳计算，执行期限从实际运行计算；消费者租约属于结果生命周期，不是 SQL statement_timeout。来源：[NetworkOptions](../../modules/query/runtime/master/include/lemo/master/scheduling.hpp)、[消费选项](../../modules/query/runtime/master/include/lemo/master/query_service.hpp)。
+高级启动配置。Task 接纳期限从等待接纳计算，执行期限从确认提交后计算。开启跟踪时，首次创建调度器的 events.log 中可查 `scheduling_policy`。消费者租约属于结果生命周期，独立于 SQL statement_timeout。来源：[NetworkOptions](../../modules/query/runtime/master/include/lemo/master/scheduling.hpp)、[消费选项](../../modules/query/runtime/master/include/lemo/master/query_service.hpp)。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `--task-timeout-ms` | `task_execution_timeout_ms` | 60000；0..3600000；0 关闭固定期限 | Task 执行期限 |
+| `--task-timeout-ms` | `task_execution_timeout_ms` | 60000；0..3600000；0 关闭固定期限 | Task 执行期限。远端结果[首次保留与每次读取](query-parameters.md#scheduler-check)的 RPC 期限固定为 60000 ms，不随此值变化 |
 | `--admission-timeout-ms` | `task_admission_timeout_ms` | 60000；0..3600000；0 关闭固定期限 | Task 容量等待期限 |
 | `--member-lease-ms` | `master_worker_lease_ms` | 60000；500..3600000 | Worker 成员有效期 |
 | `--consumer-lease-ms` | `query_result_consumer_lease_ms` | 30000；至少 2000 | 查询结果消费者租约 |
 | `--task-definition-reuse` | `task_definition_reuse_enabled` | on/off；默认 on | 计算定义复用，缺能力仍走原路径 |
 | `--task-result-metadata` | `task_result_metadata_enabled` | on/off；默认 on | 成功元信息一次性交接 |
 | `--broadcast-metadata-reuse` | `task_broadcast_metadata_reuse_enabled` | on/off；默认 on | Broadcast 输入元信息复用，依赖定义复用/节点能力 |
-| `--result-retain-concurrency` | `query_result_retain_concurrency` | 4；1..4 | 结果保留并发度 |
+| `--result-retain-concurrency` | `query_result_retain_concurrency` | 4；1..4 | 远端结果发布前的保留与续租窗口，同一所有者串行 |
 
 ## Master 自动文件整理
 
@@ -196,7 +204,7 @@ distributed-topn  window-group-limit
 | `LEMO_WORKER_THREADS` | `worker_engine_threads` | 4；1..INT32_MAX | DuckDB 实例线程预算 |
 | `LEMO_WORKER_MEMORY_BYTES` | `worker_engine_memory_bytes` | 512000000；1..INT64_MAX | DuckDB 实例内存预算，非 RSS 硬限制 |
 | `LEMO_WORKER_MAX_TEMP_BYTES` | `worker_engine_max_temp_bytes` | 未设置保留内核默认；0..INT64_MAX | 共享 spill 上限，0 禁止 spill |
-| `LEMO_WORKER_PROCESS_PARTIAL` | `worker_engine_process_partial_enabled` | 0；0/1 | 引擎分段调度 |
+| `LEMO_WORKER_PROCESS_PARTIAL` | `worker_engine_process_partial_enabled` | 0；0/1 | DuckDB 实例内分段调度，允许未完成的局部任务重新排队 |
 | `LEMO_WORKER_PROCESS_MEMORY_BYTES` | `worker_process_memory_bytes` | 未设置按可见 Linux cgroup；否则无有限限制 | 正整数字节；显式值不覆盖更小 OS 上限 |
 | `LEMO_WORKER_HEARTBEAT_MAX_FAILURES` | `worker_heartbeat_max_failures` | 60；1..100000 | 连续心跳失败阈值 |
 
@@ -211,19 +219,18 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Worker Shuffle 与缓存
 
-高级环境配置；按 Worker 启动固定。子缓存预算不等于额外独立引擎预算；0 的效果逐项列出。来源：[server.cpp](../../modules/cluster/worker/src/server.cpp)、[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[定义缓存](../../modules/cluster/worker/src/task_definition_cache.hpp)。
+启动前设置环境变量。Worker 在初始化时读取配置，批量拉取在首次创建读取执行器时固定。启用进程跟踪时，`shuffle_policy` 记录文件布局、本地借用、输入和广播预算，`shuffle_output_policy` 记录受管输出及其有效额度，`shuffle_fetch_policy` 记录批量拉取开关。实际写入的批次模式见 `shuffle_writer_timing.buffered`。来源：[server.cpp](../../modules/cluster/worker/src/server.cpp)、[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[定义缓存](../../modules/cluster/worker/src/task_definition_cache.hpp)。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_SHUFFLE_STORAGE` | `worker_shuffle_storage_mode` | direct / consolidated；默认 direct | 文件输出的物理布局；受管输出默认开启 |
-| `LEMO_SHUFFLE_BUFFERING` | `worker_shuffle_buffering_mode` | immediate / partitioned；默认 immediate | 写入缓冲策略 |
-| `LEMO_SHUFFLE_LOCAL_READ` | `worker_shuffle_local_read_enabled` | 1；0/1 | 同 Worker 本地借用 |
-| `LEMO_SHUFFLE_BATCH_FETCH` | `worker_shuffle_batch_fetch_enabled` | 1；0/1 | 批量拉取 |
+| `LEMO_SHUFFLE_STORAGE` | `worker_shuffle_storage_mode` | direct / consolidated；默认 direct | 文件输出路径的多桶物理布局。受管输出默认开启，设输出内存为 0 后可对比布局 |
+| `LEMO_SHUFFLE_LOCAL_READ` | `worker_shuffle_local_read_enabled` | 1；0/1 | 同 Worker 本地借用，关闭后通过传输层读取 |
+| `LEMO_SHUFFLE_BATCH_FETCH` | `worker_shuffle_batch_fetch_enabled` | 1；0/1 | 合格的相邻小块成对拉取，关闭后单块请求 |
 | `LEMO_SHUFFLE_MEMORY_BYTES` | `worker_shuffle_input_memory_bytes` | 268435456；0..INT64_MAX | 远端输入内存层上限；0 关闭内存层 |
 | `LEMO_SHUFFLE_STAGING_BYTES` | `worker_shuffle_input_staging_bytes` | 8589934592；1..INT64_MAX | 输入磁盘暂存预算 |
-| `LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES` | `worker_shuffle_output_memory_bytes` | 536870912；0..INT64_MAX | 受管输出内存子上限；0 关闭受管输出并使用文件路径 |
+| `LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES` | `worker_shuffle_output_memory_bytes` | 536870912；0..INT64_MAX | 已编码输出页的独立存储额度。0 关闭受管输出并使用文件路径 |
 | `LEMO_SHUFFLE_OUTPUT_DISK_BYTES` | `worker_shuffle_output_disk_bytes` | 8589934592；0..INT64_MAX | 启用受管输出时的磁盘预算；实验路径另有要求 |
-| `LEMO_BROADCAST_CACHE_BYTES` | `worker_broadcast_cache_bytes` | 268435456；0..INT64_MAX | 接收端 Broadcast 对象缓存额度 |
+| `LEMO_BROADCAST_CACHE_BYTES` | `worker_broadcast_cache_bytes` | 268435456；0..INT64_MAX | 接收端广播缓存的磁盘额度。0 关闭磁盘驻留，本地借用和输入内存仍独立可用 |
 | `LEMO_TASK_DEFINITION_CACHE_BYTES` | `worker_definition_cache_bytes` | 67108864；0..17179869184 | 定义缓存总额；总额/单 Query 任一为 0 关闭 |
 | `LEMO_TASK_DEFINITION_QUERY_BYTES` | `worker_definition_cache_per_query_bytes` | 33554432；0..17179869184 | 单 Query 定义缓存额度 |
 | `LEMO_BROADCAST_METADATA_CACHE_BYTES` | `worker_broadcast_metadata_cache_bytes` | 67108864；0..17179869184 | Broadcast 元信息缓存总额 |
@@ -300,12 +307,14 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## PG 会话参数
 
+PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/common/include/lemo/common/query_partitions.h)。迁移时将原先超过 4096 的值调整至有效范围。该限制不改变表分区数和导入文件数量上限。
+
 当前注册 12 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
 
 | 旧名称（已移除） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `lemo.master_endpoint` | `frontend_pg_master_endpoint` | 空；PGC_SUSET | 可信 Master 地址，由管理角色设置 |
-| `lemo.partitions` | `query_partitions` | 2；1..10000；PGC_USERSET | 业务查询分区数 |
+| `lemo.partitions` | `query_partitions` | 2；1..4096；PGC_USERSET | 业务查询分区数 |
 | 无 | `query_plan_reuse` | 布尔，默认 on，PGC_USERSET | 当前会话后续单条 SELECT 可使用[会话计划复用](../design/frontend.md#简单查询的会话计划复用)。SET 为 off 时停止查找和新增，已有 Portal 不受影响。无别名。 |
 | `lemo.batch_rows` | `query_result_batch_rows` | 256；1..1024；PGC_USERSET | 结果 wire 批次最大行数，非 DuckDB chunk 大小 |
 | `lemo.batch_bytes` | `query_result_batch_bytes` | 262144；256..1048576；PGC_USERSET | 结果 wire 批次最大编码字节数 |
@@ -377,7 +386,7 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 | 当前命令/入口 | 当前选项 | 目标处理 |
 |---|---|---|
-| cluster-submit / cluster-sql | `--query-native-plan-file FILE`、`--query-principal ROLE`、`--query-partitions N`（默认 2，1..10000） | 旧 `--native-query`、`--principal`、`--partitions` 已拒绝；`cluster-sql` 还要求一个新的结果目录 |
+| cluster-submit / cluster-sql | `--query-native-plan-file FILE`、`--query-principal ROLE`、`--query_partitions N`（默认 2，1..4096） | 旧 `--native-query`、`--principal`、`--partitions` 已拒绝；`cluster-sql` 还要求一个新的结果目录 |
 | cluster-rewrite-files | `--preview FILE` 或 `--partition BIGINT` | 操作模式/分区选择，保留原名；不混为调优配置 |
 | deploy_cluster.py prepare | `--source`、`--build`、`--pg-deps`、`--duckdb-root`、`--build-jobs`（默认 4）、`--grpc-prefix`、`--metadata-dependency-cache`、`--metadata-compiler`、`--cache-from` | 构建/打包工具输入，保留原名与原 required 规则 |
 | deploy_cluster.py pack | `--source`、`--build`、`--pg-deps`、`--duckdb-root`、`--output`、`--without-metadata` | 制品操作选项，保留原名 |

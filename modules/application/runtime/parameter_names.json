@@ -14,13 +14,16 @@
       "--exchange-reuse": "--query-exchange-reuse-enabled",
       "--reuse-hash-partitioning": "--query-hash-partition-reuse-enabled",
       "--state-aggregates": "--query-state-aggregates-enabled",
+      "--query-source-row-group-splitting-enabled": "--query-source-row-group-splitting-enabled",
+      "--query-source-small-file-packing-enabled": "--query-source-small-file-packing-enabled",
+      "--query-source-partition-bytes": "--query-source-partition-bytes",
+      "--query-source-file-open-cost-bytes": "--query-source-file-open-cost-bytes",
       "--auto-broadcast": "--query-auto-broadcast-enabled",
       "--auto-broadcast-threshold-bytes": "--query-broadcast-threshold-bytes",
       "--non-equi-broadcast-max-rows": "--query-non-equi-broadcast-max-rows",
       "--native-optimizer-rule": "--query-optimizer-rule",
       "--aqe": "--query-aqe-enabled",
       "--aqe-rule": "--query-aqe-rule",
-      "--aqe-non-equi-target-pairs": "--query-aqe-non-equi-target-pairs",
       "--iceberg-partition-pruning": "--query-iceberg-partition-pruning-enabled",
       "--iceberg-join-partition-pruning": "--query-iceberg-join-partition-pruning-enabled",
       "--dpp-reuse-broadcast-only": "--query-dpp-reuse-broadcast-only",
@@ -75,7 +78,8 @@
     "submit": {
       "--native-query": "--query-native-plan-file",
       "--principal": "--query-principal",
-      "--partitions": "--query-partitions"
+      "--partitions": "--query_partitions",
+      "--query-partitions": "--query_partitions"
     }
   },
   "environment": {
@@ -90,7 +94,6 @@
     "LEMO_WORKER_PROCESS_MEMORY_BYTES": "worker_process_memory_bytes",
     "LEMO_WORKER_HEARTBEAT_MAX_FAILURES": "worker_heartbeat_max_failures",
     "LEMO_SHUFFLE_STORAGE": "worker_shuffle_storage_mode",
-    "LEMO_SHUFFLE_BUFFERING": "worker_shuffle_buffering_mode",
     "LEMO_SHUFFLE_LOCAL_READ": "worker_shuffle_local_read_enabled",
     "LEMO_SHUFFLE_BATCH_FETCH": "worker_shuffle_batch_fetch_enabled",
     "LEMO_SHUFFLE_MEMORY_BYTES": "worker_shuffle_input_memory_bytes",

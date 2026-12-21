@@ -359,6 +359,23 @@ inline NativeQuery window_child_query(const TableDefinition &source,unsigned sha
     query_outputs(query,outputs);return query;
 }
 
+inline NativeQuery ranked_filter_query(const TableDefinition &source, int64_t limit) {
+    auto window=scan_query_fixture("window_source",source);
+    NativeQueryWindow call;call.function="row_number";call.type={TypeKind::BigInt};
+    call.partitions={query_column(window,1,"grp")};
+    call.order={{query_column(window,1,"key"),false,true},{query_column(window,1,"value"),false,false}};
+    window.native_blocks[0].windows={call};
+    auto projected=window.native_blocks[0].projections;
+    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__lemo_native_window";slot.integer=1;
+    projected.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});query_outputs(window,projected);
+    const auto schema=window.native_blocks[0].output_schema;
+    NativeQueryBlock upper;upper.inputs={{0,1,"ranked",schema}};upper.joins={{1,0,0,NativeJoinKind::Inner,{}}};upper.join_root=1;
+    upper.filter=comparison_expression("<=",bind_column(1,"ranked",schema,"rn"),integer_expression(limit));
+    for(const auto &field:schema)upper.projections.push_back({field.name,bind_column(1,"ranked",schema,field.name)});
+    upper.output_schema=schema;window.native_blocks.push_back(upper);window.native_root=2;
+    return window;
+}
+
 // Terminal profiles: plain Sort, partitioned TopK, hidden rank TopK,
 // zero Limit, unordered slice, offset-only, offset past end, Sort fallback.
 inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned profile) {

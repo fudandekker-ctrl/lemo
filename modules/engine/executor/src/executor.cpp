@@ -145,7 +145,7 @@ void DuckDBInstance::configure(const ExecutorResources &target) {
             throw std::runtime_error("updating " + name + ": " + error(duckdb_result_error(&result.value)));
     };
     // Each successful SET is reflected immediately; this is not a multi-setting transaction.
-    // Memory SET writes DBConfig before attempting eviction. Restore its config on failure.
+    // DuckDB 2.0.0 attempts eviction before updating DBConfig. Reassert the prior limit on failure.
     if (target.memory_bytes != resources_.memory_bytes) {
         const auto previous = resources_.memory_bytes;
         try { set("memory_limit", sql_string(std::to_string(target.memory_bytes) + "B")); }

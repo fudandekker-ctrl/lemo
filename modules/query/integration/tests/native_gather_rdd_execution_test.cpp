@@ -5,6 +5,7 @@
 #include "lemo/master/native_job.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/cli/query_preparation.hpp"
 #include "../src/rdd_graph/region_analysis.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -429,6 +430,8 @@ struct JoinCase {
     unsigned nested=0; // 1: <, 2: >, 3: <=, 4: OR, 5: interval, 6: all ON candidates fail
     int64_t checked_offset=0;
     bool partition_pruning=false;
+    bool shuffle_probe=false;
+    bool limit_build=false;
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
         JoinCase options_join={},bool owner_call=false,bool named_origin=false) {
@@ -452,6 +455,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     NativeReadSessionOptions options;
+    if (options_join.shuffle_probe) options.preparations.optimize_out_repartition = false;
     if (options_join.ordered_stream) {
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") +
@@ -543,6 +547,14 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
                 left_input=make<c::Filter>(make<c::IsNotNull>(lhs[1]),left_input);
                 right_input=make<c::Filter>(make<c::IsNotNull>(rhs[1]),right_input);
                 left_input=make<c::Project>(c::Project::ProjectList{lhs[1],lhs[0]},left_input);
+            }
+            if (options_join.limit_build) {
+                auto &build = broadcast_build_left ? left_input : right_input;
+                build = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(1)), build);
+            }
+            if (options_join.shuffle_probe) {
+                auto &stream = broadcast_build_left ? right_input : left_input;
+                stream = make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{stream->output()[0]}, stream, int32_t(4));
             }
             if (options_join.ordered_stream) {
                 auto &stream = broadcast_build_left ? right_input : left_input;
@@ -790,7 +802,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             if(cast<e::exchange::BroadcastExchangeExec>(node))++exchanges;
             if(cast<e::exchange::ShuffleExchangeExec>(node))++shuffles;
         });
-        check(joins==1 && exchanges==1 && shuffles==0,"BHJ must broadcast only the build, without a probe Shuffle");
+        check(joins==1 && exchanges==1 && shuffles==(options_join.shuffle_probe ? 1u : 0u),
+            "BHJ must preserve the requested probe domain and broadcast only the build");
     }
     const auto before_export=services->compilations;
     const auto wrapper=e::export_execution_rdd(view);
@@ -798,10 +811,16 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     const auto managed=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Join did not pass through original QueryExecution/SQLExecutionRDD");
     auto native=managed;
-    check(native && native->get_num_partitions()==(options_join.full_outer && options_join.nested?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())+1):options_join.broadcast?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
+    check(native && native->get_num_partitions()==(options_join.full_outer && options_join.nested?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())+1):options_join.broadcast && !options_join.shuffle_probe?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     NativeJobCaptures captures;
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91),{},access.dispatcher(),&captures);
+    if (options_join.shuffle_probe) {
+        check(compiled.query.validation && validate_plan(compiled.query).size()==3 &&
+            compiled.query.stages.size()==3 && compiled.partition_pruning.empty(),
+            "cross-stage row filtering must preserve the actual Hash and Broadcast cuts without file pruning");
+        return {std::move(compiled),false,runtime};
+    }
     if (options_join.ordered_stream) {
         bool fused_sort = false;
         for (const auto &stage : compiled.query.stages) {
@@ -1756,7 +1775,53 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         JoinCase options;
         options.broadcast = true;
         options.partition_pruning = true;
+        JoinCase shuffled = options;
+        shuffled.shuffle_probe = true;
+        for (const bool enabled : {false, true}) {
+            auto candidate = compile_join(left, right, true, shuffled);
+            auto &execution = candidate.execution;
+            check(execution.row_filters.size() == 1, "exclusive upstream Hash scan lost its broadcast membership proof");
+            const auto &binding = execution.row_filters.front();
+            check(binding.scan_stage != binding.build_stage && binding.scan_stage != execution.query.result_stage &&
+                binding.build_column == 0 && binding.scan_column == 0, "row filter did not follow the two direct key columns");
+            NativeOptimizerOptions optimizer;
+            optimizer.rules[NativeOptimizerRule::RuntimeFilter] = enabled;
+            bind_broadcast_scan_preparation(execution, {}, false, optimizer);
+            check(bool(execution.query.preparation) == enabled, "disabled filter must not install a preparation or wait");
+            if (enabled) {
+                auto prep = execution.query.preparation();
+                const SelectedDomainReader missing = [](uint32_t, uint32_t) -> std::optional<ScanKeyDomain> { return {}; };
+                const auto deadline = prep->before_stage(binding.scan_stage, missing);
+                check(deadline && deadline == prep->before_stage(binding.scan_stage, missing) &&
+                    prep->scan_inputs(binding.scan_stage, missing).empty(), "unavailable keys must keep one deadline and omit the filter");
+                const auto domains = prep->scan_inputs(binding.scan_stage, [&](uint32_t stage, uint32_t port) {
+                    check(stage == binding.build_stage && port == binding.build_port, "filter read a foreign broadcast");
+                    ScanKeyDomain domain;
+                    domain.schema = right.schema;
+                    return std::optional<ScanKeyDomain>{std::move(domain)};
+                });
+                check(domains.size() == 1 && domains.front().target_port == binding.scan_port &&
+                    domains.front().target_column == 0 && domains.front().key_column == 0,
+                    "selected keys did not reach the original scan");
+            }
+            test::RegisteredCoordinator coordinator(directory.path/(enabled ? "filter-on" : "filter-off"),
+                {workers[0],workers[1]});
+            const auto output = coordinator.execute(execution.query);
+            const auto expected = "SELECT l.value,r.value,l.key FROM "+l+" l JOIN "+r+" r ON l.key=r.key AND r.value>100";
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                "broadcast scan filtering changed NULL or duplicate multiplicity");
+        }
+        shuffled.limit_build = true;
+        check(compile_join(left, right, true, shuffled).execution.row_filters.empty(),
+            "unordered LIMIT may produce a different key set on retry");
+        shuffled.limit_build = false;
+        shuffled.outer = true;
+        check(compile_join(left, right, true, shuffled).execution.row_filters.empty(),
+            "preserved outer probe cannot be row filtered");
         auto eligible = compile_join(probe, right, true, options);
+        check(eligible.execution.row_filters.empty(), "same-stage join must not install a redundant row filter");
         const auto &candidates = eligible.execution.partition_pruning;
         check(candidates.size() == 1 && candidates.front().field == probe.schema.front().id &&
             candidates.front().snapshot.table_id == probe.snapshot->table_id,
@@ -1764,6 +1829,20 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         check(candidates.front().scan_stage == eligible.execution.query.result_stage &&
             candidates.front().build_stage != candidates.front().scan_stage,
             "partition pruning must read the existing broadcast before dispatching the probe");
+        PartitionFileSelectors selectors;
+        selectors.emplace(std::make_pair(probe.snapshot->table_id, probe.snapshot->metadata_uri),
+            PartitionFileSelector{probe.schema.front().id, {}, probe.snapshot});
+        NativeOptimizerOptions disabled;
+        disabled.rules[NativeOptimizerRule::RuntimeFilter] = false;
+        bind_broadcast_scan_preparation(eligible.execution, selectors, false, disabled);
+        check(!eligible.execution.query.preparation, "disabled DPP must not consume the eligible broadcast");
+        bind_broadcast_scan_preparation(eligible.execution, selectors, true, disabled);
+        check(bool(eligible.execution.query.preparation), "row filter switch removed independent partition pruning");
+        auto dpp = eligible.execution.query.preparation();
+        const SelectedDomainReader unavailable = [](uint32_t, uint32_t) -> std::optional<ScanKeyDomain> { return {}; };
+        const auto scan = candidates.front().scan_stage;
+        check(!dpp->before_stage(scan, unavailable) && dpp->scan_inputs(scan, unavailable).empty() &&
+            dpp->partition_inputs(scan, unavailable).size() == 1, "DPP alone must not wait for row filtering");
         options.composite = true;
         const auto composite = compile_join(probe, right, true, options);
         const auto &composite_candidates = composite.execution.partition_pruning;

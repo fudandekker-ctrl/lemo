@@ -86,6 +86,18 @@ void types_and_nested_loop(){
     check(!H::get_broadcast_nested_loop_join_build_side(JoinHint::NONE,make<Inner>()),"no special nested-loop build choice");
 }
 void sizes_thresholds_and_bigints(){
+    JoinSelectionOptions runtime;
+    runtime.auto_broadcast_join_threshold = 4096;
+    runtime.adaptive_auto_broadcast_join_threshold = 10LL << 20;
+    auto small_side = plan("small_side", 5LL << 20, true);
+    auto large_side = plan("large_side", 20LL << 20, true);
+    auto candidate = join(large_side, small_side, JoinHint::NONE, make<Inner>(),
+        make<EqualTo>(large_side->output()[0], small_side->output()[0]));
+    check(!H::can_broadcast_by_size(*plan("initial", 5LL << 20), runtime) &&
+        H::get_broadcast_build_side(*candidate, false, runtime) == BuildRight,
+        "5 MiB runtime build side uses the adaptive threshold independently of the initial threshold");
+    runtime.adaptive_auto_broadcast_join_threshold = 1LL << 20;
+    check(!H::get_broadcast_build_side(*candidate, false, runtime), "1 MiB runtime cap excludes both sides");
     JoinSelectionOptions o;o.auto_broadcast_join_threshold=10;o.adaptive_auto_broadcast_join_threshold=20;
     check(H::can_broadcast_by_size(*plan("a",10),o) && !H::can_broadcast_by_size(*plan("a",11),o),"static broadcast inclusive bound");
     check(H::can_broadcast_by_size(*plan("a",20,true),o) && !H::can_broadcast_by_size(*plan("a",21,true),o),"runtime stats select adaptive threshold");

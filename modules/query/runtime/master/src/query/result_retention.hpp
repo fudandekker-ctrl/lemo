@@ -11,6 +11,9 @@
 #include <vector>
 
 namespace lemo::master_detail {
+// Per request for initial retention and cursor reads. Renewal and close use lifecycle deadlines.
+inline constexpr int remote_result_rpc_timeout_ms = 60000;
+
 // Ephemeral query-owned request window. Only run() changes admission/state;
 // completion/cancellation callbacks signal independent shared wait state.
 class ResultRetentionBatch {

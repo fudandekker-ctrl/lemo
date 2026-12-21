@@ -38,7 +38,7 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 当前物理前沿为一个 Hash Join 及可证明的独占逐行窄链；变体、共享同一生产者的双输入、复合/特殊键、私有状态载体或无法证明的融合计算保守跳过。连续执行区域仅允许根 Join 接独占逐行链；其余区域保守跳过，不为 AQE 改变执行边界。实际安装保持原 Stage 依赖与输出 Exchange；Hash writer 继续按原键/桶数写出，宽消费者重绑完整的新生产 Task 集合，独占 RowLocal 窄链同步改写任务域。聚合或其他跨分区消费者不能冒充逐行链。候选超出计划编解码容量时回退原计划，合同损坏仍报错。广播合法侧由当前 Spark 物理策略和原生计算资格共同约束。此范围不移除已完成 Shuffle、不新增 Stage、不重选已启动工作，也不声称任意物理区域重规划。
 
-纯非等值配对使用独立的 `non-equi-split` 规则。[物理候选入口](../../../modules/query/adaptive/native/src/physical_candidates.cpp)识别已声明配对端口的区域后，直接按固定物化的块统计构造候选，不进入等值 Hash Join 的广播或热点选择。缺少有效统计或其他资格时保留原配对。参数见[优化开关手册](../../guides/deployment/cluster.md#优化开关使用手册)。
+纯非等值配对拆分仅保留内部候选。[物理候选入口](../../../modules/query/adaptive/native/src/physical_candidates.cpp)识别已声明配对端口的区域后，直接按固定物化的块统计构造候选，不进入等值 Hash Join 的广播或热点选择。缺少有效统计或其他资格时保留原配对。生产读取计划设置 Shuffle 读取策略，协调器要求重规划区域为空，无法安装此候选，见[入口退役依据](../../reference/query-parameters.md#pair-retirement)。
 
 每个候选安装前由同一物理程序根据当前有效物化重新生成，核对当前图、输入身份、generation、计算和完整读取域；选中物理规格只取自重算结果。DAG 先核对所有修改 Stage 从未尝试并准备任务集合，输出管理仍拒绝曾选中输出的 Stage，只有声明的消费者计算可在独立 codec 快照证明下替换。沿既有串行安装和失败清理契约，不增加跨对象回滚或 master 重启接续保证。旧 scope9、图格式18、Task27及读取种类5..8保持退役，不能用作新规则的兼容入口。
 

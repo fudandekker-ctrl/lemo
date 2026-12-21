@@ -1,3 +1,4 @@
+#include "lemo/common/query_partitions.h"
 #include "pg_session.hpp"
 
 namespace lemo {
@@ -109,7 +110,7 @@ void *lemo_pg_explain_start(const char *endpoint,const char *wire,const char *pr
                               uint32_t partitions,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{
         lemo::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
-            std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
+            std::strlen(wire)<=512*1024 && lemo::valid_query_partitions(partitions),"invalid plan explanation input");
         const auto statement=lemo::decode_statement(wire);
         const auto query=lemo::encode_native_query(statement.query);
         return new lemo::RpcHandle(endpoint,[principal=std::string(principal),wire=query,partitions](lemo::ClusterClient &client) {

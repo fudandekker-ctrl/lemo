@@ -15,7 +15,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         single_count = 'SELECT count(*) AS n FROM business.native_values'
         count_bound = root / 'complete-count.bound'
         count_bound.write_text(query('SELECT lemo_compile(' + literal(multi_count) + ')')[0][0])
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         no_state = ['--state-aggregates', 'off']
         explain_native(count_options + no_state,
                        expected_error='native global Complete aggregate would gather input rows into one task')
@@ -38,10 +38,10 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
                       'JOIN business.native_values b ON a.user_id=b.user_id')
         count_bound.write_text(query('SELECT lemo_compile(' + literal(join_count) + ')')[0][0])
         join_options = ['--native-query', count_bound, '--join-strategy', 'shuffle', '--aqe', 'off']
-        explain_native(join_options + ['--partitions', '2'] + no_state,
+        explain_native(join_options + ['--query_partitions', '2'] + no_state,
                        expected_error='native global Complete aggregate would gather input rows into one task')
-        for name, policy in [('join-count-states', ['--partitions', '2']),
-                             ('join-count-single', ['--partitions', '1'] + no_state)]:
+        for name, policy in [('join-count-states', ['--query_partitions', '2']),
+                             ('join-count-single', ['--query_partitions', '1'] + no_state)]:
             options = join_options + policy
             (root / (name + '-plan.txt')).write_text(explain_native(options))
             output = execute_native(root / name, options)
@@ -74,7 +74,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         body = joined_grouped_topk_body
         bound = root / (case_id + '.bound')
         bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-        options = ['--native-query', bound, '--partitions', '2', *policy]
+        options = ['--native-query', bound, '--query_partitions', '2', *policy]
         output = execute_native(root / case_id, options)
         plan = observed_native_plan(options, output)
         (root / (case_id + '-plan.txt')).write_text(plan)
@@ -101,7 +101,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
 
     def check_final_cast_overflow_demand():
         count_bound = root / 'complete-count.bound'
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         no_state = ['--state-aggregates', 'off']
         wide_input = ('SELECT sum(CASE WHEN amount IS NOT NULL THEN 9223372036854775807::BIGINT END) AS total'
                       ' FROM business.native_values')
@@ -161,7 +161,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             scan = f'SELECT {value} AS v FROM business.native_values'
             return f' FROM ({scan} UNION ALL {scan}) AS values_by_partition'
         count_bound = root / 'complete-count.bound'
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         no_state = ['--state-aggregates', 'off']
         def count_grouping_sets(source, occurrences, filter_value='v'):
             sets = ', '.join(['()'] * occurrences)
@@ -182,7 +182,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
 
     def check_closed_grouping_hash_join_safety():
         count_bound = root / 'complete-count.bound'
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         def count_grouping_sets(source, occurrences, filter_value='v'):
             sets = ', '.join(['()'] * occurrences)
             return ('SELECT CAST(SUM(n) AS BIGINT) FROM ('
@@ -195,11 +195,11 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         check_grouped_gather('expanded-1025-grouping-full-join', body, count_options, 1025)
         (root / 'closed-grouping-join-single-plan.txt').write_text(
-            explain_native(['--native-query', count_bound, '--partitions', '1']))
+            explain_native(['--native-query', count_bound, '--query_partitions', '1']))
 
     def check_closed_grouping_broadcast_and_nested_loop_safety():
         count_bound = root / 'complete-count.bound'
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         def count_grouping_sets(source, occurrences, filter_value='v'):
             sets = ', '.join(['()'] * occurrences)
             return ('SELECT CAST(SUM(n) AS BIGINT) FROM ('
@@ -232,7 +232,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             scan = f'SELECT {value} AS v FROM business.native_values'
             return f' FROM ({scan} UNION ALL {scan}) AS values_by_partition'
         count_bound = root / 'complete-count.bound'
-        count_options = ['--native-query', count_bound, '--partitions', '2']
+        count_options = ['--native-query', count_bound, '--query_partitions', '2']
         def count_grouping_sets(source, occurrences, filter_value='v'):
             sets = ', '.join(['()'] * occurrences)
             return ('SELECT CAST(SUM(n) AS BIGINT) FROM ('
@@ -299,7 +299,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         # The one-key DISTINCT preparation still uses its Hash/merge stages
         # when optional state aggregation for ordinary aggregates is disabled.
         check_grouped_gather('mixed-global-sum-state-switch-off', mixed_body,
-                             ['--native-query', bound, '--partitions', '5', '--state-aggregates', 'off'],
+                             ['--native-query', bound, '--query_partitions', '5', '--state-aggregates', 'off'],
                              int(rows[0][0]))
         native_advanced_check(mixed + two_partition_values('amount') + ' WHERE false')
         native_advanced_check(mixed + two_partition_values('NULL::BIGINT'))

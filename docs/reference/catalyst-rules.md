@@ -187,9 +187,9 @@ Task 片段按 DuckDB `STATE_EXPORT` 模式与 `AGGREGATE_STATE` 返回类型识
 
 断言依据：同值排序行的RANGE前缀必须共享peer聚合结果；ROWS前缀按实际行域累计；完整窗口不可被候选前缀截断；空输入零行，非空全NULL组COUNT(value)=0而SUM/AVG/MIN/MAX为NULL；重复文件/行保持bag，函数输出沿原生类型/nullable。新增正式compile默认/可选关闭、绑定和拒绝断言源码，以及独立注册的双Worker聚合窗口用例（完整/ROWS/RANGE、Single/Hash、NULL、重复文件/行、typed空输入、重放）；业务expected由独立DuckDB FULL窗口SQL和双向EXCEPT ALL给出，不从actual回填。所有新增断言均未编译、未运行；两位独立agent在完整隔离快照该快照的静态复审未发现可操作问题。正向参数主要是BIGINT，不能外推全部既有类型；默认/关闭仅为compile断言，网络矩阵显式关闭AQE。WGL父级重绑定现已按[原owner](spark-plan.md#native-window-group-limit)补源码，仍未编译/运行，真实child图扩展仍归[输入包](rdd-core.md#native-general-window-input)；本包不据源码或历史ranking结果声称运行贯通。
 
-### WindowGroupLimit Final 父级重绑定收口（源码，未运行）
+### WindowGroupLimit Final 父级重绑定
 
-本包只修已授权的Final → Window接缝。Root cause、完成条件、阶段/排序/函数身份与范围、断言依据集中维护在[候选执行owner](spark-plan.md#native-window-group-limit)：Window重证Final自身Sort与既有ROW_NUMBER定义；原Partial/Final/Hash、同query完整layout、实际Final cutoff及普通Sort/Single分支保留。原生BIGINT谓词仍按源IntegerLiteral资格保守不推导；正式compile默认/排除路径证明普通Window合法，显式候选链另承担Final回归。既有单键/ROW_NUMBER/N≤1000门禁不放宽，无新Stage、Worker数据协议或DuckDB补丁。仅静态源码与新增未运行断言，不把生产者推导资格、默认接入和运行验证合并为“已支持”。
+本包只修已授权的Final → Window接缝。Root cause、完成条件、阶段/排序/函数身份与范围、断言依据集中维护在[候选执行owner](spark-plan.md#native-window-group-limit)：Window重证Final自身Sort与既有ROW_NUMBER定义；原Partial/Final/Hash、同query完整layout、实际Final cutoff及普通Sort/Single分支保留。原生 BIGINT 的受限推导见[规则说明](#infer-window-group-limit)。既有单键/ROW_NUMBER/N≤1000门禁不放宽，无新Stage、Worker数据协议或DuckDB补丁。仅静态源码与新增未运行断言，不把生产者推导资格、默认接入和运行验证合并为“已支持”。
 
 ### 可选或专项能力
 
@@ -3254,7 +3254,7 @@ Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorre
 | 所属模块 / 待办与阻塞 | 影响及完成条件 |
 |---|---|
 | optimizer / 默认Operator Optimization组 | 三个真实Rule已有独立入口，完整默认组仍缺上列未迁规则，不安装规则子集或noop放行；全部原位置规则及依赖闭合后再装配原完整序列 |
-| optimizer / 其他窗口规则 | [LimitPushDownThroughWindow原规则及六规则组合](#limit-push-down-through-window)已迁；[OptimizeWindowFunctions与native NthValue](#optimize-window-functions)已迁限定源形状；[InferWindowGroupLimit源匹配与五规则组](#infer-window-group-limit)已接，native BIGINT谓词资格仍待补。具体排名节点/native前置归[表达式owner](catalyst-expressions.md#ranking-window-functions)，完整默认组与生产WindowExec/Task仍缺；不把已有结构规则或限定native组合称为完整Window优化覆盖 |
+| optimizer / 其他窗口规则 | [LimitPushDownThroughWindow原规则及六规则组合](#limit-push-down-through-window)已迁；[OptimizeWindowFunctions与native NthValue](#optimize-window-functions)已迁限定源形状；[InferWindowGroupLimit源匹配与五规则组](#infer-window-group-limit)已接，原生 BIGINT 仅支持下述单键 ROW_NUMBER。具体排名节点/native前置归[表达式owner](catalyst-expressions.md#ranking-window-functions)，完整默认组与生产WindowExec/Task仍缺；不把已有结构规则或限定native组合称为完整Window优化覆盖 |
 | expressions/analysis / 具体函数及Python | 本规则只消费已有描述，函数builder、Python域及未覆盖类型细节仍由原owner明确拒绝；不阻塞本组结构接口，也不声称SQL已支持 |
 | spark_task/DuckDB / 真正数据路径阻塞 | 完整窗口Task lowering与frame/rank语义仍见[物理窗口主干](spark-plan.md#window-planning)，本组没有解除该阻塞或改变Task内执行边界 |
 
@@ -3875,7 +3875,7 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 覆盖spark_optimizer、原SparkPlanner、父Optimizer框架及module_boundaries；日常构建准备prepared。新测试验证克隆身份/顺序/重复/双向独立、真实规则动态消费及排除、原谓词下推批次、各必要组明确拒绝、九项保护名单和有限并发发布。未运行真实Session/PG、数据源/Task/Stage/MPP、长期压力或竞争检测。该具名报告闭合的是执行层长期结构和原两个限定批次消费合同；后续完整Infer window group limit组见下节，logical-optimizer仍“移植中”。
 
-原owner待办及退出条件：扫描/写入与metadata规则按相应源模块补齐并安装真实目录/扫描消费者；PartitionPruning、runtime filtering、MergeScalarSubqueries和Python/非Python边界须逐项核core职责与DuckDB/PG替代，不能将整个混合批次默认当空；[InferWindowGroupLimit及完整原五规则组](#infer-window-group-limit)已接源形状/真实原批次消费者，native BIGINT谓词推导仍未接；[ReplaceCTERefWithRepartition原末批](#replace-cte-ref-with-repartition)已接共享计划/输出身份及物理复用消费者；真实Shuffle/Stage接线仍缺；SessionStateBuilder/真实配置/Planner/完整默认组接通后做范围匹配组合验证。类型、额外函数与非阻塞分支留对应表达式/native owner，不要求本批补齐，也不从最终目标删除。
+原owner待办及退出条件：扫描/写入与metadata规则按相应源模块补齐并安装真实目录/扫描消费者；PartitionPruning、runtime filtering、MergeScalarSubqueries和Python/非Python边界须逐项核core职责与DuckDB/PG替代，不能将整个混合批次默认当空；[InferWindowGroupLimit及完整原五规则组](#infer-window-group-limit)已接源形状/真实原批次消费者，原生 BIGINT 受限推导见该节；[ReplaceCTERefWithRepartition原末批](#replace-cte-ref-with-repartition)已接共享计划/输出身份及物理复用消费者；真实Shuffle/Stage接线仍缺；SessionStateBuilder/真实配置/Planner/完整默认组接通后做范围匹配组合验证。类型、额外函数与非阻塞分支留对应表达式/native owner，不要求本批补齐，也不从最终目标删除。
 
 
 <a id="infer-window-group-limit"></a>
@@ -3893,15 +3893,14 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 | rewrite / bound | limit<=threshold且child.maxRows未知或严格大于limit才改写；正数的未分区RowNumber且严格低于topK阈值用原Limit，否则WindowGroupLimit。保留原Filter、Window完整字段/输出；非正数构造同输出/streaming标志的空LocalRelation，不增加Gather或普通算子间物化 |
 | source full batch | `SparkOptimizer::infer_window_group_limit_batch`安装原Once五条：本规则→LimitPushDown→LimitPushDownThroughWindow→EliminateLimits→ConstantFolding；使用同一OptimizerServices阈值、native evaluator/Least binder及原配置唯一权威的Count folding保护。缺必要native evaluator时明确拒绝；Least等额外能力仍在实际未支持路径拒绝，不另设规则替换槽 |
 
-**当前类型边界必须区分：** 固定Spark排名返回INTEGER，而本项目排名元数据忠实采用DuckDB实际BIGINT；现有native comparison binder要求两侧相同类型。因此INTEGER源码谓词形状可由本规则处理，但当前真实native BIGINT排名谓词通常具有BIGINT常量，不命中IntegerLiteral，保留合法原计划。首次新测试暴露异型比较绑定拒绝，没有为了绿测改生产literal匹配或压窄排名类型。结构测试的INTEGER谓词是源形状的未绑定描述，不是已分析native查询；原生测试用真实BIGINT谓词及独立DuckDB SQL，**未证明native WindowGroupLimit推导已接通**。该非主干类型资格留本owner与[表达式owner](catalyst-expressions.md#ranking-window-functions)，不阻塞继续迁其它框架职责，也不从最终目标删除。
+**原生 BIGINT 上界**　Spark 4.0.1 的 `IntegerLiteral` 仍仅识别 INTEGER。Lemo 的 ROW_NUMBER 返回 BIGINT。[原生适配](../../modules/query/catalyst/src/optimizer/infer_window_group_limit.cpp)只在后端已绑定、一个窗口表达式且只有一个分区键时，额外识别 ROW_NUMBER 与非空 BIGINT 字面量的单个直接上界比较。允许等号、严格或非严格上界及其反向写法。先检查字面量在 1–1000 内，再对严格上界减一，结果不足 1 时放弃候选。继续执行原有窗口帧、排序、输入和后端资格检查。保留最终 Window 和原过滤，不转换排名类型。Rank、DenseRank、多键、超限和未折叠的 Cast 不享受该扩展。开关与验证见 [O11](query-parameters.md#logical)。
 
-[直接测试](../../modules/query/catalyst/tests/infer_window_group_limit_test.cpp)核六方向/合取最小值/ExprId、INT32_MIN wrap、阈值关闭及等值边界、未知maxRows、RowNumber优先、立即group去重、空关系schema/streaming标志（仅描述）、扩张Count与SizeBased负向、精确frame/order资格。空关系按输出身份/类型比较，不能以Alias.toAttribute每次产生的C++指针是否相同代替源属性相等。native部分核三排名×分区与不分区BIGINT谓词的NULL/重复结果袋、保守不推导及其独立SQL对照；完整原Once组的真实Limit-through-Window重写、ConstantFolding/EliminateLimits和可选规则排除有实际RuleExecutor消费者。未提供或测试生产WindowGroupLimit backend，没有测试替代该后端的私有模拟计算。
+[直接测试](../../modules/query/catalyst/tests/infer_window_group_limit_test.cpp)核六方向/合取最小值/ExprId、INT32_MIN wrap、阈值关闭及等值边界、未知maxRows、RowNumber优先、立即group去重、空关系schema/streaming标志（仅描述）、扩张Count与SizeBased负向、精确frame/order资格。空关系按输出身份/类型比较，不能以Alias.toAttribute每次产生的C++指针是否相同代替源属性相等。native部分核三排名×分区与不分区BIGINT谓词的NULL/重复结果袋、保守不推导及其独立SQL对照；完整原Once组的真实Limit-through-Window重写、ConstantFolding/EliminateLimits和可选规则排除有实际RuleExecutor消费者。该组无生产后端。原生执行另见[双 Worker 对照](../../modules/query/integration/tests/native_window_rdd_execution_test.cpp)。
 
-最终范围匹配验证见本批七项记录，覆盖新规则、SparkOptimizer及受C++虚基类适配影响的原Limit/排名/窗口表达式/解析与模块边界。日常准备在最终测试注册/fixture修订前，只作准备证据。初期注册重复、缺头文件与fixture构造在执行前失败；随后新规则测试暴露异型比较绑定与指针身份断言问题，已分别澄清类型边界和修正源属性比较，历史失败不写成产品通过；原报告均保留在同日期runner目录。完整默认Optimizer仍在其它必要组拒绝，未跑PG/MPP/AQE或跨实例恢复。
+原框架迁移时的验证见本批七项记录，覆盖新规则、SparkOptimizer及受C++虚基类适配影响的原Limit/排名/窗口表达式/解析与模块边界。日常准备在最终测试注册/fixture修订前，只作准备证据。初期注册重复、缺头文件与fixture构造在执行前失败；随后新规则测试暴露异型比较绑定与指针身份断言问题，已分别澄清类型边界和修正源属性比较，历史失败不写成产品通过；原报告均保留在同日期runner目录。完整默认Optimizer仍在其它必要组拒绝，未跑PG/MPP/AQE或跨实例恢复。
 
 | 原owner剩余项 | 影响与完成条件 |
 |---|---|
-| 本规则 / native INTEGER↔BIGINT限界资格 | 核对PG/DuckDB真实比较提升、literal范围/溢出、排名及早停的错误域，再提供明确资格的adapter；用已绑定谓词驱动真实本规则与WindowGroupLimit backend做改写前后/关闭优化对照。当前不擅自接受任意BIGINT或Cast常量 |
 | 表达式 / SizeBasedWindowFunction与其具体函数 | 分类及n身份已接；PercentRank/NTile等正式描述、native实现、n跨Task计划编码与恢复按[原owner](catalyst-expressions.md#ranking-window-functions)补齐；测试分类fixture不表示函数实现 |
 | execution / 默认组合与生产消费者 | 原五规则组已完整装配，默认SparkOptimizer其它core组、Session配置、Window/WindowGroupLimit Task与Stage backend仍未齐；必须有真实上下游及相配验证才能升级模块闭合 |
 

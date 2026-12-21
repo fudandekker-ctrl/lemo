@@ -1,3 +1,4 @@
+#include "lemo/common/query_partitions.h"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/protocol/result_wire.hpp"
@@ -50,7 +51,8 @@ std::string ClusterClient::describe_native(const std::string &principal,const st
     wire_text::require(result.size()<=512*1024,"native description response too large");return result;
 }
 std::string ClusterClient::explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan) {
-    wire_text::require(!principal.empty() && principal.size()<=256 && partitions>0 && partitions<=10000 && plan.size()<=512*1024,"invalid plan explanation request");
+    wire_text::require(valid_query_partitions(partitions), query_partitions_error);
+    wire_text::require(!principal.empty() && principal.size()<=256 && plan.size()<=512*1024,"invalid plan explanation request");
     wire::PlanExplanationRequest request;request.set_principal(principal);request.set_partitions(partitions);request.set_plan(plan);
     const auto response=metadata_read<wire::PlanExplanationResponse>(endpoint_,timeout_ms_,request,&wire::Cluster::Stub::ExplainPlan);
     if(response.has_error())throw ResultFetchError(response.error().sqlstate(),response.error().message());
@@ -58,12 +60,14 @@ std::string ClusterClient::explain_plan(const std::string &principal,uint32_t pa
     wire_text::require(result.size()<=512*1024,"plan explanation response too large");return result;
 }
 std::string ClusterClient::submit_plan(uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor) {
+    wire_text::require(valid_query_partitions(partitions), query_partitions_error);
     validate_native_query(plan);wire::SubmitPlanRequest request;request.set_submission_version(1);request.set_partitions(partitions);
     request.set_principal(principal);*request.mutable_plan()=protobuf::to_wire(plan);
     const auto response=call<wire::QuerySubmission>(request,cursor?&wire::Cluster::Stub::SubmitCursorPlan:&wire::Cluster::Stub::SubmitPlan);
     wire_text::require(!response.query_id().empty(),"missing server query ID");return response.query_id();
 }
 std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan,bool pg_receipt) {
+    wire_text::require(valid_query_partitions(partitions), query_partitions_error);
     wire_text::require(plan.insert_target.has_value(),"missing write target");
     validate_statement(plan);
     wire::SubmitWritePlanRequest request;request.set_submission_version(plan.preserve_import_file ? 10 : !plan.import_files.empty() ? 9 : plan.overwrite_scope ? 8 : plan.rewrite_partition ? 7 : !plan.rewrite_files.empty() ? 6 : plan.cow_update ? 5 : plan.cow_delete ? 4 : pg_receipt ? 3 :

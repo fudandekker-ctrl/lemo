@@ -696,8 +696,6 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             fixture_sources[name]=[path]
         for name,path in using_files.items():fixture_sources[name]=[path]
-        if args.case=='optimizer':master_args.extend(['--query-optimizer-rule','join-order=on'])
-        if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
         # The lineage and branch-switch assertions require initial SMJ inputs
         # even when the fixture tables are small enough for automatic broadcast.
@@ -764,8 +762,7 @@ def main():
             if result_read_loss:
                 os.environ['LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY'] = str(root / 'result-diagnostics')
             os.environ.update(LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES='0',
-                              LEMO_WORKER_SHUFFLE_STORAGE_MODE='direct',
-                              LEMO_WORKER_SHUFFLE_BUFFERING_MODE='immediate')
+                              LEMO_WORKER_SHUFFLE_STORAGE_MODE='direct')
             endpoint = start([args.aqe_fixture.resolve(), '--pg-reused-join-loss' if args.case == 'spark-join-aggregate-reuse-loss-first'
                               else '--pg-dual-join-loss-first' if args.case == 'spark-join-aggregate-loss-first'
                               else '--pg-dual-join-loss-second' if dual_join_loss
@@ -911,14 +908,11 @@ def main():
                         for policy in fixed_policies:
                             policy_master(policy, execute=True)
                     else:
-                        modes = ('on', 'off', 'sort', 'sort_off') if wanted_group == 'error' or case.startswith(('deferred_', 'hidden_wide_')) else ('on', 'off')
-                        for mode in modes:
-                            policy = [] if wanted_group == 'error' else ['--aqe', 'off']
-                            policy += ['--native-optimizer-rule', 'distributed-topn='+('on' if mode in ('on', 'sort') else 'off')]
-                            if mode in ('sort', 'sort_off'):
-                                policy += ['--native-optimizer-rule', 'top-n=off']
+                        from pg_resident_special_read_cases import distributed_topn_policy
+                        for mode in ('on', 'off'):
+                            policy = distributed_topn_policy(mode, default_aqe=wanted_group=='error')
                             policy_master(policy, execute=True)
-                        assert len(policy_masters) <= 4, 'TopN policy pool exceeded the existing four-policy peak'
+                        assert len(policy_masters) <= 2, 'TopN policy pool exceeded the two distributed policies'
                     active_case_root = fixture_root
                 if args.shared_protocol_permissions:
                     from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES
@@ -972,7 +966,7 @@ def main():
                         release=release_shared_cli_query,
                         drain=drain_shared_queries, retain_policies=pooled)
                     if pooled:
-                        assert len(policy_masters) <= (len(fixed_policies) if fixed_policies else 4)
+                        assert len(policy_masters) <= (len(fixed_policies) if fixed_policies else 2)
                         (case_root/'policy-pool.json').write_text(json.dumps({
                             'generation':pool_generation, 'group':pool_group,
                             'policies':[{'options':list(key[:-1]), 'endpoint':entry[0], 'directory':str(entry[1])}
@@ -1016,19 +1010,22 @@ def main():
             query('SET trace = on')
         trace_session_queries={'on':[],'off':[]}
         policy_masters={}
+        policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning',
+                     '--state-aggregates','--auto-broadcast','--auto-broadcast-threshold-bytes','--non-equi-broadcast-max-rows',
+                     '--query-source-partition-bytes'}
         def native_request(options):
             assert len(options)%2==0,options
             saved=None;partitions=2;policy=[]
             registered={name:str(paths[-1]) for name,paths in fixture_sources.items()}
             for key,value in zip(options[::2],options[1::2]):
                 if key=='--native-query':assert saved is None; saved=Path(value)
-                elif key=='--partitions':partitions=int(value)
+                elif key=='--query_partitions':partitions=int(value)
                 elif key=='--shared-table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
-                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning','--state-aggregates'),key
+                    assert key in policy_keys,key
                     policy.extend([key,str(value)])
-            assert saved is not None and 1<=partitions<=10000,options
+            assert saved is not None and 1<=partitions<=4096,options
             return saved,partitions,policy
         def policy_master(policy,execute=False):
             from parameter_names import NAMES
@@ -1042,7 +1039,6 @@ def main():
                 # Source and authorization configuration is shared; every replay
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
-                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning','--state-aggregates'}
                 canonical_policy_keys = {names[key] for key in policy_keys}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
                     if option not in canonical_policy_keys:
@@ -1091,7 +1087,7 @@ def main():
         def execute_native(job,options):
             saved,partitions,policy=native_request(options);address,directory=policy_master(policy,execute=True)
             output=run([binary,'cluster-sql',address,job,'--query-native-plan-file',saved,'--query-principal',getpass.getuser(),
-                        '--query-partitions',str(partitions)])
+                        '--query_partitions',str(partitions)])
             identity=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
             if args.shared_native_cases:
                 shared_cli_queries.append((address, identity))
@@ -2329,7 +2325,8 @@ print(json.dumps(result))
         if args.case=='statistics-contract':
             from pg_resident_special_read_cases import run_statistics_contract
             def execute_special_case(case_root, duckdb_cursor):
-                run_statistics_contract(args=args, binary=binary, explain_native=explain_native, literal=literal, query=query, root=case_root, statistics_tables=statistics_tables, table_ids=statistics_table_ids)
+                run_statistics_contract(args=args, binary=binary, db=duckdb_cursor,
+                    execute_native=execute_native, observed_native_plan=observed_native_plan, explain_native=explain_native, literal=literal, query=query, root=case_root, statistics_tables=statistics_tables, table_ids=statistics_table_ids)
             if args.shared_native_cases:
                 run_shared_resident_cases(execute_special_case)
             else:
@@ -3085,7 +3082,7 @@ print(json.dumps(result))
                         elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                command=['--native-query',saved,'--partitions','3']
+                command=['--native-query',saved,'--query_partitions','3']
                 for table,path in mapping.items():command.extend(['--shared-table',table+'='+str(path)])
                 physical=explain_native(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
                 if label=='window':assert 'complete keyed domains after typed composite partition-key Project' in physical,(sql,physical)
@@ -3169,7 +3166,7 @@ print(json.dumps(result))
                 assert actual==expected,(sql,actual,expected)
                 bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if safe_key else ['auto']:
-                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--query_partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     if safe_key:
@@ -3180,7 +3177,7 @@ print(json.dumps(result))
                             assert broadcasts==1,(predicate,strategy,described)
                     if safe_key:
                         job=root/('computed-execution-'+str(len(evidence)))
-                        output=execute_native(job,['--native-query',bound,'--partitions','3','--join-strategy',strategy])
+                        output=execute_native(job,['--native-query',bound,'--query_partitions','3','--join-strategy',strategy])
                         result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                         observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                         assert [[None if v is None else str(v) for v in row] for row in observed]==expected,(predicate,strategy,observed,expected)
@@ -3202,9 +3199,8 @@ print(json.dumps(result))
             expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
             saved=root/'computed-switches.bound';saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
             for reuse in ['on','off']:
-                options=['--native-query',saved,'--partitions','3','--join-strategy','shuffle',
-                         '--reuse-hash-partitioning',reuse,'--native-optimizer-rule','join-order=off',
-                         '--native-optimizer-rule','build-side-probe-side=off','--native-optimizer-rule','unused-columns=off']
+                options=['--native-query',saved,'--query_partitions','3','--join-strategy','shuffle',
+                         '--reuse-hash-partitioning',reuse]
                 described=explain_native(options)
                 assert any(line.startswith('exchange ') and 'kind 0 ' in line for line in described.splitlines()),described
                 job=root/('computed-switches-'+reuse);output=execute_native(job,options)
@@ -3536,7 +3532,7 @@ print(json.dumps(result))
                 sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6'
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto','broadcast-right']:
-                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--query_partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     gathers=sum(row[row.index('kind')+1]=='2' for row in exchanges)
@@ -3551,7 +3547,7 @@ print(json.dumps(result))
             for table,field,file in typed_keys:
                 sql=typed_join(table,field,ordered=False)
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                described=explain_native(['--native-query',bound,'--shared-table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
+                described=explain_native(['--native-query',bound,'--shared-table',table+'='+str(file),'--query_partitions','3','--join-strategy','auto'])
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                 assert hashes==2 and broadcasts==0,(table,field,described)
@@ -3802,7 +3798,7 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('LEMO_NATIVE_QUERY '),path
-                explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+                explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
             query('CREATE SEQUENCE public.cte_inline_calls')
@@ -3855,7 +3851,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
                 observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
@@ -3907,7 +3903,7 @@ print(json.dumps(result))
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3'])
                 if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
                 saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved),'partial_merge_expected':partial})
@@ -3967,7 +3963,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert value is not None and (math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12)),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
             # Independent positive/negative affine data and native zero-variance behavior.
             finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
@@ -4024,7 +4020,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3'])
                 assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
@@ -4095,7 +4091,7 @@ print(json.dumps(result))
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3'])
                 if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
                 output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
             query('PREPARE distinct_parameter(integer) AS SELECT DISTINCT $1 AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
@@ -4136,7 +4132,7 @@ print(json.dumps(result))
                             elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                             else:assert value==str(reference),(sql,value,reference)
                     path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
+                    physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
                     output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
             for sql in [
                 'SELECT active,label,COUNT(id,MOD(1,id-id)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
@@ -4168,7 +4164,7 @@ print(json.dumps(result))
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
                 rows=query(sql);assert rows==expected,(sql,rows,expected)
                 path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                described=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
+                described=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--query_partitions','3'])
                 assert ('partial/merge' in described)==partial,(sql,partial,described)
                 physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
                 evidence.append({'sql':sql,'rows':rows,'partial_merge':partial,'physical_plan':str(physical)})
@@ -4543,7 +4539,7 @@ print(json.dumps(result))
                 expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
                 for reuse in ['on','off']:
                     job=root/('codec-lineage-'+reuse)
-                    output=execute_native(job,['--native-query',saved,'--partitions','3',
+                    output=execute_native(job,['--native-query',saved,'--query_partitions','3',
                         '--reuse-hash-partitioning',reuse])
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                     actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
@@ -4684,7 +4680,7 @@ print(json.dumps(result))
             bound=root/'float32-shuffle-join.bound'
             bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(floating_join)+')')[0][0])
             described=explain_native(['--native-query',bound,'--shared-table','real_numbers='+str(real_file),
-                                      '--partitions','3','--join-strategy','auto'])
+                                      '--query_partitions','3','--join-strategy','auto'])
             exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
             hash_exchanges=sum(row[row.index('kind')+1]=='0' for row in exchanges)
             assert hash_exchanges==2,described

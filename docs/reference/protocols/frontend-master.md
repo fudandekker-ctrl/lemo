@@ -24,7 +24,7 @@
 
 `ClusterClient` 对 DescribeNative、ExplainPlan、ReadContext 的 `RESOURCE_EXHAUSTED` 最多尝试 8 次，退避从 2ms 翻倍至 20ms，各次发送共用原调用超时预算。其他传输状态及结构化 SQLSTATE 不自动重试；查询和写入提交仍只发送一次。
 
-集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
+集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，`partitions` 承载 `query_partitions`，范围 1..4096，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
 <a id="query-submission-identity"></a>
 查询 ID 由 master 以本次服务启动身份和内部递增编号生成，只表达唯一身份，不参与执行或完成顺序。每次提交创建新查询；提交不携带查询 ID，也不自动重放。提交回复丢失时执行结果未知，客户端主动重做属于新查询；未取得 ID 的查询由消费租约回收。后续 request_id 字段均指返回的查询 ID。取消只作用于已登记查询；释放成功或租约清理完成后移除登记，未知、已释放或已过期 ID 明确拒绝，不保存历史取消/释放集合。写入 operation_id 由客户端在提交前生成，独立于查询 ID，事务层继续负责提交确认和幂等；提交未知不能盲目以新 operation_id 重写。
@@ -385,7 +385,7 @@ Statement Describe、Portal Describe 和实际返回共用已冻结签名；不�
 LEMO_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "LEMO_BOUND_PLAN ..."
 ```
 
-计划也可使用本页原生 Query 信封。partitions 为 1..10000（原生编译另受 1..4096 合同约束），
+计划也可使用本页原生 Query 信封。`partitions` 承载 `query_partitions`，范围 1..4096，
 principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 transport 消息限制。
 请求没有 query/request ID，不登记 Query、不入队、不建立结果游标或执行目录，
 不调用 write resolver，也不联系 Worker。master 解码后调用同一 `ClusterPlanResolver`，

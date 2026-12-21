@@ -14,6 +14,12 @@ struct NativeBroadcastPartitionPruning {
     uint32_t field, build_stage, build_port, build_column, scan_stage, scan_port, exchange;
 };
 
+// Exact membership from an existing Broadcast to an exclusive upstream scan.
+// Coordinates belong only to the lowered plan that proved the candidate.
+struct NativeBroadcastRowFilter {
+    uint32_t build_stage, build_port, build_column, scan_stage, scan_port, scan_column, exchange;
+};
+
 // Compiler/frontend metadata, not result rows or an owner-local planning graph.
 // Storage labels remain independent of public names and repeated output slots.
 struct NativeReadCompilationResult {
@@ -22,5 +28,6 @@ struct NativeReadCompilationResult {
     catalyst::PlanSchema public_schema;
     std::vector<catalyst::ExprId> output_expr_ids;
     std::vector<NativeBroadcastPartitionPruning> partition_pruning;
+    std::vector<NativeBroadcastRowFilter> row_filters = {};
 };
 } // namespace lemo

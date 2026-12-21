@@ -121,7 +121,7 @@ Shuffle 的数据与失败行为见[功能契约](../../design/execution/shuffle
 
 ## 扫描分区边界
 
-`lemo master` 的生产扫描使用固定范围 provider；行组切分、小文件打包的当前能力、编译选项默认值、适用元信息及容量回退统一见[扫描规划](../scan-planning.md#数据流与接口)。扫描分区数与 Shuffle 的 `--partitions` 分开，不从实时 Worker 数动态重规划。
+`lemo master` 的生产扫描使用固定范围 provider；行组切分、小文件打包的当前能力、编译选项默认值、适用元信息及容量回退统一见[扫描规划](../scan-planning.md#数据流与接口)。`query_partitions` 同时提供初始 Shuffle 桶数和扫描小文件合并的参考并行度，实际扫描分片数由文件和行组决定。见[查询分区参数](../configuration.md#pg-会话参数)。
 
 固定范围按文件 occurrence 保留身份；无适用元信息时保留相应整文件读取，关闭两项来源分区优化或符合条件的容量回退仍可使用逐 occurrence 整文件计划。空来源为一个有 Schema 的空分区。范围编码与 Worker 读取边界见 [Task25](task.md#task-v25-原生文件行范围)。
 

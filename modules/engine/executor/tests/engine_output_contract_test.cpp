@@ -195,6 +195,66 @@ TEST_F(EngineOutput, ResourceUpdatesConvergeAndInvalidUpdatesPreserveBudget) {
     EXPECT_FALSE(db->resources().process_partial);
     EXPECT_EQ(scalar("SELECT 42::UBIGINT"),42u);
 }
+TEST_F(EngineOutput, PartialSchedulingAndThreadsFollowInstanceAcrossConnections) {
+    DuckDBExecutor sibling(instance);
+    auto target = instance->resources();
+    for (const bool partial : {false, true, false}) {
+        target.process_partial = partial;
+        target.threads = partial ? 1 : 2;
+        instance->configure(target);
+        const auto sql = std::string("SELECT 1 WHERE current_setting('scheduler_process_partial') = ") +
+            (partial ? "true" : "false") + " AND current_setting('threads') = " + std::to_string(target.threads);
+        EXPECT_EQ(db->query(sql).rows, 1u);
+        EXPECT_EQ(sibling.query(sql).rows, 1u);
+        EXPECT_EQ(scalar("SELECT sum(i)::UBIGINT FROM range(100000) t(i)"), 4999950000ULL);
+    }
+}
+
+TEST_F(EngineOutput, FailedMemoryShrinkPreservesConfigBufferPoolAndData) {
+    auto target = instance->resources();
+    target.memory_bytes = 64ULL << 20;
+    target.max_temp_bytes = 0;
+    target.threads = 1;
+    instance->configure(target);
+    db->query("CREATE TABLE retained AS SELECT hash(i) AS v FROM range(1000000) t(i)");
+    ASSERT_GT(instance->memory_used(), 1ULL << 20);
+    target.memory_bytes = 1ULL << 20;
+    try {
+        instance->configure(target);
+        FAIL() << "shrink succeeded despite live data and disabled spill";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string(error.what()).find("updating memory_limit:"), std::string::npos) << error.what();
+    }
+    EXPECT_EQ(instance->resources().memory_bytes, 64ULL << 20);
+    EXPECT_EQ(scalar("SELECT (current_setting('memory_limit') = '64.0 MiB')::UBIGINT"), 1u);
+    EXPECT_EQ(scalar("SELECT (memory_limit = '64.0 MiB')::UBIGINT FROM pragma_database_size()"), 1u);
+    EXPECT_EQ(scalar("SELECT count(*)::UBIGINT FROM retained"), 1000000u);
+    target.memory_bytes = 32ULL << 20;
+    instance->configure(target);
+    EXPECT_EQ(scalar("SELECT (memory_limit = '32.0 MiB')::UBIGINT FROM pragma_database_size()"), 1u);
+}
+
+TEST_F(EngineOutput, PositiveSpillLimitExhaustionReleasesTemporaryBlocks) {
+    auto target = instance->resources();
+    ASSERT_FALSE(target.max_temp_bytes);
+    target.threads = 1;
+    target.memory_bytes = 4000000;
+    target.max_temp_bytes = 256ULL << 10;
+    instance->configure(target);
+    db->query("SET force_compression='uncompressed'");
+    try {
+        db->query("CREATE TABLE too_large AS SELECT hash(i) AS v FROM range(1000000) t(i)");
+        FAIL() << "spill exceeded the configured limit";
+    } catch (const DuckDBQueryError &error) {
+        EXPECT_NE(std::string(error.what()).find("failed to offload data block"), std::string::npos) << error.what();
+    }
+    EXPECT_EQ(scalar("SELECT coalesce(sum(size), 0)::UBIGINT FROM duckdb_temporary_files()"), 0u);
+    EXPECT_EQ(scalar("SELECT count(*)::UBIGINT FROM duckdb_tables() WHERE table_name='too_large'"), 0u);
+    target.max_temp_bytes.reset();
+    instance->configure(target);
+    EXPECT_EQ(scalar("SELECT 42::UBIGINT"), 42u);
+}
+
 TEST_F(EngineOutput, SharedInitializationIsOncePerInstanceAndFailureRetryable) {
     DuckDBExecutor sibling(instance);unsigned calls=0;
     EXPECT_THROW(db->initialize_shared("retry",[&]{++calls;throw std::runtime_error("initializer");}),std::runtime_error);

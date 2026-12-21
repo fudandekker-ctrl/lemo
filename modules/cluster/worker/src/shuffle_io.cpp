@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
@@ -694,6 +695,11 @@ struct ShuffleReadBudget::Executor {
             if(std::string(setting)!="0" && std::string(setting)!="1")throw std::invalid_argument("invalid LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");
             batch_fetch=std::string(setting)=="1";
         }
+        if (lemo_query_trace_enabled()) capture_log([&] {
+            LogRecord record("worker", "shuffle_io", "DEBUG", "shuffle_fetch_policy");
+            record.field("worker_shuffle_batch_fetch_enabled", batch_fetch);
+            emit_log(std::clog, std::move(record));
+        });
         try {
             // Job storage is bounded and allocated before readers start.
             // Per-owner admission accounting allocation failures are caught

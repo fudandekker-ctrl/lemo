@@ -150,7 +150,7 @@ Execution 只消费该叶接口；`compilation_diagnostic.hpp` 在外层将其�
 | FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次成功预留及其等待时间 | 与 Attempt pending 不同：事件证明预留成功，Worker 接纳需另查 Attempt 状态；不新增轮询事件 |
 | StageOutputTracker / `materializations.log` | 打开/关闭、每个实际新 generation 的 ready、实际选中输出失效 | 幂等 complete 不重发 ready；重复 invalidate 返回 false 不输出；补算 generation 不合并 |
 | Registry / master 进程日志 | `member_registered/lost/drained/resumed/state`，包含 endpoint、worker_id、incarnation、registration | 相同注册重放、相同 drain/resume 和稳定心跳不重发；slots/就绪状态变化记录 member_state；新注册代独立记录 |
-| QueryService / master 进程日志 | `result_cursor_opened/closed`、`result_fetch_failed`、`result_lease_renewal_failed/recovered`、`remote_result_release_unconfirmed` | 游标重开/重复 close 不重复；连续相同 sequence/sqlstate/message 的消费错误不重发，错误变化保留；续租每个 owner 只记错误变化及恢复；结果释放替代隐式游标销毁的结束边界 |
+| QueryService / master 进程日志 | `result_cursor_opened/closed`、`result_fetch_failed`、`result_lease_renewal_failed/recovered`、`remote_result_release_unconfirmed` | 远端游标打开时记录实际配置的 `remote_result_read_timeout_ms`，本地和空结果游标省略。游标重开/重复 close 不重复；连续相同 sequence/sqlstate/message 的消费错误不重发，错误变化保留；续租每个 owner 只记错误变化及恢复；结果释放替代隐式游标销毁的结束边界 |
 | Worker / 根目录 `logs/worker.log` 与既有进程事件 | 本地候选发布、HDFS 汇总、Attempt 失败/取消、清理失败和恢复 | error_reported 保留一次终止错误；cleanup_reported 保留首次文件清理失败及恢复；维护循环按 phase/实际 scope 抑制连续相同异常，异常变化及不再抛异常时的 *_recovered 独立记录，后者只说明该轮调用正常返回，不证明全部文件已回收；master 失联/重试日志不能替代 Worker 的本地事实 |
 | Coordinator / `cleanup.log`；QueryService / master 进程日志 | Worker close、资源/本地清理、未确认释放、查询清理失败及 query_released | 不存在的本地临时路径不记 removed；Query 清理连续相同错误不重发，不同错误保留；失败后最终释放标记 cleanup_recovered；远端未确认不能记为清理成功 |
 

@@ -147,11 +147,12 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 
 优化参数配置在 `master`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
+- 固定扫描的[四项 Master 设置](../../reference/configuration.md#master-查询规划)独立控制行组和整文件策略。测试逐文件读取时，同时设置 `--query-source-row-group-splitting-enabled off` 和 `--query-source-small-file-packing-enabled off`。比较 Shuffle 时保持这两个设置和输入快照一致。
 - `--query-state-aggregates-enabled on|off`：默认 `on`，对已准入的普通聚合选择 Partial／Final。`off` 对普通非 DISTINCT 聚合选择 Complete，直接消费完整原始分组输入：全局聚合必须单分区，分组聚合仍需满足键分布。DISTINCT、含 Expand 的聚合和仅键去重保留各自必要准备链；开关不扩展函数准入，也不关闭分布校验。见[聚合阶段](../../design/physical-plan.md)及[查询策略接线](../../reference/optimizer-framework.md#spark-规划的优化与执行交接)。
 - 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)。
 - `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。原生 Spark source 规划使用同一开关。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭时为计算或继承的多分区 Hash 属性恢复显式 Shuffle；已有直接 ShuffleExchange 边界和单分区输入保持合法，不重复叠加 Exchange。必要分布及排序校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
-- `--query-auto-broadcast-enabled on|off`：控制初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 按 Spark 统计字节判断自动广播资格，并要求已知的非负输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
+- `--query-auto-broadcast-enabled on|off`：控制初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 按 Spark 统计字节判断自动广播资格，并要求已知的非负输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行，即使上限为 18446744073709551615 也要求行数已知）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
 - `--query-optimizer-rule NAME=on|off` 可重复，同名以末次为准。例如 `--query-optimizer-rule filter-pushdown=off --query-optimizer-rule unused-columns=off`。下表列出[各层实际决策位置](../../reference/optimizer-framework.md#可选优化的独立开关)。开启只允许候选参与，仍受适用条件和统计约束。
 
   | 名称 | 默认 | 关闭效果 |
@@ -161,13 +162,11 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
   | `join-order` | on | 排除 `ReorderJoin` 与 `CostBasedJoinReorder`，不强制物理构建侧或开启 CBO |
   | `window-group-limit` | on | 排除 `InferWindowGroupLimit`，保留完整 Window 求值 |
   | `distributed-topn` | on | Spark Planner 跳过 `TakeOrderedAndProjectExec`，走排序及分页路径 |
-  | `build-side-probe-side`、`top-n` | on | 仅禁用 Master 规划实例中 DuckDB 对应的构建侧交换或 TopN 改写 |
-  | `in-clause`、`grouping-sets` | off | 仅禁用该实例 DuckDB 对应的 IN 或分组集改写 |
+  | `runtime-filter` | on | 关闭合格跨阶段扫描的广播键域行过滤，动态分区裁剪与 Catalyst Bloom 过滤独立 |
 
-  后两行不会配置 Worker，也不控制 Catalyst 或分布式策略。旧的 `distributed-grouping-sets`、`closed-input-pushdown`、`runtime-filter` 对 on 和 off 均报错，升级时请从启动参数删除。若仅需控制 DuckDB 分组集改写，直接指定 `grouping-sets`。动态分区裁剪仍按自身配置执行。未知名称或非法值拒绝。
+  见[控制范围 O12](../../reference/query-parameters.md#logical)和[可选扫描准备合同](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。从启动脚本中删除[已退役的 O04–O09](../../reference/query-parameters.md#logical)。分组展开、子查询完整性和基数检查始终执行。未知名称或非法值拒绝。
 - `--query-join-strategy auto|shuffle|broadcast-right` 指定初始 Join 策略请求。显式策略优先于自动选择和 Join hint：`shuffle` 使用合格 SHJ／SMJ，非等值 InnerLike 使用分区配对；`broadcast-right` 固定右侧构建并跳过自动字节及行数门槛。无合法实现的组合明确拒绝。查询统一经过 C++ Spark 规划与能力校验；策略适用条件及历史证据边界见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
-- `--query-aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--query-aqe-rule non-equi-split=off` 单独关闭。`--query-aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
+- <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - Master 固定使用 C++ Spark 规划。超出当前支持范围的查询会返回明确错误。读写入口及迁移范围见[总体架构](../../design/README.md)。
 - 执行侧 AQE 包含兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)。
 

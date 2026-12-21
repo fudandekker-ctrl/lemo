@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "log_capture.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/worker/duckdb_shuffle_writer.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/executor/executor.hpp"
@@ -34,6 +36,11 @@ TEST_P(ShuffleWriterUnit, RoutesNullAndDuplicateRowsWithExactOutputCoordinates) 
     const auto layout = GetParam().layout;
     if (layout == lemo::OutputLayout::Range) schema.push_back({2, "bucket", {lemo::TypeKind::BigInt}, false});
     lemo::TaskOutputPort port{7, layout, 2, 0, layout == lemo::OutputLayout::Range ? 2u : layout == lemo::OutputLayout::RoundRobin ? 0u : 1u};
+    struct WriterTrace {
+        lemo::test::WorkerLogCapture logs{std::cout};
+        int previous = lemo_query_trace_exchange(1);
+        ~WriterTrace() { lemo_query_trace_exchange(previous); }
+    } trace;
     lemo::DuckDBShuffleWriter writer(executor, schema, port, root / "output", root / "output", false, GetParam().mode);
     uint32_t next = 0; lemo::NativeRangeContract range; range.buckets = 2; range.bucket_column = 1; range.keys = {{0, false, true}};
     const std::string input = "SELECT value FROM (VALUES (NULL::BIGINT),(0::BIGINT),(0::BIGINT),(10::BIGINT)) t(value)";
@@ -44,6 +51,10 @@ TEST_P(ShuffleWriterUnit, RoutesNullAndDuplicateRowsWithExactOutputCoordinates) 
         return true;
     });
     std::vector<std::string> hashes; std::vector<lemo::MaterializedShuffleBlock> blocks; const auto outputs = writer.finish(&hashes, &blocks);
+    const auto timing = trace.logs.text();
+    EXPECT_NE(timing.find(R"("event":"shuffle_writer_timing")"), std::string::npos);
+    EXPECT_NE(timing.find(R"("buffered":1,)"), std::string::npos);
+    EXPECT_NE(timing.find(R"("buckets":2,)"), std::string::npos);
     ASSERT_EQ(outputs.size(), 2u);
     ASSERT_EQ(hashes.size(), 2u);
     ASSERT_EQ(blocks.size(), 2u);

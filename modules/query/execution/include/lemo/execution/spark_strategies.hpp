@@ -88,8 +88,10 @@ struct JoinSelectionConfig {
     joins::BroadcastHashJoinOptions broadcast_hash_join;
     bool require_all_cluster_keys = false;
     RequestedJoinStrategy requested_strategy = RequestedJoinStrategy::Auto;
-    uint64_t non_equi_broadcast_max_rows = std::numeric_limits<uint64_t>::max();
-    using Stored = std::tuple<typename catalyst::FieldCodec<catalyst::JoinSelectionOptions>::Stored, int32_t, bool, int32_t, uint64_t>;
+    // Generic Spark selection has no row guard. Native planning supplies
+    // a cap, even when the operator chose the full uint64_t range.
+    std::optional<uint64_t> non_equi_broadcast_max_rows;
+    using Stored = std::tuple<typename catalyst::FieldCodec<catalyst::JoinSelectionOptions>::Stored, int32_t, bool, int32_t, std::optional<uint64_t>>;
     static Stored store(PlanningOwnerAccess &, const JoinSelectionConfig &);
     static JoinSelectionConfig read(PlanningOwnerAccess &, const Stored &);
 };

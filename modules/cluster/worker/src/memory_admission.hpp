@@ -23,6 +23,11 @@ namespace lemo::worker_detail {
 class MemoryAdmission {
 public:
     explicit MemoryAdmission(uint64_t limit) : limit_(limit) {}
+    // Zero means that source has no known bound, never a zero-byte process.
+    static uint64_t effective_limit(uint64_t configured, uint64_t detected) {
+        if (!configured) return detected;
+        return detected ? std::min(configured, detected) : configured;
+    }
     static uint64_t environment_limit() {
         uint64_t limit=0;
         if(const auto raw=lemo::get_environment("LEMO_WORKER_PROCESS_MEMORY_BYTES")) {
@@ -35,9 +40,10 @@ public:
         }
 #ifdef __linux__
         const auto detected=cgroup_limit("/proc/self/cgroup","/proc/self/mountinfo");
-        if(detected)limit=limit?std::min(limit,detected):detected;
+#else
+        constexpr uint64_t detected = 0;
 #endif
-        return limit;
+        return effective_limit(limit, detected);
     }
     // Paths are explicit so parser fixtures use real temporary files, not
     // production environment hooks or guessed controller mount locations.

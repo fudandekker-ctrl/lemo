@@ -108,12 +108,14 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             key: value for key, value in [('memory', args.trace_shuffle_memory_bytes),
                                          ('disk', args.trace_shuffle_disk_bytes)] if value is not None}
         config['trace_skip_oracle'] = args.trace_skip_oracle
+        if args.trace_runtime_filter:
+            config['runtime_filter'] = args.trace_runtime_filter
         if args.trace_shuffle_parquet:
             config['parquet_experiment'] = args.trace_shuffle_parquet
         config['nightly']['procedure'] = [
             'selected SF10 SQL trace on lemo: %d consecutive rounds in one session; no Spark workload or nightly archive' % len(config['rounds']),
             'fixed read-only data and SQL pins; installed package; startup excluded from SQL timing',
-            'AQE on',
+            'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
             'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
             'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
     config['nightly']['resources']['allocation'] = site['_allocation']
@@ -325,8 +327,8 @@ def test_deployment(root, args):
             raise ValueError('trace selection differs from the installed workload')
         if args.tpcds_lemo_once and config.get('mode') != 'lemo-single-round':
             raise ValueError('installed workload is not single-round')
-        if not args.cleanup_deployment and config.get('runtime_filter') is not None:
-            raise ValueError('runtime-filter is unsupported in Spark planning')
+        if args.trace_runtime_filter and args.trace_runtime_filter != config.get('runtime_filter'):
+            raise ValueError('runtime-filter is fixed by installation')
         if args.trace_shuffle_parquet and args.trace_shuffle_parquet != config.get('parquet_experiment'):
             raise ValueError('Parquet experiment is fixed by installation')
         for key, value in (('memory', args.trace_shuffle_memory_bytes), ('disk', args.trace_shuffle_disk_bytes)):

@@ -69,6 +69,10 @@ void run_control_group(const fs::path &root, const std::string &group) {
         event_deadlines(root / "admission-deadline", true);
         event_deadlines(root / "runtime-unbounded", false, true);
         event_deadlines(root / "admission-unbounded", true, true);
+        event_deadlines(root / "execution-only", false, false, true);
+        event_deadlines(root / "admission-only", true, false, true);
+        event_deadlines(root / "no-deadlines-running", false, true, true);
+        event_deadlines(root / "no-deadlines-waiting", true, true, true);
         indexed_status_queries(root / "indexed-status");
     }
     else if (group == "recovery") {

@@ -98,9 +98,9 @@ struct Worker {
     fs::path root;
     Endpoint endpoint;
     std::string incarnation;
-    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024):root(std::move(directory)) {
+    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024, bool local_reads=true):root(std::move(directory)) {
         fs::create_directories(root);
-        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string(),std::to_string(memory_bytes)};
+        std::vector<std::string> arguments{executable.string(),"--worker",root.string(),std::to_string(memory_bytes),local_reads?"1":"0"};
         std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -290,7 +290,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
             "FROM range("+std::to_string(i*6000)+","+std::to_string((i+1)*6000)+") t(i) "
             "UNION ALL SELECT 2::BIGINT,6::BIGINT,'row-2') TO "+sql_string(path.string())+" (FORMAT PARQUET)");
     }
-    Worker first(executable,root/"first"),second(executable,root/"second");
+    Worker first(executable,root/"first"),second(executable,root/"second",8*1024*1024,false);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==WorkerInventory{}.task_protocol && right.inventory(second.incarnation).task_protocol==WorkerInventory{}.task_protocol,
         "native capability missing");
@@ -471,7 +471,27 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
         ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
         sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
         "local and remote memory Shuffle inputs changed row values");
-    for(const auto &path:{downloaded,local_file}) {
+    // Give the second Worker its own output. With local borrowing disabled it
+    // must fetch the block through the transport even when it owns the file.
+    auto peer_produce = produce;
+    peer_produce.spec.identity.stage_id = 74;
+    right.submit(second.incarnation, peer_produce);
+    const auto peer_output = success(second, peer_produce);
+    const auto &peer_file = peer_output.outputs.at(0);
+    auto loopback = task(root, "native-network", 75, consumer, {{peer_file.path, peer_file.bytes}},
+        {{second.endpoint, key(peer_output), peer_file.bytes, {}, {}, InputOrigin::ExchangeOutput}});
+    loopback.input_sha256.emplace(0, right.output_hashes(second.incarnation, peer_output).at(0));
+    const auto before_loopback = right.stats().files_sent;
+    right.submit(second.incarnation, loopback);
+    const auto loopback_result = success(second, loopback);
+    require(right.stats().files_sent == before_loopback + 1, "disabled local read did not fetch exactly one block");
+    const auto loopback_file = root / "loopback-result.parquet";
+    right.download(key(loopback_result), loopback_result.outputs.at(0).bytes, loopback_file);
+    const auto actual = "SELECT * FROM read_parquet(" + sql_string(loopback_file.string()) + ")";
+    require(scalar(oracle, "SELECT count(*) FROM ((" + expected + " EXCEPT ALL " + actual +
+        ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) d") == 0,
+        "disabled local read changed rows, duplicates or NULLs");
+    for(const auto &path:{downloaded,local_file,loopback_file}) {
         require(scalar(oracle,"SELECT count(*) FROM (SELECT renamed,lag(renamed) OVER(ORDER BY file_row_number) previous "
             "FROM read_parquet("+sql_string(path.string())+",file_row_number=true)) ordered "
             "WHERE previous IS NOT NULL AND (renamed IS NULL OR renamed<previous)")==0,
@@ -789,10 +809,10 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
 }
 } // namespace
 int main(int argc,char **argv) {
-    if(argc==4 && std::string(argv[1])=="--worker-buffered") {
+    if(argc==5 && std::string(argv[1])=="--worker") {
         try {
-            require(setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
             require(setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
+            require(setenv("LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED",argv[4],1)==0,"cannot configure local Shuffle reads");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
             {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
             server.wait();return 0;

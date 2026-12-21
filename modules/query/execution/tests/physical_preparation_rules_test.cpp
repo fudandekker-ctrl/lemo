@@ -234,9 +234,18 @@ void aggregates() {
 void shuffle_partition_configuration() {
     using Conf = lemo::sql::internal::SQLConf;
     auto conf = Conf::create_native_safe(); Conf::ExistingScope scope(conf);
+    check(conf->default_num_shuffle_partitions() == 200 && !conf->coalesce_partitions_initial_partition_num(),
+        "unconfigured SQLConf uses the Spark default with no AQE override");
+    for (const auto *key : {"spark.sql.shuffle.partitions", "spark.sql.adaptive.coalescePartitions.initialPartitionNum"}) {
+        EXPECT_THROW(conf->set_conf_string(key, "0"), std::exception);
+    }
     conf->set_conf_string("spark.sql.shuffle.partitions", "17");
+    check(conf->num_shuffle_partitions() == 17, "AQE inherits the configured partition count");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.initialPartitionNum", "31");
     check(conf->num_shuffle_partitions() == 31 && conf->default_num_shuffle_partitions() == 17, "AQE initial/default counts remain separate");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "false");
+    check(conf->num_shuffle_partitions() == 17, "coalescing off retains configured default shuffle count");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
     conf->set_conf_string("spark.sql.adaptive.enabled", "false");
     check(conf->num_shuffle_partitions() == 17, "AQE off retains configured default shuffle count");
 }

@@ -323,6 +323,39 @@ void write_receipt_shutdown(const fs::path &root) {
 }
 void ordinary(const fs::path &root) {
     Harness h(root);
+    // Bypass ClusterClient to verify that raw RPCs cannot evade the same budget.
+    auto stub = wire::Cluster::NewStub(h.channel);
+    for (const auto count : {0u, 4097u, 10000u, 10001u}) {
+        wire::SubmitPlanRequest request;
+        request.set_submission_version(1);
+        request.set_principal("out-of-range");
+        request.set_partitions(count);
+        *request.mutable_plan() = protobuf::to_wire(query());
+        for (const bool cursor : {false, true}) {
+            grpc::ClientContext context;
+            context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(1));
+            wire::QuerySubmission submitted;
+            const auto status = cursor ? stub->SubmitCursorPlan(&context, request, &submitted)
+                                       : stub->SubmitPlan(&context, request, &submitted);
+            require(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT &&
+                status.error_message().find("query_partitions") != std::string::npos && submitted.query_id().empty(),
+                "invalid partition count must fail before query admission");
+        }
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(1));
+        wire::PlanExplanationRequest explain_request;
+        explain_request.set_principal("out-of-range");
+        explain_request.set_partitions(count);
+        explain_request.set_plan(encode_native_query(query()));
+        wire::PlanExplanationResponse response;
+        require(stub->ExplainPlan(&context, explain_request, &response).ok() &&
+            response.error().sqlstate() == "0A000" && response.error().message().find("query_partitions") != std::string::npos &&
+            response.description().empty(), "invalid EXPLAIN count must fail before compilation");
+    }
+    {
+        std::lock_guard<std::mutex> guard(h.mutex);
+        require(!h.entered["out-of-range"], "out-of-range query reached the resolver");
+    }
     auto success = h.get(h.launch(false, "ok"));
     require(success.status.ok() && success.error.empty(), "Describe success changed");
     auto described = decode_native_analysis_result(success.result);

@@ -1,3 +1,5 @@
+#include "result_retention.hpp"
+#include "lemo/common/query_partitions.h"
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -163,7 +165,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::shared_ptr<ResultCursor> cursor;
         uint64_t fetching_sequence=0;
         std::shared_ptr<FetchOperation> fetching;
-        uint32_t partitions=2;
+        uint32_t partitions=LEMO_QUERY_PARTITIONS_DEFAULT;
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
         std::shared_ptr<const PlanDescription> execution_plan;
@@ -512,11 +514,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     // Called at authoritative transitions under the registry mutex, never by
     // polling RPCs. This bounded diagnostic state dies with its Query.
-    void query_event(const Query &q,const char *event) noexcept {
+    void query_event(const Query &q,const char *event, int remote_read_timeout_ms = 0) noexcept {
         capture_log([&] {
             LogRecord record("master","query_service",q.state=="failed"?"ERROR":"INFO",event);
             record.context(query_context(q)).field("state",q.state).field("phase",q.phase_name())
                 .field("message",q.detail);
+            if (remote_read_timeout_ms > 0) record.field("remote_result_read_timeout_ms", remote_read_timeout_ms);
             if(q.cleanup_reported && std::string(event)=="query_released")record.field("cleanup_recovered",uint64_t(1));
             if(q.state=="failed")record.field("sqlstate",q.sqlstate);
             if(q.state=="cancelled")record.field("sqlstate","57014");
@@ -825,7 +828,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(!writing || bool(write_resolver),"write submission unavailable");
             require(bool(plan_resolver),"plan submission unavailable");
             if(writing)identity(call.operation);
-            const auto partitions=call.partitions; require(partitions>0 && partitions<=10000,"invalid partitions");
+            const auto partitions=call.partitions; require(valid_query_partitions(partitions),query_partitions_error);
             std::string principal;
             std::optional<NativeQuery> plan; std::optional<SourceBinding> target;
             {
@@ -944,6 +947,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         q.cursor.reset();q.cursor_id.clear();q.cursor_closing=false;
                     }
                     if(!q.cursor) {
+                        int remote_read_timeout_ms = 0;
                         if(q.sealed_empty_result) {
                             q.cursor=std::make_shared<ResultCursor>(ResultDescriptor{q.key,q.result_schema,limits},
                                 [columns=uint32_t(q.result_schema.size())](uint64_t sequence,const CancellationContext &cancelled) {
@@ -959,13 +963,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 std::string id;
                                 size_t index=0;
                                 uint64_t sequence=0;
-                                int timeout=0;
                                 std::function<RemoteResultFile(RemoteResultFile)> resolve;
                                 bool owner_resolved=false;
                                 void close() {
                                     if(index<files.size())try {
                                         const auto &file=files[index];
-                                        NetworkClient(file.owner,std::min(timeout,3000)).close_result(file.incarnation,file.key,id);
+                                        NetworkClient(file.owner,3000).close_result(file.incarnation,file.key,id);
                                     } catch(...) {} // Result lease remains the fallback owner.
                                 }
                                 std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer,const CancellationContext &cancelled) {
@@ -973,7 +976,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                     for(;;) {
                                         if(!owner_resolved) {files[index]=resolve(files[index]);owner_resolved=true;}
                                         const auto &file=files[index];auto local=descriptor;local.token=file.key;
-                                        auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local,cancelled);
+                                        auto batch=NetworkClient(file.owner,master_detail::remote_result_rpc_timeout_ms).read_result(file.incarnation,file.key,id,sequence,local,cancelled);
                                         batch->set_sequence(outer);
                                         if(batch->end()) {close();++index;sequence=0;owner_resolved=false;batch->set_end(index==files.size());}
                                         else {require(sequence<UINT64_MAX,"remote result sequence exhausted");++sequence;}
@@ -983,7 +986,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             };
                             auto remote=std::make_shared<RemoteCursor>();remote->files=q.remote_files;
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
-                            remote->timeout=std::max(3000,options.task_timeout_ms ? options.task_timeout_ms : NetworkOptions{}.task_timeout_ms);
+                            remote_read_timeout_ms = master_detail::remote_result_rpc_timeout_ms;
                             remote->resolve=[this](RemoteResultFile file){return current_result_owner(std::move(file));};
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
                                 [remote](uint64_t sequence,const CancellationContext &cancelled){return remote->fetch(sequence,cancelled);},[remote]{remote->close();});
@@ -995,7 +998,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         }
                         q.cursor_id=cursor_id;
                         q.cursor_close_reported=false;q.result_eof_reported=false;q.last_fetch_error.clear();
-                        query_event(q,"result_cursor_opened");
+                        query_event(q,"result_cursor_opened",remote_read_timeout_ms);
                     }
                     require(q.cursor_id==cursor_id && !q.cursor_closing && !q.cursor->closed() &&
                         q.cursor->descriptor().limits.rows==limits.rows && q.cursor->descriptor().limits.bytes==limits.bytes,"result cursor conflict/closed");
@@ -1266,7 +1269,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
             require(bool(plan_resolver),"plan explanation unavailable");
             require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
-            require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
+            require(valid_query_partitions(request->partitions()),query_partitions_error);
             require(request->plan().size()<=512*1024,"plan explanation request too large");
             const auto plan=decode_native_query(request->plan());
             {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}

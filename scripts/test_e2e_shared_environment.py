@@ -924,7 +924,7 @@ class CasePolicyServices(unittest.TestCase):
             self.assertEqual(shared_replay_policies(family, case), (base,))
             self.assertIsNone(shared_replay_policies(family, 'unknown_case'))
         self.assertEqual(shared_replay_policies('distributed-limit', 'offset_unordered'),
-                         (base + ('--native-optimizer-rule', 'top-n=off'),))
+                         (base,))
         self.assertEqual(shared_replay_policies('distributed-aggregates', 'grouped'),
                          (base + ('--state-aggregates', 'on'), base + ('--state-aggregates', 'off')))
 

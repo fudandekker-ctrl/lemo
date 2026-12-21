@@ -126,6 +126,8 @@ void native_materialized_sharing() {
     const auto producer=cast<const e::exchange::ShuffleExchangeExec>(shared_partitioned->children()[0]);
     check(producer && cast<const c::RoundRobinPartitioning>(producer->output_partitioning()) &&
         producer->output_partitioning()->num_partitions()==8, "materialized Union uses an existing RoundRobin Shuffle");
+    check(producer->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE,
+        "eligible materialized Union must expose the unkeyed Rebalance origin to adaptive read rules");
     const auto reader=cast<const e::ProjectExec>(shared_partitioned->children()[1]);
     check(reader && reader->exists([&](const auto &node){return node==producer;}),
         "partitioned CTE references share the same physical producer with optional reuse disabled");

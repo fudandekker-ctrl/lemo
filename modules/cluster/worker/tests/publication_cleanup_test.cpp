@@ -65,9 +65,10 @@ void absent(const WorkerServer &worker,const std::string &key) {
     require(reader->Finish().error_code()==grpc::StatusCode::NOT_FOUND,
         "artifact was present or transport failed for an unrelated reason");
 }
-void run_case(const fs::path &base,const fs::path &input,const std::string &mode) {
+void run_case(const fs::path &base,const fs::path &input,const std::string &mode,bool consolidated=false) {
     FaultScope scope;auto &fault=scope.value;
     auto task=task_for(mode,input,mode=="baseline" || mode=="finish-failure" || mode=="batch-conflict");
+    if(consolidated)task.spec.output_ports.front()={0,OutputLayout::Hash,2,0,1};
     fault.key=remote_task_key(task.spec.identity);
     fault.candidate.enabled=mode=="baseline" || mode=="cancel" || mode=="batch-conflict";
     fault.inputs.enabled=mode!="baseline";
@@ -96,6 +97,8 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     if(fault.candidate.enabled) {
         fault.candidate.wait();
         require(fs::is_regular_file(folder/"output"/"manifest.txt"),"gate did not follow candidate rename");
+        if(consolidated)require(fs::is_regular_file(folder/"output"/"port-0.data"),
+            "candidate did not materialize the multi-bucket container");
         const auto status=client.status(worker.incarnation(),task.spec.identity);
         require(status.state=="running" && !status.result && client.capacity(worker.incarnation()).running==1,
             "candidate was exposed before publication");
@@ -208,6 +211,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
             if(mode=="finish-failure")require(fault.finishes==2 && status.detail().find("test second output finish failure")!=std::string::npos,
                 "test did not fail after the first output finished");
             absent(worker,object(task));
+            if(consolidated)absent(worker,fault.key+output_suffix(0,1));
         }
         if(mode=="cancel")fault.maintenance.release();
         closed(client,worker,mode);
@@ -228,6 +232,12 @@ int main() {
         DuckDBExecutor executor((root/"spill").string());
         executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
         for(const auto &mode:{"baseline","unwind","finish-failure","cancel","batch-conflict","input-retry","cleanup"})run_case(root,input,mode);
+        // Exercise failure after the first port and before publication on the
+        // consolidated file path as well as the default direct layout.
+        require(setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","consolidated",1)==0,"cannot configure consolidated layout");
+        const auto consolidated=root/"consolidated";
+        fs::create_directories(consolidated);
+        for(const auto &mode:{"finish-failure","cancel","batch-conflict"})run_case(consolidated,input,mode,true);
         fs::remove_all(root);return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -9,6 +9,8 @@
 #include "../../execution/tests/native_query_services_fixture.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/optimizer.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -907,6 +909,59 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
     host.collect();host.close();check(result->runtime.expired(),"WindowGroupLimit retained planning runtime");
     return std::move(*result);
 }
+std::string local_result_relation(const DeliveredQueryResult &, const std::string &);
+
+void inferred_group_limit(const Directory &directory, DuckDBExecutor &oracle, const Endpoint &first,
+        const Endpoint &second, const TableDefinition &fixed, const std::string &source) {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication application(runtime, context);
+    unsigned serial = 0;
+    struct Predicate { int64_t limit; const char *op; bool reversed; bool eligible; };
+    for (const auto &[limit, op, reversed, eligible] : std::vector<Predicate>{
+            {1,"<=",false,true}, {3,"<=",false,true}, {1000,"<=",false,true},
+            {1001,"<=",false,false}, {INT64_MAX,"<=",false,false}, {0,"<=",false,false},
+            {1,"<",false,false}, {3,"<",false,true}, {3,">",true,true}, {3,">=",true,true},
+            {3,"=",false,true}, {3,">",false,false}}) {
+        for (const bool enabled : {true, false}) {
+            auto query = test::ranked_filter_query(fixed, limit);
+            const auto rank = bind_column(1,"ranked",query.native_blocks.front().output_schema,"rn");
+            const auto bound = integer_expression(limit);
+            query.native_blocks.back().filter = reversed ? comparison_expression(op,bound,rank) :
+                                                          comparison_expression(op,rank,bound);
+            NativePlanningOptions options;
+            set_native_optimizer_rule(options.optimizer, "window-group-limit", enabled);
+            options.source_small_file_packing = false;
+            auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+            auto compiled = application.compile(query, {{"window_source", fixed}}, prepared.conf, prepared.configure,
+                prepared.identity, prepared.session, [] {}, query.native_blocks.back().output_schema);
+            bool candidate = false, complete = false;
+            const auto inspect = [&](const auto &self, const NativeTaskFragment &fragment) -> void {
+                if (fragment.format_version == 89 || fragment.format_version == 97) candidate = true;
+                else if (fragment.window) complete = true;
+                if (is_native_region(fragment))
+                    for (const auto &node : decode_native_region(fragment).nodes) self(self, node.fragment);
+            };
+            for (const auto &stage : compiled.query.stages)
+                for (const auto &task : stage.tasks) inspect(inspect, plan_native_fragment(stage, task));
+            if (!complete || candidate != (enabled && eligible)) throw std::runtime_error(
+                "BIGINT rank plan lost its complete Window or inferred the wrong candidate at " +
+                std::to_string(limit) + " enabled=" + std::to_string(enabled));
+            const auto expected = "SELECT * FROM (SELECT grp,key,value,row_number() OVER "
+                "(PARTITION BY grp ORDER BY key NULLS FIRST,value NULLS LAST) AS rn FROM " +
+                source + ") ranked WHERE " + (reversed ? std::to_string(limit) + op + "rn" :
+                    std::string("rn") + op + std::to_string(limit));
+            test::RegisteredCoordinator coordinator(directory.path/("rank-filter-"+std::to_string(serial++)), {first,second});
+            const auto result = coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
+            const auto actual = local_result_relation(result, expected);
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
+                "inferred ROW_NUMBER changed NULLs, ties, duplicates or final rank filtering");
+        }
+    }
+}
+
 void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
     const auto a=directory.path/"candidate-a.parquet",b=directory.path/"candidate-b.parquet";
     const std::string rows="SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT,7::BIGINT),(NULL,1,10),"
@@ -915,6 +970,7 @@ void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const End
     oracle.query("COPY ("+rows+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    inferred_group_limit(directory, oracle, first, second, fixed, source);
     const std::vector<GroupLimitCase> cases{{1},{3,true,false},{100,false,false},{1000},{3,false,true,true},
         {3,false,true,false,false},{3,false,true,true,false}};
     std::vector<GroupLimitBuilt> plans;

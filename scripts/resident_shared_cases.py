@@ -145,8 +145,6 @@ def shared_replay_policies(family, case):
     base = ('--aqe', 'off')
     if family == 'distributed-aggregates':
         return tuple(base + ('--state-aggregates', mode) for mode in ('on', 'off'))
-    if family == 'distributed-limit':
-        return (base + ('--native-optimizer-rule', 'top-n=off'),)
     return (base,)
 
 
@@ -750,6 +748,7 @@ SHARED_RESIDENT_READ_CASES = {
         'scalar_matched_overflow',
         'scalar_null',
         'scalar_unmatched_checked_join',
+        'grouped_runtime_filter',
         'scalar_unreached_projection',
         'scalar_zero',
         'scalar_zero_demand',
@@ -1584,8 +1583,8 @@ SHARED_RESIDENT_READ_CASES = {
         'exported-group-state',
         'four_way_join_explain_and_pg_rows',
         'full',
-        'join_order_off',
-        'join_order_on_and_retired_resume',
+        'four_way_shuffle',
+        'four_way_auto_and_retired_resume',
         'non-equi-join-cost',
         'non-equi-join-equality-candidate',
         'null-safe',
@@ -2130,6 +2129,7 @@ SHARED_RESIDENT_READ_CASES = {
         'when_expression_cardinality',
     }),
     'statistics-contract': frozenset({
+        'scan_policy_metadata',
         'footer_complete_empty_range',
         'footer_complete_null_filter',
         'footer_missing_empty_range',

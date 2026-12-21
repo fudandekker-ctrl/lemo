@@ -5,7 +5,7 @@ namespace lemo {
 enum class NativeOptimizerRule {
     FilterPushdown, UnusedColumns, JoinOrder, WindowGroupLimit,
     DistributedTopN,
-    BuildSideProbeSide, TopN, InClause, GroupingSets
+    RuntimeFilter
 };
 struct NativeOptimizerOptions {
     std::map<NativeOptimizerRule, bool> rules;

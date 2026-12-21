@@ -140,6 +140,19 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         }
         require(total==6000,"managed Writer lost source rows");store->wait_idle();
     }
+    {
+        // A file-open failure after another bucket was written must remain an error.
+        bool rejected=false;
+        try {
+            ParquetOutputWriter writer(executor,{{1,"k",{},true}},
+                {directory/"partial-writer.parquet",directory/"absent"/"failure.parquet"},0,false,false,mode);
+            executor.query("SELECT i::BIGINT k FROM range(100) t(i)",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+            writer.finish();
+        } catch (const duckdb::IOException &error) {
+            rejected=std::string(error.what()).find((directory/"absent"/"failure.parquet").string())!=std::string::npos;
+        }
+        require(rejected && executor.query("SELECT 42").rows==1,"writer I/O failure lost its path or damaged compute connection");
+    }
     if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
     // All main types retain native offset/frame execution and legacy wire coverage.
     const auto window_source=directory/"typed-window-input.parquet";
@@ -317,17 +330,6 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
             require(failed && !std::filesystem::exists(path),"invalid Range batch wrote a partial bucket");
         }
     }
-    // A file-open failure after another bucket was written must remain an error.
-    bool rejected=false;
-    try {
-        ParquetOutputWriter writer(executor,{{1,"k",{},true}},
-            {directory/"partial-writer.parquet",directory/"absent"/"failure.parquet"},0);
-        executor.query("SELECT i::BIGINT k FROM range(100) t(i)",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
-        writer.finish();
-    } catch (const duckdb::IOException &error) {
-        rejected=std::string(error.what()).find((directory/"absent"/"failure.parquet").string())!=std::string::npos;
-    }
-    require(rejected && executor.query("SELECT 42").rows==1,"writer I/O failure lost its path or damaged compute connection");
     DuckDBExecutor stopped((directory/"cancel-spill").string());
     {
         ParquetOutputWriter writer(stopped,{{1,"k",{},true}},{directory/"cancelled-writer.parquet"});

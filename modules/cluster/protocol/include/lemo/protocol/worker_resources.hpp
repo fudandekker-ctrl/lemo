@@ -4,7 +4,7 @@
 #include <string>
 
 namespace lemo {
-// Worker totals, never per-connection budgets. Fixed mode divides by slots.
+// Shared Worker totals. Slots control admission without dividing instance budgets.
 struct WorkerResourceConfig {
     std::string mode = "shared";
     uint32_t slots = 2;

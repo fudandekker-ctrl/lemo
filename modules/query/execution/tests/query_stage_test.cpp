@@ -2242,6 +2242,28 @@ void optimize_skewed_join() {
     auto nested_reads = left.second->block_reads + right.second->block_reads;
     check(rule->apply(nested)==nested && left.second->block_reads + right.second->block_reads==nested_reads,
         "projected SHJ under a nonterminal operator stays unchanged");
+    {
+        constexpr int64_t mib = 1LL << 20;
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "64MB");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "256MB");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "5");
+        auto hot = source(true, {10*mib, 10*mib, 150*mib});
+        auto cold = source(false, {10*mib, 10*mib, 10*mib});
+        auto candidate = join(hot.first, cold.first, make<c::Inner>(), false);
+        check(rule->get_skew_threshold(10*mib) == 256*mib && rule->apply(candidate) == candidate &&
+            hot.second->block_reads == 0, "150 MiB exceeds the advisory target but not the skew floor");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "64MB");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "15");
+        check(rule->apply(candidate) == candidate && hot.second->block_reads == 0,
+            "a bucket exactly at the median multiple must not split");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "5");
+        auto split = rule->apply(candidate);
+        check(split != candidate && read(split, false, true) &&
+            read(split, false, true)->partition_specs().size() == 4 &&
+            hot.second->requested_reducers == std::vector<int32_t>{2},
+            "only the 150 MiB reducer splits into two 75 MiB map ranges");
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "100");
+    }
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "0");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "200");
     auto equal = join(left.first, right.first, make<c::Inner>(), false);

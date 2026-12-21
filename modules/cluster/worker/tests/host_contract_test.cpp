@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "log_capture.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/worker.hpp"
 #include "lemo/executor/executor.hpp"
@@ -29,6 +31,8 @@ protected:
 };
 TEST_F(WorkerHost, EnvironmentBudgetsPreserveExplicitZeroAndDefaults) {
     auto config = lemo::WorkerNode::environment_configuration();
+    EXPECT_EQ(config.mode, "shared");
+    EXPECT_FALSE(config.process_partial);
     EXPECT_EQ(config.slots, 2u);
     EXPECT_EQ(config.threads, 4u);
     EXPECT_EQ(config.memory_bytes, 512000000u);
@@ -39,6 +43,15 @@ TEST_F(WorkerHost, EnvironmentBudgetsPreserveExplicitZeroAndDefaults) {
     ASSERT_TRUE(config.max_temp_bytes);
     EXPECT_EQ(*config.max_temp_bytes, 0u);
     EXPECT_TRUE(config.process_partial);
+}
+TEST_F(WorkerHost, UnsupportedResourceModeAndPartialFlagAreRejected) {
+    env("LEMO_WORKER_RESOURCE_MODE", "fixed");
+    EXPECT_THROW(lemo::WorkerNode::environment_configuration(), std::invalid_argument);
+    env("LEMO_WORKER_RESOURCE_MODE", "shared");
+    env("LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED", "2");
+    EXPECT_THROW(lemo::WorkerNode::environment_configuration(), std::invalid_argument);
+    env("LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED", "0");
+    EXPECT_FALSE(lemo::WorkerNode::environment_configuration().process_partial);
 }
 TEST_F(WorkerHost, InvalidBudgetRefusesWithoutChangingNextConfiguration) {
     for (const auto *value : {"0", "65", "-1", "2x", "18446744073709551616"}) {
@@ -62,9 +75,40 @@ TEST_F(WorkerHost, NodeUsesOneInstanceWithIndependentConnectionsAndRejectsForeig
     EXPECT_THROW(node.configure(invalid), std::invalid_argument);
     EXPECT_EQ(node.configuration(), config); auto next = config; next.slots = 3; node.configure(next);
     EXPECT_EQ(node.configuration(), next);
+    auto third = node.open_task();
+    EXPECT_EQ(third->instance(), first->instance());
+    EXPECT_EQ(third->resources().memory_bytes, config.memory_bytes);
+    EXPECT_EQ(third->resources().threads, config.threads);
     EXPECT_NO_THROW(first->query("SELECT * FROM private_table"));
     EXPECT_FALSE(node.remote_results_pending());
     EXPECT_TRUE(node.remote_results_drained("query"));
+}
+TEST_F(WorkerHost, StartupReportsSharedPolicyAndDistinguishesDefaultSpillFromZero) {
+    env("LEMO_WORKER_ENGINE_THREADS", "2");
+    env("LEMO_WORKER_ENGINE_MEMORY_BYTES", "64000000");
+    env("LEMO_WORKER_PROCESS_MEMORY_BYTES", "1024");
+    env("LEMO_WORKER_SLOTS", "3");
+    env("LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED", "1");
+    struct Trace {
+        int previous = lemo_query_trace_exchange(1);
+        ~Trace() { lemo_query_trace_exchange(previous); }
+    } trace;
+    for (const bool disabled : {false, true}) {
+        env("LEMO_WORKER_ENGINE_MAX_TEMP_BYTES", disabled ? "0" : nullptr);
+        lemo::test::WorkerLogCapture logs;
+        lemo::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / (disabled ? "disabled" : "default"));
+        const auto policy = logs.text();
+        for (const auto *field : {R"("event":"worker_resource_policy")", R"("worker_resource_mode":"shared")",
+                                  R"("worker_slots":3,)", R"("worker_engine_threads":2,)",
+                                  R"("worker_engine_memory_bytes":64000000,)", R"("worker_engine_process_partial_enabled":1,)",
+                                  R"("worker_process_memory_bytes":1024)"}) {
+            EXPECT_NE(policy.find(field), std::string::npos) << field;
+        }
+        EXPECT_NE(policy.find(disabled ? R"("worker_engine_max_temp_bytes_configured":1)" :
+                                         R"("worker_engine_max_temp_bytes_configured":0)"), std::string::npos);
+        EXPECT_EQ(policy.find(R"("worker_engine_max_temp_bytes":0)") != std::string::npos, disabled);
+        if (!disabled) EXPECT_EQ(policy.find(R"("worker_engine_max_temp_bytes":)"), std::string::npos);
+    }
 }
 TEST_F(WorkerHost, RegistrationSequenceRejectsLateAndConflictingReplies) {
     lemo::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server");

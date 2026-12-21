@@ -476,7 +476,7 @@ def parser():
     result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
     result.add_argument('--trace-cpu-profile', action='store_true', help='Sample the owned Master CPU stacks at 99 Hz for one selected trace SQL')
     result.add_argument('--skip-oracle', action='store_true', help='Run the lemo single round without oracle; result comparisons remain unverified')
-    result.add_argument('--trace-runtime-filter', choices=['on','off'], help=argparse.SUPPRESS)
+    result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
@@ -1466,8 +1466,8 @@ def _main(args):
     if args.trace_cpu_profile and (not args.tpcds_trace or len(args.tpcds_trace) != 1):
         print('CPU profiling requires exactly one --tpcds-trace query', file=sys.stderr)
         return 2
-    if args.trace_runtime_filter:
-        print('--trace-runtime-filter is unsupported in Spark planning', file=sys.stderr); return 2
+    if args.trace_runtime_filter and not args.tpcds_trace:
+        print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_skip_oracle and not args.tpcds_trace:
         print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
     if args.skip_oracle and not args.tpcds_lemo_once:

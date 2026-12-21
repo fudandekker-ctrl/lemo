@@ -129,7 +129,10 @@ class Identity(unittest.TestCase):
         self.assertIn('duplicate', result.stderr)
 
     def test_generated_spelling_table_is_current(self):
-        from parameter_names import header
+        from parameter_names import header, validate_environment
+        for name in ('LEMO_SHUFFLE_BUFFERING', 'LEMO_WORKER_SHUFFLE_BUFFERING_MODE'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f'retired environment setting {name}'):
+                validate_environment({name: 'immediate'})
         root = Path(__file__).resolve().parents[1]
         self.assertEqual((root/'modules/foundation/common/include/lemo/common/parameter_names.h').read_text(), header())
 

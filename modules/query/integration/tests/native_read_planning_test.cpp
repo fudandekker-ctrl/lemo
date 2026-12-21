@@ -54,6 +54,7 @@
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include <thread>
 #include <future>
+#include <limits>
 #include <optional>
 #include <mutex>
 #include <chrono>
@@ -436,6 +437,36 @@ void query_policy_configuration() {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto application = make_native_read_application(runtime);
     e::PlanningHeapHost host;
+    const auto scan_query = test::scan_query_fixture("orders", fixed);
+    const std::vector<p::SourceRange> ranges{
+        {"file:///a.parquet", {}, {{{0,2},6}, {{2,4},6}}, 12},
+        {"file:///b.parquet", {}, {}, 4}, {"file:///c.parquet", {}, {}, 5},
+        {"file:///unknown.parquet", {}}};
+    for (bool split : {false, true}) for (bool pack : {false, true}) for (bool single : {false, true}) {
+        NativePlanningOptions options;
+        options.source_row_group_splitting = split;
+        options.source_small_file_packing = pack;
+        options.source_partition_bytes = 10;
+        options.source_file_open_cost_bytes = 1;
+        options.single_source_partition = single;
+        const auto prepared = prepare_native_read_query(scan_query, 1, options, false, false, false);
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            const auto configuration = prepared.configure(access);
+            const p::SourcePartitionDomain domain(ranges, false);
+            const auto parts = configuration.split(domain);
+            p::validate_source_domain_partitions(domain, parts);
+            check(parts.size() == (single ? 1u : 4u + split - pack), "independent source partition policies");
+            if (single) {
+                check(parts.front().slices.size() == ranges.size() && !parts.front().slices.front().rows,
+                    "preserved imports and rewrites retain a single complete partition");
+            } else {
+                check(parts.front().slices.front().rows.has_value() == split,
+                    "only splitting may divide the large file");
+                check(parts.back().slices.size() == (pack ? 2u : 1u),
+                    "packing combines only known-size whole files");
+            }
+        });
+    }
     for (const auto strategy : {JoinStrategy::Auto, JoinStrategy::Shuffle, JoinStrategy::BroadcastRight})
         for (const bool enabled : {false, true}) {
         NativePlanningOptions options;
@@ -499,22 +530,10 @@ void optimizer_rule_configuration() {
         {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
         {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
         {"window-group-limit", "InferWindowGroupLimit"}};
-    for (const auto *name : {"grouping-sets", "in-clause", "build-side-probe-side", "top-n"}) {
-        NativeOptimizerOptions local;
-        const bool enabled = std::string(name) == "grouping-sets" || std::string(name) == "in-clause";
-        set_native_optimizer_rule(local, name, enabled);
-        bool rejected = false;
-        try { runtime->require_options(local); }
-        catch (const std::invalid_argument &) { rejected = true; }
-        check(rejected, "a different kernel policy must not reuse the shared instance");
-        set_native_optimizer_rule(local, name, !enabled);
-        runtime->require_options(local);
-    }
     for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "all", "none"}) {
         NativePlanningOptions options;
         for (const auto &[name, rule] : rules)
             set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
-        runtime->require_options(options.optimizer);
         const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto thread = util::ThreadContext::bind_root();
@@ -545,15 +564,45 @@ void initial_broadcast_configuration() {
     const Schema schema{{1, "key", {TypeKind::BigInt}, false}};
     const TableDefinition fixed({"broadcast-configuration.parquet"}, schema);
     const auto query = test::scan_query_fixture("source", fixed);
+    for (const auto count : {1u, 4096u}) {
+        const auto prepared = prepare_native_read_query(query, count, NativePlanningOptions{}, true, true, false);
+        check(prepared.conf->num_shuffle_partitions() == static_cast<int32_t>(count),
+            "valid query_partitions boundary did not reach the shuffle planner");
+    }
+    for (const auto count : {0u, 4097u, 10000u, 10001u}) {
+        bool rejected = false;
+        try { (void)prepare_native_read_query(query, count, NativePlanningOptions{}, true, true, false); }
+        catch (const std::invalid_argument &error) {
+            rejected = std::string(error.what()) == "query_partitions must be in 1..4096";
+        }
+        check(rejected, "invalid query_partitions reached planning");
+    }
     const auto defaults = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, false);
     check(defaults.conf->auto_broadcast_join_threshold() == 10 * 1024 * 1024 &&
         defaults.conf->adaptive_auto_broadcast_join_threshold() == std::optional<int64_t>(10 * 1024 * 1024),
         "production broadcast defaults differ from the documented initial/runtime policy");
+    check(defaults.conf->advisory_partition_size_in_bytes() == (64LL << 20) &&
+        defaults.conf->skew_join_skewed_partition_threshold() == (256LL << 20) &&
+        defaults.conf->skew_join_skewed_partition_factor() == 5,
+        "production AQE must keep the advisory target separate from skew detection");
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
     auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
     e::PlanningHeapHost host;
-    check(defaults.conf->dynamic_partition_pruning_reuse_broadcast_only(),
+    for (const bool broadcast : {false, true}) for (const bool skew : {false, true}) {
+        NativePlanningOptions options;
+        options.adaptive_broadcast = broadcast;
+        options.adaptive_skew = skew;
+        options.auto_broadcast_threshold_bytes = 4096;
+        const auto prepared = prepare_native_read_query(query, 4, options, true, false, true);
+        const auto expected = broadcast ? int64_t(10 * 1024 * 1024) : int64_t(-1);
+        check(prepared.conf->adaptive_auto_broadcast_join_threshold() == expected &&
+            prepared.conf->skew_join_enabled() == skew &&
+            prepared.conf->auto_broadcast_join_threshold() == 4096 &&
+            prepared.conf->adaptive_execution_enabled() && !prepared.conf->coalesce_shuffle_partitions_enabled(),
+            "AQE Join rules must independently control runtime decisions without changing initial planning or coalescing");
+    }
+    check(defaults.conf->skew_join_enabled() && defaults.conf->dynamic_partition_pruning_reuse_broadcast_only(),
         "independent DPP must be opt-in");
     for (const bool reuse : {false, true}) for (const bool broadcast_only : {false, true}) {
         const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, reuse, broadcast_only);
@@ -566,12 +615,14 @@ void initial_broadcast_configuration() {
                 "physical and adaptive Exchange reuse must use the same entry setting");
         });
     }
-    for (const bool enabled : {false, true}) for (const int64_t threshold : {int64_t(-7), int64_t(0), int64_t(4096)})
+    using Bound = std::numeric_limits<int64_t>;
+    for (const bool enabled : {false, true}) for (const int64_t threshold :
+            {Bound::min(), Bound::min()+1, int64_t(-7), int64_t(0), int64_t(4096), Bound::max()})
         for (const bool aqe : {false, true}) {
         NativePlanningOptions options; options.auto_broadcast = enabled;
         options.auto_broadcast_threshold_bytes = threshold;
         const auto prepared = prepare_native_read_query(query, 4, options, aqe, true, false);
-        const auto expected = enabled ? threshold : int64_t(-1);
+        const auto expected = !enabled || threshold == Bound::min() ? int64_t(-1) : threshold;
         check(prepared.conf->auto_broadcast_join_threshold() == expected &&
             prepared.conf->adaptive_auto_broadcast_join_threshold() == defaults.conf->adaptive_auto_broadcast_join_threshold() &&
             prepared.conf->adaptive_execution_enabled() == aqe,
@@ -612,6 +663,8 @@ void default_batch_assembly() {
         auto session=NativeReadSession::create(access,connection,catalog,hints,NativeReadSQLConfAttachment::acquire(conf),
             methods,backend,diagnostics,NativeReadCachePolicy::DisabledRegistration,{});
         auto active=session->activate_query();
+        check(!session->runtime_filter_backend(),
+            "installing a runtime Bloom provider requires validating native hash, aggregate and lookup together");
         auto optimizer=session->optimizer();
         const auto batches=optimizer->default_batches();
         // Fixed Optimizer.scala:173-275 and SparkOptimizer.scala:52-100,
@@ -1551,19 +1604,8 @@ void default_pipeline_composition() {
         {
             const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
                 {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
-            auto window=test::scan_query_fixture("window_source",source);
-            NativeQueryWindow call;call.function="row_number";call.type={TypeKind::BigInt};
-            call.partitions={test::query_column(window,1,"grp")};
-            call.order={{test::query_column(window,1,"key"),false,true},{test::query_column(window,1,"value"),false,false}};
-            window.native_blocks[0].windows={call};
-            auto projected=window.native_blocks[0].projections;
-            BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__lemo_native_window";slot.integer=1;
-            projected.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});test::query_outputs(window,projected);
-            const auto schema=window.native_blocks[0].output_schema;
-            NativeQueryBlock upper;upper.inputs={{0,1,"ranked",schema}};upper.joins={{1,0,0,NativeJoinKind::Inner,{}}};upper.join_root=1;
-            upper.filter=comparison_expression("<=",bind_column(1,"ranked",schema,"rn"),integer_expression(3));
-            for(const auto &field:schema)upper.projections.push_back({field.name,bind_column(1,"ranked",schema,field.name)});
-            upper.output_schema=schema;window.native_blocks.push_back(upper);window.native_root=2;
+            auto window = test::ranked_filter_query(source, 3);
+            const auto schema = window.native_blocks[0].output_schema;
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
                 auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=4;
                 result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
@@ -1582,15 +1624,15 @@ void default_pipeline_composition() {
                     identity(),session_identity(),[]{},schema);
                 size_t candidates=0;bool full_window=false;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
-                    if(fragment.format_version==89)++candidates;
+                    if(fragment.format_version==89 || fragment.format_version==97)++candidates;
                     else full_window|=fragment.window;
                     if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
                 };
                 for(const auto &stage:planned.query.stages)if(stage.native_fragment)inspect(*stage.native_fragment);
                 check(planned.query.validation && planned.query.result_action_factory && full_window &&
-                    candidates==0 && planned.public_schema.fields.size()==4 &&
+                    (enabled ? candidates > 0 : candidates == 0) && planned.public_schema.fields.size()==4 &&
                     !planned.public_schema.fields.back().nullable,
-                    "formal native BIGINT predicate must retain conservative ordinary Window with inference enabled or excluded");
+                    "native BIGINT rank inference must honor rule exclusion and retain the full Window");
             }
         }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {

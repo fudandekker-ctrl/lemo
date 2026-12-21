@@ -6,13 +6,13 @@
 namespace lemo::test {
 class WorkerLogCapture {
 public:
-    WorkerLogCapture() {
+    explicit WorkerLogCapture(std::ostream &stream = std::clog) : stream_(stream) {
         drain_logging();
-        previous_ = std::clog.rdbuf(&output_);
+        previous_ = stream_.rdbuf(&output_);
     }
     ~WorkerLogCapture() {
         drain_logging();
-        std::clog.rdbuf(previous_);
+        stream_.rdbuf(previous_);
     }
     WorkerLogCapture(const WorkerLogCapture &) = delete;
     WorkerLogCapture &operator=(const WorkerLogCapture &) = delete;
@@ -43,6 +43,7 @@ private:
         std::mutex mutex_;
         std::string text_;
     } output_;
+    std::ostream &stream_;
     std::streambuf *previous_ = nullptr;
 };
 } // namespace lemo::test

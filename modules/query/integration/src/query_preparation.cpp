@@ -161,6 +161,15 @@ void require(bool ok, const std::string &message) {
 
 void bind_independent_partition_pruning(NativeReadQueryPreparation &preparation,
         const TableCatalog &fixed, const PartitionFileSelectors &selectors) {
+    const auto &conf = *preparation.conf;
+    log_planning_decision("planning", "dynamic_pruning_policy", [&](LogRecord &record) {
+        record.field("dynamic_partition_pruning", conf.dynamic_partition_pruning_enabled() ? "on" : "off")
+            .field("query_dpp_reuse_broadcast_only", conf.dynamic_partition_pruning_reuse_broadcast_only() ? "on" : "off")
+            .field("query_exchange_reuse_enabled", conf.exchange_reuse_enabled() ? "on" : "off")
+            .field("use_stats", conf.dynamic_partition_pruning_use_stats() ? "on" : "off")
+            .field("fallback_filter_ratio", std::to_string(conf.dynamic_partition_pruning_fallback_filter_ratio()))
+            .field("file_selectors", uint64_t(selectors.size()));
+    });
     if (!preparation.conf->dynamic_partition_pruning_enabled() ||
             preparation.conf->dynamic_partition_pruning_reuse_broadcast_only() ||
             preparation.conf->exchange_reuse_enabled()) return;
@@ -184,23 +193,6 @@ void bind_independent_partition_pruning(NativeReadQueryPreparation &preparation,
     };
 }
 
-void bind_broadcast_partition_pruning(NativeReadCompilationResult &lowered,
-        const PartitionFileSelectors &selectors, bool enabled) {
-    std::vector<runtime_filter::Binding> bindings;
-    if (enabled) {
-        for (const auto &candidate : lowered.partition_pruning) {
-            const auto selector = selectors.find({candidate.snapshot.table_id, candidate.snapshot.metadata_uri});
-            if (selector == selectors.end() || selector->second.field_id != candidate.field ||
-                !selector->second.snapshot ||
-                selector->second.snapshot->catalog_revision != candidate.snapshot.catalog_revision ||
-                selector->second.snapshot->snapshot_id != candidate.snapshot.snapshot_id) continue;
-            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
-                candidate.scan_stage, candidate.scan_port, 0, selector->second, candidate.exchange});
-        }
-    }
-    lowered.query.preparation = runtime_filter::make_preparation(std::move(bindings));
-}
-
 class FixedCacheReadFallback final : public CacheReadFallback {
 public:
     using Compiler = std::function<CompiledQuery(const PlanningCheck &, PlanningJobExecutor &)>;
@@ -219,6 +211,41 @@ private:
     Compiler compile_;
 };
 }
+void bind_broadcast_scan_preparation(NativeReadCompilationResult &lowered,
+        const PartitionFileSelectors &selectors, bool dynamic_pruning, const NativeOptimizerOptions &optimizer) {
+    std::vector<runtime_filter::Binding> bindings;
+    if (dynamic_pruning) {
+        for (const auto &candidate : lowered.partition_pruning) {
+            const auto selector = selectors.find({candidate.snapshot.table_id, candidate.snapshot.metadata_uri});
+            if (selector == selectors.end() || selector->second.field_id != candidate.field ||
+                !selector->second.snapshot ||
+                selector->second.snapshot->catalog_revision != candidate.snapshot.catalog_revision ||
+                selector->second.snapshot->snapshot_id != candidate.snapshot.snapshot_id) continue;
+            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
+                candidate.scan_stage, candidate.scan_port, 0, selector->second, candidate.exchange});
+        }
+    }
+    // File pruning has its own policy and first claim on the bounded
+    // preparation budget. A disabled row rule cannot remove its bindings.
+    const auto rule = optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
+    const auto file_count = bindings.size();
+    const bool enabled = rule == optimizer.rules.end() || rule->second;
+    if (enabled) {
+        for (const auto &candidate : lowered.row_filters) {
+            if (bindings.size() >= 16) break;
+            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
+                candidate.scan_stage, candidate.scan_port, candidate.scan_column, {}, candidate.exchange});
+        }
+    }
+    log_planning_decision("planning", "broadcast_scan_preparation", [&](LogRecord &record) {
+        record.field("runtime_filter", enabled ? "on" : "off")
+            .field("row_candidates", uint64_t(lowered.row_filters.size()))
+            .field("row_bindings", uint64_t(bindings.size() - file_count))
+            .field("partition_bindings", uint64_t(file_count));
+    });
+    lowered.query.preparation = runtime_filter::make_preparation(std::move(bindings));
+}
+
 std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &resolve,
     const std::function<void(const std::string &)> &authorize, const std::vector<std::string> &names,
     const std::string &principal, const PlanningCheck &check) {
@@ -248,6 +275,13 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                 auto equality = delete_equality;
                 const auto per_source = master_scan && iceberg_partition_pruning ? lemo::scan_partition_domains(plan,iceberg_join_partition_pruning) :
                     lemo::ScanDomains{};
+                if (master_scan) {
+                    log_planning_decision("planning", "iceberg_pruning_policy", [&](LogRecord &record) {
+                        record.field("query_iceberg_partition_pruning_enabled", iceberg_partition_pruning ? "on" : "off")
+                            .field("query_iceberg_join_partition_pruning_enabled", iceberg_join_partition_pruning ? "on" : "off")
+                            .field("domain_sources", uint64_t(per_source.size()));
+                    });
+                }
                 const lemo::IcebergPartitionDomains no_partitions;
                 if (!master_scan && !equality && access == lemo::SourceAccess::Read)
                     equality = lemo::fixed_source_integer_equality(plan);
@@ -275,7 +309,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             managed_target = std::move(managed_target), planning_runtime = std::move(planning_runtime),
             spark_read_application = std::move(spark_read_application), fixed_sources = std::move(fixed_sources),
             strategy = options.strategy, native_optimizer = std::move(options.native_optimizer),
-            auto_broadcast = options.auto_broadcast,
+            source_options = options.source, auto_broadcast = options.auto_broadcast,
+            adaptive_broadcast = options.adaptive_broadcast, adaptive_skew = options.adaptive_skew,
             auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes,
             non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows,
             adaptive_coalesce = options.adaptive_coalesce, source_aqe_enabled = options.source_aqe_enabled,
@@ -325,7 +360,13 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
                 native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
+                native_options.source_row_group_splitting = source_options.row_group_splitting;
+                native_options.source_small_file_packing = source_options.small_file_packing;
+                native_options.source_partition_bytes = source_options.partition_bytes;
+                native_options.source_file_open_cost_bytes = source_options.file_open_cost_bytes;
                 native_options.auto_broadcast=auto_broadcast;
+                native_options.adaptive_broadcast = adaptive_broadcast;
+                native_options.adaptive_skew = adaptive_skew;
                 native_options.state_aggregates=state_aggregates;
                 native_options.reuse_hash_partitioning=reuse_hash_partitioning;
                 native_options.exchange_reuse=exchange_reuse;
@@ -396,11 +437,11 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                                 auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
                                     std::move(retry.configure), retry.identity, retry.session, check,
                                     plan.native_blocks.at(plan.native_root - 1).output_schema, &retry_jobs, false, true);
-                                bind_broadcast_partition_pruning(original, selectors, dynamic_pruning);
+                                bind_broadcast_scan_preparation(original, selectors, dynamic_pruning, native_options.optimizer);
                                 return retry_jobs.bind_fixed_read(std::move(original.query));
                             });
                     }
-                    bind_broadcast_partition_pruning(lowered, selectors, dynamic_pruning);
+                    if (!table_write) bind_broadcast_scan_preparation(lowered, selectors, dynamic_pruning, native_options.optimizer);
                     if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(lowered.query));
                     return std::move(lowered.query);
                 }();

@@ -32,8 +32,15 @@ class ApplicationParameters(unittest.TestCase):
             normalize_arguments('console', ['--console-port=123', '--console-port=456'])
         for role, names in NAMES['cli'].items():
             for old, new in names.items():
-                with self.subTest(role=role, old=old), self.assertRaisesRegex(ValueError, 'use ' + new):
-                    normalize_arguments(role, [old + '=value'])
+                with self.subTest(role=role, old=old):
+                    if old == new:
+                        token = new + '=value'
+                        self.assertEqual(normalize_arguments(role, [token]), [token])
+                        with self.assertRaisesRegex(ValueError, 'duplicate'):
+                            normalize_arguments(role, [token, token])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'use ' + new):
+                            normalize_arguments(role, [old + '=value'])
         self.assertEqual(normalize_arguments('frontend', ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b']),
                          ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b'])
 
@@ -346,13 +353,25 @@ class ApplicationHttp(unittest.TestCase):
         h.wfile = Mock(); h.wfile.write.side_effect = BrokenPipeError()
         h.do_GET(); self.assertEqual(released, [True]); h._send.assert_not_called()
 
+    def test_query_partitions_default_and_endpoints(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server.threading, 'Thread'):
+            app = server.Console.__new__(server.Console)
+            app.root = Path(directory); app.lock = threading.RLock(); app.closed = threading.Event()
+            app.pg = Mock(); app.jobs = {}; app.query_threads = []
+            for options, expected in [({}, 2), ({'query_partitions': 1}, 1), ({'query_partitions': 4096}, 4096)]:
+                job = app.submit({'sql': 'select 1', **options})
+                self.assertEqual(job['query_partitions'], expected)
+                self.assertNotIn('partitions', job)
+
     def test_submit_refusal_preserves_job_registry_and_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             app = server.Console.__new__(server.Console)
             app.root = Path(directory); app.lock = threading.RLock(); app.closed = threading.Event()
             app.pg = Mock(); app.jobs = {}; app.query_threads = []
             for request in [{'sql': ''}, {'sql': 'a' * 65537}, {'sql': 'a\0b'},
-                            {'sql': 'select', 'partitions': True}, {'sql': 'select', 'partitions': 65},
+                            {'sql': 'select', 'partitions': 4}, {'sql': 'select', 'query_partitions': True},
+                            {'sql': 'select', 'query_partitions': 0}, {'sql': 'select', 'query_partitions': 4097},
+                            {'sql': 'select', 'query_partitions': '2'}, {'sql': 'select', 'query_partitions': 1.5},
                             {'sql': 'select', 'mode': 'other'}]:
                 with self.subTest(request=str(request)[:60]), self.assertRaises(ValueError): app.submit(request)
                 self.assertEqual(app.jobs, {}); self.assertEqual(list(app.root.iterdir()), [])

@@ -617,7 +617,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::Plann
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Limit backend requires its actual same-query parent RDD");
-    // Bind against the same authenticated AQE reader that narrow() will use.
+    // A QueryStage can return its already-issued reader. Authenticate the
+    // actual input before freezing the Limit certificate, as for Sort.
     node = actual_input_regions(node, {parent});
     auto binding = c::NodeFactory<NativeLimitBinding>::make(access, node, parent);
     return narrow(node, input, {}, binding);

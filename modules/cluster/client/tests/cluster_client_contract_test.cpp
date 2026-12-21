@@ -111,17 +111,27 @@ TEST_F(ClusterClientContract, OversizedDescriptionReplyRejected) {
     EXPECT_EQ(lemo::client_fixture::calls, 1u);
 }
 TEST_F(ClusterClientContract, ExplanationPartitionBoundsAndRequestIdentity) {
-    EXPECT_THROW(client.explain_plan("principal", 0, "plan"), std::runtime_error);
-    EXPECT_THROW(client.explain_plan("principal", 10001, "plan"), std::runtime_error);
+    for (const auto count : {0u, 4097u, 10000u, 10001u}) {
+        EXPECT_THROW(client.explain_plan("principal", count, "plan"), std::runtime_error);
+        const auto rejects_before_encoding = [&](auto submit) {
+            try { submit(); FAIL() << "out-of-range count accepted"; }
+            catch (const std::runtime_error &error) {
+                EXPECT_STREQ(error.what(), "network protocol: query_partitions must be in 1..4096");
+            }
+        };
+        for (const bool cursor : {false, true})
+            rejects_before_encoding([&] { client.submit_plan(count, "principal", lemo::NativeQuery{}, cursor); });
+        rejects_before_encoding([&] { client.submit_write("op", count, "principal", lemo::StatementPlan{}); });
+    }
     EXPECT_EQ(lemo::client_fixture::calls, 0u);
     lemo::client_fixture::reply = [](const auto &input, auto &output, auto) {
         const auto &request = dynamic_cast<const lemo::wire::PlanExplanationRequest &>(input);
         EXPECT_EQ(request.principal(), "principal");
-    EXPECT_EQ(request.partitions(), 10000u);
-    EXPECT_EQ(request.plan(), "plan");
+        EXPECT_EQ(request.partitions(), 4096u);
+        EXPECT_EQ(request.plan(), "plan");
         dynamic_cast<lemo::wire::PlanExplanationResponse &>(output).set_description("explain");
     };
-    EXPECT_EQ(client.explain_plan("principal", 10000, "plan"), "explain");
+    EXPECT_EQ(client.explain_plan("principal", 4096, "plan"), "explain");
 }
 TEST_F(ClusterClientContract, LifecycleAcknowledgementsRejectUnknownStates) {
     std::string state = "accepted";

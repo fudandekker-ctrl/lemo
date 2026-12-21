@@ -197,11 +197,11 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     const auto desired = c::CurrentAccess::get().cast<const c::InnerLike>(type) || c::CurrentAccess::get().cast<const c::FullOuter>(type)
         ? get_smaller_side(*left, *right, options.statistics) : (can_build_broadcast_left(type) ? c::BuildLeft : c::BuildRight);
     const bool capped = access.cast<const c::InnerLike>(type) &&
-        configuration.non_equi_broadcast_max_rows != std::numeric_limits<uint64_t>::max();
+        configuration.non_equi_broadcast_max_rows.has_value();
     const auto within_row_cap = [&](const c::LogicalPlan::Ptr &input) {
         if (!capped) return true;
         const auto count = input->stats(options.statistics).row_count;
-        return count && *count >= 0 && *count <= configuration.non_equi_broadcast_max_rows;
+        return count && *count >= 0 && *count <= *configuration.non_equi_broadcast_max_rows;
     };
     auto broadcast_loop = [&](bool hint_only) -> PhysicalPtr {
         const bool build_left = hint_only ? hint_to_broadcast_left(hint) :

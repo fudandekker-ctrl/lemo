@@ -19,6 +19,7 @@
 #include "../../execution/tests/native_query_services_fixture.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -4148,19 +4149,23 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
+    constexpr int rule_off = 19, rule_on = 20;
     const auto modes=selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
-        selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11} :
-        std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
+        selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11,rule_off,rule_on} :
+        std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,rule_off,rule_on};
     for(int mode : modes) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
-        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
+        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && mode!=rule_off && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
-        const bool outer = mode==13 || mode==14;
+        // Both fixture inputs fit the production adaptive threshold. A left
+        // outer join makes the right side the sole legal broadcast build.
+        const bool rule_case = mode == rule_off || mode == rule_on;
+        const bool outer = mode==13 || mode==14 || rule_case;
         const bool semi=mode==15, anti=mode==16;
         const bool cross=mode==17 || mode==18;
         const bool build_left = mode==12 || mode==14 || mode==18;
-        const bool local=mode==8 || mode==9 || build_left || outer || semi || anti || cross;
-        const bool lose_probe = mode==9 || build_left || outer || semi || anti || cross;
+        const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case) || semi || anti || cross;
+        const bool lose_probe = mode==9 || build_left || (outer && !rule_case) || semi || anti || cross;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -4219,6 +4224,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             test::query_outputs(query,{{"probe_value",probe_value},{"build_value",build_value}});
         }
         e::PlanningDispatcher owner;
+        if (rule_case) {
+            NativePlanningOptions options;
+            options.auto_broadcast = false;
+            options.adaptive_broadcast = mode == rule_on;
+            conf = prepare_native_read_query(query, 4, options, true, false, false).conf;
+            configure(conf);
+            conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
+        }
         e::PlanningRoot<const BroadcastReplanProbe> observed;
         auto execution=application->compile(query,{{"probe",input},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
             NativeReadPlanningConfiguration value;
@@ -4491,8 +4504,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 "Broadcast Join recovery must replace the exact lost selected Attempt");
         }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
-            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote),
-                "runtime Broadcast candidate must respect both AQE and sparse-build demotion");
+            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote && mode!=rule_off),
+                "runtime Broadcast candidate must respect AQE, the broadcast rule and sparse-build demotion");
         });
     }
 }
@@ -4659,20 +4672,6 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto application=join_fixture_application(runtime,context,
             cross?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::Cross}:std::nullopt);
-        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
-        conf->set_conf_string("spark.sql.shuffle.partitions","4");
-        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
-        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
-        conf->set_conf_string("spark.sql.adaptive.enabled","true");
-        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
-        conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled","false");
-        conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled",dynamic || scenario==Scenario::Disabled?"false":"true");
-        if (dynamic) {
-            conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0");
-            conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold",dynamic_outer?"4096":dynamic_hash?"64MB":"0");
-        }
-        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
-        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
         auto query=test::scan_query_fixture("skew_left",left_input);
         TableDefinition relation({},right_input.schema);relation.snapshot=right_input.snapshot;
         query.relational->relations.push_back({2,"skew_right","skew_right",relation});
@@ -4694,6 +4693,19 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         };
         test::query_outputs(query,{{"left_value",value(1,dynamic_right || skew_right_outer)},
             {"right_value",value(2,skew_left_outer || dynamic_left)}});
+        NativePlanningOptions options;
+        options.auto_broadcast = false;
+        options.adaptive_broadcast = false;
+        options.adaptive_skew = !dynamic && scenario != Scenario::Disabled;
+        auto conf = prepare_native_read_query(query, 4, options, true, false, false).conf;
+        configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled","false");
+        if (dynamic) {
+            conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0");
+            conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold",dynamic_outer?"4096":dynamic_hash?"64MB":"0");
+        }
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
         auto execution=application->compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
@@ -4719,6 +4731,9 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             };
             return value;
         },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},block.output_schema);
+        check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy &&
+            execution.query.adaptive->regions.empty(),
+            "source Join must not install legacy native Join candidates alongside Shuffle reads");
         const bool lose_block=scenario==Scenario::LostBlock || dynamic_outer || skew_outer || skew_merge;
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;

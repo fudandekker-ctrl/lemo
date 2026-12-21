@@ -654,7 +654,7 @@ def verify_cli():
     assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
-        cli('cluster-sql',address,job,'--query-native-plan-file',plans[i],'--query-principal','fixture','--query-partitions','3')
+        cli('cluster-sql',address,job,'--query-native-plan-file',plans[i],'--query-principal','fixture','--query_partitions','3')
         local=duckdb.connect()
         local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()

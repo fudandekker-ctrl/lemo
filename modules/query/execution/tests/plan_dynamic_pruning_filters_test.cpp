@@ -254,13 +254,13 @@ template<class Inspect> void logical_dpp(Inspect inspect) {
         inspect(conf,connection);
     });
 }
-LP hive_pruning_leaf(Borrow<c::AttributeReference> key) {
+LP hive_pruning_leaf(Borrow<c::AttributeReference> key, c::Statistics stats = c::Statistics(10000)) {
     const c::PlanSchema schema{{{key->name(),key->data_type(),key->nullable(),{},{}}}};
     const c::CatalogTable table(c::TableIdentifier("pruning","db","spark_catalog"),
         c::CatalogTableType::EXTERNAL,c::CatalogStorageFormat{},schema,std::string("hive"),
         {key->name()}, {},"",0,0,"",{},{},{},{},{},{},false,true,{},{});
     return make<c::HiveTableRelation>(table,c::LogicalPlan::Attributes{},c::LogicalPlan::Attributes{key},
-        std::optional<c::Statistics>{c::Statistics(10000)});
+        std::optional<c::Statistics>{std::move(stats)});
 }
 class UnexpectedGroupOptimization final : public c::Rule<c::LogicalPlan> {
     struct GCArgs {}; friend struct c::NodeFactory<UnexpectedGroupOptimization>;
@@ -270,6 +270,54 @@ public:
         : Rule(access,"unexpected group-filter optimizer") {}
     Ptr apply(const Ptr &) const override { throw std::logic_error("nonmatching input invoked group-filter optimizer"); }
 };
+}
+
+TEST(SparkPlanDynamicPruningFilters, DistinctCountsAndFallbackMustBeatPreparationCost) {
+    logical_dpp([](const auto &conf, auto &connection) {
+        conf->set_conf_string("spark.sql.exchange.reuse", "false");
+        conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly", "false");
+        Inputs input;
+        c::StatisticsOptions stats;
+        stats.cbo_enabled = true;
+        auto rule = make<e::dynamicpruning::PartitionPruning>(stats);
+        lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({input.key, input.build}));
+        auto equality = compiler.bind_equality(make<c::EqualTo>(input.key, input.build));
+        auto selective = compiler.bind_comparison(make<c::GreaterThan>(
+            input.build, make<c::Literal>(duckdb::Value::BIGINT(0))));
+        c::ColumnStat column;
+        column.distinct_count = 25;
+        column.null_count = 0;
+        auto dimension = hive_pruning_leaf(input.build,
+            c::Statistics(5000, c::BigInt(100), c::AttributeMap<c::ColumnStat>({{input.build, column}})));
+        auto build = make<c::Filter>(selective, dimension);
+        const auto filtered = build->stats(stats).attribute_stats.get(*input.build);
+        ASSERT_TRUE(filtered && filtered->distinct_count == 25);
+        const auto inserts = [&](int probe_distinct, bool use_stats, const char *fallback) {
+            conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.useStats", use_stats ? "true" : "false");
+            conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio", fallback);
+            auto scan = hive_pruning_leaf(input.key);
+            if (probe_distinct > 0) {
+                c::ColumnStat probe;
+                probe.distinct_count = probe_distinct;
+                scan = hive_pruning_leaf(input.key,
+                    c::Statistics(10000, c::BigInt(200), c::AttributeMap<c::ColumnStat>({{input.key, probe}})));
+            }
+            auto joined = make<c::Join>(scan, build, make<c::Inner>(), std::optional<c::Expression::Ptr>{equality});
+            auto result = cast<c::Join>(rule->apply(joined));
+            auto filter = cast<c::Filter>(result->left());
+            if (!filter) return false;
+            auto marker = cast<c::DynamicPruningSubquery>(filter->condition());
+            return marker && !marker->only_in_broadcast();
+        };
+        // Probe 10,000 bytes, preparation 5,000. NDV 100 vs 25 saves 7,500.
+        EXPECT_TRUE(inserts(100, true, "0.25"));
+        EXPECT_FALSE(inserts(100, false, "0.25"));
+        EXPECT_FALSE(inserts(50, true, "0.75"));
+        EXPECT_FALSE(inserts(0, true, "0.5"));
+        EXPECT_TRUE(inserts(0, true, "0.51"));
+        EXPECT_TRUE(inserts(25, true, "0.75"));
+        EXPECT_FALSE(inserts(10, true, "0.25"));
+    });
 }
 
 TEST(SparkPlanDynamicPruningFilters, LogicalPartitionPruningInsertsOnlyAtLegalScanBoundary) {

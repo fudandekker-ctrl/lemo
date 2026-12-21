@@ -2,6 +2,7 @@
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
 #include "field_contract.h"
+#include "lemo/common/query_partitions.h"
 #include "lemo/common/query_trace.h"
 #include <time.h>
 #include <parser/parse_expr.h>
@@ -26,7 +27,7 @@ static void assign_session_trace(bool enabled,void *extra) {
     (void)extra;
     lemo_query_trace_exchange(enabled ? 1 : 0);
 }
-int lemo_partition_count=2,lemo_batch_rows=256,lemo_batch_bytes=262144;
+int lemo_partition_count=LEMO_QUERY_PARTITIONS_DEFAULT,lemo_batch_rows=256,lemo_batch_bytes=262144;
 void lemo_pg_unsupported_at(const char *message,const char *file,const char *function,int line) {
     const char *relative=strstr(file,"modules/");
     ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("lemo: %s",message),
@@ -371,7 +372,8 @@ void _PG_init(void){
     DefineCustomStringVariable("lemo.query_write_operation_id","Client operation ID for managed Iceberg writes",
         NULL,&lemo_write_operation,NULL,PGC_USERSET,0,check_write_operation,NULL,NULL);
     DefineCustomStringVariable("lemo.session_last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
-    DefineCustomIntVariable("lemo.query_partitions","Business query partitions",NULL,&lemo_partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);
+    DefineCustomIntVariable("lemo.query_partitions","Business query partitions",NULL,&lemo_partition_count,
+        LEMO_QUERY_PARTITIONS_DEFAULT,LEMO_QUERY_PARTITIONS_MIN,LEMO_QUERY_PARTITIONS_MAX,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("lemo.query_result_batch_rows","Result batch row limit",NULL,&lemo_batch_rows,256,1,1024,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("lemo.query_result_batch_bytes","Result batch encoded byte limit",NULL,&lemo_batch_bytes,262144,256,1048576,PGC_USERSET,0,NULL,NULL,NULL);
     lemo_pg_register_runtime();
