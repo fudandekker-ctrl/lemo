@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups) 与 [D03 小文件合并](#packing) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 3 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing) 与 [D04 Join 顺序搜索](#join-budget) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 4 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -46,7 +46,7 @@
 | **D01 初始 Shuffle 分区数** | H01、H02、A18 共用起点。**保留现状**，详见[对照与重开条件](#first) | 首次 Exchange 前比较可信的输入估算、目标字节与可调度容量 | 固定扫描和 Join 策略，核对实际初始桶、最终读分区、空桶和长尾 |
 | D02 扫描行组切分 | S01、S03 [保留现状](#row-groups) | 文件少、行组大小悬殊时，观察可切边界与任务耗时 | 单行组、缺失元数据、超大组不强切，核对全部行及任务启动成本 |
 | D03 小文件合并 | S02–S04 [保留现状](#packing) | 打开文件耗时占比高且可重复时，区分存储和文件大小 | 同一文件集固定切分，核对重复路径、未知大小、打开次数与尾延迟 |
-| D04 Join 顺序搜索 | O03、O14–O16、O26–O27 已有门槛。待评估搜索预算 | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
+| D04 Join 顺序搜索 | O03、O14–O16、O26–O27 [保留现状](#join-budget) | 多表查询中规划时间明显或中间结果膨胀且统计可信 | 逐项固定物理策略，对照规划耗时、中间行数和端到端耗时，保留提示和语义限制 |
 | D05 初始广播选择 | P01–P04 已有自动选择。待评估估算偏差 | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
 | D06 聚合阶段 | P07 有状态资格限制。待评估局部预聚合收益 | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
 | D07 动态分区裁剪 | S05–S10 有资格、复用和统计判断。待评估额外作业代价 | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
@@ -143,6 +143,36 @@
 **证据边界与重开条件。** 每次诊断中所有路径各有一次[读取器准备事件](../../modules/query/native_fragment/src/task_file_inputs.cpp)，这一步可复用初始读取器，未测得 OS 打开次数或耗时。不能凭任务数推断文件打开次数，也不能从请求耗时反推 S04。若在目标存储上可重复观察到打开延迟占关键路径较大比例，再用 Release 固定文件与缓存条件，交替测量打开、读取、排队、下游输出及任务长尾。届时按存储和文件大小分别评估，显式配置优先，缺少可靠观测时保持现值。
 
 **上游对照。** Spark 4.0.1 [FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L61-L126)先检查长度再计打开成本。[FileSourceStrategySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L79-L103)中三个 5 字节文件在目标 11、打开成本 1 时分为两组，对应本地[重复路径与边界测试](../../modules/query/lowering/physical/tests/physical_contract_test.cpp)。DuckDB 2.0.0 [TryOpenNextFile](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/common/multi_file/multi_file_function.hpp#L505-L526)按线程数限制提前打开的范围。Doris 3.0.3-rc01 [FileScanNode](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/datasource/FileScanNode.java#L265-L289)切分时保留会话显式值。Lemo 继续用 H01 作为并行度参考，未把引擎线程数或块大小换算成打开成本。
+
+<a id="join-budget"></a>
+## D04 Join 顺序搜索 · 保留现状
+
+**初筛。** 原生三表查询同时启用内部 O14、O15，固定物理策略和输入，只改变 O16。阈值 2 跳过搜索，3 允许搜索。每档一次预热后交替四轮，以允许搜索相对跳过的规划加执行中位耗时至少下降 10%、四轮至少三轮更快，作为进一步验证的条件。另用相同输入数的链形和星形图检查搜索开销。提示、缺统计和关闭场景必须保持合法，单个小数据样本不能支持默认开启。
+
+**边界。** O03 同时控制普通重排和成本重排。[原生会话](../../modules/query/integration/src/native_read_planning.cpp)的内部 O14、O15 默认关闭，单开 O03 不会进入 DP。[规则](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)只提取无提示的可重排内连接区域。要求有条件、所有输入行数已知且输入数在 3 到 O16 之间，含上限。超限保留进入该规则时的顺序，不承诺恢复原始 SQL 顺序。O16 限制输入数，不限制毫秒或已经枚举的候选对数。
+
+**三表实测。** 基于 `38af4b146` 的本地 macOS arm64 Debug，报告 `20261221T062336Z-adae7c1f`。用 [native_shuffled_join_rdd_execution](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)（二进制 SHA-256 前缀 `f4a3d766d90c`）对照 A.key = B.key 和 B.value = C.key。A、B、C 分别 11、6、3 行，含重复路径、重复键和 NULL。关闭 AQE，先核对优化后的底层 Join，再施加 Shuffle Hash 提示。两种顺序都是四桶、五阶段、14 个选中任务。每次结果与 DuckDB 双向 EXCEPT ALL 一致，末阶段均为 20 行。
+
+每轮新建规划环境，复用两个 Worker。规划含创建环境、编译、测试断言及规划对象释放，执行只计协调器 execute 调用。逐轮相加后取中位数，排除协调器构造和结果校验。以下时间均为毫秒。中间行数与字节来自每轮首个 Join 完成事件的输出，非网络流量。
+
+| O16 | 首个 Join | 中间行 / 字节 | 规划中位 | 执行中位 | 合计 R1–R4 → 中位数 |
+|---|---|---:|---:|---:|---|
+| 2 | A、B | 15 / 1,115 | 40.37 | 111.23 | 199.13 / 144.45 / 154.66 / 148.28 → **151.47** |
+| 3 | B、C | 4 / 594 | 43.22 | 111.91 | 100.85 / 207.21 / 155.73 / 153.86 → **154.80** |
+
+**搜索规模。** [catalyst_cost_based_join_reorder](../../modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp)（`c0a96cdbbc3a`）用单键等值图，末表 10 行，其余各 1,000 行，列统计设为连续唯一键，无 NULL。O16 为 12，O26 为 0.7，关闭 O27。每组预热一次，交替测四轮规则 apply，含诊断回调，不执行数据。链形图连通子集是连续区间，星形图是含中心的子集及单独的叶子。校验每个连通子集对应一个保留状态，状态数不等于枚举次数。
+
+| 输入数 | 链形状态 | 链形 R1–R4 → 中位数 | 星形状态 | 星形 R1–R4 → 中位数 |
+|---|---:|---|---:|---|
+| 4 | 10 | 2.87 / 2.74 / 2.80 / 2.78 → **2.79** | 11 | 3.17 / 3.08 / 3.04 / 3.03 → **3.06** |
+| 6 | 21 | 15.60 / 15.47 / 15.40 / 15.58 → **15.53** | 37 | 26.55 / 26.09 / 26.46 / 26.44 → **26.45** |
+| 8 | 36 | 57.65 / 58.09 / 58.05 / 58.00 → **58.02** | 135 | 192.79 / 251.32 / 194.31 / 195.17 → **194.74** |
+
+**判定与重开条件。** 保留 O03 默认开启、O14 和 O15 默认关闭、O16 为 12。允许搜索仅一轮更快，规划加执行中位耗时增加 2.2%。能减少中间输出，无法证明抵消规划成本。相同输入数下两种图的成本差异说明只按表数预测并不精确。未测 12 表附近、真实业务统计误差、并发或生产规模。若多表负载有可靠统计、Join 输出或规划耗时持续主导关键路径，在 Release 下按图形和选择率重测，先采集候选对数、峰值内存和顺序收益，再讨论搜索预算及超限回退。
+
+**复验。** 运行 `python3 scripts/run_tests.py --suite all --tests catalyst_cost_based_join_reorder native_shuffled_join_rdd_execution`。CTest 报告可能截断标准输出，下一次构建前保留本次构建目录的 `Testing/Temporary/LastTest.log`，本次副本在上述报告目录的 `join-budget.log`。用 `join_budget` 的查询和中间阶段编号关联 `stage_state` 完成事件，`join_search` 记录规则时间，均排除第 0 轮。报告 `20261221T062615Z-d496c9b6` 的 native_optimizer_read、native_optimizer_rules 和 pg_optimizer_next 三个四表场景通过。PG 对照验证公开规则与结果，未打开内部搜索配置。
+
+**上游依据。** Spark 4.0.1 [CostBasedJoinReorder](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala#L38-L89)及 [JoinReorderSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/joinReorder/JoinReorderSuite.scala#L118-L311)是现有资格判断、输出次序和提示边界的对照。DuckDB 2.0.0 [PlanEnumerator](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/join_order/plan_enumerator.cpp#L583-L610)按表数或候选对预算转近似搜索，核对了 `required_cross_product_activation.test` 的阈值对照。Doris 3.0.3-rc01 [JoinOrderJob](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/jobs/joinorder/JoinOrderJob.java#L82-L99)枚举失败后尝试简化图再枚举，[GraphSimplifierTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/nereids/jobs/joinorder/hypergraph/GraphSimplifierTest.java#L76-L166)覆盖星形、环和团。此次只借鉴区分图形和统计搜索量的方法，未引入贪心或图简化回退。
 
 <a id="sources"></a>
 ## 上游依据与适用边界

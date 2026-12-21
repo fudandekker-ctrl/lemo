@@ -59,6 +59,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <atomic>
 #include <iostream>
@@ -1029,10 +1030,11 @@ public:
 private:
     c::PlanningFields<std::vector<std::string>> expected_;
 };
-Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third,bool enabled,bool unknown,bool owner_call=false) {
+Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third,bool enabled,bool unknown,
+        std::optional<int> threshold = {}, bool owner_call=false) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
-        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_cbo_join(a,b,third,enabled,unknown,true));});
+        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_cbo_join(a,b,third,enabled,unknown,threshold,true));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();
@@ -1046,9 +1048,10 @@ Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.cbo.enabled",enabled?"true":"false");
     conf->set_conf_string("spark.sql.cbo.joinReorder.enabled",enabled?"true":"false");
+    if (threshold) conf->set_conf_string("spark.sql.cbo.joinReorder.dp.threshold", std::to_string(*threshold));
     conf->set_conf_string("spark.sql.adaptive.enabled","false");
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
-    auto extension=make<PostCBOHashHint>(enabled && !unknown?
+    auto extension=make<PostCBOHashHint>(enabled && !unknown && (!threshold || *threshold >= 3)?
         std::set<std::string>{"cbo_b","cbo_c"}:std::set<std::string>{"cbo_a","cbo_b"});
     auto experimental=make<sql::ExperimentalMethods>();
     lemo::test::ExperimentalMethodsAccess::set_extra_optimizations(experimental, {extension});
@@ -1155,10 +1158,11 @@ void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableD
     const auto expected="SELECT a.value,b.value,c.value FROM "+left+" a JOIN "+right+
         " b ON a.key=b.key JOIN read_parquet("+sql_string(file.string())+") c ON b.value=c.key";
     size_t total_selected=0;
-    for(size_t iteration=0;iteration<4;++iteration) {
-        const auto &built=plans[iteration==3?1:iteration];
+    const auto execute = [&](const Built &built, size_t iteration) {
         test::RegisteredCoordinator coordinator(directory.path/("cbo-join-"+std::to_string(iteration)),{first,second});
+        const auto start = std::chrono::steady_clock::now();
         const auto result=coordinator.execute(built.execution.query);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
@@ -1179,8 +1183,32 @@ void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableD
         }
         check(planned==14 && selected.size()==built.execution.query.stages.size() && attempts==planned,"CBO duplicated selected Task attempts or changed three source bags");
         total_selected+=attempts;
-    }
+        return std::make_pair(coordinator.query_id(), elapsed);
+    };
+    for (size_t iteration = 0; iteration < 4; ++iteration)
+        execute(plans[iteration == 3 ? 1 : iteration], iteration);
     std::cout<<"CBO three-source off/on/unknown plus on replay: 4 executions, "<<total_selected<<" selected Tasks\n";
+    // Fresh planning owners, same workers and fixed four-bucket Shuffle Hash
+    // strategy. Round zero warms both settings. No timing is a pass criterion.
+    for (int round = 0; round <= 4; ++round) {
+        for (int position = 0; position < 2; ++position) {
+            const int threshold = 2 + (round + position) % 2;
+            const auto start = std::chrono::steady_clock::now();
+            const auto built = compile_cbo_join(a, b, third, true, false, threshold);
+            const auto planning = std::chrono::steady_clock::now() - start;
+            check(built.owner_closed && built.runtime.expired() && built.cbo_scans == 3,
+                  "budget comparison retained planning roots or lost scan statistics");
+            const auto [id, execution] = execute(built, 4 + 2 * round + position);
+            for (const auto &stage : built.execution.query.stages) {
+                if (stage.tasks.front().inputs.size() != 2 || stage.exchanges.empty()) continue;
+                std::cout << "join_budget round=" << round << " threshold=" << threshold
+                          << " query=" << id << " intermediate_stage=" << stage.id
+                          << " plan_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(planning).count()
+                          << " execute_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(execution).count()
+                          << std::endl;
+            }
+        }
+    }
 }
 
 enum class BroadcastGrouping { None, Stream, Build };

@@ -7,6 +7,7 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -325,6 +326,52 @@ void graph_filters_and_star_search(Fixture &f) {
         overwritten->star_joins==Ids({9,3,4}), "structurally equal last key replaces earlier item index instead of pointer-key or first-key behavior");
 }
 
+}
+
+TEST(CatalystCostBasedJoinReorder, ConnectedSubsetBudget) {
+    for (int count : {4, 6, 8}) {
+        for (int round = 0; round <= 4; ++round) {
+            for (int position = 0; position < 2; ++position) {
+                const bool star = (round + position) % 2 != 0;
+                lemo::test::physical::owner_run([&] {
+                    Fixture fixture;
+                    auto center = attr("key0");
+                    auto previous = center;
+                    Plan plan = source(1000, 12000, {{center, column(1000)}});
+                    c::Expression::Children conditions;
+                    for (int i = 1; i < count; ++i) {
+                        auto key = attr(("key" + std::to_string(i)).c_str());
+                        const int rows = i == count - 1 ? 10 : 1000;
+                        conditions.push_back(fixture.eq(star ? center : previous, key));
+                        plan = join(plan, source(rows, rows * 12, {{key, column(rows)}}), conditions.back());
+                        previous = key;
+                    }
+                    auto options = enabled();
+                    auto log = planning_node<LogState>();
+                    auto access = c::CurrentAccess::get();
+                    options.debug_log = decltype(options.debug_log)::make(access, log,
+                        [](c::PlanningOwnerAccess &, const c::PlanningBorrow<const LogState> &state,
+                           const std::string &line) { state->values().push_back(line); });
+                    auto rule = planning_node<c::CostBasedJoinReorder>(options);
+                    const auto start = std::chrono::steady_clock::now();
+                    const auto result = rule->apply(plan);
+                    const auto elapsed = std::chrono::steady_clock::now() - start;
+                    // Chain subsets are intervals. A star has all center-containing
+                    // subsets plus the singleton leaves. There is no star pruning.
+                    const int states = star ? (1 << (count - 1)) + count - 1 : count * (count + 1) / 2;
+                    const auto suffix = "number of items: " + std::to_string(count) +
+                        ", number of plans in memo: " + std::to_string(states);
+                    check(log->values().size() == 1 && log->values().front().size() >= suffix.size() &&
+                        log->values().front().substr(log->values().front().size() - suffix.size()) == suffix,
+                        "DP memo must contain one entry per connected subset");
+                    assert_closed(result, conditions, plan->output());
+                    std::cout << "join_search shape=" << (star ? "star" : "chain") << " inputs=" << count
+                              << " round=" << round << " states=" << states << " rule_ns="
+                              << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << '\n';
+                });
+            }
+        }
+    }
 }
 
 TEST(CatalystCostBasedJoinReorder, SourceShapes) {
