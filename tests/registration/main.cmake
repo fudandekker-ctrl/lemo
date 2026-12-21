@@ -109,6 +109,7 @@ macro(lemo_register_integration_tests_part_088)
     lemo_add_e2e_workflows(pg_initial_shuffle_partitions --cases
       uniform_off uniform_on skew_off skew_on sparse_off sparse_on small_files_off small_files_on
       low_cardinality_off low_cardinality_on high_cardinality_off high_cardinality_on
+      noisy_off noisy_on count_only_off count_only_on single_key_off single_key_on
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_initial_shuffle_partitions PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_row_group_targets --cases

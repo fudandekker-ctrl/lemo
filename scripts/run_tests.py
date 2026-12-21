@@ -47,6 +47,7 @@ TOOLING_AUXILIARY = {
     'nightly_report',
     'nightly_stages',
     'profile_summary',
+    'shuffle_estimate_comparison',
     'repository_downloads',
     'repository_downloads_python',
     'resident_binding',
@@ -106,6 +107,7 @@ AUXILIARY = {
     'console_ui': ('ut', 'test_console_ui.py'),
     'http_observer': ('ut', 'test_http_observer.py'),
     'profile_summary': ('ut', 'test_profile_summary.py'),
+    'shuffle_estimate_comparison': ('ut', 'test_shuffle_estimate_comparison.py'),
     'hudi_oracle_session': ('ut', 'test_hudi_oracle_session.py'),
     'resident_binding': ('ut', 'test_resident_binding.py'),
 }

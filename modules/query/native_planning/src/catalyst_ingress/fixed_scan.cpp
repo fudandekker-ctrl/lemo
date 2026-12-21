@@ -1,3 +1,4 @@
+#include "lemo/common/ndv.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
@@ -180,14 +181,9 @@ public:
         result.num_rows = runtime_filter_cost_row_count();
         // Stored file bytes are not Spark FileScan size estimates.
         if (!statistics) return result;
-        const auto known_fact = [](const StatisticsEvidence &evidence) {
-            return evidence.unavailable == StatisticsUnavailable::None &&
-                (evidence.origin == StatisticsOrigin::Provided || evidence.origin == StatisticsOrigin::ParquetFooter ||
-                 evidence.origin == StatisticsOrigin::FullScan || evidence.origin == StatisticsOrigin::Derived);
-        };
         const auto count = [&](const std::optional<uint64_t> &value, const StatisticsEvidence &evidence)
                 -> std::optional<int64_t> {
-            if (!value || !known_fact(evidence) || *value > uint64_t(std::numeric_limits<int64_t>::max()) ||
+            if (!value || !statistics_value_known(evidence) || *value > uint64_t(std::numeric_limits<int64_t>::max()) ||
                     (statistics->rows_known && *value > statistics->rows)) return {};
             return static_cast<int64_t>(*value);
         };
@@ -196,11 +192,9 @@ public:
             if (found == statistics->columns.end() || found->second.type != field.type) continue;
             const auto &column = found->second;
             c::ScanColumnStatistics report;
-            report.distinct_count = count(column.distinct_count, column.ndv_evidence);
+            const auto ndv = Ndv::source(*statistics, field).exact();
+            if (ndv && *ndv <= uint64_t(INT64_MAX)) report.distinct_count = static_cast<int64_t>(*ndv);
             report.null_count = count(column.null_count, column.null_evidence);
-            if (statistics->rows_known && column.null_count && report.distinct_count && report.null_count &&
-                    uint64_t(*report.distinct_count) > statistics->rows - *column.null_count)
-                report.distinct_count.reset();
             if (statistics_has_exact_range(column, field.type)) {
                 const auto type = decode_duckdb_type(field.type);
                 const auto endpoint = [&](int64_t value) {
@@ -211,7 +205,7 @@ public:
                 report.min = endpoint(*column.minimum); report.max = endpoint(*column.maximum);
             }
             if ((field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) &&
-                    column.average_width && *column.average_width >= 0 && known_fact(column.width_evidence)) {
+                    column.average_width && *column.average_width >= 0 && statistics_value_known(column.width_evidence)) {
                 const auto width = std::ceil(*column.average_width);
                 if (std::isfinite(width) && width >= 0 && width < double(std::numeric_limits<int64_t>::max()))
                     report.avg_len = static_cast<int64_t>(width);

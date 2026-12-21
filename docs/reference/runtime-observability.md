@@ -31,6 +31,11 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 
 各 `_ns` 字段按单调时钟连续分段。`queue` 从服务回调入口到控制任务开始，`envelope` 含身份与元数据指纹检查，`lookup` 是计算定义缓存查找，`fingerprint` 是内联定义指纹校验，`definition` 含内容比对或定义解码、验证及构建，`binding` 含广播元数据处理和输入绑定，`publish` 包含缓存发布与请求组装。`validation` 包括请求复制和任务规格检查，`replay` 是重放凭据构造，`admission` 包括内存检查、锁等待、接纳及通知，`response` 到响应字段填充完成为止。区间不覆盖网络往返或后台 Task 执行，不与 RPC 总耗时相加。
 
+<a id="selected-hash-exchange"></a>
+开启 trace 时，单 Hash Exchange 的原生结果作业在准备结果时记录 `selected_hash_exchange`。用当前 NativeJobCompilation 将源 `shuffle_id` 对应到执行阶段、Exchange 和输出端口，再读取 StageOutputTracker 当前物化快照的 `generation`、选中 map 数和该端口全部桶的行数、存储字节。缺失映射、无有效代际、桶不完整或累加溢出只记原因，不能推为零。该事件先于查询终态，必须核对同一 query_id 的成功记录。它不提供结果发布或恢复凭据。多 Exchange 作业不生成此事件。
+
+[局部聚合与写出估算](optimizer-statistics.md#partial-shuffle-bytes)分别在 `partial_group_rows` 和 `partial_shuffle_bytes` 中记录 `estimate_ns`。各自使用单调时钟包围一次统计回溯及其字段构造，后者含布局计算和重复回溯。两段串行时间不含日志发送、物化、客户端耗时或整个规划流程。写出事件的 `shuffle_id` 来自实际 ShuffleDependency，允许为零。
+
 `stage_state` 在离开 running 时带本轮任务数及单调时钟耗时。已收到对应 TaskSet 终态时再记本轮选中任务数、失败 Attempt 数（含失联、读取失败及候选无效）、重新派发的新 Attempt 数及本轮选中输出的行数和字节数。重新绑定明确未被接纳的同一 Attempt 不计作重试，补算轮次各自计数。取消或围栏先于 TaskSet 终态时，事件保留已经确认的阶段和耗时。Worker 在原 `logs/worker.log` 记录本地 Attempt 终态、最后进入的执行边界、已开始执行的耗时和输入绑定数，成功时附加 manifest 输出条目、行数和字节数。输出条目包含空 Shuffle 块。HDFS 请求和实读字节仍在同一 Attempt 的 `hdfs_request_summary`。
 
 此处对照 Spark v4.0.1 的 `DAGScheduler.postTaskEnd/markStageAsFinished`、`Executor.TaskRunner`、`EventLoggingListener.onTaskEnd/onStageCompleted` 和 `EventLoggingListenerSuite` 的历史日志解析断言。采用按实际结束边界记录身份和可用计量的做法，使用既有 C++ 异步日志与本地轮转。未移植 Spark History Server、执行器计量协议或同步 flush，未运行上游测试。

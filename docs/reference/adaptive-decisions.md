@@ -116,8 +116,8 @@
 |---|---|---|---|
 | D01-E01 | 扫描列统计传递 | 已完成（本地旧 Catalog） | [本地 Iceberg 固定文件](scan-planning.md#显式来源列统计)按字段身份带入范围、NULL 数和可用 NDV。缺失保持未知，固定输入、分区选择和结果不变 |
 | D01-E02 | 局部聚合输出行数 | 已完成（仅观测） | [固定扫描单整数键](optimizer-statistics.md#partial-group-rows)按实际任务分别给出精确值、点估计或上界。仅 trace 观测，不改变初始桶数 |
-| D01-E03 | Exchange 写出字节 | 待实施 | 区分聚合状态宽度、编码和分块开销。固定行数改变桶数，对比写出字节，不用源文件大小代替 |
-| D01-E04 | 对照估计与实测 | 待实施 | 关联同一 Exchange 和有效物化代际，记录覆盖率、误差、回退原因和规划开销。运行后数据只用于验证 |
+| D01-E03 | Exchange 写出字节 | 已完成（仅观测与实验） | [单键 Partial 后的 Hash Exchange](optimizer-statistics.md#partial-shuffle-bytes)记录存储宽度和非空块上界。离线估算编码与分块成本，不驱动决策 |
+| D01-E04 | 对照估计与实测 | 已完成（本地单 Exchange） | [单 Hash Exchange 自动对照](../testing/runner.md#初始-shuffle-分区数对照)核对有效物化代际，记录覆盖率、误差、回退原因和估算耗时。运行后数据只用于验证 |
 | D01-E05 | 初始分区数推导 | 等待证据 | 前置估算质量达标后再评估。先区分默认和显式 2，复用上面的收益与回退门槛 |
 
 **立项依据。** 离线核对百万行复测报告中全部 10 个场景的 64 份 Parquet 文件，键列都有标记为精确的上下界和 NULL 数，均未写 NDV。两组百万行输入的文件大小相差 2.46 倍，2 桶写出量相差约 324 倍。本批无 NULL、每个文件独立扫描，逐文件取行数与整数范围跨度（含端点）中的较小值再求和，恰好等于局部输出行数。稀疏键可能使这个上界远高于实际组数，尚未用作估计。
@@ -129,6 +129,35 @@
 **D01-E02 实现边界。** 对照 Spark 4.0.1 的 [AggregateEstimation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/AggregateEstimation.scala) 和 [AggregateEstimationSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/statsEstimation/AggregateEstimationSuite.scala)，沿用非空 NDV 加 NULL 组、受输入行数限制的口径。Spark 估计逻辑聚合，Lemo 按物理扫描任务计算再相加。缺少 NDV 时单独保留可证上界，不用整数跨度填充 NDV。未运行上游测试。
 
 **D01-E02 验收。** 本地 Release `20261221T132037Z-867196c9` 的主程序、PG 模块和实验脚本 SHA-256 前缀分别为 `251ee3ca83c3`、`a9109fdeb0a3`、`cd0108bf97ae`。7 个单测覆盖 NDV、NULL、空输入、切片、重叠装箱、溢出与缺失证据。双 Worker 的 12 组共 288 次查询符合预期。96 次规划观测均只有上界，稀疏键上界 65,536 行，实际 1,028 行。与 E01 的 `20261221T121723Z-96feb5e9` 对照，原 10 组的 40 份初始计划按上述口径一致，240 次扫描任务数、局部行数和写出字节逐次相同。真实点估计误差和规划开销尚未测量。
+
+**D01-E03 依据。** Spark 4.0.1 [ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 与 [SQLMetricsSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/metric/SQLMetricsSuite.scala) 分开处理运行期序列化数据量与记录数。Lemo 使用 Parquet，按 DuckDB 2.0.0 [ParquetWriter](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_writer.cpp) 的物理类型和文件收尾逻辑区分值、编码和每块开销，参考[字典测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/dictionary_compression_ratio_threshold.test)和[文件元数据测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/file_metadata.test)。本地拟合不属于上游算法。失败和重试的有效输出选择沿用原有机制，未运行上游测试。
+
+**D01-E03 模型。** 用 E02 `uniform_off` 的 2 桶和 16 桶诊断轮标定。固定 1,028 行，每行键、COUNT、SUM 的 PLAIN 值宽分别为 4、8、16 字节。8 和 64 个非空块分别写出 18,428 和 79,819 字节。两点线性拟合得到每块约 1,096 字节，剩余约为 PLAIN 值字节的 0.336 倍。两项都是拟合量，无法直接分离页脚、字典和压缩的真实贡献。只在相同 SQL 状态布局的实验中代入规划行数上界和非空块上界。先固定系数再换数据验证，不用当前轮实测修正预测。
+
+**D01-E03 验收。** 基于 `d2b9a1a97` 的本地 Release 候选，报告 `20261221T134953Z-b1ded14d`，主程序、PG 模块和实验脚本 SHA-256 前缀分别为 `280f7069306d`、`397ea1e487ec`、`aa21d0605fb7`。9 个单测及双 Worker 的 18 组共 432 次查询通过。对照集成报告 `20261221T132710Z-1997b14d`，原 12 组的 48 份初始计划按 E01 口径一致，288 次扫描任务数、局部行数和写出字节逐次相同。下表取诊断轮，两种 AQE 设置下各档写出量一致。
+
+| 输入 | 局部行数 | 2 桶模型值（字节） | 2 桶实测（字节） | 16 桶实测（字节） |
+|---|---:|---:|---:|---:|
+| 均匀键（标定） | 1,028 | 18,428 | 18,428 | 79,819 |
+| 相同键，仅改变金额分布 | 1,028 | 18,428 | 23,087 | 84,355 |
+| 均匀键，仅保留 COUNT | 1,028 | 未标定 | 10,404 | 52,611 |
+| 稀疏键 | 1,028 | 624,468 | 19,799 | 82,129 |
+| 单值键 | 4 | 4,423 | 4,060 | 4,060 |
+
+单值键各档只有 4 个非空块。移除 SUM 后每行状态宽度从 24 降至 8 字节。金额变化使 2 桶预测偏低 20.2%，稀疏键的行数上界误差使预测达到实测的 31.5 倍。即使状态宽度可知，仍不能把模型值当作写出上界或可靠点估计。保留 H01。额外 trace 回溯耗时见 E04。未验证多 Exchange、跨机、重试或不同写出配置。
+
+**D01-E04 实现边界。** 对照 Spark 4.0.1 [QueryStageExec.computeStats 和 mapStats](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala) 及 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的复用和空分区情形，只有已物化结果提供运行统计。Lemo 通过[当前选中快照](runtime-observability.md#selected-hash-exchange)读取实际写出，不用 TaskSet 轮次充当代际，也不修改物化、恢复、AQE 或分区策略。未运行上游测试。
+
+**D01-E04 验收。** 基于 E03 候选树 `d3cf708668` 的本地 Release 报告 `20261221T141555Z-cfbeb283`，主程序、PG 模块、分区实验及对照脚本 SHA-256 前缀分别为 `e42db0475655`、`397ea1e487ec`、`bf49f05eccb4`、`022192f9c1f1`。18 组双 Worker 的 432 次查询通过，按 E01 口径与 E03 对比，72 份初始计划、432 次扫描任务数、局部行数和写出字节以及 72 次诊断模型记录一致。
+
+| 诊断项 | 结果 | 判定 |
+|---|---|---|
+| 有效配对 | 72 / 72，均为第 1 代 | 仅统计成功的执行诊断轮。没有实际补算，失效后第 2 代选择由 dataset 单独覆盖 |
+| 行数证据 | 精确 8 次，点估计 0 次，仅上界 64 次 | 单值键精确值全部命中，其余只有上界，无法评估 NDV 点估计质量 |
+| 按上界建模的写出量 | 64 / 72，另外 8 次 COUNT 单状态未标定 | 绝对相对误差中位数 3.16%，最差 3,054%。包含标定输入和相同数据的 AQE 开关对照，不能代表推广精度 |
+| 两段估算合计耗时 | 中位数 6.79 µs，最大 14.71 µs | 只计 trace 回调内的估算与字段构造。没有测量整条请求增量 |
+
+对照单测 `20261221T141829Z-73eca830` 覆盖重复选择、错误身份、零分母及缺失模型。D01-E05 继续等待证据，稀疏键行数缺少可信点估计，采集和合并方案见 [NDV 专项台账](optimizer-statistics.md#ndv)。显式和默认分区行为均保持原状。
 
 <a id="row-groups"></a>
 ## D02 扫描行组切分 · 保留现状

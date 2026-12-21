@@ -43,6 +43,8 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
         column.decimal_range = lemo::DecimalStatisticsRange{-123, 234};
         column.range_evidence = {lemo::StatisticsOrigin::ParquetFooter, lemo::StatisticsUnavailable::None};
         column.range_exact = file == fixed.files.front();
+        column.distinct_count = column.range_exact ? 2 : 4;
+        column.ndv_evidence = column.range_evidence;
     }
     std::ostringstream log;
     struct RestoreTrace {
@@ -56,6 +58,7 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
     bridge::register_source(connection, {1, "decimal-source", schema}, fixed, lemo::NativePlanningOptions{});
     const auto text = log.str();
     EXPECT_NE(text.find(R"("fixed_files":2)"), std::string::npos) << text;
+    EXPECT_NE(text.find(R"("files_with_distinct_count":1)"), std::string::npos) << text;
     EXPECT_NE(text.find(R"("files_with_exact_range":1)"), std::string::npos) << text;
     EXPECT_NE(text.find(R"("usable":0)"), std::string::npos) << text;
 }

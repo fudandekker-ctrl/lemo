@@ -768,6 +768,28 @@ TEST(FixedScan, CatalogAndLifetimes) {
     real_catalog_and_lifetimes();
 }
 
+TEST(FixedScan, RejectContradictoryNdvWithoutLosingNullCount) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        auto table = synthetic_table();
+        table.statistics = TableStatistics{5, 0};
+        auto &column = table.statistics->columns[71];
+        column.type = {TypeKind::Varchar};
+        column.null_count = 3;
+        column.ndv_evidence = column.null_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+        for (auto value : {0u, 2u, 3u}) {
+            column.distinct_count = value;
+            auto scan = statistics_scan(table);
+            const auto *reporter = dynamic_cast<const c::SupportsReportStatistics *>(&*scan->scan());
+            ASSERT_NE(reporter, nullptr);
+            const auto stats = reporter->estimate_statistics();
+            const auto &reported = stats.column_stats.at({"optional"});
+            EXPECT_EQ(reported.null_count, 3);
+            EXPECT_EQ(reported.distinct_count, value == 2 ? std::optional<int64_t>(2) : std::nullopt);
+        }
+    });
+}
+
 TEST(FixedScan, StatisticsAndCbo) {
     execution::PlanningHeapHost host;
     host.invoke([](c::PlanningOwnerAccess &) { fixed_statistics_and_cbo(); });

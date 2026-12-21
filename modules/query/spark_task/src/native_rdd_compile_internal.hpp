@@ -9,6 +9,8 @@ namespace d = duckdb;
 using Correspondence = std::vector<NativeRDDTaskInput>;
 enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate, HashOutput };
 void require(bool value,const char *message);
+void trace_partial_shuffle(e::PlanningOwnerAccess &, NativeBatchPlanningRDD::Ptr input,
+                           uint32_t ordinal, const Schema &, uint32_t buckets, int32_t shuffle_id);
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
 e::SparkPlan::Ptr copy_unary_region(const e::SparkPlan::Ptr &node, const NativeBatchPlanningRDD &parent);
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);

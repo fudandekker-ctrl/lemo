@@ -2407,6 +2407,11 @@ endmacro()
 macro(lemo_register_query_tests_part_100)
 # Included in the root source scope; original ordering/conditions are preserved.
 
+  add_executable(native_local_ndv_test modules/query/native_planning/tests/local_ndv_test.cpp)
+  target_link_libraries(native_local_ndv_test PRIVATE lemo_native_query_analysis lemo_transport)
+  add_test(NAME native_local_ndv COMMAND native_local_ndv_test)
+  lemo_use_googletest(native_local_ndv_test native_local_ndv)
+  set_tests_properties(native_local_ndv PROPERTIES TIMEOUT 30)
   add_executable(native_fragment_codec_test modules/query/native_planning/tests/fragment_codec_test.cpp)
   target_link_libraries(native_fragment_codec_test PRIVATE lemo_native_query_analysis lemo_transport)
   add_test(NAME native_fragment_codec COMMAND lemo_it_scenario_test native_fragment_codec -1 -- $<TARGET_FILE:native_fragment_codec_test>)

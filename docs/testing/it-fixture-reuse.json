@@ -20154,7 +20154,7 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -20198,6 +20198,32 @@
         "static_findings": [],
         "validation": "No build or execution. Historical fixture hashes retained; hashes identify actual command paths reviewed."
       }
+    },
+    {
+      "name": "native_local_ndv",
+      "namespace": "main",
+      "command": "native_local_ndv_test",
+      "sources": [
+        "modules/query/native_planning/tests/local_ndv_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/local_ndv_test.cpp": "e9e83eea9b43f9c55e1dd335778093d6ec8241ea479ad2307a769f2a79281cd7",
+        "modules/query/native_planning/tests/state_codec_contracts.hpp": "1700823db52c8bd7cd569906d1b4a62ab6f2caf6297303ef10c66e2759a68670"
+      },
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "Release 20261221T151427Z-d29741c5, 8 cases passed",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      },
+      "dependencies": [
+        "modules/query/native_planning/tests/state_codec_contracts.hpp"
+      ]
     },
     {
       "review_state": "needs_recheck",
@@ -32666,7 +32692,7 @@
       }
     },
     {
-      "review_state": "pending",
+      "review_state": "needs_recheck",
       "decision": null,
       "reason": null,
       "evidence": [],
@@ -32680,10 +32706,10 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "b6aaed18c9c7ddb5f27e1b44e235155a9e1ebb7553d71ef1c0f811a3e2bd90a5"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -32725,7 +32751,7 @@
       }
     },
     {
-      "review_state": "pending",
+      "review_state": "needs_recheck",
       "decision": null,
       "reason": null,
       "evidence": [],
@@ -32739,10 +32765,10 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "b6aaed18c9c7ddb5f27e1b44e235155a9e1ebb7553d71ef1c0f811a3e2bd90a5"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "ad87e3aeed56a4639d1d9ec87571e67ab6aea51e",
         "source_sha256": {
           "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
@@ -34030,11 +34056,11 @@
     }
   ],
   "progress": {
-    "total": 361,
+    "total": 362,
     "reviewed": 297,
     "implemented": 79,
     "keep_independent_or_no_merge": 218,
-    "remaining_review": 64,
+    "remaining_review": 65,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
@@ -34057,11 +34083,11 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 361,
-    "pending": 0,
+    "total_entries": 362,
+    "pending": 1,
     "partial": 0,
-    "static_reviewed": 359,
-    "needs_recheck": 2,
+    "static_reviewed": 356,
+    "needs_recheck": 5,
     "distinct_reviewed_scenarios": 1439
   }
 }

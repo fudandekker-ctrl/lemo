@@ -1,4 +1,5 @@
 #include "partial_group_rows.hpp"
+#include "partial_shuffle_bytes.hpp"
 #include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include <unordered_map>
 #include "lemo/common/startup_trace.hpp"
@@ -1031,7 +1032,8 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 // Trace only after binding has verified the actual grouping occurrence. Follow
 // attribute projections, never filters, limits, computed keys or cached input.
 void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanningRDD::Ptr parent,
-                             uint32_t ordinal, LogRecord &record) {
+                             uint32_t ordinal, LogRecord &record, const Schema *exchange = nullptr,
+                             uint32_t buckets = 0) {
     while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(parent)) {
         const auto project = ::lemo::native_project_view(narrow->region());
         if (!project || ordinal >= project->project_list().size()) {
@@ -1059,7 +1061,7 @@ void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanning
     const auto input = scan->input();
     const auto parts = scan->source_partitions();
     record.field("column_id", uint64_t(key.id)).field("scan_tasks", uint64_t(parts.size()));
-    uint64_t upper = 0, point = 0, exact = 0, estimated = 0;
+    uint64_t upper = 0, point = 0, exact = 0, estimated = 0, blocks = 0;
     const char *reason = "empty";
     for (const auto &part : parts) {
         const auto rows = partial_group_detail::task_rows(input->definition(), input->ranges(), part->partition(), key);
@@ -1068,6 +1070,8 @@ void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanning
             return;
         }
         upper += *rows.upper;
+        // No empty Parquet files. This sum is bounded by the checked row total.
+        blocks += std::min<uint64_t>(buckets, *rows.upper);
         if (rows.point) {
             point += *rows.point;
             if (rows.exact) ++exact;
@@ -1077,6 +1081,21 @@ void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanning
         }
     }
     record.field("upper_rows", upper).field("exact_tasks", exact).field("estimated_tasks", estimated);
+    if (exchange) {
+        record.field("buckets", uint64_t(buckets)).field("nonempty_blocks_upper", blocks);
+        const auto layout = partial_group_detail::plain_layout(*exchange);
+        if (!layout) {
+            record.field("layout_reason", "unsupported-carrier");
+        } else {
+            record.field("key_plain_width", layout->key).field("state_plain_width", layout->states);
+            if (const auto bytes = layout->values(upper))
+                record.field("plain_bytes_at_row_cap", *bytes);
+            else record.field("layout_reason", "overflow");
+            if (exact + estimated == parts.size()) {
+                if (const auto bytes = layout->values(point)) record.field("plain_bytes_at_point", *bytes);
+            }
+        }
+    }
     if (exact == parts.size()) record.field("exact_rows", point).field("reason", "exact");
     else if (exact + estimated == parts.size()) record.field("estimated_rows", point).field("reason", "ndv");
     else record.field("reason", reason);
@@ -1093,6 +1112,17 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::Plan
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
     return prepare_actual(access, connection, native_rdd_compile_detail::copy_unary_region(node, *parent), true, parent, input_layout);
 }
+void native_rdd_compile_detail::trace_partial_shuffle(e::PlanningOwnerAccess &access,
+        NativeBatchPlanningRDD::Ptr input, uint32_t ordinal, const Schema &schema, uint32_t buckets, int32_t shuffle_id) {
+    log_planning_decision("planning", "partial_shuffle_bytes", [&](LogRecord &record) {
+        record.field("shuffle_id", int64_t(shuffle_id));
+        const auto begin = std::chrono::steady_clock::now();
+        describe_partial_groups(access, input, ordinal, record, &schema, buckets);
+        record.field("estimate_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - begin).count()));
+    });
+}
+
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
         d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
@@ -1469,7 +1499,10 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     revalidate_prepared(connection, node, actual, states, function_input_buffers);
     if (regular_keys && phase == c::AggregateMode::Partial && groups.size() == 1 && !multi_distinct_upper) {
         log_planning_decision("planning", "partial_group_rows", [&](LogRecord &record) {
+            const auto begin = std::chrono::steady_clock::now();
             describe_partial_groups(access, parent, groups.front(), record);
+            record.field("estimate_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - begin).count()));
         });
     }
     auto stored_request = store_request(access, request);

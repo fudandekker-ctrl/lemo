@@ -37,6 +37,67 @@
 
 来源的 NDV、NULL、常见值等仍按来源合同保存和校验；当前原生桥接未将它们整体注册为 DuckDB 列统计，也未实现以这些指标为输入的通用关系选择率传播。直方图、联合 NDV、相关性和可合并 sketch 尚未实现。不能从统计字段存在推断 Filter 选择率、Join 中间 NDV、聚合组数或 CPU/I/O 成本已可估算。
 
+<a id="ndv"></a>
+## 列不同值数（NDV）专项
+
+**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，尚未在规划中增加扫描、发布近似统计或启用自动分区。
+
+### 先确定统计范围
+
+两个文件的键分别为 {1, 2, 3} 和 {2, 3, 4}，不含 NULL。两个独立任务的 Partial 共输出 6 行，装入一个任务时输出 4 行，整表 NDV 始终是 4。若某个任务含 NULL，还应给该任务加一个 NULL 组。[局部聚合估算](#partial-group-rows)要先在任务内求并集，再累加任务输出行数。整表 NDV 不能代替任务 NDV。
+
+- [Parquet 读取](../../modules/storage/formats/src/parquet.cpp)仅在单行组且计数可用时采纳页脚 NDV。[统计合并](../../modules/foundation/common/src/statistics.cpp)不累加不同值数，可推导空输入或全 NULL 为 0、存在非空值的单点域为 1。[扫描适配](../../modules/query/table_access/src/scan.cpp)保留逐文件统计，[固定扫描](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)检查非空行数约束。
+- [逻辑聚合](../../modules/query/catalyst/src/plans/logical/stats_estimation/aggregate_estimation.cpp)和[物理任务](../../modules/query/spark_task/src/partial_group_rows.hpp)使用不同输入域。[E04 对照](adaptive-decisions.md#exchange-estimation)有 8 次精确、64 次仅上界，未得到普通 NDV 点估计。原有 distinct_count 只承载精确事实。
+
+### N02 统计模型
+
+[Ndv](../../modules/foundation/common/include/lemo/common/ndv.hpp) 统计非 NULL 的不同值数。全 NULL 可以有精确值 0，未知则无数值并保留来源和不可用原因。NULL 组由分组估算单独计算。
+
+- **精确值**来自当前固定输入。按字段 ID、完整类型和来源证据读取，检查已知行数、可信 NULL 数及精确整数或日期范围。非空行存在时 0 无效，两个端点不同时 1 无效。对已进入 `TableStatistics` 的数据，矛盾的 NDV 退回未知，独立有效的 NULL 数仍可用。若 Parquet 解码时已因页脚矛盾丢弃整列统计（如已知有非空行但 NDV 为 0），此处无法恢复 NULL 数。合并后推导单值需要可信的非空计数和精确端点。
+- **近似值**单独存放在内存中。来源方提供不可变版本和完整输入范围标识，包含切片及重复次数。读取时逐项比对来源、版本、范围、字段 ID、类型、算法和算法版本。缺项、过期或不匹配时返回未知。沿用 Spark 的非空行数约束，接收端拒绝越界值，避免掩盖来源错误。
+- **使用边界**由 `exact()` 和 `for_cost()` 区分。固定扫描、来源日志和局部聚合只接收通过校验的精确 NDV。近似值仅供成本估计，不能证明结果、排除数据或生成硬上界。[合同测试](../../modules/foundation/common/tests/statistics_test.cpp)覆盖身份与失效，N03 用真实估计验证成本接口。尚无生产采集器和规划消费者。
+
+### 源码依据与取舍
+
+1. **DuckDB 2.0.0。** [DistinctStatistics](https://github.com/duckdb/duckdb/blob/v2.0.0/src/storage/statistics/distinct_statistics.cpp) 的采样更新与合并维护样本量和总量，[聚簇数据测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/storage/distinct_statistics_sample.test)检查采样偏差。原型建议先用完整输入的 [approx_count_distinct](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/aggregate/distributive/approx_count.cpp)，单独评估算法误差。[状态测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregate_state_export/approx_count_distinct_export_state.test)覆盖导出、合并后与直接估算一致、空输入及全 NULL。该版本导出精度 10 和 1,024 个寄存器，按寄存器取最大值合并。导入校验精度、长度、空字段和寄存器范围。先验证 Lemo 的[聚合绑定](../../modules/query/native_planning/src/state_binding/aggregate_state_binding.cpp)和[嵌套载体](../../modules/query/native_fragment/src/state.cpp)能否支持该状态，不另写序列化器。
+2. **Spark 4.0.1。** [CommandUtils](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/command/CommandUtils.scala) 用 HLL++ 估计并限制到非空行数。[HyperLogLogPlusPlus](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/HyperLogLogPlusPlus.scala) 跳过 NULL 并合并缓冲区，[测试](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/expressions/aggregate/HyperLogLogPlusPlusSuite.scala)覆盖 NULL、误差参数与合并。[AggregateEstimation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/AggregateEstimation.scala) 单独计算 NULL 组并限制到输入行数，见[测试](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/statsEstimation/AggregateEstimationSuite.scala)。借鉴消费口径，不假定 HLL++ 与 DuckDB 状态兼容。限幅不会使估计成为精确值。
+3. **Doris 3.0.3-rc01。** [StatisticsJobAppender](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/statistics/StatisticsJobAppender.java) 按列优先级入队，[StatisticsAutoCollector](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/statistics/StatisticsAutoCollector.java) 取任务后再次判断是否需要分析，选择全量或抽样并处理失败。[OlapAnalysisTask](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/statistics/OlapAnalysisTask.java) 另行选择抽样行数与估算模板。核对了[优先级测试](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/statistics/StatisticsAutoCollectorTest.java)和[抽样测试](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/statistics/OlapAnalysisTaskTest.java)。借鉴候选列筛选和执行前复核，不直接套用 Tablet 抽样公式。
+4. **Iceberg。** Java 1.9.2 的 [NDVSketchUtil](https://github.com/apache/iceberg/blob/apache-iceberg-1.9.2/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/actions/NDVSketchUtil.java) 按快照读取，生成 Theta 摘要及 NDV 属性。[ComputeTableStatsSparkAction](https://github.com/apache/iceberg/blob/apache-iceberg-1.9.2/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/actions/ComputeTableStatsSparkAction.java) 写 Puffin 再提交统计引用，[测试](https://github.com/apache/iceberg/blob/apache-iceberg-1.9.2/spark/v3.5/spark/src/test/java/org/apache/iceberg/spark/actions/TestComputeTableStatsAction.java)覆盖无快照、NULL、无效列和跨快照 Schema。本项目固定的 iceberg-cpp 62c5c2f81b1d 有[按快照设置和移除统计](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/update/update_statistics.cc)及[替换和冲突重试测试](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/update_statistics_test.cc)。借鉴快照和字段身份。按 [Puffin 规范](https://iceberg.apache.org/puffin-spec/)区分摘要格式，不能把 HLL 写成 Theta。Lemo 尚未验证摘要持久化和提交链路。
+
+### 进度与验收
+
+| 编号 | 状态 | 最小范围和验收条件 |
+|---|---|---|
+| N01 源码调研 | 已完成（静态） | 已核对上述实现和测试源码，未运行上游测试 |
+| N02 统计模型 | 已完成（本地） | 区分精确值、近似值、未知及原因，明确来源、字段 ID、类型、输入范围和算法版本。覆盖 0 与缺失、超界、过期、类型不符。近似值不得用于正确性证明、排除数据或硬上界 |
+| N03 本地采集 | 已完成（本地原型） | 固定整数列，对比 DuckDB 直接估计、状态往返和精确去重。覆盖稀疏、倾斜、空输入、NULL、损坏状态。记录误差、耗时和内存 |
+| N04 分布式合并 | 建议下一项 | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
+| N05 持久化与失效 | 待设计 | 先选存储合同。验证快照变化、删除、字段演进、提交冲突与失败清理。未成功提交的统计不可见 |
+| N06 自动维护 | 待设计 | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
+| N07 规划消费 | 待实施 | 先用 E04 观测独立样本的覆盖率、误差与成本，核对关闭后计划和结果。是否改变 D01、Join、AQE 等决策逐项验收 |
+
+N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
+
+N02 只涉及统计语义和验证。新增公共字段、持久化格式、执行阶段或后台任务须另行评估。N01–N07 不增加自适应决策总数。
+
+### N03 本地采集验证
+
+[native_local_ndv](../../modules/query/native_planning/tests/local_ndv_test.cpp) 复用[聚合状态夹具](../../modules/query/native_planning/tests/state_codec_contracts.hpp)，7 个输入用例和 1 个损坏恢复用例分别创建独立实例。通过片段绑定、序列化与恢复执行 DuckDB `approx_count_distinct(v) EXPORT_STATE`。原生嵌套列经带元数据的边界解码后，在同进程另一 DuckDB 实例执行 `finalize`。7 组的往返值均与直接估计一致。所有直接估计经 N02 校验仍为近似值，包括与精确值相等的结果。空精度、错精度、寄存器不足、NULL 寄存器、寄存器越界分别核对导入错误，每次拒绝后都能在同一接收端恢复正确结果。
+
+本地 Apple M5，Release，DuckDB 2.0.0，两个实例各 1 线程，生产端关闭优化器。输入为内存表 BIGINT 列，空表以外前三组各 8,192 行，后三组各 16,384 行。建表和输入计数不计时。每组预热一轮，随后按精确、直接、往返顺序重复三轮，表中为墙钟中位数。精确和直接计时包含 SQL 解析到结果读取，往返含片段和载体处理、接收端查询与读取。各路径工作量不同，不据此推断提速。
+
+| 输入 | 精确 NDV | 直接及往返 NDV | 相对误差 | 精确 µs | 直接 µs | 往返 µs |
+|---|---:|---:|---:|---:|---:|---:|
+| 空表 | 0 | 0 | 无分母 | 84 | 67 | 4599 |
+| 全 NULL | 0 | 0 | 无分母 | 122 | 66 | 3993 |
+| 常数 | 1 | 1 | 0% | 114 | 74 | 3970 |
+| 混合 NULL | 24 | 24 | 0% | 117 | 70 | 3948 |
+| 稀疏键 | 4096 | 4006 | -2.20% | 192 | 101 | 4238 |
+| 倾斜键 | 129 | 129 | 0% | 139 | 95 | 4212 |
+| 全唯一 | 16384 | 15600 | -4.79% | 225 | 91 | 4258 |
+
+每个单行编码批次的 `DataChunk::GetAllocationSize()` 均为 4,112 字节。该数只描述批次分配量，不能代表进程峰值、网络字节或每组增量。原始记录在 `20261221T151427Z-d29741c5/n03.log`，同目录 `n03.sha256` 记录测试制品、夹具和 DuckDB 动态库。误差仅适用于这些固定样本。此处未验证分布式规划的聚合绑定资格、实际 Shuffle 或多状态合并。
+
 ## 固定来源到 DuckDB 的列范围交接
 
 native_planning 在来源绑定时，按字段 ID、完整类型及物理列布局，将固定来源的可靠非 NULL 范围注册到当前编译连接的 TableFunction `statistics` 回调。仅接纳范围完整、`range_exact` 有效、证据可用且来源为 ParquetFooter/FullScan/Derived 的整袋统计；Unknown/Provided、部分或非法范围及未支持类型保持未知。当前范围类型沿 `statistics_valid_range`，不将浮点/DECIMAL 转成整数或 DOUBLE。范围不提供 NULL 性、精确计数或新的上界证明。
@@ -72,6 +133,16 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 - 每个扫描任务单独计算。已知行数是第一道上界。可信整数端点给出至多 `max - min + 1` 个非空键，再按文件非空行数收紧。NULL 存在或未知时预留一组，总数不超过切片行数。端点跨度用 128 位计算。
 - 空输入、单行、已证全 NULL 或可证明的单值及其 NULL 组可给精确值。整文件有可信非空 NDV 和 NULL 数时，用 NDV 加实际存在的 NULL 组作点估计。切片不按比例分摊 NDV。任务内多个非空文件的键域可能重叠，只累加上界。
 - 任务间相同键会分别输出。对所有任务累加 `upper_rows`，全部精确才写 `exact_rows`，都有数值但部分为估计才写 `estimated_rows`。有任务仅能给上界时保留上界及原因。缺失输入行数或累加溢出时不报总行数。各项计数都描述局部聚合输出，不能推断最终结果行数。
+
+<a id="partial-shuffle-bytes"></a>
+## 单键 Partial 后的 Hash Exchange 写出规模
+
+`partial_shuffle_bytes` 仅在 trace 中记录。规划侧验证 Hash 分区绑定后，检查直接上游是普通单键 Partial，按首列分组键路由且有状态列。重新沿实际输入回溯固定扫描，沿用上节的行数证据，不依赖日志先后顺序。无法回溯或行数未知时保留原因。未覆盖其他 Exchange，不改变规划或运行统计。
+
+- 按已绑定的存储 Schema 统计键和聚合状态的 Parquet PLAIN 值宽。小整数占 4 字节，BIGINT 占 8 字节，HUGEINT 的 UUID 载体占 16 字节。变长、布尔位打包和嵌套状态没有该口径的宽度，整组省略值字节。乘积溢出时不输出对应值。
+- `plain_bytes_at_row_cap` 假设行数达到上界且每列值均存在，`plain_bytes_at_point` 仅在行数有精确值或点估计时提供。二者都不含定义层级、页、字典、压缩或文件元数据，不能当作实际写出字节的上界。
+- 每个任务每桶最多一个逻辑 Parquet 块，空桶不写文件。`nonempty_blocks_upper` 按任务取桶数和局部行数上界的较小值再累加。同桶碰撞会进一步减少非空块。该值与 AQE 后续合并出的读取任务数无关。
+- [本地实验](adaptive-decisions.md#exchange-estimation)用独立的历史样本标定编码和分块成本，系数只在测试脚本中使用。运行时字节仍由有效物化输出提供。
 
 ## PhysicalEstimate 的字节口径
 

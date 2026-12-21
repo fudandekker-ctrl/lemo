@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/common/ndv.hpp"
 #include <algorithm>
 #include <limits>
 
@@ -13,12 +14,6 @@ struct Rows {
     const char *reason = "missing-input";
 };
 
-inline bool known(StatisticsEvidence evidence) {
-    return evidence.unavailable == StatisticsUnavailable::None &&
-        (evidence.origin == StatisticsOrigin::Provided || evidence.origin == StatisticsOrigin::ParquetFooter ||
-         evidence.origin == StatisticsOrigin::FullScan || evidence.origin == StatisticsOrigin::Derived);
-}
-
 inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
                       const std::optional<physical::ReadRange> &slice) {
     if (!file.rows_known) return {};
@@ -28,7 +23,7 @@ inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
     const auto it = file.columns.find(key.id);
     if (it == file.columns.end() || it->second.type != key.type) return {count, {}, false, "rows-only"};
     const auto &column = it->second;
-    const auto nulls = known(column.null_evidence) ? column.null_count : std::nullopt;
+    const auto nulls = statistics_value_known(column.null_evidence) ? column.null_count : std::nullopt;
     if (nulls && *nulls > file.rows) return {count, {}, false, "invalid-count"};
     if (nulls && *nulls == file.rows) return {1, 1, true, "all-null"};
 
@@ -46,11 +41,11 @@ inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
     const auto upper = cap >= count ? count : cap + null_group;
     if (upper == 1 || (whole && nulls && cap == 1))
         return {upper, upper, true, "single-value"};
-    if (whole && nulls && column.distinct_count && known(column.ndv_evidence)) {
-        const auto ndv = *column.distinct_count;
-        if (ndv && ndv <= cap && !(bounded && ndv == 1 && column.minimum != column.maximum))
-            return {upper, ndv + null_group, false, "ndv"};
-        return {upper, {}, false, "invalid-ndv"};
+    if (whole && nulls) {
+        const auto ndv = Ndv::source(file, key);
+        if (const auto value = ndv.exact()) return {upper, *value + null_group, false, "ndv"};
+        if (ndv.evidence().unavailable == StatisticsUnavailable::InvalidMetadata)
+            return {upper, {}, false, "invalid-ndv"};
     }
     return {upper, {}, false, whole ? "bound" : "slice"};
 }

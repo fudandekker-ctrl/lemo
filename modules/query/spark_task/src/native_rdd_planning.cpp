@@ -870,6 +870,21 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
         require(hash && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()) &&
             hash->num_partitions() == handle->num_partitions(), "native Hash declaration partitioner differs");
         hash_binding->validate(*hash, parent->region()->output(), core->input_schema());
+        if (lemo_query_trace_enabled() && hash_binding->input_ordinals().size() == 1 &&
+                hash_binding->input_ordinals().front() == 0) {
+            capture_log([&] {
+                const auto partial = access.cast<const NativeAggregatePlanningRDD>(parent);
+                if (!partial) return;
+                const auto binding = partial->phase_binding();
+                if (binding->phase() != catalyst::AggregateMode::Partial ||
+                        binding->distinct_role() != NativeCountDistinctRole::LocalKeys ||
+                        binding->group_input_ordinals().size() != 1 || binding->buffer_output_ordinals().empty() ||
+                        binding->multi_distinct_count_upper()) return;
+                native_rdd_compile_detail::trace_partial_shuffle(access, partial->parent(),
+                    binding->group_input_ordinals().front(), core->input_schema(), hash->num_partitions(),
+                    dependency->shuffle_id());
+            });
+        }
     } else if (const auto round_robin = access.cast<const catalyst::RoundRobinPartitioning>(exchange->output_partitioning())) {
         require(round_robin->num_partitions() > 1 && handle->num_partitions() == round_robin->num_partitions() &&
             dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()),

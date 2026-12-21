@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "../src/partial_group_rows.hpp"
+#include "../src/partial_shuffle_bytes.hpp"
 
 namespace {
 using namespace lemo;
@@ -114,6 +115,32 @@ TEST_F(PartialGroupRows, MissingFactsDoNotBecomeZero) {
     key.type = {TypeKind::BigInt};
     ranges.front().location = "missing";
     EXPECT_FALSE(rows().upper);
+}
+TEST(PartialShuffleBytes, PlainSlotsUsePhysicalCarriers) {
+    using namespace partial_group_detail;
+    Schema schema{{1, "key", {TypeKind::TinyInt}}, {2, "count", {TypeKind::BigInt}},
+                  {3, "sum", {TypeKind::Uuid}}};
+    const auto layout = plain_layout(schema);
+    ASSERT_TRUE(layout);
+    EXPECT_EQ(layout->key, 4u);
+    EXPECT_EQ(layout->states, 24u);
+    EXPECT_EQ(layout->values(0), 0u);
+    EXPECT_EQ(layout->values(10), 280u);
+    EXPECT_FALSE(layout->values(UINT64_MAX / 28 + 1));
+    EXPECT_EQ(plain_width({TypeKind::Decimal, 9, 2}), 4u);
+    EXPECT_EQ(plain_width({TypeKind::Decimal, 10, 2}), 8u);
+    EXPECT_EQ(plain_width({TypeKind::Decimal, 19, 2}), 16u);
+}
+
+TEST(PartialShuffleBytes, UnknownCarrierDoesNotProducePartialTotals) {
+    using namespace partial_group_detail;
+    EXPECT_FALSE(plain_layout({}));
+    EXPECT_FALSE(plain_width({TypeKind::Decimal, 39, 0}));
+    for (auto kind : {TypeKind::Varchar, TypeKind::Boolean, TypeKind::Blob,
+                      TypeKind::InternalStruct, TypeKind::InternalList}) {
+        EXPECT_FALSE(plain_layout({{1, "key", {TypeKind::Integer}}, {2, "count", {TypeKind::BigInt}},
+                                   {3, "other", {kind}}}));
+    }
 }
 } // namespace
 

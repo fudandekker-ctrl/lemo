@@ -1,3 +1,4 @@
+#include "lemo/common/ndv.hpp"
 #include "query_internal.hpp"
 #include "../shared/fixed_source.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -90,7 +91,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
                     ranges += statistics_has_exact_range(column, field.type) ||
                               statistics_has_exact_decimal_range(column, field.type);
                     nulls += column.null_count.has_value();
-                    ndvs += column.distinct_count.has_value();
+                    ndvs += Ndv::source(stats, field).exact().has_value();
                 }
                 record.field("fixed_files", uint64_t(fixed.file_statistics.size()))
                     .field("files_with_exact_range", ranges)

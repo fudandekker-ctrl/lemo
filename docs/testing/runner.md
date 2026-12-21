@@ -493,9 +493,15 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 初始 Shuffle 分区数对照
 
-`python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`sparse`、`small_files`、`low_cardinality`、`high_cardinality`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
+`python3 scripts/run_tests.py --tests pg_initial_shuffle_partitions` 仅显式选择，串行运行本机 PG、Iceberg 和双 Worker 工作流。用 `--case uniform_off` 等单独选择，前缀为 `uniform`、`skew`、`sparse`、`small_files`、`noisy`、`count_only`、`single_key`、`low_cardinality`、`high_cardinality`，后缀为 AQE 的 `off` 或 `on`。每个用例独立创建数据及服务，关闭小文件装箱，在同一 PG 会话交替设置 `lemo.query_partitions`。每档一轮预热、四轮计时、一次独立 trace 对照。每次都检查分组结果，耗时不作为 CI 断言。
 
-前四种输入各 65,536 行。`sparse` 将均匀键乘以 10,000，保持组数不变，验证 [Partial 行数上界](../reference/optimizer-statistics.md#partial-group-rows)可以远高于实测。各场景检查 EXPLAIN 和诊断执行的 `partial_group_rows`，并在结果中记录 `partial_upper_rows`。后两种各 1,048,576 行，4 个文件，金额相同，固定 `HAVING count(*) = 4` 使两组都返回 257 行。低基数每个文件局部聚合后剩 514 行，高基数每个文件剩 262,144 行。通过 `--build-type Release --build-dir build/test-runner-d01-release` 分开准备优化构建。仅在这两种输入的诊断轮按档记录读取任务耗时和 `workers-<桶数>.jsonl`。每轮采样间隔约 100 ms，分别取同次两个 Worker 的 RSS 之和与 DuckDB 临时文件逻辑大小之和的最大值。RSS 可能重复计入共享页，采样可能漏掉瞬时峰值和短暂溢写。无完整采样记为 null，错误见 `sampled_worker_peaks.errors`。
+前七种输入各 65,536 行。`noisy` 只改变金额分布，`count_only` 保留均匀输入并移除 SUM，`single_key` 每个文件只含同一个键。`sparse` 将均匀键乘以 10,000，保持组数不变，验证 [Partial 行数上界](../reference/optimizer-statistics.md#partial-group-rows)可以远高于实测。各场景检查 EXPLAIN 和诊断执行的 `partial_group_rows`，并在结果中记录 `partial_upper_rows`。后两种各 1,048,576 行，4 个文件，金额相同，固定 `HAVING count(*) = 4` 使两组都返回 257 行。低基数每个文件局部聚合后剩 514 行，高基数每个文件剩 262,144 行。通过 `--build-type Release --build-dir build/test-runner-d01-release` 分开准备优化构建。仅在这两种输入的诊断轮按档记录读取任务耗时和 `workers-<桶数>.jsonl`。每轮采样间隔约 100 ms，分别取同次两个 Worker 的 RSS 之和与 DuckDB 临时文件逻辑大小之和的最大值。RSS 可能重复计入共享页，采样可能漏掉瞬时峰值和短暂溢写。无完整采样记为 null，错误见 `sampled_worker_peaks.errors`。
+
+诊断轮按 trace 对照 [Partial 写出规模](../reference/optimizer-statistics.md#partial-shuffle-bytes)，`write_scenario` 保存行数上界下的 PLAIN 值字节和非空块上界。原有 COUNT 与 SUM 组合还记录按历史系数推算的 `modeled_bytes_at_caps`，与 `shuffle_bytes` 分开。COUNT 单状态没有标定系数，只核对宽度和块数。误差不作为 CI 断言。
+
+每个用例的 `diagnostics[].comparison` 只接受成功执行的同一 trace、query_id、生产阶段与 Shuffle ID，核对原始桶数和 map 域，保存[选中输出的 Exchange、端口和代际](../reference/runtime-observability.md#selected-hash-exchange)。只有这组无重试、无补算的夹具额外要求与本轮输出统计相同。规划或物化记录缺失、重复、错配时拒绝配对，不能按出现次序或最大代际挑选。用例要求四次诊断执行都匹配，排除 EXPLAIN、预热与计时轮。
+
+`estimate_summary` 按请求统计匹配数、行数证据类型、模型覆盖数、回退原因、误差与估算耗时。误差方向为预测减实测，相对误差以实测为分母，实测零时保留绝对差，排除相对误差。行数上界只记录余量。模型误差单列，不能视为点估计精度。用 `python3 scripts/run_tests.py --suite tooling --tests shuffle_estimate_comparison` 检查错误配对及分母处理。
 
 用例输出的 `artifacts` 目录内，`initial-shuffle.json` 保存资源回执、计时样本和诊断，`plan-*.txt` 保存初始计划。按 query_id 关联 Master 与 Worker 日志。计时仅覆盖客户端发送查询至消费结果，排除 SET、EXPLAIN、结果比较、启动与诊断。诊断中的 `shuffle_bytes` 是生产阶段输出字节，`read_bytes_by_task` 是经块路径关联的读取字节，包含重复读，不能当作网络流量。见[实验判定及限制](../reference/adaptive-decisions.md#first)。
 

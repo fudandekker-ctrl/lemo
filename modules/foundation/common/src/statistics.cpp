@@ -1,4 +1,4 @@
-#include "lemo/common/statistics.hpp"
+#include "lemo/common/ndv.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -45,10 +45,64 @@ bool statistics_has_exact_decimal_range(const ColumnStatistics &column, DataType
 namespace {
 StatisticsEvidence evidence(StatisticsOrigin origin, StatisticsUnavailable why = StatisticsUnavailable::None) { return {origin,why}; }
 } // namespace
+Ndv Ndv::unknown(StatisticsOrigin origin, StatisticsUnavailable reason) {
+    return {NdvKind::Unknown, {origin, reason}, std::nullopt};
+}
+
+Ndv Ndv::source(const TableStatistics &input, const ColumnField &field) {
+    using Why = StatisticsUnavailable;
+    const auto found = input.columns.find(field.id);
+    if (found == input.columns.end()) {
+        const auto evidence = input.column_evidence;
+        return unknown(evidence.origin, evidence.unavailable == Why::None ? Why::MissingInput : evidence.unavailable);
+    }
+    const auto &column = found->second;
+    const auto proof = column.ndv_evidence;
+    if (column.type != field.type) return unknown(proof.origin, Why::UnsupportedType);
+    if (proof.unavailable != Why::None) return unknown(proof.origin, proof.unavailable);
+    if (!statistics_value_known(proof)) return unknown(proof.origin, Why::UnsupportedSource);
+    if (!column.distinct_count) return unknown(proof.origin, Why::MissingInput);
+    const auto value = *column.distinct_count;
+    if (input.rows_known) {
+        if (value > input.rows) return unknown(proof.origin, Why::InvalidMetadata);
+        if (column.null_count && statistics_value_known(column.null_evidence)) {
+            const auto nulls = *column.null_count;
+            if (nulls > input.rows || value > input.rows - nulls || (!value && nulls < input.rows))
+                return unknown(proof.origin, Why::InvalidMetadata);
+        }
+    }
+    if (statistics_has_exact_range(column, field.type)) {
+        const auto span = static_cast<__int128>(*column.maximum) - *column.minimum + 1;
+        if (!value || value > span || (value == 1 && span > 1))
+            return unknown(proof.origin, Why::InvalidMetadata);
+    }
+    return {NdvKind::Exact, proof, value};
+}
+
+Ndv Ndv::estimate(const NdvEstimate &candidate, const NdvIdentity &expected,
+                  uint64_t rows, uint64_t nulls) {
+    using Why = StatisticsUnavailable;
+    constexpr auto origin = StatisticsOrigin::Derived;
+    const auto &id = candidate.identity;
+    if (!id.field_id || id.source.empty() || id.revision.empty() || id.coverage.empty() ||
+        id.algorithm.empty() || id.version.empty()) return unknown(origin, Why::IncompleteMetadata);
+    if (id.source != expected.source || id.revision != expected.revision ||
+        id.coverage != expected.coverage || id.field_id != expected.field_id)
+        return unknown(origin, Why::MissingInput);
+    if (id.type != expected.type) return unknown(origin, Why::UnsupportedType);
+    if (id.algorithm != expected.algorithm || id.version != expected.version)
+        return unknown(origin, Why::UnsupportedSource);
+    if (nulls > rows || candidate.value > rows - nulls || (!candidate.value && rows != nulls))
+        return unknown(origin, Why::InvalidMetadata);
+    return {NdvKind::Approximate, {origin, Why::None}, candidate.value};
+}
+
 void derive_trivial_ndv(ColumnStatistics &column, uint64_t rows) {
-    if (!rows || column.null_count==std::optional<uint64_t>{rows}) {
+    const bool counted = column.null_count && statistics_value_known(column.null_evidence);
+    if (!rows || (counted && *column.null_count == rows)) {
         column.distinct_count=0;column.ndv_evidence=evidence(StatisticsOrigin::Derived);
-    } else if (column.null_count && *column.null_count<rows && column.minimum && column.minimum==column.maximum) {
+    } else if (counted && *column.null_count < rows && statistics_has_exact_range(column, column.type) &&
+               column.minimum == column.maximum) {
         column.distinct_count=1;column.ndv_evidence=evidence(StatisticsOrigin::Derived);
     }
 }
@@ -68,16 +122,19 @@ ColumnStatistics combine_columns(const ColumnStatistics &left,const ColumnStatis
     result.null_evidence=evidence(StatisticsOrigin::Derived,missing(left.null_evidence,right.null_evidence));
     result.range_evidence=evidence(StatisticsOrigin::Derived,missing(left.range_evidence,right.range_evidence));
     if (left.type!=right.type) return result;
-    if (left.null_count && right.null_count && *left.null_count<=lrows && *right.null_count<=rrows) {
+    if (statistics_value_known(left.null_evidence) && statistics_value_known(right.null_evidence) &&
+        left.null_count && right.null_count && *left.null_count<=lrows && *right.null_count<=rrows) {
         result.null_count=*left.null_count+*right.null_count;result.null_evidence=evidence(StatisticsOrigin::Derived);
     }
     const bool ln=left.null_count==std::optional<uint64_t>{lrows},rn=right.null_count==std::optional<uint64_t>{rrows};
-    if ((left.minimum || ln) && (right.minimum || rn)) {
+    if (((left.minimum && left.maximum) || (ln && !left.minimum)) &&
+        ((right.minimum && right.maximum) || (rn && !right.minimum))) {
         if (left.minimum && right.minimum) {
             result.minimum=std::min(*left.minimum,*right.minimum);result.maximum=std::max(*left.maximum,*right.maximum);
         } else if (left.minimum) {result.minimum=left.minimum;result.maximum=left.maximum;}
         else if (right.minimum) {result.minimum=right.minimum;result.maximum=right.maximum;}
-        result.range_exact=(!left.minimum || left.range_exact) && (!right.minimum || right.range_exact);
+        result.range_exact = (left.minimum ? statistics_has_exact_range(left, left.type) : statistics_value_known(left.null_evidence)) &&
+            (right.minimum ? statistics_has_exact_range(right, right.type) : statistics_value_known(right.null_evidence));
         result.range_evidence=evidence(StatisticsOrigin::Derived,result.minimum?StatisticsUnavailable::None:StatisticsUnavailable::NoNonNullValues);
     }
     if (left.type.kind == TypeKind::Decimal) {

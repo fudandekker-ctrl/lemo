@@ -91,7 +91,8 @@ struct PackedState {
     d::Value scalar;
     std::string metadata;
 };
-inline PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
+inline PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={},
+                              uint64_t *batch_bytes=nullptr) {
     auto exported=lemo::test::bind_fragment(connection,parse(connection,
         "SELECT "+call+" EXPORT_STATE FROM lemo_fragment_input_1()"+filter));
     const auto fragment=lemo::serialize_native_fragment(connection,exported);
@@ -101,6 +102,7 @@ inline PackedState pack_state(d::Connection &connection,const std::string &call,
     require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
     auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
     auto wire=lemo::encode_native_boundary(*chunk);
+    if (batch_bytes) *batch_bytes = wire->GetAllocationSize();
     const auto value = wire->GetValue(0,0);
     const auto storage = lemo::native_boundary_storage_type(exported.types[0]);
     require(storage != d::LogicalType::BLOB || exported.types[0].id() == d::LogicalTypeId::BLOB,

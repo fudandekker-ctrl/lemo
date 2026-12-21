@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 import pyarrow as pa
 from plan_description import source_stages, task_counts
 from test_resource_sampling import ResourceSampling
+from shuffle_estimate_comparison import compare, summarize
 
 SQL = 'SELECT key, count(*), sum(amount) FROM business.lake GROUP BY key'
 COUNTS = (2, 4, 8, 16)
@@ -22,6 +23,7 @@ def prepare_input(table, schema, shape):
     rows = SCALED_ROWS if scaled else 65536
     per_file = rows // files
     frequencies = Counter()
+    totals = Counter()
     for start in range(0, rows, per_file):
         ids = range(start, start + per_file)
         if scaled:
@@ -37,8 +39,15 @@ def prepare_input(table, schema, shape):
             keys = [0 if shape == 'skew' and i % 10 else i % 257 for i in ids]
             if shape == 'sparse':
                 keys = [k * 10000 for k in keys]
+            elif shape == 'single_key':
+                keys = [42] * per_file
             frequencies.update(keys)
             amounts = [k + 1 for k in keys]
+            if shape == 'noisy':
+                # Preserve every key and its frequency. The 48-bit values keep sums in int64.
+                amounts = [int.from_bytes(hashlib.sha256(str(i).encode()).digest()[:6], 'big') for i in ids]
+            for key, amount in zip(keys, amounts):
+                totals[key] += amount
         table.append(pa.Table.from_arrays([
             pa.array(amounts, pa.int64()), pa.array(keys, pa.int32()),
             pa.array(['row'] * len(ids))], schema=schema))
@@ -48,7 +57,9 @@ def prepare_input(table, schema, shape):
     if scaled:
         expected = [(k, 4, 4 * (k + 1) + 6 * per_file) for k in range(257)]
     else:
-        expected = sorted((k, n, n * (k + 1)) for k, n in frequencies.items())
+        expected = sorted((k, n, totals[k]) for k, n in frequencies.items())
+        if shape == 'count_only':
+            expected = [(k, n) for k, n, _ in expected]
     return rows, hashes, expected
 
 
@@ -87,7 +98,11 @@ def measure(root, query, records, case, dataset, worker_pids):
     rows, hashes, expected = dataset
     files = len(hashes)
     scaled = rows == SCALED_ROWS
+    single = case.startswith('single_key_')
+    count_only = case.startswith('count_only_')
     sql = SQL + (' HAVING count(*) = 4' if scaled else '')
+    if count_only:
+        sql = 'SELECT key, count(*) FROM business.lake GROUP BY key'
     result = {'case': case, 'rows': rows, 'files': files, 'file_sha256': hashes, 'sql': sql,
               'samples': [], 'diagnostics': []}
     result['worker_resources'] = [(root / worker / 'resources.state').read_text().strip()
@@ -155,18 +170,37 @@ def measure(root, query, records, case, dataset, worker_pids):
     assert key_stats, case
     for event in key_stats:
         assert event['fixed_files'] == event['files_with_exact_range'] == files, event
-        assert event['files_with_null_count'] == files and event['files_with_distinct_count'] == 0, event
+        assert event['files_with_null_count'] == files, event
+        assert event['files_with_distinct_count'] == (files if single else 0), event
         assert not event['usable'] and event['reason'] == 'missing-column-statistics', event
 
     # File extrema bound the domain but do not prove that every value occurs.
     upper = rows if case.startswith(('high_cardinality_', 'sparse_')) else files * (514 if scaled else 257)
+    if single:
+        upper = files
     estimates = [e for e in master if e['event'] == 'partial_group_rows']
     assert len(estimates) == 2 * len(COUNTS), estimates  # EXPLAIN and execution
     for event in estimates:
         assert event['column_id'] == 3 and event['scan_tasks'] == files, event
-        assert event['upper_rows'] == upper and event['reason'] == 'bound', event
-        assert 'estimated_rows' not in event and 'exact_rows' not in event, event
+        assert event['upper_rows'] == upper and 'estimated_rows' not in event, event
+        if single:
+            assert event['reason'] == 'exact' and event['exact_rows'] == files, event
+        else:
+            assert event['reason'] == 'bound' and 'exact_rows' not in event, event
     result['partial_upper_rows'] = upper
+
+    layouts = [e for e in master if e['event'] == 'partial_shuffle_bytes']
+    assert Counter(e['buckets'] for e in layouts) == Counter({n: 2 for n in COUNTS}), layouts
+    assert Counter(e['trace_parent'] for e in layouts) == Counter(e['trace_parent'] for e in estimates)
+    state_width = 8 if count_only else 24
+    for event in layouts:
+        assert event['key_plain_width'] == 4 and event['state_plain_width'] == state_width, event
+        assert event['plain_bytes_at_row_cap'] == upper * (4 + state_width), event
+        assert event['nonempty_blocks_upper'] == (files if single else files * event['buckets']), event
+        if single:
+            assert event['plain_bytes_at_point'] == files * (4 + state_width), event
+        else:
+            assert 'plain_bytes_at_point' not in event, event
 
     io = Counter()
     for event in workers:
@@ -181,11 +215,11 @@ def measure(root, query, records, case, dataset, worker_pids):
         source, final = stages
         assert source['round_selected_tasks'] == files and final['round_output_rows'] == len(expected), stages
         assert source['round_output_rows'] <= upper, source
-        if case.startswith('sparse_'):
-            assert source['round_output_rows'] == files * 257 < upper, source
         if scaled:
             partial_rows = SCALED_ROWS if case.startswith('high_cardinality_') else files * 514
-            assert source['round_output_rows'] == partial_rows, source
+        else:
+            partial_rows = files if single else files * 257
+        assert source['round_output_rows'] == partial_rows, source
         sample = samples[index] if index < len(samples) else {'partitions': COUNTS[index - len(samples)]}
         count = sample['partitions']
         readers = final['round_selected_tasks']
@@ -204,16 +238,33 @@ def measure(root, query, records, case, dataset, worker_pids):
         assert len(tasks) == files + readers, tasks
         blocks = [e for e in workers if e['event'] == 'shuffle_block_link' and e['query_id'] == qid]
         assert all(e['input_path'] in io and e['stage_id'] == final['stage_id'] for e in blocks), qid
-        assert {b['bucket'] for b in blocks} == set(range(count)), (case, count, blocks)
+        assert all(b['producer_stage'] == source['stage_id'] for b in blocks), qid
+        comparison = compare(request, source['stage_id'], master, count_only)
+        sample['comparison'] = comparison
+        if comparison['reason'] == 'matched':
+            sample['write_scenario'] = comparison.pop('write_scenario')
+            assert comparison['buckets'] == count and comparison['output_port'] == 0, comparison
+            # Only this fixture excludes repairs. Round totals are an independent cross-check.
+            assert comparison['rows'] == sample['partial_rows'] and comparison['row_slack'] >= 0, comparison
+            assert comparison['stored_bytes'] == sample['shuffle_bytes'], comparison
+            assert len(blocks) == sample['write_scenario']['nonempty_blocks_upper'], blocks
+            assert ('scenario_error' in comparison) == (not count_only), comparison
+            assert ('row_error' in comparison) == single, comparison
+            assert comparison['estimate_ns'] >= 0, comparison
+        if single:
+            assert source['round_output_rows'] == files, blocks
+            assert {b['map_task'] for b in blocks} == set(range(files)), blocks
+            assert len({b['bucket'] for b in blocks}) == 1, blocks
+        else:
+            assert {b['bucket'] for b in blocks} == set(range(count)), (case, count, blocks)
         read_bytes = Counter()
         for block in blocks:
             read_bytes[block['task_id']] += io[block['input_path']]
-        assert len(read_bytes) == readers, read_bytes
+        assert len(read_bytes) == (1 if single else readers), read_bytes
         sample.update(diagnostic_request_ns=diagnostic_ns[count],
                       max_task_ns=max(t['task_ns'] for t in tasks),
                       linked_buckets=len({b['bucket'] for b in blocks}), read_bytes_by_task=dict(read_bytes))
         if scaled:
-            assert all(b['producer_stage'] == source['stage_id'] for b in blocks), qid
             assert sorted((b['map_task'], b['bucket']) for b in blocks) == [
                 (m, bucket) for m in range(files) for bucket in range(count)], qid
             assert len({(b['bucket'], b['task_id']) for b in blocks}) == count, qid
@@ -221,4 +272,8 @@ def measure(root, query, records, case, dataset, worker_pids):
             assert reader_ns.keys() == read_bytes.keys(), (reader_ns, read_bytes)
             sample.update(reader_ns_by_task=reader_ns, sampled_worker_peaks=resources[count])
         result['diagnostics'].append(sample)
+    summary = summarize([s['comparison'] for s in result['diagnostics']])
+    result['estimate_summary'] = summary
     path.write_text(json.dumps(result, indent=2) + '\n')
+    assert summary['matched'] == len(COUNTS), summary
+    assert len([e for e in master if e['event'] == 'selected_hash_exchange']) == len(COUNTS), case

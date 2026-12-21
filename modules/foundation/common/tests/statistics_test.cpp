@@ -1,5 +1,5 @@
 #include "gtest_runner.hpp"
-#include "lemo/common/statistics.hpp"
+#include "lemo/common/ndv.hpp"
 #include <stdexcept>
 
 namespace {
@@ -12,6 +12,7 @@ static int run_contract() {
     using namespace lemo;
     ColumnStatistics column;
     column.null_count = 1;
+    column.null_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
     column.minimum = 2;
     column.maximum = 7;
     for (const auto origin : {StatisticsOrigin::Unknown, StatisticsOrigin::Provided,
@@ -65,6 +66,84 @@ TEST(StatisticsContract, ExactStatisticsAggregationAndRejection) {
         EXPECT_EQ(status, 0);
     }
 }
+
+namespace {
+using namespace lemo;
+
+TEST(NdvContract, ExactZeroUnknownAndContradictions) {
+    TableStatistics input{5, 0};
+    ColumnField key{7, "key", {TypeKind::BigInt}};
+    auto &column = input.columns[key.id];
+    const auto read = [&] { return Ndv::source(input, key); };
+    EXPECT_EQ(read().kind(), NdvKind::Unknown);
+    column.distinct_count = 0;
+    column.ndv_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::RequiresScan};
+    EXPECT_FALSE(read().for_cost());
+    EXPECT_EQ(read().evidence().unavailable, StatisticsUnavailable::RequiresScan);
+    column.ndv_evidence = column.null_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+    column.null_count = 5;
+    EXPECT_EQ(read().kind(), NdvKind::Exact);
+    EXPECT_EQ(read().exact(), 0u);
+    column.null_count = 3;
+    EXPECT_FALSE(read().exact());
+    column.distinct_count = 3;
+    EXPECT_EQ(read().evidence().unavailable, StatisticsUnavailable::InvalidMetadata);
+    column.distinct_count = 2;
+    EXPECT_EQ(read().for_cost(), 2u);
+    column.null_count = 6;
+    EXPECT_FALSE(read().for_cost());
+    column.type = {TypeKind::Integer};
+    EXPECT_EQ(read().evidence().unavailable, StatisticsUnavailable::UnsupportedType);
+}
+
+TEST(NdvContract, InexactEndpointsDoNotProveSingletonEvenAfterMerge) {
+    TableStatistics input{5, 0};
+    auto &column = input.columns[7];
+    column.minimum = column.maximum = 9;
+    column.null_count = 0;
+    column.null_evidence = column.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::None};
+    column.range_exact = false;
+    derive_trivial_ndv(column, input.rows);
+    EXPECT_FALSE(column.distinct_count);
+    auto total = input;
+    add_statistics(total, input);
+    EXPECT_FALSE(total.columns.at(7).distinct_count);
+    column.range_exact = true;
+    column.null_evidence = {};
+    derive_trivial_ndv(column, input.rows);
+    EXPECT_FALSE(column.distinct_count);
+    total = input;
+    add_statistics(total, input);
+    EXPECT_FALSE(total.columns.at(7).distinct_count);
+}
+
+TEST(NdvContract, EstimateIsCostOnlyAndRequiresMatchingIdentity) {
+    const NdvIdentity expected{"table", "snapshot-2", "file-A:0-100", 7, {TypeKind::Integer}, "hll", "v1"};
+    const auto read = [&](NdvIdentity id) { return Ndv::estimate({id, 42}, expected, 100, 10); };
+    const auto valid = read(expected);
+    EXPECT_EQ(valid.kind(), NdvKind::Approximate);
+    EXPECT_EQ(valid.for_cost(), 42u);
+    EXPECT_FALSE(valid.exact());
+    for (auto member : {&NdvIdentity::source, &NdvIdentity::revision, &NdvIdentity::coverage,
+                        &NdvIdentity::algorithm, &NdvIdentity::version}) {
+        auto changed = expected;
+        changed.*member = "different";
+        EXPECT_FALSE(read(changed).for_cost());
+        changed.*member = "";
+        EXPECT_EQ(read(changed).evidence().unavailable, StatisticsUnavailable::IncompleteMetadata);
+    }
+    auto changed = expected;
+    changed.field_id++;
+    EXPECT_FALSE(read(changed).for_cost());
+    changed = expected;
+    changed.type = {TypeKind::BigInt};
+    EXPECT_FALSE(read(changed).for_cost());
+    EXPECT_FALSE(Ndv::estimate({expected, 91}, expected, 100, 10).for_cost());
+    EXPECT_FALSE(Ndv::estimate({expected, 0}, expected, 100, 10).for_cost());
+    EXPECT_FALSE(Ndv::estimate({expected, 0}, expected, 100, 101).for_cost());
+    EXPECT_EQ(Ndv::estimate({expected, 0}, expected, 100, 100).for_cost(), 0u);
+}
+} // namespace
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

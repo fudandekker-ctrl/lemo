@@ -1,3 +1,4 @@
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/stage_outputs.hpp"
@@ -17,6 +18,65 @@ namespace {
 namespace s = scheduler;
 void require(bool value, const char *message) {
     if (!value) throw std::invalid_argument(message);
+}
+// Inspect the current selection after final-result recovery. A TaskSet round
+// may contain only the missing maps, and its round is not a generation.
+void trace_single_hash_output(const ExecutionPlan &plan, const NativeJobCompilation &job,
+                              const StageOutputTracker &outputs) noexcept {
+    const PlanStage *producer = nullptr;
+    for (const auto &stage : plan.stages) {
+        if (stage.exchanges.empty()) continue;
+        if (producer || stage.exchanges.size() != 1 || stage.exchanges.front().kind != ExchangeKind::Hash) return;
+        producer = &stage;
+    }
+    if (!producer) return;
+    log_planning_decision("stage_outputs", "selected_hash_exchange", [&](LogRecord &record) {
+        const auto &exchange = producer->exchanges.front();
+        LogContext context;
+        context.query_id = outputs.query();
+        context.stage_id = producer->id;
+        record.context(context).field("exchange_id", uint64_t(exchange.id))
+            .field("output_port", uint64_t(exchange.port)).field("buckets", uint64_t(exchange.buckets));
+        const NativeCompiledStage *owner = nullptr;
+        for (const auto &stage : job.stages) {
+            if (stage.execution_stage != producer->id || stage.exchange != exchange.id ||
+                    stage.output_port != exchange.port || !stage.shuffle_id) continue;
+            if (owner) {
+                record.field("reason", "ambiguous-owner");
+                return;
+            }
+            owner = &stage;
+        }
+        if (!owner) {
+            record.field("reason", "missing-owner");
+            return;
+        }
+        record.field("shuffle_id", int64_t(*owner->shuffle_id));
+        const auto current = outputs.ready(producer->id) ? outputs.materialization_snapshot(producer->id) : nullptr;
+        if (!current || !current->generation || current->statistics.stage_id != producer->id ||
+                current->statistics.query_id != outputs.query()) {
+            record.field("reason", "unavailable");
+            return;
+        }
+        const auto &stats = current->statistics;
+        record.field("generation", current->generation).field("selected_maps", uint64_t(stats.selected.size()));
+        uint64_t rows = 0, bytes = 0;
+        for (uint32_t bucket = 0; bucket < exchange.buckets; ++bucket) {
+            const auto it = stats.port_partitions.find({exchange.port, bucket});
+            if (it == stats.port_partitions.end()) {
+                record.field("reason", "incomplete");
+                return;
+            }
+            const auto &part = it->second;
+            if (part.rows > UINT64_MAX - rows || part.stored_bytes > UINT64_MAX - bytes) {
+                record.field("reason", "overflow");
+                return;
+            }
+            rows += part.rows;
+            bytes += part.stored_bytes;
+        }
+        record.field("rows", rows).field("stored_bytes", bytes).field("reason", "selected");
+    });
 }
 bool stage_has_metrics(const ExecutionPlanSnapshot &snapshot, const PlanStage &stage) {
     bool metrics = stage.native_fragment && !snapshot.task_base(stage.id,0)->computation()->metrics().empty();
@@ -667,6 +727,7 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
         materialization->statistics.plan_sha256 == impl_->initial->sha256() &&
         materialization->statistics.stage_id == definition.execution_stage && materialization->generation,
         "native Job result is not the current original materialization");
+    if (lemo_query_trace_enabled()) trace_single_hash_output(snapshot->plan(), *impl_->compilation, *impl_->outputs);
     const auto &tasks = stage_definition(*snapshot, definition.execution_stage).tasks;
     require(tasks.size() == materialization->blocks.producers.size() &&
         tasks.size() == materialization->statistics.selected.size(), "native Job result selection incomplete");
