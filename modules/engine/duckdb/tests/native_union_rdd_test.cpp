@@ -188,6 +188,21 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         check(actual && actual->parents().size()==3 && actual->parents().at(0)==actual->parents().at(2) && splits.value()==2,
             "Union doExecute lost its repeated actual parent or rediscovered source partitions");
         actual->validate();
+        check(actual->region()->children()[0]!=actual->region()->children()[2] &&
+            actual->region()->children()[0]!=actual->parents()[0]->region() &&
+            actual->region()->children()[2]!=actual->parents()[2]->region(),
+            "Union must copy repeated physical occurrences independently");
+        auto independent_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first,second});
+        auto independent=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            independent_node,{actual->parents()[0],actual->parents()[1]}));
+        const auto branches=independent->task_inputs();
+        check(independent->region()!=independent_node && branches.size()==2 && splits.value()==2,
+            "independent Union must create its own root without rediscovering partitions");
+        for(size_t i=0;i<branches.size();++i) {
+            check(branches[i].owner==actual->parents()[i] && branches[i].boundary->fast_equals(*actual->parents()[i]->region()) &&
+                branches[i].boundary!=independent_node->children()[i],
+                "independent Union must bind each physical occurrence to its actual parent");
+        }
         check(!actual->partitioner() && actual->region()->output_ordering().empty() &&
             bool(test::native_rdd::cast<c::UnknownPartitioning>(actual->region()->output_partitioning())),
             "ordinary Union invented a partitioner or ordering");
@@ -313,6 +328,9 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         auto distinct=backend->project(distinct_node,actual->parents().at(0));
         auto repeated_union_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{repeated_node,distinct_node});
         auto repeated_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(repeated_union_node,{repeated,distinct}));
+        check(repeated_union->parents()[0]->region()->children()[0]==repeated_union->parents()[1]->region()->children()[0] &&
+            repeated_union->region()->children()[0]->children()[0]!=repeated_union->region()->children()[1]->children()[0],
+            "different projections of one source must retain separate Union branch copies");
         const auto repeated_output=repeated_union->region()->output();
         check(repeated_output.size()==2 && repeated_output.at(0)->expr_id()==source_output.at(0)->expr_id() &&
             repeated_output.at(1)->expr_id()==source_output.at(0)->expr_id(),
@@ -382,7 +400,9 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         rejects([&]{compile_native_rdd_region(wrong_schema);},"complete common computed cutoff");
         auto wrong_role=final_selection;wrong_role.inputs.at(0).role=NativeRDDRegionInputRole::SourceComputationOutput;
         rejects([&]{compile_native_rdd_region(wrong_role);},"complete common computed cutoff");
-        auto wrong_cut=final_selection;wrong_cut.inputs.at(0).boundary=actual->region();
+        check(final_selection.inputs.at(0).boundary==actual->region(),
+            "the unary consumer must retain the actual Union root as its cutoff");
+        auto wrong_cut=final_selection;wrong_cut.inputs.at(0).boundary=actual->region()->clone();
         rejects([&]{compile_native_rdd_region(wrong_cut);},"actual owner/physical child occurrence");
         auto other_cut=final_selection;other_cut.inputs.at(0).owner=other;
         rejects([&]{compile_native_rdd_region(other_cut);},"complete common computed cutoff");
@@ -584,6 +604,37 @@ TEST(NativeUnionRdd, UnionOccurrencesAndNativeInputLineage) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativeUnionRdd, CoalescedBranchesWithOneSourceKeepIndependentCopies) {
+    auto binding=util::ThreadContext::bind_root();
+    lemo::test::initialize_planner_conf();
+    Directory directory;
+    DuckDBExecutor writer((directory.path/"writer").string());
+    const auto file=directory.path/"source.parquet";
+    writer.query("COPY (SELECT 1::BIGINT k,2::BIGINT v) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const auto table=discover_parquet_table({file});
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto host=NativeSparkContext::create_native_safe([]{return util::CallSite{"Union fixture","shared source"};},
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto backend=test::native_rdd::backend(Services::create(host));
+        auto splits=Counter::create();
+        auto scan=physical_scan(table,"source",splits);
+        auto source=backend->data_source(scan);
+        auto left=backend->coalesce(test::native_rdd::make<e::CoalesceExec>(1,scan),source);
+        auto right=backend->coalesce(test::native_rdd::make<e::CoalesceExec>(2,scan),source);
+        check(left->inputs()[0]==right->inputs()[0] && left->region()->children()[0]!=right->region()->children()[0],
+            "fixture requires one actual source behind disjoint Coalesce snapshots");
+        auto node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{left->region(),right->region()});
+        auto result=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(node,{left,right}));
+        const auto branches=result->task_inputs();
+        check(branches.size()==2 && branches[0].owner==left && branches[1].owner==right &&
+            branches[0].boundary!=left->region() && branches[1].boundary!=right->region(),
+            "Union sharing one source through Coalesce must copy both branches");
+    });
+    heap.collect();heap.close();
 }
 
 int main(int argc, char **argv) {

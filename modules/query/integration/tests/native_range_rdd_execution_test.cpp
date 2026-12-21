@@ -333,6 +333,9 @@ void detached_range_region_contract() {
             const auto union_plan = make<e::UnionExec>(e::SparkPlan::Children{nested->region(), copied->region()});
             nested = make<NativeUnionPlanningRDD>(union_plan,
                 std::vector<NativeBatchPlanningRDD::Ptr>{nested, copied}, attachment);
+            check(nested->region()->children()[0] != union_plan->children()[0] &&
+                nested->region()->children()[1] != copied->region(),
+                "Union must preserve independent physical copies for Range split validation");
         }
         const auto regions = native_rdd_execution_detail::regions(nested);
         check(regions.size() == 2 * depth + 1 && regions.back().root == nested,
