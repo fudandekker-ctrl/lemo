@@ -98,7 +98,12 @@ AGG_CASES = {f'{layout}_{width}_{mode}': (layout, width, mode)
              for layout in ('low', 'striped', 'clustered')
              for width in ('narrow', 'wide') for mode in ('on', 'off')}
 
+FILTER_CASES = {f'{shape}_{mode}': (shape, mode)
+                for shape in ('small_sparse', 'large_sparse', 'large_dense') for mode in ('on', 'off')}
+DIMENSION_CASES = BROADCAST_CASES.keys() | FILTER_CASES.keys()
+
 CATALOG_CASES = (
+    *FILTER_CASES,
     *AGG_CASES,
     *BROADCAST_CASES,
     *PACK_CASES,
@@ -182,6 +187,12 @@ def main():
             layout, width, mode = AGG_CASES[case]
             worker_count = 2
             dataset = prepare_aggregate(table, arrow, layout, width)
+        elif case in FILTER_CASES:
+            from scan_runtime_filter import prepare_filter, measure_filter
+            shape, mode = FILTER_CASES[case]
+            worker_count = 2
+            dimension = create_table('sales.dimension')
+            dataset = prepare_filter(table, dimension, arrow, shape)
         elif case in BROADCAST_CASES:
             from initial_broadcast import prepare_join, measure_join
             build_rows, worker_count, mode = BROADCAST_CASES[case]
@@ -219,11 +230,13 @@ def main():
         if case in AGG_CASES:
             policy = ['--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off',
                       '--query-state-aggregates-enabled', mode]
-        if case in BROADCAST_CASES:
+        if case in DIMENSION_CASES:
             commit('dimension', 0, dimension.metadata_location, dimension, 'sales.dimension')
             policy = ['--master-catalog-table', 'dimension=sales.dimension',
                       '--query-aqe-enabled', 'off', '--query-source-small-file-packing-enabled', 'off']
-            if mode == 'disabled':
+            if case in FILTER_CASES:
+                policy += ['--query-join-strategy', 'broadcast-right', '--query-optimizer-rule', 'runtime-filter=' + mode]
+            elif mode == 'disabled':
                 policy += ['--query-broadcast-threshold-bytes', '-1']
             elif mode == 'forced':
                 policy += ['--query-join-strategy', 'broadcast-right']
@@ -249,7 +262,7 @@ def main():
             start([binary,'worker',master,'127.0.0.1:0',root/'worker-2'],'worker','worker-2')
         worker_pids = [process.pid for process in processes[-worker_count:]]
         # The response-loss proxy replays message bodies without query trace metadata.
-        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, SCAN_EXPERIMENTS, BROADCAST_CASES, AGG_CASES)):
+        if not any(case in group for group in (SCAN_POLICIES, RESULT_DEADLINES, PARTITION_CASES, SCAN_EXPERIMENTS, DIMENSION_CASES, AGG_CASES)):
             proxy = Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
@@ -258,7 +271,7 @@ def main():
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
         timing_phase('source_binding')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','lake','--frontend-pg-binding-source','lake'])
-        if case in BROADCAST_CASES:
+        if case in DIMENSION_CASES:
             run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','dimension','--frontend-pg-binding-source','dimension'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
@@ -274,6 +287,9 @@ def main():
 
         if case in AGG_CASES:
             measure_aggregate(root, query, records, case, width, mode, dataset)
+            return
+        if case in FILTER_CASES:
+            measure_filter(root, query, records, case, mode, dataset)
             return
         if case in BROADCAST_CASES:
             measure_join(root, query, records, case, mode, worker_pids, dataset)

@@ -118,6 +118,10 @@ macro(lemo_register_integration_tests_part_088)
       mixed_low mixed_high mixed_default
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_small_file_packing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    lemo_add_e2e_workflows(pg_scan_runtime_filter --cases
+      small_sparse_on small_sparse_off large_sparse_off large_sparse_on large_dense_on large_dense_off
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_scan_runtime_filter PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_broadcast --cases
       tiny_one_auto tiny_one_disabled tiny_one_forced
       tiny_two_forced tiny_two_disabled tiny_two_auto

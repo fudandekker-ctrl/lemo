@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 广播键行过滤对照
+
+`python3 scripts/run_tests.py --tests pg_scan_runtime_filter` 显式选择本机 PG、旧 Catalog、Iceberg 和双 Worker 串行实验，可加 `--case small_sparse_on`。固定右侧广播、四分区，关闭 AQE 和小文件合并。左侧 65,536 行分四文件，每份均含 8,192 个不同的非空键和 NULL，先按键 DISTINCT 再做内等值 Join。右侧单文件，金额大于零的记录在 `small_sparse`、`large_sparse`、`large_dense` 下分别有 32、8,192、8,192 个不同键，其中分别有 32、32、8,192 个键与左侧匹配。后缀 `on`、`off` 设置 O12。
+
+每项独立启动，预热一次，关闭跟踪计时四次至取完结果，再单独 EXPLAIN 并运行一次带跟踪的查询。每次与 Python 计算的完整结果多重集比对，结合 Worker 就绪事件核对分组后的 Shuffle 行数。允许未就绪时继续原扫描，核对有效性时另查实际接收情况。用例 `artifacts` 下的 `filter-plan.txt` 保存计划，`scan-filter.json` 保存文件摘要、资源、策略、计时、阶段输出和 Worker 准备事件。耗时不作通过条件，详见[实验记录](../reference/adaptive-decisions.md#scan-runtime-filter)。
+
 ## 独立动态分区裁剪对照
 
 `python3 scripts/run_tests.py --tests pg_iceberg_dpp_cost` 显式选择本地 PG、受管 Iceberg 和双 Worker 串行实验 `independent_pruning_cost`。同一对快照下，12 个分区各 2,048 行，过滤侧 12 行。分别命中一个和全部分区。固定查询分区数 2，开启 AQE、静态及 Join 分区裁剪，关闭初始自动广播和 Exchange 复用。依次将 S08 设为开、关、关、开，每次重启 Master 和两个 Worker，后两次反转查询顺序。关闭 S08 才允许独立作业。

@@ -1,10 +1,10 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages) 与 [D07 动态分区裁剪](#dpp-cost) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 7 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost) 与 [D08 扫描运行时过滤](#scan-runtime-filter) 在本地小数据范围内保留现状。候选 14 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 8 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [D01](#first) · [D02](#row-groups) · [D03](#packing) · [D04](#join-budget) · [D05](#initial-broadcast) · [D06](#aggregate-stages) · [D07](#dpp-cost) · [D08](#scan-runtime-filter) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
 ## 修复前的本地正确性基线
@@ -50,7 +50,7 @@
 | D05 初始广播选择 | P01–P04 [保留现状](#initial-broadcast) | 规划时估算与可用预算不匹配，或广播复制代价高 | 区分显式策略、未知大小和非等值限制，核对副本总量、峰值和失败路径 |
 | D06 聚合阶段 | P07 [保留现状](#aggregate-stages) | 输入行数、分组基数及状态宽度可估时比较传输和计算 | 高低基数、空输入、NULL、溢出，不能用不合法的 Complete 计划作回退 |
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
-| D08 扫描运行时过滤 | O12 已能绑定部分广播键。待评估是否值得准备 | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
+| D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 已按物化大小和并行度合并。先验证现状 | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 已有候选。先验证现状 | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。先验证现状 | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
@@ -265,6 +265,32 @@
 **判定。** 保留 S08 默认只复用广播。命中一个分区时，目标表生产阶段从 24,576 行减至 2,048 行，但请求首轮慢 7.0%，反序快 3.9%，均未达门槛。命中全部分区时，两轮分别慢 3.2% 和 3.9%。本地文件合计仅约 102 KiB，不能推出远程大文件的盈亏分界。待有更大快照或高延迟存储，再固定结果规模，用 Release 对照实际读取字节、过滤侧重复扫描、键发布等待与并发，另测真实广播复用。暂不调整 S09 或 S10。
 
 **验证范围。** 规则测试 spark_plan_dynamic_pruning_filters 核对不同值数、缺统计与成本相等的边界。native_independent_dpp_execution 和 native_broadcast_join_rdd_execution 核对双 Worker 独立准备与广播绑定，PG 原有 14 项 Join 裁剪和新实验通过。共享环境自检 110 项通过，runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，整体报告失败。先导报告 `20261221T072302Z-6e5f11dd` 未纳入表格，正式版增加逐请求生产行数检查和准备区间记录。未改生产路径，未注入恢复故障。
+
+<a id="scan-runtime-filter"></a>
+## D08 扫描运行时过滤 · 保留现状
+
+**初筛。** [本地双 Worker 对照](../testing/runner.md#广播键行过滤对照)在相同文件和查询下只切换 O12。关闭后客户端请求中位数至少降低 10%，且四次按序至少三次更快，才交换开关顺序复测。各档独立启动，首轮仅用于筛选。固定右侧广播，关闭 AQE，未评估自动选广播的命中率。
+
+**生效边界。** [候选](../../modules/query/integration/src/rdd_graph/attachments.cpp)从 Inner Hash Join 经独占的 Hash Exchange 回溯到扫描。本次探测侧是单键 DISTINCT。[准备](../../modules/query/integration/src/query_preparation.cpp)在分区裁剪后绑定，合计至多 16 项。[键未就绪](../../modules/query/runtime_filter/src/program.cpp)时[调度器](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)可暂缓该阶段，[默认等待预算](../../modules/query/runtime_filter/include/lemo/runtime_filter/program.hpp)为 100 ms。约 1 MiB 的限制用于键域引用描述，不能视作键值总量上限。[Worker](../../modules/cluster/worker/src/scan_preparation.cpp)可跳过获取失败的可选输入，取消仍向上传播。[扫描绑定](../../modules/query/native_fragment/src/scan_preparation.cpp)用 DuckDB 半连接提前筛选，保留最终 Join。
+
+**上游依据。** Spark 4.0.1 [InjectRuntimeFilter](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InjectRuntimeFilter.scala#L55-L76) 和 [InjectRuntimeFilterSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/InjectRuntimeFilterSuite.scala#L300-L310)核对 Bloom 构建侧与应用侧门槛。DuckDB 2.0.0 [ShouldBuildBloomFilterInSink](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/join/physical_hash_join.cpp#L380-L405)会比较建表侧与探测侧估算，[内连接测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/join/inner/test_inner_join_filter_pushdown.test)核对过滤下推结果。另查下表 Doris 的 IN 集合放弃逻辑。本次只借鉴分开衡量键数量与过滤效果的思路，未迁移 Bloom 或上游阈值，未运行上游测试。
+
+**正式观测。** `20261221T074808Z-cd454483`，基于 `3cd069e74` 的本地 Debug，主程序与 PG 模块 SHA-256 前缀为 `fb04b6572a71`、`94d7a49e086a`。六档探测输入摘要及资源一致，同布局的构建侧摘要相同。每档诊断查询都有两台 Worker 参与，规划绑定一项或零项行过滤，分区绑定为零。每次开启都收到四份就绪记录，关闭时均为零。每轮初始探测输入 65,536 行，表中是局部去重后的 Shuffle 输出行和物化字节，未直接测量 Parquet 解码行数。列出四次客户端耗时，变化按未舍入的中位数算，括号为关闭更快的次数。末列对应 `runs/pg-resident-catalog-<后缀>`。
+
+| 构建键 / 匹配键 | O12 | 四次请求 → 中位数 (ms) | 关闭后变化 | 输出行 / 字节 | 启动差 (ms) | 就绪 (ms) / 准备 (µs) | 后缀 |
+|---|---|---|---|---:|---:|---:|---|
+| 32 / 32 | 开 | 246.2 / 193.7 / 191.1 / 204.0 → **198.8** | — | 128 / 4,220 | 4 | 7.5 / 54.8 | `fhcgi7m2` |
+| 32 / 32 | 关 | 248.4 / 191.5 / 190.9 / 194.4 → **193.0** | -2.9% (3/4) | 32,768 / 135,080 | 0 | — | `0o66yyh2` |
+| 8192 / 32 | 开 | 251.7 / 196.6 / 194.6 / 195.5 → **196.1** | — | 128 / 4,220 | 4.5 | 7.5 / 69.8 | `9gbwebgt` |
+| 8192 / 32 | 关 | 304.5 / 188.2 / 195.0 / 203.4 → **199.2** | +1.6% (1/4) | 32,768 / 135,080 | 0 | — | `eqsa8vzp` |
+| 8192 / 8192 | 开 | 325.7 / 316.4 / 261.6 / 317.0 → **316.7** | — | 32,768 / 135,080 | 4.5 | 12 / 70.7 | `9qorra5p` |
+| 8192 / 8192 | 关 | 339.4 / 266.7 / 309.0 / 303.1 → **306.1** | -3.3% (2/4) | 32,768 / 135,080 | 0 | — | `_6a5pj5m` |
+
+启动差为探测阶段与构建阶段开始运行的时间差。就绪为构建阶段开始至最后一项 Worker 输入就绪。两者均取四轮中位数，按同机毫秒日志计算，包含调度，不能当作纯等待时间。准备取 16 个任务的 `prepare_ns` 中位数，仅含可选输入准备，不含 DuckDB 半连接。跨布局的结果大小不同，耗时只在同一布局内比较。
+
+**判定。** 保留 O12 默认开启。两种稀疏布局都将输出从 32,768 行降到 128 行。全命中时不减行，关闭快 3.3%，四次仅快两次。没有一组达到复测条件。不能仅按 8,192 个键决定是否放弃。重开时用 Release 固定结果规模，增加并发和广播延迟，测量解码行数、半连接开销、实际传输及超时占比。当前没有实测延迟注入或可供规划直接使用的匹配率。
+
+**验证范围。** 先导 `20261221T074346Z-0901950a` 验证小键集开启。首轮 `20261221T074433Z-94f77893` 的关闭档把 NULL 也计入局部分组，实际普通内等值连接每文件输出 8,192 个非空键，结果多重集正确。修正夹具后六档均通过，另用 `20261221T074855Z-612e230e` 复验原广播夹具。首轮的 pg_distributed_subqueries_boundaries、native_broadcast_join_rdd_execution、runtime_filter_contract、master_control、cluster_scan_preparation_unit 和 catalyst_runtime_filter_optional 均通过，覆盖资格、超预算、未就绪释放、可选读取失败、取消和 Bloom 边界。首轮 runner 自检 117/118，既有 PG 覆盖清单断言期望 9 项、实际 10 项，首轮报告整体失败。
 
 <a id="sources"></a>
 ## 上游依据与适用边界
