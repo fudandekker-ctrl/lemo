@@ -646,6 +646,7 @@ def build_ownership_errors():
     for source in sorted(sources | set(reference_counts)):
         occurrences = reference_counts[source]
         isolated_foundations = {
+            "modules/foundation/common/src/statistics.cpp",
             "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/rpc_trace_context.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/catalog/model/src/metadata_model.cpp",
             "modules/catalog/metastore/src/metadata_rpc_client.cpp", "modules/catalog/metastore/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",
             "modules/foundation/common/src/fingerprint.cpp", "modules/storage/files/src/immutable_file.cpp", "modules/storage/files/src/hdfs.cpp",

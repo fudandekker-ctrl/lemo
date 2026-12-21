@@ -906,6 +906,17 @@ void seal_budget_contract(const fs::path &root) {
         client.seal(write, std::vector<MetadataFile>(10001));
     });
 }
+// Synthetic collector output. Use real managed heads, pins and file plans.
+NdvEstimate ndv_candidate(const MetadataRead &read, uint64_t value) {
+    return {{read.table_id, read.metadata, "whole-table", read.schema.at(0).id, {TypeKind::BigInt},
+             "approx_count_distinct", "v2.0.0"}, value};
+}
+void check_ndv(metadata::Service &service, const MetadataRead &read, std::optional<uint64_t> expected) {
+    const auto result = service.lookup_ndv(read, read.schema.at(0).id, "v2.0.0");
+    check(result.has_value() == expected.has_value(), "NDV visibility differs from the current full read");
+    if (result) check(result->kind() == NdvKind::Approximate && !result->exact() &&
+                      result->for_cost() == expected, "cached NDV changed value or became exact");
+}
 // Native AddOptionalColumn and non-retryable transaction semantics, over durable RPC receipts.
 void schema_contract(const fs::path &root) {
     fs::create_directories(root);MetadataTable t{"local","default","evolving"};
@@ -916,6 +927,13 @@ void schema_contract(const fs::path &root) {
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         before=c.create(t,"schema-create",initial);
         auto held=c.begin_read_transaction(t,"schema-reader",0,before.table_id);
+        service.publish_ndv(held, ndv_candidate(held, 0), 0, 0);
+        check_ndv(service, held, 0);
+        const auto snapshot_only = c.begin_read_transaction(t, "schema-reader", 0, before.table_id, {}, true);
+        check_ndv(service, snapshot_only, {});
+        rejects(MetadataErrorCode::Conflict, [&] {
+            service.publish_ndv(snapshot_only, ndv_candidate(held, 0), 0, 0);
+        });
         old={t,"schema-old-writer","schema-query",before.table_id,before.metadata,false,before.schema_id,initial};
         c.begin(old);
         add={t,"schema-add",before.table_id,before.metadata,before.schema_id,"note",{TypeKind::Varchar}};
@@ -944,6 +962,12 @@ void schema_contract(const fs::path &root) {
         check(c.begin_read_transaction(t,"schema-reader",0,before.table_id).schema==held.schema,"existing reader followed current Schema");
         auto fresh=c.begin_read_transaction(t,"schema-fresh",0,before.table_id);
         check(fresh.schema==after.schema,"fresh read used snapshot's old Schema");
+        check_ndv(service, held, {});
+        check_ndv(service, fresh, {});
+        rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(held, ndv_candidate(held, 0), 0, 0); });
+        auto wrong_field = ndv_candidate(fresh, 0);
+        wrong_field.identity.field_id = fresh.schema.at(1).id;
+        rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(fresh, wrong_field, 0, 0); });
         auto historical=c.begin_read_transaction(t,"schema-historical",before.revision,before.table_id);
         check(historical.schema==before.schema,"historical metadata lost original Schema");
         rejects(MetadataErrorCode::Conflict,[&]{c.begin(old);});
@@ -975,13 +999,23 @@ void schema_contract(const fs::path &root) {
         metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         check(c.schema_change_status(add)=="committed" && c.add_nullable_column(add).schema==after.schema,"restart lost Schema receipt");
-        auto head=c.describe_table(t);auto dropped=c.drop_table(t,"schema-drop",head.table_id,head.metadata,"purge");
+        auto head=c.describe_table(t);
+        const auto last = c.begin_read_transaction(t, "ndv-before-drop", 0, head.table_id);
+        service.publish_ndv(last, ndv_candidate(last, 0), 0, 0);
+        c.commit_read_transaction(t, "ndv-before-drop");
+        auto dropped=c.drop_table(t,"schema-drop",head.table_id,head.metadata,"purge");
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         while(c.drop_table_status("schema-drop").state!="done") {
             check(std::chrono::steady_clock::now()<deadline,"Schema table purge did not converge");std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         check(!fs::exists(after.metadata) && c.add_nullable_column(add).metadata==after.metadata,"deleted metadata broke Schema receipt replay");
         const auto replacement=c.create(t,"schema-recreate",initial);
+        const auto recreated = c.begin_read_transaction(t, "ndv-recreated", 0, replacement.table_id);
+        check_ndv(service, recreated, {});
+        rejects(MetadataErrorCode::Validation, [&] {
+            service.publish_ndv(recreated, ndv_candidate(last, 0), 0, 0);
+        });
+        c.commit_read_transaction(t, "ndv-recreated");
         check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).table_id==replacement.table_id,"Schema receipt followed same-name replacement");
         server.stop();server.join();
     }
@@ -1382,10 +1416,33 @@ void partition_overwrite_contract(const fs::path &root) {
             base.table_id, MetadataIntegerEquality{current.schema.front().id, 1});
         check(filtered.files == std::vector<std::string>{replacement} && filtered.selected_file_rows == 1,
               "record count must describe only the files selected by the partition predicate");
+        const auto candidate = ndv_candidate(current, 2);
+        auto incomplete = candidate;
+        incomplete.identity.coverage = "filtered";
+        rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, incomplete, 2, 0); });
+        rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, candidate, 3, 0); });
+        rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, candidate, 2, 1); });
+        rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(filtered, ndv_candidate(filtered, 1), 1, 0); });
+        check_ndv(service, current, {});
+        service.publish_ndv(current, candidate, 2, 0);
+        service.publish_ndv(current, candidate, 2, 0);
+        rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(current, ndv_candidate(current, 1), 2, 0); });
+        check_ndv(service, current, 2);
+        check_ndv(service, original, {});
+        check_ndv(service, filtered, {});
+        auto substituted = current;
+        substituted.files.back() = substituted.files.front();
+        check_ndv(service, substituted, {});
+        check(!service.lookup_ndv(current, current.schema.front().id, "different"), "NDV version mismatch");
         c.commit_read_transaction(table, "only-one");
         auto appended_conflict = write(replacement_head,"same-partition-append",1);
         c.begin(appended_conflict); seal_key_write(c,appended_conflict,1);
         const auto before_clear = append("append-one-again",1);
+        check_ndv(service, current, {});
+        rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(current, candidate, 2, 0); });
+        const auto prior = c.begin_read_transaction(table, "ndv-prior", 0, base.table_id);
+        service.publish_ndv(prior, ndv_candidate(prior, 2), 3, 0);
+        c.commit_read_transaction(table, "ndv-prior");
         rejects(MetadataErrorCode::Conflict,[&]{c.commit(appended_conflict);});
         c.abort(appended_conflict);
         clear = write(before_clear,"clear-one",1);
@@ -1398,6 +1455,8 @@ void partition_overwrite_contract(const fs::path &root) {
         check(cleared.revision == before_clear.revision+1 && cleared.snapshot != before_clear.snapshot,
               "empty output failed to publish a clear");
         const auto after_clear = c.begin_read_transaction(table,"after-clear",0,base.table_id);
+        check_ndv(service, after_clear, {});
+        service.publish_ndv(after_clear, ndv_candidate(after_clear, 1), 1, 0);
         check(after_clear.selected_file_rows == 1 &&
               c.begin_read_transaction(table,"after-replace",replacement_head.revision,base.table_id).selected_file_rows == 2,
               "read replay must preserve file row counts across partition overwrite");
@@ -1416,7 +1475,11 @@ void partition_overwrite_contract(const fs::path &root) {
         auto changed = empty; changed.overwrite_partition = 2;
         rejects(MetadataErrorCode::Validation,[&]{c.commit(changed);});
         rejects(MetadataErrorCode::Validation,[&]{c.abort(empty);});
+        check_ndv(service, after_clear, 1); // No-op overwrite preserved the head.
         const auto later = append("append-three",3);
+        const auto restart = c.begin_read_transaction(table, "ndv-save", 0, base.table_id);
+        service.publish_ndv(restart, ndv_candidate(restart, 2), 2, 0);
+        c.commit_read_transaction(table, "ndv-save");
         check(later.revision==cleared.revision+1, "no-op consumed a revision");
         sealed_retry = write(later,"sealed-before-restart",3);
         c.begin(sealed_retry); retry_file = seal_key_write(c,sealed_retry,{});
@@ -1458,6 +1521,10 @@ void partition_overwrite_contract(const fs::path &root) {
         check(scalar(root, "SELECT count(*) FROM ice_operations WHERE payload GLOB 'pg_receipt *' "
             "AND selected GLOB 'seal_summary_v1 *' AND length(selected)<128") == 1,
             "legacy committed selection was not compacted");
+        const auto restored = c.begin_read_transaction(table, "ndv-restored", 0, sealed_retry.table_id);
+        check_ndv(service, restored, 2);
+        c.commit_read_transaction(table, "ndv-restored");
+        check_ndv(service, restored, {});
         const auto durable_log = log_path(sealed_retry);
         const auto saved_log = durable_log.string() + ".saved";
         fs::rename(durable_log, saved_log);

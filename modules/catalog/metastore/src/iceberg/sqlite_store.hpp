@@ -128,6 +128,17 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<bool> is_pinned(std::string_view metadata_location);
     // Compact only terminal transaction pins; transaction identities remain fenced.
     iceberg::Status compact_finished_read_pins();
+    // Private, derived whole-table BIGINT estimates. The transaction proves
+    // liveness, not ownership of the cache entry. A new pin may reuse it.
+    struct NdvKey {
+        std::string transaction_id, table_id, metadata, version;
+        int64_t snapshot, rows;
+        int32_t schema_id, field_id;
+    };
+    struct NdvCounts { int64_t nulls, value; };
+    iceberg::Status publish_ndv(const NdvKey &, NdvCounts);
+    iceberg::Result<std::optional<NdvCounts>> lookup_ndv(const NdvKey &);
+
     struct ReadIdentity { std::string table_id, metadata; int64_t revision; };
     iceberg::Result<ReadIdentity> read_identity(std::string_view transaction);
     iceberg::Result<std::string> metadata_identity(std::string_view ns, std::string_view table, std::string_view metadata);

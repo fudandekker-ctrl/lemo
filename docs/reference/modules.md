@@ -699,11 +699,13 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 `modules/catalog/service/CMakeLists.txt` 分别拥有 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`、`modules/catalog/metastore/src/catalog_manager.cpp`、内部/外部目录提供者和 `modules/catalog/transaction/src/iceberg/service.cpp`，构建 C++23 的 `lemo_iceberg_store`、`lemo_iceberg_service` 与常驻 `lemo-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_model.hpp` 提供独立值模型，`catalog/metadata_client.hpp` 是 RPC 客户端接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
+受管表 [NDV 派生缓存](metadata-service.md#managed-ndv)由 `lemo_iceberg_store` 在原目录事务内维护。`lemo_iceberg_service` 复核当前读取与统计证据。独立 C++23 构建的 `metadata_foundations` 同源编译 `modules/foundation/common/src/statistics.cpp`，复用公共的 `Ndv::estimate`，无 DuckDB 运行时依赖。
+
 `transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `modules/catalog/service/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
 
 `cli/metadata_read_scope.hpp` / `integration/src/read/metadata_read_scope.cpp` 属于 `lemo_query_read_adapter`，拥有读取身份日志及 TM 收尾适配；`MetadataReadPlanningJobs` 为已固定单来源的采样 Job 组装独立现有 scope，不改变日志、pin 或 drain 权威，见[固定来源排序](rdd-core.md#native-fixed-source-global-sort)。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
 
-主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/internal.md)。
+主构建和独立构建共用的 common Schema 和统计实现、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/internal.md)。
 
 ## master 基础接口
 

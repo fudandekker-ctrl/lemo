@@ -1,6 +1,7 @@
 #include "catalog_sqlite_fixture.hpp"
 #include "../src/iceberg/sqlite_store.hpp"
 #include <chrono>
+#include <future>
 #include <stdexcept>
 namespace {
 using namespace lemo::metadata;
@@ -26,6 +27,10 @@ protected:
     void committing(const CommitContext &ctx) {
         preparing(ctx); require_ok(store->seal_write(ctx, "0\n")); require_ok(store->mark_committing(ctx));
     }
+    SqliteStore::NdvKey pin(const std::string &id) {
+        auto metadata = take(store->begin_read_transaction(id, "analytics", "orders"));
+        return {id, context.table_id, metadata, "v2.0.0", 101, 100, 0, 1};
+    }
     void create() { committing(context); require_ok(store->InsertTable("analytics", "orders", "/metadata/v1")); }
     CommitContext update(std::string id = "update") { auto next = context; next.operation_id = std::move(id); return next; }
 };
@@ -35,6 +40,157 @@ TEST_F(IcebergStoreUnit, ReadinessRequiresSchemaBootstrapAndCanBeReopened) {
     SqliteStore reopened(database, "catalog"); require_ok(reopened.Initialize());
     EXPECT_THROW(SqliteStore("relative.sqlite", "catalog"), std::invalid_argument);
     EXPECT_THROW(SqliteStore(database, ""), std::invalid_argument);
+}
+TEST_F(IcebergStoreUnit, NdvSchemaUpgradePreservesExistingHeadAndPin) {
+    create();
+    auto key = pin("pre-upgrade");
+    store.reset();
+    sql("DROP TRIGGER ice_ndv_advance; DROP TRIGGER ice_ndv_drop; DROP TABLE ice_ndv");
+    SqliteStore upgraded(database, "catalog");
+    EXPECT_FALSE(upgraded.Initialize());
+    require_ok(upgraded.InitializeSchema());
+    EXPECT_FALSE(take(upgraded.lookup_ndv(key)));
+    require_ok(upgraded.publish_ndv(key, {10, 42}));
+    require_ok(upgraded.InitializeSchema());
+    EXPECT_TRUE(take(upgraded.lookup_ndv(key)));
+    EXPECT_EQ(take(upgraded.read_identity(key.transaction_id)).metadata, key.metadata);
+    EXPECT_EQ(take(upgraded.GetTableMetadataLocation("analytics", "orders")), key.metadata);
+}
+TEST_F(IcebergStoreUnit, NdvConcurrentPublishersChooseOneImmutableResult) {
+    create();
+    const auto first = pin("one"), second = pin("two");
+    SqliteStore peer(database, "catalog");
+    require_ok(peer.Initialize());
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    auto other = std::async(std::launch::async, [&] {
+        ready.wait();
+        return peer.publish_ndv(second, {10, 43});
+    });
+    start.set_value();
+    const auto a = store->publish_ndv(first, {10, 42});
+    const auto b = other.get();
+    ASSERT_NE(bool(a), bool(b));
+    EXPECT_EQ((a ? b : a).error().kind, iceberg::ErrorKind::kCommitFailed);
+    auto saved = take(store->lookup_ndv(first));
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->value, a ? 42 : 43);
+    require_ok(peer.publish_ndv(second, *saved));
+}
+TEST_F(IcebergStoreUnit, NdvUncommittedRowsAndInvalidValuesRemainInvisible) {
+    create();
+    const auto key = pin("observer");
+    sqlite3 *raw = nullptr;
+    ASSERT_EQ(sqlite3_open(database.c_str(), &raw), SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, sqlite3_close);
+    ASSERT_EQ(sqlite3_exec(raw, "BEGIN IMMEDIATE; INSERT INTO ice_ndv VALUES"
+        "('catalog','table-id','/metadata/v1',101,0,1,'v2.0.0',100,10,42)", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+    ASSERT_EQ(sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+    require_ok(store->publish_ndv(key, {10, 42}));
+    sql("UPDATE ice_ndv SET ndv=42.5");
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+    sql("PRAGMA ignore_check_constraints=ON; UPDATE ice_ndv SET ndv=101");
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+}
+TEST_F(IcebergStoreUnit, NdvReopensUnderNewPinButNeverCrossesIdentityOrVersion) {
+    create();
+    auto first = pin("first");
+    require_ok(store->publish_ndv(first, {10, 42}));
+    require_ok(store->finish_read_transaction("first", "analytics", "orders", true));
+    EXPECT_FALSE(take(store->lookup_ndv(first)));
+    EXPECT_FALSE(store->publish_ndv(first, {10, 42}));
+    store.reset();
+    store = std::make_unique<SqliteStore>(database, "catalog");
+    require_ok(store->Initialize());
+    auto key = pin("second");
+    auto saved = take(store->lookup_ndv(key));
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->value, 42);
+    EXPECT_EQ(saved->nulls, 10);
+    for (auto member : {&SqliteStore::NdvKey::transaction_id, &SqliteStore::NdvKey::table_id,
+                        &SqliteStore::NdvKey::metadata, &SqliteStore::NdvKey::version}) {
+        auto changed = key;
+        changed.*member += "-other";
+        EXPECT_FALSE(take(store->lookup_ndv(changed)));
+    }
+    for (auto member : {&SqliteStore::NdvKey::snapshot, &SqliteStore::NdvKey::rows}) {
+        auto changed = key;
+        ++(changed.*member);
+        EXPECT_FALSE(take(store->lookup_ndv(changed)));
+    }
+    for (auto member : {&SqliteStore::NdvKey::schema_id, &SqliteStore::NdvKey::field_id}) {
+        auto changed = key;
+        ++(changed.*member);
+        EXPECT_FALSE(take(store->lookup_ndv(changed)));
+    }
+    SqliteStore other(database, "peer");
+    require_ok(other.Initialize());
+    EXPECT_FALSE(take(other.lookup_ndv(key)));
+    EXPECT_FALSE(other.publish_ndv(key, {10, 42}));
+}
+TEST_F(IcebergStoreUnit, NdvConflictAndFailedInsertPreserveCommittedValues) {
+    create();
+    auto key = pin("scan");
+    for (const auto &bad : {SqliteStore::NdvCounts{-1, 1}, {101, 0}, {0, -1}, {90, 11}, {99, 0}})
+        EXPECT_FALSE(store->publish_ndv(key, bad));
+    sql("CREATE TRIGGER fail_stats AFTER INSERT ON ice_ndv BEGIN SELECT RAISE(ABORT,'cache fault'); END");
+    EXPECT_FALSE(store->publish_ndv(key, {10, 42}));
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+    sql("DROP TRIGGER fail_stats");
+    require_ok(store->publish_ndv(key, {10, 42}));
+    SqliteStore peer(database, "catalog");
+    require_ok(peer.Initialize());
+    require_ok(peer.publish_ndv(key, {10, 42}));
+    EXPECT_FALSE(peer.publish_ndv(key, {10, 43}));
+    EXPECT_FALSE(peer.publish_ndv(key, {11, 42}));
+    auto saved = take(peer.lookup_ndv(key));
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->value, 42);
+    EXPECT_EQ(saved->nulls, 10);
+    ++key.field_id;
+    require_ok(peer.publish_ndv(key, {100, 0}));
+    auto zero = take(store->lookup_ndv(key));
+    ASSERT_TRUE(zero);
+    EXPECT_EQ(zero->value, 0);
+}
+TEST_F(IcebergStoreUnit, NdvRetirementRollsBackWithReceiptAndFencesLatePublish) {
+    create();
+    auto old = pin("before");
+    require_ok(store->publish_ndv(old, {10, 42}));
+    auto next = update();
+    committing(next);
+    SqliteStore writer(database, "catalog", next);
+    require_ok(writer.Initialize());
+    auto advance = [&] { return writer.UpdateTableMetadataLocation("analytics", "orders", "/metadata/v2",
+                                                                 old.metadata, old.metadata); };
+    sql("CREATE TRIGGER fail_receipt BEFORE INSERT ON ice_commits BEGIN SELECT RAISE(ABORT,'receipt fault'); END");
+    EXPECT_FALSE(advance());
+    EXPECT_TRUE(take(store->lookup_ndv(old)));
+    sql("DROP TRIGGER fail_receipt");
+    EXPECT_EQ(take(advance()), 1);
+    EXPECT_FALSE(take(store->lookup_ndv(old)));
+    EXPECT_FALSE(store->publish_ndv(old, {10, 42}));
+    auto fresh = pin("after");
+    EXPECT_FALSE(take(store->lookup_ndv(fresh)));
+    require_ok(store->publish_ndv(fresh, {10, 51}));
+    EXPECT_FALSE(store->publish_ndv(old, {10, 42}));
+    auto current = take(store->lookup_ndv(fresh));
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->value, 51);
+}
+TEST_F(IcebergStoreUnit, NdvDropRetiresEvenWithLiveHistoricalReader) {
+    create();
+    auto key = pin("reader");
+    require_ok(store->publish_ndv(key, {10, 42}));
+    store->drop_context = SqliteStore::Drop{"drop", "catalog", "analytics", "orders", "table-id",
+                                           key.metadata, "drop-payload", "purge", "", ""};
+    EXPECT_EQ(take(store->DeleteTable("analytics", "orders")), 1);
+    EXPECT_FALSE(take(store->lookup_ndv(key)));
+    EXPECT_FALSE(store->publish_ndv(key, {10, 42}));
+    EXPECT_TRUE(take(store->is_pinned(key.metadata)));
+    sql("CREATE TEMP TABLE empty_cache(n INTEGER CHECK(n=0)); INSERT INTO empty_cache SELECT count(*) FROM ice_ndv");
 }
 TEST_F(IcebergStoreUnit, NamespacePropertiesKeepNullAndEmptyDistinctAndCatalogsIsolated) {
     require_ok(store->InsertNamespaceProperty("z", "null", {})); require_ok(store->InsertNamespaceProperty("a", "empty", std::string_view{""}));

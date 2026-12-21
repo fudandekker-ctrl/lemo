@@ -349,6 +349,39 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         return r;
     }
+    struct NdvScope {
+        std::shared_ptr<SqliteStore> store;
+        SqliteStore::NdvKey key;
+        NdvIdentity identity;
+    };
+    std::optional<NdvScope> ndv_scope(const MetadataRead &read, uint32_t field_id, const std::string &version) {
+        if (!read.selected_file_rows || *read.selected_file_rows > INT64_MAX || read.transaction_id.empty() ||
+            !field_id || field_id > INT32_MAX || version.empty() || version.size() > 128 ||
+            version.find('\0') != std::string::npos) return {};
+        const auto &table = read.table;
+        table_identifier(table);
+        std::shared_lock catalog_guard(catalog_changes);
+        if (router->external(table.catalog) || !manager->get(table.catalog).managed) return {};
+        auto mutex = table_lock(table);
+        std::shared_lock table_guard(*mutex);
+        auto s = store(table);
+        const auto head = take(s->GetTableMetadataLocation(table.ns, table.name));
+        if (!head || *head != read.metadata || take(s->table_identity(table.ns, table.name)) != read.table_id)
+            return {};
+        // Never trust the caller's paths as authority. A predicate may prune
+        // files without changing either the pinned snapshot or the Schema.
+        const auto full = describe(table, *head, read.transaction_id, s, {}, warehouse->independent_reader());
+        if (full.table_id != read.table_id || full.snapshot != read.snapshot || full.revision != read.revision ||
+            full.schema_id != read.schema_id || full.schema != read.schema || full.storage_schema != read.storage_schema ||
+            full.selected_file_rows != read.selected_file_rows || full.files != read.files) return {};
+        auto field = std::find_if(full.schema.begin(), full.schema.end(),
+                                  [field_id](const auto &column) { return column.id == field_id; });
+        if (field == full.schema.end() || field->type != DataType{TypeKind::BigInt}) return {};
+        return NdvScope{s, {read.transaction_id, full.table_id, full.metadata, version, full.snapshot,
+                            static_cast<int64_t>(*full.selected_file_rows), full.schema_id, static_cast<int32_t>(field_id)},
+                        {full.table_id, full.metadata, "whole-table", field_id, field->type,
+                         "approx_count_distinct", version}};
+    }
     MetadataRead committed_result(const MetadataTable &t,const CommitContext &ctx,
         const std::shared_ptr<SqliteStore> &s,std::shared_ptr<ice::Table> table = {},
         std::shared_ptr<Warehouse> storage = {}) {
@@ -2812,6 +2845,24 @@ Service::Service(fs::path root, std::function<void(bool)> observer,
                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
     : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),std::move(hudi_bridge))) {}
 Service::~Service() = default;
+void Service::publish_ndv(const MetadataRead &read, const NdvEstimate &candidate, uint64_t rows, uint64_t nulls) {
+    const auto scope = impl_->ndv_scope(read, candidate.identity.field_id, candidate.identity.version);
+    if (!scope) throw MetadataError(MetadataErrorCode::Conflict, "NDV requires a complete current BIGINT input");
+    if (rows != static_cast<uint64_t>(scope->key.rows) ||
+        Ndv::estimate(candidate, scope->identity, rows, nulls).kind() != NdvKind::Approximate)
+        throw MetadataError(MetadataErrorCode::Validation, "NDV evidence does not match the complete input");
+    take(scope->store->publish_ndv(scope->key, {static_cast<int64_t>(nulls), static_cast<int64_t>(candidate.value)}));
+}
+
+std::optional<Ndv> Service::lookup_ndv(const MetadataRead &read, uint32_t field_id, const std::string &version) {
+    const auto scope = impl_->ndv_scope(read, field_id, version);
+    if (!scope) return {};
+    const auto counts = take(scope->store->lookup_ndv(scope->key));
+    if (!counts) return {};
+    return Ndv::estimate({scope->identity, static_cast<uint64_t>(counts->value)}, scope->identity,
+                         scope->key.rows, counts->nulls);
+}
+
 void Service::install_rpc(NetworkServer &server) {
     if(impl_->rpc_server)throw std::invalid_argument("metadata RPC already installed");
     impl_->rpc_server=&server;server.add_service(impl_.get());

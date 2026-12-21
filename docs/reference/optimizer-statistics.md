@@ -40,7 +40,7 @@
 <a id="ndv"></a>
 ## 列不同值数（NDV）专项
 
-**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，尚未在规划中增加扫描、发布近似统计或启用自动分区。
+**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，N05 已验证受管目录内的持久化。查询规划尚未自动采集或消费近似统计。
 
 ### 先确定统计范围
 
@@ -72,8 +72,8 @@
 | N02 统计模型 | 已完成（本地） | 区分精确值、近似值、未知及原因，明确来源、字段 ID、类型、输入范围和算法版本。覆盖 0 与缺失、超界、过期、类型不符。近似值不得用于正确性证明、排除数据或硬上界 |
 | N03 本地采集 | 已完成（本地原型） | 固定整数列，对比 DuckDB 直接估计、状态往返和精确去重。覆盖稀疏、倾斜、空输入、NULL、损坏状态。记录误差、耗时和内存 |
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
-| N05 持久化与失效 | 建议下一项（先设计） | 先选存储合同。验证快照变化、删除、字段演进、提交冲突与失败清理。未成功提交的统计不可见 |
-| N06 自动维护 | 待设计 | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
+| N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
+| N06 自动维护 | 建议下一项（先设计） | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
 | N07 规划消费 | 待实施 | 先用 E04 观测独立样本的覆盖率、误差与成本，核对关闭后计划和结果。是否改变 D01、Join、AQE 等决策逐项验收 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
@@ -114,6 +114,14 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 另测全 NULL 输入返回 0。重试对照 Spark 4.0.1 [DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 FetchFailed 处理和[重提测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala)，使用现有 Coordinator 的输出选择与失效逻辑，未修改调度策略。INTEGER 未获本项资格，遗漏文件出现次数的分区计划和混入其他函数元数据的状态被拒绝。估计值经 N02 成本接口校验，覆盖标识缺失或次数不符时保持未知。标识由测试夹具提供，尚未自动生成或发布统计。
 
 本地 Release `20261221T153302Z-5c883c0f` 的 `native_distributed_ndv`、`native_local_ndv`、`catalyst_native_aggregate`、`native_aggregate_rdd_basic` 共 20 个用例通过，原始结果与制品摘要见 `n04.log`、`n04.sha256`。本轮验证状态合并一致性，未验证 AQE 改写、跨进程故障、持久化或性能收益。
+
+### N05 持久化与失效
+
+首版选择[受管目录内的 SQLite 派生缓存](metadata-service.md#managed-ndv)。受管删表路径尚未接管统计文件的归属和回收，不能直接写 Puffin。本轮只保存可丢弃的单列估计值与校验依据，不能用它重建 HLL 或增量合并。完整性优先，Schema 变化、分区清空、维护改写等任何表头变化都保守失效。
+
+源码对照固定 iceberg-cpp `62c5c2f81b1d` 的 [SqlCatalog::UpdateTable](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc)、[SQL Store](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/catalog_store_sqlpp23_internal.h) 和[旧表头冲突测试](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc)。沿用对预期 metadata 位置的条件检查。另核对 [UpdateStatistics](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/update/update_statistics.cc) 和[按快照替换与重试测试](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/update_statistics_test.cc)。本地缓存不会创建统计文件、推进表头或将过期结果重试到新版本。未运行上游测试。
+
+本地 C++23 Release `20261221T155525Z-8dcd4fe2` 的 5 个入口共 54 个用例通过，制品摘要在同目录 `n05.sha256`。[存储单测](../../modules/catalog/metastore/tests/iceberg_store_unit_test.cpp)覆盖旧目录升级、并发冲突、未提交及损坏记录、故障回滚和旧读取围栏。[运行时集成](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp)复用 Schema 与分区覆盖流程，以真实受管表、固定读取和人工构造的候选统计验证发布、版本变化、同名重建、分区过滤和服务重启。两个流程共用 `metadata_runtime` 的一个报告用例。N04 与 N05 分别验证，尚未串接跨进程采集和发布。
 
 ## 固定来源到 DuckDB 的列范围交接
 

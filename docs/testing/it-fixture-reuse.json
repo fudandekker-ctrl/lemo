@@ -16848,11 +16848,11 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "ec0ae02e2f733058d01c003436e854dd0fc5f50585a39fb4cacaaba3ee558ccc"
       },
       "admission_sha256": null,
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
           "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
@@ -34108,8 +34108,8 @@
     "total_entries": 363,
     "pending": 2,
     "partial": 0,
-    "static_reviewed": 356,
-    "needs_recheck": 5,
+    "static_reviewed": 355,
+    "needs_recheck": 6,
     "distinct_reviewed_scenarios": 1439
   }
 }

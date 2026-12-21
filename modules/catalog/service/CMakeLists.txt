@@ -38,6 +38,7 @@ add_library(metadata_foundations
   ../../foundation/common/src/rpc_trace_context.cpp
   ../../foundation/common/src/async_log.cpp
   ../../foundation/common/src/schema.cpp
+  ../../foundation/common/src/statistics.cpp
   ../model/src/metadata_model.cpp ../metastore/src/metadata_rpc_client.cpp ../metastore/src/metadata_wire.cpp
   ../../foundation/common/src/fingerprint.cpp ../../storage/files/src/immutable_file.cpp
   ../../storage/files/src/hdfs.cpp ../../storage/files/src/hdfs_native_backend.cpp ../../storage/files/src/hdfs_writer.cpp

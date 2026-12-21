@@ -27,6 +27,10 @@ struct Statement {
         if (status != SQLITE_OK)
             throw SqlError(db, status);
     }
+    void bind_number(int i, int64_t value) {
+        int status = sqlite3_bind_int64(stmt, i, value);
+        if (status != SQLITE_OK) throw SqlError(db, status);
+    }
     bool next() {
         int status = sqlite3_step(stmt);
         if (status == SQLITE_ROW)
@@ -75,10 +79,10 @@ Status SqliteStore::Initialize() {
         if (!mode.next() || mode.text(0) != "wal")
             return ValidationFailed("metadata database requires startup schema initialization");
         Statement schema(db_, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
-                              "('ice_tables','ice_read_identity','ice_schema_updates','ice_views')");
+                              "('ice_tables','ice_read_identity','ice_schema_updates','ice_views','ice_ndv')");
         size_t tables = 0;
         while (schema.next()) ++tables;
-        if (tables != 4)
+        if (tables != 5)
             return ValidationFailed("metadata database requires startup schema initialization");
     } catch (const SqlError &e) { return error(e); }
     // synchronous is a connection setting, unlike persistent journal_mode.
@@ -99,6 +103,23 @@ Status SqliteStore::InitializeSchema() {
             exec("CREATE TABLE IF NOT EXISTS ice_tables(catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT "
                  "NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,previous TEXT,PRIMARY "
                  "KEY(catalog,ns,name),UNIQUE(catalog,table_id))"));
+        // No file ownership or extra commit receipt. Invalidation rolls back
+        // with the head change, including a failure while writing its receipt.
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_ndv("
+            "catalog TEXT NOT NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,"
+            "snapshot INTEGER NOT NULL,schema_id INTEGER NOT NULL,field_id INTEGER NOT NULL,"
+            "version TEXT NOT NULL,rows INTEGER NOT NULL,nulls INTEGER NOT NULL,ndv INTEGER NOT NULL,"
+            "PRIMARY KEY(catalog,table_id,field_id,version),"
+            "CHECK(rows>=0 AND nulls BETWEEN 0 AND rows AND ndv BETWEEN 0 AND rows-nulls "
+            "AND (ndv=0)=(rows=nulls))) WITHOUT ROWID"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_ndv_advance AFTER UPDATE OF metadata ON ice_tables "
+            "WHEN OLD.metadata<>NEW.metadata BEGIN DELETE FROM ice_ndv "
+            "WHERE catalog=OLD.catalog AND table_id=OLD.table_id; END"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_ndv_drop AFTER DELETE ON ice_tables BEGIN "
+            "DELETE FROM ice_ndv WHERE catalog=OLD.catalog AND table_id=OLD.table_id; END"));
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_views(catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,"
             "view_id TEXT NOT NULL,metadata TEXT NOT NULL,previous TEXT,PRIMARY KEY(catalog,ns,name),"
@@ -1823,6 +1844,90 @@ Result<int64_t> SqliteStore::revision_by_id(std::string_view id,std::string_view
         q.bind(1,catalog_);q.bind(2,id);q.bind(3,catalog_);q.bind(4,id);q.bind(5,metadata);q.next();return sqlite3_column_int64(q.stmt,0);
     }catch(const SqlError &e){return error(e);}
 }
+namespace {
+bool valid_ndv_key(const SqliteStore::NdvKey &key) {
+    return valid(key.transaction_id) && valid(key.table_id) && valid(key.metadata) &&
+        valid(key.version) && key.version.size() <= 128 && key.snapshot >= 0 && key.rows >= 0 &&
+        (key.snapshot || !key.rows) && key.schema_id >= 0 && key.field_id > 0;
+}
+bool valid_counts(int64_t rows, SqliteStore::NdvCounts counts) {
+    return counts.nulls >= 0 && counts.nulls <= rows && counts.value >= 0 &&
+        counts.value <= rows - counts.nulls && (counts.value == 0) == (rows == counts.nulls);
+}
+// A LEFT JOIN distinguishes a stale pin from a current head with no estimate.
+// A stale publication cannot recreate the previous version after invalidation.
+struct NdvLookup {
+    bool current = false;
+    std::optional<SqliteStore::NdvCounts> counts;
+};
+NdvLookup lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStore::NdvKey &key) {
+    Statement q(db,
+        "SELECT n.nulls,n.ndv FROM ice_tables h "
+        "JOIN ice_read_identity i ON i.catalog=h.catalog AND i.table_id=h.table_id AND i.metadata=h.metadata "
+        "JOIN ice_read_transactions t ON t.catalog=i.catalog AND t.transaction_id=i.transaction_id "
+        "AND t.ns=h.ns AND t.name=h.name AND t.state='active' "
+        "JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id AND r.released=0 AND r.metadata=h.metadata "
+        "LEFT JOIN ice_ndv n ON n.catalog=h.catalog AND n.table_id=h.table_id AND n.metadata=h.metadata "
+        "AND n.snapshot=? AND n.schema_id=? AND n.field_id=? AND n.version=? AND n.rows=? "
+        "WHERE h.catalog=? AND h.table_id=? AND h.metadata=? AND i.transaction_id=?");
+    q.bind_number(1, key.snapshot);
+    q.bind_number(2, key.schema_id);
+    q.bind_number(3, key.field_id);
+    q.bind(4, key.version);
+    q.bind_number(5, key.rows);
+    q.bind(6, catalog);
+    q.bind(7, key.table_id);
+    q.bind(8, key.metadata);
+    q.bind(9, key.transaction_id);
+    if (!q.next()) return {};
+    NdvLookup result{true, {}};
+    if (sqlite3_column_type(q.stmt, 0) != SQLITE_INTEGER ||
+        sqlite3_column_type(q.stmt, 1) != SQLITE_INTEGER) return result;
+    const SqliteStore::NdvCounts counts{q.integer(0), q.integer(1)};
+    if (valid_counts(key.rows, counts)) result.counts = counts;
+    return result;
+}
+} // namespace
+
+Result<std::optional<SqliteStore::NdvCounts>> SqliteStore::lookup_ndv(const NdvKey &key) {
+    std::lock_guard lock(mutex_);
+    if (transaction_) return InvalidArgument("NDV lookup requires committed state");
+    if (!valid_ndv_key(key)) return std::optional<NdvCounts>{};
+    try {
+        return lookup_current(db_, catalog_, key).counts;
+    } catch (const SqlError &e) { return error(e); }
+}
+
+Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {
+    if (!valid_ndv_key(key) || !valid_counts(key.rows, counts)) return InvalidArgument("invalid NDV evidence");
+    return RunInTransaction([&]() -> Status {
+        try {
+            const auto existing = lookup_current(db_, catalog_, key);
+            if (!existing.current) return CommitFailed("NDV requires an active read of the current head");
+            if (existing.counts) {
+                if (existing.counts->nulls != counts.nulls || existing.counts->value != counts.value)
+                    return CommitFailed("conflicting NDV for the same input");
+                return {};
+            }
+            Statement insert(db_, "INSERT INTO ice_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
+                "version,rows,nulls,ndv) VALUES(?,?,?,?,?,?,?,?,?,?)");
+            insert.bind(1, catalog_);
+            insert.bind(2, key.table_id);
+            insert.bind(3, key.metadata);
+            insert.bind_number(4, key.snapshot);
+            insert.bind_number(5, key.schema_id);
+            insert.bind_number(6, key.field_id);
+            insert.bind(7, key.version);
+            insert.bind_number(8, key.rows);
+            insert.bind_number(9, counts.nulls);
+            insert.bind_number(10, counts.value);
+            insert.next();
+            if (sqlite3_changes64(db_) != 1) return CommitFailed("NDV insert did not publish one row");
+            return {};
+        } catch (const SqlError &e) { return error(e); }
+    });
+}
+
 Result<SqliteStore::ReadIdentity> SqliteStore::read_identity(std::string_view transaction) {
     std::lock_guard lock(mutex_);
     try {

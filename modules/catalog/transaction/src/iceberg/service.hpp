@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/common/ndv.hpp"
 #include <filesystem>
 #include <memory>
 #include <functional>
@@ -12,6 +13,11 @@ class Service {
                      std::string hudi_bridge = {});
     ~Service();
     void install_rpc(NetworkServer &server);
+
+    // Internal only. The collector owns the completed, unfiltered input proof.
+    // The service rechecks its pinned file bag and the store fences publication.
+    void publish_ndv(const MetadataRead &, const NdvEstimate &, uint64_t rows, uint64_t nulls);
+    std::optional<Ndv> lookup_ndv(const MetadataRead &, uint32_t field_id, const std::string &version);
 
   private:
     struct Impl;

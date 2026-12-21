@@ -21,6 +21,19 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 默认 `--query-iceberg-scan-planner metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态谓词及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
 
+<a id="managed-ndv"></a>
+## 受管表 NDV 派生缓存
+
+[Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 的内部方法 `publish_ndv` 和 `lookup_ndv` 仅供受管 Iceberg 表使用。调用方须持有活动读取事务，提供完成的、无过滤的整表 BIGINT 统计。来源用表 ID，版本用不可变 metadata 路径，覆盖标识为 `whole-table`，算法为 `approx_count_distinct`，另需提供匹配的算法版本。服务重新枚举当前表头对应的完整读取，可走已有文件计划复用。它核对快照、修订、Schema、字段 ID 与类型、文件出现顺序及记录数。只固定快照、行数未知、删减文件或历史版本均不能命中。文件与行数证据无法证明表达式未过滤数据，采集方仍负责核对有效任务和无残余过滤。
+
+[SqliteStore](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时在现有目录库创建 `ice_ndv` 和表头变更、删除触发器。只存当前版本的近似数、NULL 数及校验身份，不写入 Iceberg 元数据或数据文件。持久记录按目录、表 ID、字段 ID 和算法版本区分。新读取事务能复用相同表头的记录，已结束的事务不能读取或发布。
+
+- 发布沿用 `BEGIN IMMEDIATE`，在同一事务核对活动读取、未释放的 pin 和当前表头。相同结果可以重放，同一输入的冲突结果被拒绝。只有提交成功的记录对其他连接可见。提交结果不确定时按原身份重读或重放。
+- 表头变更和删表在原事务内删除对应表的缓存。提交回滚同时恢复旧统计。仅变更 Schema 或维护元数据也会失效。空操作未变更表头时保留统计。仍可读取历史快照的数据，但不复用旧缓存。
+- 缺失、类型错误或超界计数返回未命中。底层 I/O 错误沿现有元信息错误路径上报。返回的数值仅供成本估算，不能当作精确值、分区上界或剪枝依据。
+
+尚未新增 RPC、自动采集和查询消费入口。跨引擎文件共享、维护预算及规划消费见 [NDV 进度台账](optimizer-statistics.md#ndv)。
+
 ## 类型化服务接口
 
 内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 LEMO_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。旧 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 已退役，收到这些命令时在读文件和发 RPC 前拒绝。受管 SQL 写入的作业恢复仍使用 Master 已持久化的原操作记录，对应入口为 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。操作前提和原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
