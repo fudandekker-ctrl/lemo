@@ -170,7 +170,7 @@ SQL_DDL_CASES = (
 )
 
 
-SCAN_CASES = ('legacy_master_read_fallback', 'pinned_snapshot_and_expiration', 'static_partition_pruning', 'typed_partition_pruning', 'multi_field_partitions', 'independent_dynamic_pruning', 'join_partition_pruning')
+SCAN_CASES = ('legacy_master_read_fallback', 'pinned_snapshot_and_expiration', 'static_partition_pruning', 'typed_partition_pruning', 'multi_field_partitions', 'independent_dynamic_pruning', 'independent_pruning_cost', 'join_partition_pruning')
 
 
 READ_WRITE_CASES = (
@@ -496,7 +496,7 @@ def main():
     if webhdfs_read:
         assert hdfs_mode
         sys.argv.remove('--webhdfs-read')
-    if scan_case == 'independent_dynamic_pruning' and real_hdfs:
+    if scan_case in ('independent_dynamic_pruning', 'independent_pruning_cost') and real_hdfs:
         raise SystemExit('Independent dynamic pruning uses the local source fixture')
     if ddl_case == 'real_partition_recovery' and not real_hdfs:
         raise SystemExit('Partition recovery requires --real-hdfs')
@@ -1494,13 +1494,13 @@ def main():
                         case=scan_case if scan_case and scan_case.startswith('multi_partition_') else None,
                     )
                 join_case = scan_case if scan_case and scan_case.startswith('join_pruning_') else None
-                if scan_case and not join_case and scan_case not in ('independent_dynamic_pruning', 'join_partition_pruning'):
+                if scan_case and not join_case and scan_case not in ('independent_dynamic_pruning', 'independent_pruning_cost', 'join_partition_pruning'):
                     if real_hdfs and not webhdfs_read:
                         assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests)
                     return
                 if scan_case:
                     seed_partition_cases(query)
-                if scan_case != 'independent_dynamic_pruning':
+                if scan_case not in ('independent_dynamic_pruning', 'independent_pruning_cost'):
                     query('CREATE TABLE prune.keys (k BIGINT)')
                     query('INSERT INTO prune.keys SELECT user_id FROM business.input')
                 events_metadata = location('events')
@@ -1535,6 +1535,10 @@ def main():
                     assert location('events') == events_metadata
                     return log
 
+                if scan_case == 'independent_pruning_cost':
+                    from metadata_master_scan_cases import independent_pruning_cost
+                    independent_pruning_cost(root, query, location, reads_drained, restart_scan_master)
+                    return
                 if not real_hdfs and scan_case in (None, 'independent_dynamic_pruning'):
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                          '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'dpp_probe', '--frontend-pg-binding-source', 'dpp_probe'])

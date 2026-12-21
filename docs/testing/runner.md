@@ -443,6 +443,12 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
+## 独立动态分区裁剪对照
+
+`python3 scripts/run_tests.py --tests pg_iceberg_dpp_cost` 显式选择本地 PG、受管 Iceberg 和双 Worker 串行实验 `independent_pruning_cost`。同一对快照下，12 个分区各 2,048 行，过滤侧 12 行。分别命中一个和全部分区。固定查询分区数 2，开启 AQE、静态及 Join 分区裁剪，关闭初始自动广播和 Exchange 复用。依次将 S08 设为开、关、关、开，每次重启 Master 和两个 Worker，后两次反转查询顺序。关闭 S08 才允许独立作业。
+
+每组一次预热、四次关闭跟踪的客户端计时、一次打开跟踪的文件核对。计时止于客户端取完结果，随后等待读取事务释放，逐次与 Python 生成的完整结果多重集对照，检查键发布、主查询两侧输出行数、结果行数和重试。诊断查询另检查策略和目标表文件集合。用例 `artifacts` 下的 `dpp-cost.json` 保存快照、文件大小、各轮请求、阶段事件和发布记录。该发布事件没有查询 ID，按独占 Master 上串行请求的日志范围归属。时间仅供[实验比较](../reference/adaptive-decisions.md#dpp-cost)。
+
 ## 分组聚合阶段对照
 
 `python3 scripts/run_tests.py --tests pg_aggregate_stages` 显式选择本机 PG、旧 Catalog、Iceberg 和双 Worker 串行实验。用 `--case striped_wide_off` 可选单项。固定四个等行数文件、四分区，关闭 AQE 和小文件合并。每项共 65,536 行。`low` 有 64 组，`striped` 和 `clustered` 有相同的 16,384 组和相同的输入行多重集，每键四行分散在四文件或集中在一个文件。`narrow` 仅 SUM，`wide` 另加 COUNT(*)、COUNT(amount)、MIN 和 MAX。后缀 `on`、`off` 控制 Master 的 P07。

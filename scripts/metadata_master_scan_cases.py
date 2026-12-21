@@ -559,6 +559,83 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled,
             assert observed.intersection(paths) == expected_paths, (sql, enabled, observed, expected_paths)
 
 
+def independent_pruning_cost(root, query, location, reads_drained, restart):
+    query("CREATE TABLE prune.dpp_events (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+    query('CREATE TABLE prune.dpp_keys (k BIGINT, keep BIGINT)')
+    query('SET lemo.query_partitions=1')
+    try:
+        query('INSERT INTO prune.dpp_events SELECT (i - 1) % 12 + 1, i '
+              'FROM generate_series(1::bigint, 24576::bigint) AS seed(i)')
+        query('INSERT INTO prune.dpp_keys SELECT i, i FROM generate_series(1::bigint, 12::bigint) AS seed(i)')
+    finally:
+        query('RESET lemo.query_partitions')
+
+    def snapshots():
+        return [location('dpp_events'), location('dpp_keys')]
+
+    fixed = snapshots()
+    files = {task.file.file_path.removeprefix('file://'): (task.file.partition[0], task.file.file_size_in_bytes)
+             for task in StaticTable.from_metadata(fixed[0]).scan().plan_files()}
+    assert sorted(key for key, _ in files.values()) == list(range(1, 13)), files
+    samples = []
+    for index, reuse in enumerate(('on', 'off', 'off', 'on')):
+        log = restart(f'cost-{index}', [
+            '--query-aqe-enabled', 'on', '--query-exchange-reuse-enabled', 'off',
+            '--query-auto-broadcast-enabled', 'off', '--query-dpp-reuse-broadcast-only', reuse,
+            '--query-iceberg-partition-pruning-enabled', 'on', '--query-iceberg-join-partition-pruning-enabled', 'on'])
+        assert snapshots() == fixed
+        query('SET lemo.query_partitions=2')
+        for limit in ((1, 12) if index < 2 else (12, 1)):
+            sql = ('SELECT p.part_key, p.v FROM prune.dpp_events p JOIN prune.dpp_keys i '
+                   f'ON p.part_key = i.k WHERE i.keep <= {limit}')
+            expected = Counter((str((i - 1) % 12 + 1), str(i)) for i in range(1, 24577)
+                               if (i - 1) % 12 < limit)
+            query('SET trace = off')
+            requests = []
+            for run in range(6):
+                if run == 5:
+                    query('SET trace = on')
+                    workers = {p: p.stat().st_size for p in root.glob('worker-*.log')}
+                offset = log.stat().st_size
+                start = time.monotonic_ns()
+                rows = query(sql)
+                elapsed = time.monotonic_ns() - start
+                reads_drained()
+                assert Counter(map(tuple, rows)) == expected, (index, limit, len(rows))
+                events = trace_events(log, offset)
+                publications = [e for e in events if e.get('event') == 'independent_dpp_keys_published']
+                assert [e['keys'] for e in publications] == ([limit] if reuse == 'off' else []), (sql, publications)
+                stages = [e for e in events if e.get('event') == 'stage_state' and e['state'] == 'completed']
+                assert stages and all(s['failed_attempts'] == s['retried_attempts'] == 0 for s in stages), stages
+                done, = [e for e in events if e.get('event') == 'query_state' and e['state'] == 'succeeded']
+                assert all(s['query_id'] == done['query_id'] for s in stages), stages
+                # The publication event has no query id. This isolated Master runs one request at a time.
+                preparation_ms = None
+                main = stages
+                if publications:
+                    before = events[:events.index(publications[0])]
+                    first = next(e for e in before if e.get('event') == 'stage_state' and e['state'] == 'running')
+                    preparation_ms = publications[0]['timestamp_ms'] - first['timestamp_ms']
+                    main = [s for s in stages if s not in before]
+                probe_rows = 24576 if reuse == 'on' else 2048 * limit
+                assert sorted(s['round_output_rows'] for s in main[:-1]) == [limit, probe_rows], main
+                assert main[-1]['round_output_rows'] == 2048 * limit, main
+                requests.append(dict(elapsed_ns=elapsed, preparation_ms=preparation_ms,
+                                     publications=publications, stages=stages))
+            policy, = [e for e in events if e.get('event') == 'dynamic_pruning_policy']
+            assert (policy['query_dpp_reuse_broadcast_only'], policy['query_exchange_reuse_enabled'],
+                    policy['file_selectors']) == (reuse, 'off', 1), policy
+            observed = {e['path'].removeprefix('file://') for p, pos in workers.items()
+                        for e in trace_events(p, pos) if e.get('event') == 'managed_parquet_footer'} & files.keys()
+            assert observed == {p for p, (key, _) in files.items() if reuse == 'on' or key <= limit}, observed
+            samples.append(dict(master=log.name, reuse=reuse, limit=limit, sql=sql, policy=policy,
+                                files=sorted(observed), warmup=requests[0], measured=requests[1:5],
+                                diagnostic=requests[5]))
+    assert snapshots() == fixed
+    (root / 'dpp-cost.json').write_text(json.dumps(dict(snapshots=fixed, files=files, samples=samples),
+                                                  indent=2) + '\n')
+
+
 def independent_partition_case(root, log, query, reads_drained, metadata_uri, enabled, *, static, join, reuse_only):
     sql = ('SELECT p.part_key, p.v FROM prune.dpp_events p JOIN prune.dpp_keys i '
            'ON p.part_key = i.k WHERE i.keep = 1')
