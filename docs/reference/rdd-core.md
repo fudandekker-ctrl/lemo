@@ -1376,7 +1376,11 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 默认Spark编译的准备Job与主Job共享`SqlExecutionDomain`；域有稳定Worker query身份、原`StageOutputTracker`和原`TaskSchedulerQuery`。各Coordinator仍只执行一次Job，独立拥有终态、ResultAction、DAG记录和NativeJob listener。共享的是选中输出/有效性、Worker关闭责任及Attempt/Stage轮次分配，不增加第二份输出缓存。独立SQL不会共享这个域；兼容路径和未提供native Job见证的准备执行保持独立。
 
-`NativeJobStageIds`只在一次SQL编译的普通原生调用栈中存在：核对精确Context控制块，以真实ShuffleDependency id分配Exchange身份，再以完整生产Stage定义（包含原生片段、输入域、父Stage、布局和读取分组）判断是否保留Stage身份。Result/Broadcast动作始终用新Stage身份；Range sketch与resample也各用新结果身份。所有动作沿该SQL的PlanIdentity/SessionId下沉；运行Stage编号与原片段内的compile-time computation身份分开。重映射发生在最终字段形成后、发出验证见证和observer之前，同步更新输入、Exchange、读取分组、lowering traces及源绑定；没有按SQL文本、结构相似或文件名推定共享。字段不匹配时分配新Stage并走原计算，不扩大复用资格。
+`NativeJobStageIds`只在一次SQL编译的普通原生调用栈中存在：核对精确Context控制块，以真实ShuffleDependency id分配Exchange身份，再以完整生产Stage定义（包含原生片段、输入域、父Stage、布局和读取分组）判断是否保留Stage身份。普通 Result、Range sketch 和 resample 各用新结果身份。准备广播按实际构建 RDD 的身份和完整生产定义匹配，不能仅凭输出相同复用。所有动作沿该SQL的PlanIdentity/SessionId下沉；运行Stage编号与原片段内的compile-time computation身份分开。重映射发生在最终字段形成后、发出验证见证和observer之前，同步更新输入、Exchange、读取分组、lowering traces及源绑定；没有按SQL文本、结构相似或文件名推定共享。字段不匹配时分配新Stage并走原计算，不扩大复用资格。
+
+[准备阶段与后续消费者](../../modules/query/integration/src/rdd_graph/attachments.cpp)在同一次 SQL 的阶段命名空间内标记 Hash、广播和准备动作的结果根。广播生产者先按结果根编译，之后才挂接广播交换。[物理编译](../../modules/query/lowering/physical/src/physical_regions.cpp)在生成普通融合区域时检查节点原编号均非零且不重复，使用从 1 开始的拓扑位置作为区域内编号。这样不同 Job 里无关分支的增减不再改变相同生产区域的载荷。仅处理单模板、单输出且不含共享节点、拼接输入或分区配方的区域。既有成品片段、表写入和 Range 路由不做改写。区域连边原本就按位置引用，计算来源追踪保留原编号。编号不授予复用权限，[生产者匹配](../../modules/query/integration/src/native_job_compilation.cpp)与[输出跟踪](../../modules/query/runtime/master/src/query/output_tracker.cpp)仍按真实依赖、完整定义和有效输出决定是否需要派发。
+
+[物理契约测试](../../modules/query/lowering/physical/tests/region_selection_test.cpp)核对不同图编号、不同计算内容、来源追踪和输入连接。[双 Worker 分组连接](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)核对准备和结果 Job 的任务身份与完整有序结果。参考下文 Spark 的依赖复用与丢块处理。区域编号属于 Lemo 的编译适配，未引入新的运行时身份或恢复状态。
 
 成功的准备Job在detach排空、关闭自己的native listener之后暂停；不关闭整个Worker query，不retire共享Shuffle。下一Job在排空状态下重接原scheduler的回调，保留backend成员、Worker清理集合、Attempt与轮次计数，清空已完成Job的工作和失败预算。`OutputTracker::begin_job`保留仍受拥有的Shuffle生产选择及原不可变定义，包括中间Job没有消费的依赖；当前Job的Materialization统计由这些原选择重新派生并获得新generation/当前定义摘要，旧快照不授权新Job。缓存命中只省略已有map任务，Shuffle之后未物化的Join/聚合/窄链仍可能执行。
 

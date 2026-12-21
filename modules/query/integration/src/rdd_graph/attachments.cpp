@@ -329,6 +329,16 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty() || !job_broadcasts.empty();
     if (range_reuse && range_reuse->source_replan() && job_shuffles.empty()) range_reuse = nullptr;
+    if (stage_ids && range_reuse && range_reuse->prepares_exchange()) {
+        for (const auto &record : graph.computations) {
+            // A prepared broadcast is first lowered as a Result. Its actual
+            // Exchange is attached by the preparation owner after lowering.
+            if ((!result_metadata && record.id == graph.execution.result_stage) ||
+                    (record.exchanges.size() == 1 && (record.exchanges.front().kind == ExchangeKind::Hash ||
+                        record.exchanges.front().kind == ExchangeKind::Broadcast)))
+                graph.prepared_exchange_roots.insert(record.id);
+        }
+    }
     const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
     std::optional<NativeRDDCompiledRegion> prepared_inputless;
     bool ambiguous_inputless = false;

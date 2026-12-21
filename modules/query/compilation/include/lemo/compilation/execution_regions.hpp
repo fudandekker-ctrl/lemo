@@ -38,6 +38,9 @@ struct PhysicalComputationPlan {
     std::map<OutputRef, PhysicalStageOutput> outputs;
     std::map<OutputRef, NodeId> inline_outputs;
     std::vector<PhysicalStageTrace> traces;
+    // Query-local roots lowered both for preparation and later consumers.
+    // This selects numbering only. It grants no authority to adopt outputs.
+    std::set<uint32_t> prepared_exchange_roots;
 };
 // Query-owned immutable facts consumed by region selection. These are not
 // planning policies, callbacks, dispatch state or an alternative plan owner.

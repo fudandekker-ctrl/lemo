@@ -237,6 +237,20 @@ static bool same_region_definition(const RegionDefinition &left, const RegionDef
 }
 namespace {
 #include "physical_multi_output_regions.inc"
+// Region edges refer to one-based positions. In a single-template Stage
+// those positions also give a stable bijection for ordinary computation
+// identities, independent of unrelated branches in the enclosing Job.
+void number_prepared_region(NativeTaskRegion &region) {
+    if (region.outputs.size() != 1) return;
+    std::set<uint32_t> identities;
+    for (const auto &node : region.nodes) {
+        if (!node.identity || !identities.insert(node.identity).second || node.shared ||
+                node.partition_id || node.computation_identity ||
+                std::any_of(node.inputs.begin(), node.inputs.end(),
+                    [](const auto &input) { return !input.nodes.empty(); })) return;
+    }
+    for (size_t i = 0; i < region.nodes.size(); ++i) region.nodes[i].identity = uint32_t(i + 1);
+}
 }
 CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, const NativeFragmentFactory &factory) {
     return lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[&] { return "execution region compilation"; },[&]() -> CompiledExecutionPlan {
@@ -482,6 +496,9 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                 region.nodes.push_back({node.identity, node.computation->fragment(), node.inputs, node.shared, node.partition_id, node.computation_identity});
                 children.push_back(node.computation);
             }
+            if (computations.prepared_exchange_roots.count(stage.id) && stage.definitions.size() == 1 &&
+                    !stage.table_output && !stage.range_map)
+                number_prepared_region(region);
             auto &fragment = variant ? stage.variants.at(variant - 1) : stage.fragment;
             auto checked = make_native_region_base(std::move(region), std::move(fragment.sources), std::move(children));
             fragment = checked->fragment();

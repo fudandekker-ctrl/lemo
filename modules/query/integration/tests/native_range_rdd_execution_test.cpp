@@ -1464,7 +1464,7 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         }
     }
 }
-void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
+void grouped_broadcast_stream(bool final_shuffle, bool build_left, bool group_build = false) {
     Directory directory;
     WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-a");
     WorkerServer second({"127.0.0.1", 0}, "127.0.0.1", directory.path / "worker-b");
@@ -1480,7 +1480,8 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
     ASSERT_FALSE(oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(2),(1),(2),(4)) t(value)) TO " +
         sql_string(build_file.string()) + " (FORMAT PARQUET)")->HasError());
     const auto stream = discover_parquet_table({stream_file, stream_file, stream_file});
-    const auto build = discover_parquet_table({build_file});
+    const auto build = group_build ? discover_parquet_table({build_file, build_file, build_file}) :
+        discover_parquet_table({build_file});
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
@@ -1497,8 +1498,12 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
             make_native_fixed_read_builder(access, {{"stream", stream}}, split));
         const auto key = input->output()[0];
         const auto grouped = make<c::Aggregate>(c::LogicalPlan::Expressions{key}, c::Aggregate::AggregateList{key}, input);
-        const auto other = build_catalyst_query(connection, test::scan_query_fixture("build", build),
-            make_native_fixed_read_builder(access, {{"build", build}}));
+        c::LogicalPlan::Ptr other = build_catalyst_query(connection, test::scan_query_fixture("build", build),
+            make_native_fixed_read_builder(access, {{"build", build}}, split));
+        if (group_build) {
+            const auto build_key = other->output()[0];
+            other = make<c::Aggregate>(c::LogicalPlan::Expressions{build_key}, c::Aggregate::AggregateList{build_key}, other);
+        }
         CatalystExpressionCompiler compiler(*connection.get(), c::AttributeSeq(c::LogicalPlan::Attributes{key, other->output()[0]}));
         auto condition = compiler.bind_equality(make<c::EqualTo>(key, other->output()[0]));
         const auto hint = c::HintInfo{c::BROADCAST};
@@ -1533,13 +1538,28 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
     const auto compiled = app.compile(test::resource_query_fixture(), {}, conf, configure_query,
         {p::PlanId(native_physical::compilation_identity()), 0}, p::SessionId(native_physical::compilation_identity()), [] {}, {}, &jobs);
     const auto result = jobs.result(compiled.query);
-    // DISTINCT stream removes input duplicates. Both build matches for 2 survive, NULL never matches.
-    const std::vector<std::vector<std::string>> expected{{"2"}, {"2"}, {"1"}};
+    // Grouping removes input duplicates. Both matches for 2 survive only on an ungrouped build.
+    using Rows = std::vector<std::vector<std::string>>;
+    const auto expected = group_build ? Rows{{"2"}, {"1"}} : Rows{{"2"}, {"2"}, {"1"}};
     EXPECT_EQ(values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) + ")"), expected);
-    EXPECT_EQ(jobs.hash_map_widths, std::vector<size_t>{3});
+    const std::vector<size_t> widths(group_build ? 2 : 1, 3);
+    EXPECT_EQ(jobs.hash_map_widths, widths);
     if (final_shuffle) {
         single_sort_result(compiled.query, jobs);
-        EXPECT_EQ(jobs.prefix_calls, 2U);
+        EXPECT_EQ(jobs.prefix_calls, group_build ? 3U : 2U);
+        if (group_build) {
+            // Two three-map Hash stages and their one-task broadcast are already selected.
+            EXPECT_EQ(jobs.prefix_tasks.size(), 7U);
+            // The scheduler retains the whole SQL history, including preparation Jobs.
+            auto remaining = jobs.prefix_tasks;
+            ASSERT_TRUE(remaining.emplace(compiled.query.result_stage, 0U).second);
+            for (const auto &attempt : jobs.result_attempts()) {
+                EXPECT_EQ(attempt.state, "selected");
+                EXPECT_EQ(attempt.identity.attempt_id, 0U);
+                EXPECT_EQ(remaining.erase({attempt.identity.stage_id, attempt.identity.task_id}), 1U);
+            }
+            EXPECT_TRUE(remaining.empty());
+        }
     } else {
         EXPECT_EQ(jobs.sample_widths, std::vector<size_t>{1});
     }
@@ -1547,6 +1567,7 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left) {
 TEST(GroupedSort, MaterializedBuildRight) { grouped_broadcast_stream(true, false); }
 TEST(GroupedSort, MaterializedBuildLeft) { grouped_broadcast_stream(true, true); }
 TEST(GroupedSort, MaterializedBuildFinalOptimizationOff) { grouped_broadcast_stream(false, false); }
+TEST(GroupedSort, ReuseGroupedBuildAcrossJobs) { grouped_broadcast_stream(true, false, true); }
 enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
 util::CallSite sort_fixture_call_site() {
     return {"native_range sort exchanges fixture", __FILE__};

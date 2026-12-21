@@ -124,6 +124,68 @@ TEST(PhysicalCore, JoinCoalesceLayoutRejectsGlobalOrderedAndAdditionalJoins) {
     EXPECT_FALSE(lemo::coalescible_join_region(region));
 }
 
+TEST(PhysicalCore, PreparedRegionNumbersAreLocalButChildrenAndInputsRemainExact) {
+    using namespace lemo;
+    const auto lower = [](uint32_t offset, bool prepared, bool changed) {
+        auto graph = narrow_graph();
+        // The same two computations occur later in the enclosing Result graph.
+        auto &source = graph.computations.front();
+        auto &consumer = graph.computations.back();
+        source.id += offset;
+        consumer.id += offset;
+        consumer.partitions.front().inputs.front().producer->stage_id = source.id;
+        graph.execution.result_stage = consumer.id;
+        for (auto &trace : graph.traces) trace.stage += offset;
+        if (prepared) graph.prepared_exchange_roots.insert(consumer.id);
+        const auto evidence = proofs(graph);
+        auto selected = pc::plan_execution_regions(std::move(graph), evidence);
+        auto compiled = pc::compile_execution_regions(std::move(selected), [&](const p::FragmentRequest &request) {
+            p::EncodedPhysicalFragment encoded;
+            auto &fragment = encoded.fragment;
+            fragment.format_version = 2;
+            fragment.engine_version = "v2.0.0";
+            fragment.build_id = native_fragment_build_id;
+            fragment.payload = request.source ? "source" : changed ? "different projection" : "projection";
+            fragment.output_schema = request.output_schema;
+            fragment.partitioning.scope = NativePartitionScope::RowLocal;
+            fragment.sources = {{1, "input", request.output_schema}};
+            encoded.ports = {{0, 1}};
+            return encoded;
+        });
+        return pc::expand_execution_tasks(std::move(compiled));
+    };
+    const auto early = lower(5, true, false);
+    const auto later = lower(20, true, false);
+    const auto ordinary = lower(20, false, false);
+    const auto changed = lower(20, true, true);
+    ASSERT_EQ(early.execution.stages.size(), 1U);
+    ASSERT_EQ(later.execution.stages.size(), 1U);
+    ASSERT_EQ(ordinary.execution.stages.size(), 1U);
+    ASSERT_EQ(changed.execution.stages.size(), 1U);
+    const auto &first = early.execution.stages.front();
+    const auto &second = later.execution.stages.front();
+    // Stage IDs are dense per plan. Provenance still uses the original computation IDs.
+    EXPECT_EQ(first.id, 0U);
+    EXPECT_EQ(second.id, 0U);
+    EXPECT_EQ(early.traces.at(0).computation, 6U);
+    EXPECT_EQ(later.traces.at(0).computation, 21U);
+    EXPECT_EQ(later.traces.at(1).computation, 22U);
+    const auto original = decode_native_region(*ordinary.execution.stages.front().native_fragment);
+    ASSERT_EQ(original.nodes.size(), 2U);
+    EXPECT_EQ(original.nodes.front().identity, 21U);
+    EXPECT_EQ(original.nodes.back().identity, 22U);
+    EXPECT_TRUE(same_native_task_fragment(*first.native_fragment, *second.native_fragment));
+    EXPECT_FALSE(same_native_task_fragment(*first.native_fragment, *ordinary.execution.stages.front().native_fragment));
+    EXPECT_FALSE(same_native_task_fragment(*first.native_fragment, *changed.execution.stages.front().native_fragment));
+    const auto region = decode_native_region(*second.native_fragment);
+    ASSERT_EQ(region.nodes.size(), 2U);
+    EXPECT_EQ(region.nodes.front().identity, 1U);
+    EXPECT_EQ(region.nodes.back().identity, 2U);
+    EXPECT_EQ(region.nodes.front().inputs.at(0).external, 1U);
+    EXPECT_EQ(region.nodes.back().inputs.at(0).node, 1U);
+    EXPECT_EQ(region.outputs.at(0).node, 2U);
+    EXPECT_EQ(second.tasks.at(0).inputs.at(0).uri, "file:///contract-only/not-read.parquet");
+}
 TEST(PhysicalCore, RegionSelectionRequiresOneFinalTaskForEveryProducerOccurrence) {
     auto graph=narrow_graph(); const auto evidence=proofs(graph);
     auto selected=pc::plan_execution_regions(graph,evidence);
