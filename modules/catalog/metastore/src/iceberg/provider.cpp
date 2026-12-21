@@ -113,7 +113,7 @@ InternalIcebergProvider::DescriptionRead InternalIcebergProvider::prepare_descri
 }
 MetadataTableDescription InternalIcebergProvider::read_description(DescriptionRead prepared,
         const std::function<void()> &cancelled) const {
-    return provider_description_detail::read(std::move(prepared), cancelled);
+    return provider_description_detail::read(std::move(prepared), descriptions_, cancelled);
 }
 
 void InternalIcebergProvider::manage(const std::string &op, const std::string &action, const std::string &name,

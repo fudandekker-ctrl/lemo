@@ -9,7 +9,10 @@
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/types/timestamp.hpp>
 #include "task_computation.hpp"
+#include "task_activity.hpp"
+#include <duckdb/main/client_context_state.hpp>
 #include "lemo/common/query_trace.h"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/protocol/log_context.hpp"
@@ -283,6 +286,48 @@ private:
     std::vector<OutputFile> outputs_;
 };
 namespace d = duckdb;
+
+// DuckDB 2.0.0 TaskNotifier brackets executor steps on any participating
+// thread. Never keep a Worker or a connection in the registered callback.
+class ActivityObserver final : public d::ClientContextState {
+public:
+    void OnTaskStart(d::ClientContext &) noexcept override { observe(TaskActivity::Event::Start); }
+    void OnTaskStop(d::ClientContext &) noexcept override { observe(TaskActivity::Event::Stop); }
+    void observe(TaskActivity::Event event) noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto now = std::chrono::steady_clock::now().time_since_epoch();
+            activity_.observe(std::this_thread::get_id(), event,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+        } catch (...) {
+            failed_ = true;
+        }
+    }
+    std::optional<TaskActivity::Summary> summary() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (failed_) return {};
+        return activity_.summary();
+    }
+
+private:
+    std::atomic<bool> failed_{false};
+    std::mutex mutex_;
+    TaskActivity activity_;
+};
+
+struct ActivityRegistration {
+    const std::string key = "lemo.worker.fragment_activity";
+    d::shared_ptr<d::ClientContext> context;
+    d::shared_ptr<ActivityObserver> observer;
+
+    void attach(d::Connection &connection) {
+        observer = connection.context->registered_state->GetOrCreate<ActivityObserver>(key);
+        context = connection.context;
+    }
+    ~ActivityRegistration() {
+        if (context) capture_log([&] { context->registered_state->Remove(key); });
+    }
+};
 
 class ShuffleRouteState final : public d::OperatorState {
 public:
@@ -572,8 +617,15 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store) {
     const bool trace = lemo_query_trace_enabled();
+    // Process diagnostic. A session with full tracing already records this
+    // observer. Neither mode changes the incoming RPC trace context.
+    static const bool activity_enabled = [] {
+        const auto setting = lemo_environment_lookup("LEMO_WORKER_TASK_ACTIVITY_ENABLED");
+        return !setting.error && setting.value && std::string_view(setting.value) == "1";
+    }();
+    const bool measure_activity = trace || activity_enabled;
     using Clock = std::chrono::steady_clock;
-    const auto now = [&] { return trace ? Clock::now() : Clock::time_point{}; };
+    const auto now = [&] { return measure_activity ? Clock::now() : Clock::time_point{}; };
     const auto ns = [](auto end, auto begin) { return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count()); };
     const auto fragment_begin = now();
@@ -734,9 +786,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
             writer.append(reinterpret_cast<duckdb_data_chunk>(&wire));
         }
     };
+    std::optional<ActivityRegistration> activity;
     const auto append = [&](uint32_t output, duckdb::DataChunk &native) {
         const auto begin = now();
+        if (activity) activity->observer->observe(TaskActivity::Event::EnterWriter);
         append_impl(output, native);
+        if (activity) activity->observer->observe(TaskActivity::Event::LeaveWriter);
         if(trace) {
             append_ns.fetch_add(ns(now(), begin), std::memory_order_relaxed);
             append_calls.fetch_add(1, std::memory_order_relaxed);
@@ -787,7 +842,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
         *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
     std::unique_ptr<NativeRangeSampleState> range_sample;
-    DuckDBPlan plan{[fallback_fragment = computation ? std::optional<NativeTaskFragment>{} : std::optional<NativeTaskFragment>{fragment}, inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fallback_fragment = computation ? std::optional<NativeTaskFragment>{} : std::optional<NativeTaskFragment>{fragment}, inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,&activity,measure_activity,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
         const auto bind_begin = now();
         const auto &fragment = computation ? computation->fragment() : *fallback_fragment;
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
@@ -833,7 +888,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
                 root=native_shuffle_copy(connection,std::move(root),leaves.at(port.port).output_schema,port,copy_directory);
             });
         } else if (!sinks && !native_storage && !sample_spec) set_native_metadata(spec.output_ports.front().port,root->types);
-        if(trace)bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
+        if (measure_activity) {
+            bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
+            capture_log([&] { activity.emplace().attach(connection); });
+            if (activity && !activity->observer) activity.reset();
+        }
         return root;
 
     }};
@@ -896,6 +955,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         executor.check_stopped();append(port.port,*metadata);
     }
     const auto query_end = now();
+    std::optional<TaskActivity::Summary> measured;
+    if (activity) {
+        capture_log([&] { measured = activity->observer->summary(); });
+        activity.reset();
+    }
     executor.check_stopped();
     std::vector<OutputFile> result;
     if(partition_writer)result=partition_writer->finish(hashes, blocks);
@@ -913,16 +977,28 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         result.front().matched_rows = matched_rows.load();
     }
     const auto finish_end = now();
-    if(trace)capture_log([&] {
+    if (measure_activity) capture_log([&] {
+        LogRecord record("worker", "task_execution", "DEBUG", trace ? "fragment_execution_timing" : "worker_task_activity");
+        if (measured) {
+            record.field("duckdb_task_first_ns", measured->first_ns).field("duckdb_task_last_ns", measured->last_ns)
+                .field("duckdb_task_active_ns", measured->active_ns).field("duckdb_task_starts", measured->starts);
+        }
+        record.context(task_log_context(spec.identity)).field("message", "")
+            .field("query_begin_steady_ns", ns(query_begin, Clock::time_point{}))
+            .field("query_end_steady_ns", ns(query_end, Clock::time_point{}))
+            .field("query_ns", ns(query_end, query_begin));
+        if (!trace) {
+            emit_log(std::cout, std::move(record));
+            return;
+        }
         uint64_t rows=0, bytes=0, parts=0;
         for(const auto &file:result) {
             rows+=file.rows;bytes+=file.bytes;
             if (file.bytes) parts+=std::max<size_t>(1,file.parquet_parts.size());
         }
-        LogRecord record("worker", "task_execution", "DEBUG", "fragment_execution_timing");
-        record.context(task_log_context(spec.identity)).field("message", "")
+        record.field("trace_parent", current_rpc_trace_parent())
             .field("setup_ns", ns(query_begin, fragment_begin))
-            .field("bind_ns", bind_ns.load()).field("query_ns", ns(query_end, query_begin))
+            .field("bind_ns", bind_ns.load())
             .field("append_ns", append_ns.load()).field("append_calls", append_calls.load())
             .field("finish_ns", ns(finish_end, query_end)).field("fragment_ns", ns(finish_end, fragment_begin))
             .field("native_sinks", uint64_t(sinks)).field("native_shuffle_copy",uint64_t(native_copy))

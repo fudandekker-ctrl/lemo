@@ -32,6 +32,7 @@
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include <iostream>
@@ -406,8 +407,8 @@ void capability_failures() {
         if (requested == 0) options.adaptive_execution = true;
         if (requested == 1) options.exchange_reuse = true;
         if (requested == 2) options.subquery_reuse = true;
-        if (requested == 1) {
-            check(!e::build_native_batch_preparations(options).empty(),"optional exchange reuse retains the complete preparation chain");
+        if (requested == 1 || requested == 2) {
+            check(!e::build_native_batch_preparations(options).empty(),"optional reuse retains the complete preparation chain");
             e::validate_native_batch_preparation_input(scan,options);
             continue;
         }
@@ -453,6 +454,53 @@ TEST(SparkNativePreparations, SemiJoinExchangeReuse) {
     lemo::test::physical::owner_run([] {
         lemo::test::initialize_planner_conf();
         semi_join_exchange_reuse();
+    });
+}
+
+TEST(SparkNativePreparations, BoundedScalarReuse) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        auto access = c::CurrentAccess::get();
+        auto scalar = [&](int64_t start, const std::string &name, bool limited = false) {
+            auto source = make<e::RangeExec>(make<c::Range>(start, start + 1, 1, 1));
+            PP child = source;
+            if (limited) child = make<e::LocalLimitExec>(1, source);
+            auto exec = e::SubqueryExec::create_for_scalar_subquery(access, name, child);
+            return make<c::Alias>(make<e::ScalarSubquery>(exec, c::ExprId::new_expr_id()), name);
+        };
+        auto signed_zero = [&](double value, const std::string &name) {
+            auto range = make<e::RangeExec>(make<c::Range>(0, 1, 1, 1));
+            auto projection = make<e::ProjectExec>(e::ProjectExec::NamedList{
+                make<c::Alias>(make<c::Literal>(duckdb::Value::DOUBLE(value)), "v")}, range);
+            auto exec = e::SubqueryExec::create_for_scalar_subquery(access, name, projection);
+            return make<c::Alias>(make<e::ScalarSubquery>(exec, c::ExprId::new_expr_id()), name);
+        };
+        auto plan = make<e::ProjectExec>(e::ProjectExec::NamedList{
+            scalar(7, "a"), scalar(7, "b"), scalar(8, "c"),
+            scalar(7, "d", true), scalar(7, "e", true),
+            signed_zero(0.0, "f"), signed_zero(-0.0, "g")}, input({key("k")}));
+        for (const bool enabled : {false, true}) {
+            e::NativeBatchPreparationOptions options;
+            options.subquery_reuse = enabled;
+            const auto project = cast<e::ProjectExec>(prepare(plan, options));
+            const auto columns = project->project_list();
+            auto subquery = [&](size_t i) {
+                return cast<e::ScalarSubquery>(cast<c::Alias>(columns[i])->child())->plan();
+            };
+            const auto reused = cast<e::ReusedSubqueryExec>(subquery(1));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(0)));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(2)));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(3)));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(4)));
+            EXPECT_NE(subquery(3), subquery(4));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(5)));
+            ASSERT_TRUE(cast<e::SubqueryExec>(subquery(6)));
+            EXPECT_TRUE(subquery(5)->same_result(*subquery(6)));
+            EXPECT_NE(subquery(5), subquery(6));
+            ASSERT_EQ(bool(reused), enabled);
+            if (enabled) EXPECT_EQ(reused->child(), subquery(0));
+            else EXPECT_NE(subquery(0), subquery(1));
+        }
     });
 }
 

@@ -1,7 +1,6 @@
 """Read project-owned CMake registration sources without executing CMake."""
 from pathlib import Path
 import re
-import shutil
 
 
 def source_files(root, entry='CMakeLists.txt'):
@@ -33,11 +32,3 @@ def source_files(root, entry='CMakeLists.txt'):
 
 def source_text(root, entry='CMakeLists.txt'):
     return '\n'.join(path.read_text() for path in source_files(root, entry))
-
-
-def copy_sources(root, destination):
-    root, destination = Path(root).resolve(), Path(destination)
-    for source in source_files(root):
-        target = destination / source.relative_to(root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)

@@ -30,7 +30,7 @@ class BroadcastHashJoinExec final : public HashJoin<> {
     static Prepared prepare(PlanningOwnerAccess &, Expressions, Expressions, catalyst::JoinType::Ptr, catalyst::BuildSide, std::optional<catalyst::Expression::Ptr>, Ptr, Ptr, bool = false, BroadcastHashJoinOptions = {});
 public:
     BroadcastHashJoinExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
-    void Trace(cppgc::Visitor *visitor) const override { HashJoin<>::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { HashJoin<>::Trace(visitor); fields_.Trace(visitor); visitor->Trace(partitioning_); }
     Expressions left_keys() const override {
         auto access = catalyst::CurrentAccess::get();
         return catalyst::FieldRead<StoredExpressions>::read(access, std::get<0>(fields_.get<0>()));
@@ -63,5 +63,6 @@ protected:
 private:
     catalyst::PartitioningPtr expand(const catalyst::PartitioningPtr &) const;
     catalyst::PlanningFields<Stored> fields_;
+    mutable cppgc::Member<const catalyst::Partitioning> partitioning_;
 };
 } // namespace lemo::execution::joins

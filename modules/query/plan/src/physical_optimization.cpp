@@ -1,6 +1,5 @@
 #include "lemo/plan/physical_optimization.hpp"
 #include "lemo/plan/physical_plan.hpp"
-#include <algorithm>
 
 namespace lemo::physical {
 namespace {
@@ -29,16 +28,5 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
         require(ordinary_group_aggregate(plan.node(consumer)) ||
             plan.node(consumer).kind() == PhysicalNodeKind::HashPartitionedJoin,
             "Hash partitioning reuse consumer requires a Hash Join or ordinary grouped aggregate");
-}
-void validate_window_group_limit_selection(const std::vector<WindowGroupLimitCandidate> &candidates,
-    const std::vector<WindowGroupLimitCandidate> &selected) {
-    std::set<uint64_t> windows;
-    for (const auto &choice : selected) {
-        require(windows.insert(choice.window).second, "duplicate WindowGroupLimit selection");
-        require(std::any_of(candidates.begin(), candidates.end(), [&](const WindowGroupLimitCandidate &candidate) {
-            return choice.window == candidate.window && choice.function == candidate.function &&
-                choice.limit == candidate.limit;
-        }), "WindowGroupLimit selection lacks current native proof");
-    }
 }
 } // namespace lemo::physical

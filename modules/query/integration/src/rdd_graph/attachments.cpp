@@ -328,6 +328,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty() || !job_broadcasts.empty();
+    if (range_reuse && range_reuse->source_replan() && job_shuffles.empty()) range_reuse = nullptr;
     const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
     std::optional<NativeRDDCompiledRegion> prepared_inputless;
     bool ambiguous_inputless = false;
@@ -357,7 +358,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         });
     });
     if (range_reuse && range_reuse->hits() != reuse_hits) {
-        log_planning_decision("native_read", range_reuse->prepares_exchange() ?
+        log_planning_decision("native_read", range_reuse->source_replan() ?
+            "source_replan_compilation_reuse" : range_reuse->prepares_exchange() ?
             "prepared_exchange_compilation_reuse" : "range_compilation_reuse", [&](LogRecord &record) {
             record.field("reused_computations", uint64_t(range_reuse->hits() - reuse_hits));
         });

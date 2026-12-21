@@ -1,6 +1,8 @@
 #include "gtest_runner.hpp"
+#include "lemo/common/wire_namespace.hpp"
 #include "lemo/transport/client.hpp"
 #include "lemo/transport/grpc.hpp"
+#include <transport.grpc.pb.h>
 #include <array>
 #include <future>
 #include <iostream>
@@ -58,11 +60,25 @@ static int run_contract() {
         auto lease = retain_rpc_peer(shared);
         std::promise<void> start; auto ready = start.get_future().share();
         std::array<std::shared_ptr<grpc::Channel>, 16> replies;
+        std::array<std::shared_ptr<wire::Transport::Stub>, 16> stubs;
         std::vector<std::thread> threads;
         for (size_t i = 0; i < replies.size(); ++i)
-            threads.emplace_back([&, i] { ready.wait(); replies[i] = transport_detail::channel_for(shared); });
+            threads.emplace_back([&, i] {
+                ready.wait();
+                stubs[i] = transport_detail::channel_slot_for(shared)->stub<wire::Transport::Stub>();
+                replies[i] = transport_detail::channel_for(shared);
+            });
         start.set_value(); for (auto &thread : threads) thread.join();
         for (const auto &reply : replies) check(reply == replies.front(), "concurrent lookup created duplicate retained channels");
+        for (const auto &stub : stubs) check(stub && stub == stubs.front(), "concurrent lookup duplicated a generated stub");
+        std::weak_ptr<wire::Transport::Stub> saved = stubs.front();
+        stubs.fill(nullptr);
+        churn();
+        check(saved.lock() == transport_detail::channel_slot_for(shared)->stub<wire::Transport::Stub>(),
+            "retained channel lost its generated stub");
+        lease.reset();
+        churn();
+        check(saved.expired(), "eviction retained a stub through a caller's raw channel handle");
         owners.clear(); churn();
         for (const auto &channel : channels) check(channel.expired(), "released working set escaped idle bound");
         std::cout << "PASS transport channel ownership: promotion, shared owners, domains, 1000 peers, concurrent reuse, release and in-flight reference\n";

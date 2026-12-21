@@ -21,6 +21,22 @@ def command(case, *, hdfs=False):
 
 
 class SharedSelection(unittest.TestCase):
+    def test_hdfs_ddl_registration_keeps_each_admission_group_contiguous(self):
+        from itertools import groupby
+        from iceberg_ddl_admission_cases import (
+            LOCAL_DDL_INDEPENDENT_CASES, LOCAL_DDL_SHARED_CASES, shared_case_group,
+        )
+        text = (ROOT / 'modules/storage/tests/registration/main.cmake').read_text()
+        body = text.split('lemo_add_e2e_workflows(pg_hdfs_iceberg_sql_ddl --cases', 1)[1]
+        cases = body.split('-- "${LEMO_S3_TEST_PYTHON}"', 1)[0].split()
+        self.assertCountEqual(cases, LOCAL_DDL_SHARED_CASES | LOCAL_DDL_INDEPENDENT_CASES)
+        groups = [(key, len(list(block))) for key, block in groupby(cases, shared_case_group) if key]
+        self.assertCountEqual(groups, [('add', 29), ('drop', 9), ('create', 55)])
+        self.assertEqual(sum(shared_case_group(case) is None for case in cases), 18)
+        # The portal test owns a named statement until the DROP host closes.
+        drop_cases = [case for case in cases if shared_case_group(case) == 'drop']
+        self.assertEqual(drop_cases[-1], 'drop_suspended_portal_lock')
+
     def test_retired_assignment_policy_uses_unchanged_catalog_fence(self):
         from resident_shared_cases import SHARED_SPARK_REJECTIONS, SHARED_SPARK_SUCCESSES
         self.assertIn('retired_assignment_policy', SHARED_SPARK_REJECTIONS)
@@ -91,6 +107,12 @@ class SharedSelection(unittest.TestCase):
                 self.assertEqual(identity, tuple([*base, *flags, '--shared-family', 'basic:seeded']))
                 seeded.append(identity)
             self.assertEqual(len(set(seeded)), 1)
+            for case in ('read_range_preparation_holds', 'read_range_end_response_loss',
+                         'read_range_preparation_cancel', 'read_range_version_mismatch'):
+                identity, selected = shared.shared_command([*base, *flags, '--case', case])
+                self.assertEqual(selected, case)
+                self.assertEqual(identity, (*base, *flags, '--shared-family', 'basic:range'))
+            self.assertIsNone(shared.shared_command([*base, *flags, '--case', 'read_range_close_journal_restart']))
             empty, _ = shared.shared_command([*base, *flags, '--case', 'insert_explain_admission'])
             self.assertNotEqual(empty, seeded[0])
             identities.append(seeded[0])
@@ -279,6 +301,47 @@ class SharedSelection(unittest.TestCase):
         self.assertNotIn('--shared-read-revocation-cases', unknown[0])
         self.assertIsNone(required_seed_tables('native-query', 'unknown_revoke'))
 
+    def test_registered_window_workflows_each_use_one_matching_host(self):
+        import shlex
+        from e2e_case_selection import declared_workflow_cases
+        from resident_shared_cases import WINDOW_CASE_GROUPS
+        from run_tests import source_tests
+        commands, _ = source_tests(ROOT)
+        special = {'pg_window_values': 'typed', 'pg_lag_lead_typed': 'typed',
+                   'pg_lag_lead_native_types': 'native'}
+        for family in ('window-values', 'lag-lead'):
+            prefix = 'pg_' + family.replace('-', '_')
+            base = [sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '--metadata-binary', '/metadata',
+                    '/lemo', '/deps', '/module', '--case', family, '--subcase']
+            seen = []
+            for entry, command_line in commands.items():
+                if entry != prefix and not entry.startswith(prefix + '_'):
+                    continue
+                cases = declared_workflow_cases(shlex.split(command_line))
+                self.assertTrue(cases, entry)
+                for case in cases:
+                    identity, selected = shared.shared_command([*base, case])
+                    self.assertEqual(selected, case)
+                    self.assertEqual(identity, (*base[:2], *base[4:-1], '--metadata-binary', '/metadata',
+                                                '--shared-window-group', special.get(entry, 'basic')), case)
+                seen.extend(cases)
+            self.assertCountEqual(seen, list(WINDOW_CASE_GROUPS[family]))
+            self.assertIsNone(shared.shared_command([*base, 'unreviewed_future_case']))
+
+    def test_window_group_tables_are_scoped_to_shared_hosts(self):
+        from resident_shared_cases import WINDOW_GROUP_SEEDS, required_seed_tables
+        basic = {'items', 'money'}
+        typed = basic | {'real_numbers', 'small_numbers'}
+        native = {'lag_' + kind for kind in ('uuid', 'blob', 'timestamp', 'time', 'timestamptz',
+                                             'tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')}
+        self.assertEqual(WINDOW_GROUP_SEEDS, {
+            ('window-values', 'basic'): basic, ('lag-lead', 'basic'): basic,
+            ('window-values', 'typed'): typed | native | {'lag_double'},
+            ('lag-lead', 'typed'): typed | {'floating'}, ('lag-lead', 'native'): native,
+        })
+        self.assertIsNone(required_seed_tables('window-values', 'lag_double_value'))
+        self.assertEqual(required_seed_tables('lag-lead', 'native_uuid'), typed | native | {'floating'})
+
     def test_minimal_native_seeds_and_column_permission_sharing(self):
         from resident_shared_cases import REVIEWED_SEED_CASES, SHARED_COLUMN_PERMISSION_CASES, required_seed_tables
         for family, cases in REVIEWED_SEED_CASES.items():
@@ -296,6 +359,94 @@ class SharedSelection(unittest.TestCase):
             selected = shared.shared_command([sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/lemo', '/deps', '/module', '--case', 'resident-lifecycle', '--subcase', case])
             self.assertIsNotNone(selected)
             self.assertEqual(selected[1], case)
+
+    def test_read_families_limit_managed_tables_to_items_for_reviewed_cases(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for family in (
+            'aggregate-operand-quantified', 'aggregate-quantified', 'boolean-exists',
+            'comparison-exists', 'compound-exists', 'conditional-nested-cardinality',
+            'correlated-quantified', 'correlated-top-one', 'distinct-quantified',
+            'distinct-scalar', 'filtered-window-aggregate', 'filtered-window-prefix',
+            'grouped-distinct', 'grouped-quantified', 'implicit-partition-prefix',
+            'mixed-distinct', 'mixed-numeric-quantified', 'partition-window-prefix',
+            'postgroup-quantified', 'simple-case-nested', 'typed-scalar', 'window-prefix',
+            'closeout-audit', 'distributed-global-windows', 'distributed-order', 'domain-adoption',
+            'extension-assessment', 'grouped-nested-cardinality', 'native-with-ties',
+            'nested-distinct-hash', 'nested-scalar', 'rank-frames', 'window-consumer-audit',
+            'distributed-generators', 'distributed-limit', 'distributed-subqueries',
+            'distributed-topn', 'partitioned-window',
+        ):
+            with self.subTest(family=family):
+                self.assertTrue(SHARED_RESIDENT_READ_CASES[family])
+                for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
+                    self.assertEqual(required_seed_tables(family, case), frozenset({'items'}), case)
+                self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+
+    def test_shared_host_seed_limits_leave_direct_and_recovery_runs_unchanged(self):
+        from resident_shared_cases import INDEPENDENT_NATIVE_CASES, required_seed_tables
+        for families, tables in (
+            (('native-query-types',), {'orders', 'items'}),
+            (('native-query-parameters',), {'orders'}),
+            (('native-query-scalars',), {'orders', 'native_values'}),
+            (('native-query-aggregates',), {'native_values', 'native_empty'}),
+            (('native-query-set-operations',), {'orders', 'native_values', 'native_empty'}),
+            (('native-query-range',), {'native_values', 'native_empty', 'native_range_values'}),
+            (('native-query-windows',), {'orders', 'native_values', 'native_empty', 'native_hot'}),
+            (('native-query-ordering',), {'orders', 'items', 'window_cte_split', 'native_values', 'native_empty'}),
+            (('native-query-window-values',), {'orders', 'items', 'window_cte_split', 'native_values',
+                                              'native_empty', 'native_hot', 'native_window_range_edge'}),
+            (('native-query-join-keys', 'native-query-aggregate-execution'),
+             {'orders', 'native_values', 'native_empty', 'native_hot', 'native_range_values'}),
+            (('conditional-decimal-avg',), {'demand_avg'}),
+            (('quantified-subquery',), {'items', 'money', 'real_numbers'}),
+            (('integer-types',), {kind + '_values' for kind in
+                                 ('tinyint', 'utinyint', 'usmallint', 'uinteger', 'ubigint')}),
+            (('temporal',), {'time_values', 'timestamptz_values'}),
+            (('timestamp',), {'timestamp_values', 'items'}),
+            (('blob',), {'blob_values'}),
+            (('uuid',), {'uuid_values'}),
+            (('window-frames', 'lazy-offset', 'fractional-ranking', 'constant-slice',
+              'global-aggregate-slice', 'parameter-slice', 'slice-combination-audit',
+              'derived-slice-demand', 'cte-slice-demand', 'nested-slice-distinct'), {'items'}),
+        ):
+            for family in families:
+                with self.subTest(family=family):
+                    self.assertEqual(required_seed_tables(family, None, shared_host=True), tables)
+                    self.assertIsNone(required_seed_tables(family, None))
+                    self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+                    for case in INDEPENDENT_NATIVE_CASES.get(family, ()):
+                        self.assertIsNone(required_seed_tables(family, case), case)
+        self.assertIsNone(required_seed_tables('unreviewed_family', None, shared_host=True))
+
+    def test_read_seeds_cover_reviewed_hosts_and_keep_independent_cases_isolated(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
+        for family, tables in (
+            ('native-default', {'orders'}), ('native-set-scope', {'orders'}),
+            ('native-values', {'orders'}), ('native-subqueries', {'orders'}),
+            ('native-analyzer', {'orders', 'items'}), ('native-relations', {'orders', 'money'}),
+            ('join-using', {'using_left', 'using_right', 'using_third'}),
+            ('resident-decimal-bindings', {'money', 'money_overflow'}),
+            ('window-initialization', {'items', 'date_values'}),
+            ('calendar-expression', {'items', 'date_values'}),
+            ('distributed-aggregates', {'items', 'aggregate_single'}),
+            ('distributed-set-ops', {'items', 'native_values'}),
+            ('aggregate-demand', {'items', 'orders'}),
+        ):
+            with self.subTest(family=family):
+                for case in (None, *SHARED_RESIDENT_READ_CASES[family]):
+                    self.assertEqual(required_seed_tables(family, case), tables, case)
+                self.assertIsNone(required_seed_tables(family, 'unreviewed_future_case'))
+        for family, case in (
+            ('join-using', 'merged_key_acl_and_cached_revoke'),
+            ('native-subqueries', 'native_subquery_plan'),
+            ('native-relations', 'merged_key_permission_revocation'),
+            ('native-with-ties', 'hidden_order_column_permissions'),
+            ('grouped-nested-cardinality', 'prefix_demands_cardinality'),
+            ('nested-scalar', 'outer_scalar_multiple_rows'),
+            ('distributed-limit', 'offset_worker_coverage'),
+            ('distributed-subqueries', 'subquery_worker_coverage'),
+        ):
+            self.assertIsNone(required_seed_tables(family, case), case)
 
     def test_read_family_seed_boundaries_and_restored_alias_sharing(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, required_seed_tables
@@ -720,6 +871,78 @@ class SharedProcess(unittest.TestCase):
 
 
 class CasePolicyServices(unittest.TestCase):
+    def test_native_ordering_reuses_only_consecutive_matching_execution_policies(self):
+        from itertools import groupby
+        import shlex
+        from e2e_case_selection import declared_workflow_cases
+        from resident_shared_cases import shared_replay_policies
+        from run_tests import source_tests
+        commands, _ = source_tests(ROOT)
+        default = ((),)
+        gather = (('--native-optimizer-rule', 'distributed-topn=off'),)
+        for entry, expected in (
+            ('pg_native_query_ordering_distributed', [
+                (default, {'single_bucket_range_sort', 'range_sort', 'single_input_sort'}),
+                (gather, {'topn_global_gather', 'topn_single_source'}),
+                (None, {'topn_local_candidates'}),
+            ]),
+            ('pg_native_query_ordering_cte', [
+                (gather, {'cte_topn_global_gather', 'cte_topn_single_source', 'cte_topn_reduced_source'}),
+                (default, {'cte_packed_sort', 'cte_single_bucket_gather_sort', 'cte_two_target_range_sort'}),
+                (None, {'cte_topn_local_candidates'}),
+            ]),
+        ):
+            cases = declared_workflow_cases(shlex.split(commands[entry]))
+            groups = groupby(cases, key=lambda case: shared_replay_policies('native-query-ordering', case))
+            self.assertEqual([(policy, set(group)) for policy, group in groups], expected, entry)
+        for case in ('descending_source_slice', 'unordered_limit_offset_overflow', 'prepared_limits_and_recovery',
+                     'materialized_cte_sort_and_topn', 'unreviewed_future_case'):
+            self.assertIsNone(shared_replay_policies('native-query-ordering', case))
+        self.assertIsNone(shared_replay_policies('native-query-windows', 'range_sort'))
+
+    def test_fixed_replay_only_for_reviewed_cli_cases(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, shared_replay_policies
+        pg_only = {
+            'invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand',
+            'negative_preceding', 'negative_following', 'negative_range_empty_demand',
+        }
+        self.assertLess(pg_only, SHARED_RESIDENT_READ_CASES['distributed-global-windows'])
+        for family in ('distributed-global-windows', 'distributed-order'):
+            for case in SHARED_RESIDENT_READ_CASES[family]:
+                expected = () if case in pg_only else (('--aqe', 'off'),)
+                self.assertEqual(shared_replay_policies(family, case), expected, case)
+            self.assertIsNone(shared_replay_policies(family, 'unreviewed_future_case'))
+        self.assertIsNone(shared_replay_policies('distributed-topn', 'selected_case_error'))
+
+    def test_fixed_replay_preserves_limit_and_aggregate_switches(self):
+        from resident_shared_cases import shared_replay_policies
+        base = ('--aqe', 'off')
+        for family, case in (
+            ('partitioned-window', 'integer_rank'), ('distributed-generators', 'constant'),
+            ('distributed-subqueries', 'consumer_window'), ('distributed-set-ops', 'except_all'),
+        ):
+            self.assertEqual(shared_replay_policies(family, case), (base,))
+            self.assertIsNone(shared_replay_policies(family, 'unknown_case'))
+        self.assertEqual(shared_replay_policies('distributed-limit', 'offset_unordered'),
+                         (base,))
+        self.assertEqual(shared_replay_policies('distributed-aggregates', 'grouped'),
+                         (base + ('--state-aggregates', 'on'), base + ('--state-aggregates', 'off')))
+
+    def test_worker_proofs_and_special_policies_do_not_inherit_a_fixed_pool(self):
+        from resident_shared_cases import shared_replay_policies
+        for family, cases in (
+            ('partitioned-window', ('window_worker_coverage', 'partitioned_window_execution_modes')),
+            ('distributed-set-ops', ('set_worker_coverage', 'except_all_exchange_reuse',
+                                     'invalid_runtime_ntile', 'runtime_ntile_finite_demand', 'wide_window_distinct_ordered')),
+            ('distributed-aggregates', ('global', 'empty')),
+            ('distributed-generators', ('seed_rows', 'addition_overflow')),
+            ('distributed-limit', ('unordered', 'offset_worker_coverage')),
+            ('distributed-subqueries', ('subquery_worker_coverage', 'scalar_unmatched_checked_join',
+                                        'cardinality_error', 'scalar_zero_or_one', 'mark_integer')),
+        ):
+            for case in cases:
+                self.assertIsNone(shared_replay_policies(family, case), case)
+
     def test_release_then_drain_then_stop_only_case_services(self):
         events = []
         base = Mock()
@@ -1052,7 +1275,146 @@ class TimingRecords(unittest.TestCase):
                 {'phase': 'data_preparation', 'seconds': 2}, {'phase': 'case_execution', 'seconds': 3}])
 
 
+class RangeReleaseRpc(unittest.TestCase):
+    def test_only_busy_admission_retries_and_uncertain_release_requires_evidence(self):
+        from contextlib import nullcontext
+        from iceberg_read_cases import _release_range_request
+
+        class RpcError(Exception):
+            def code(self):
+                return self.args[0]
+
+            def details(self):
+                return self.args[1]
+
+        codes = Mock()
+        transport = Mock()
+        transport.channel.return_value = nullcontext()
+        transport.message_class.return_value = SimpleNamespace
+        grpc = SimpleNamespace(RpcError=RpcError, StatusCode=codes)
+        with patch.dict(sys.modules, grpc=grpc, grpc_transport=transport):
+            for code, detail, wait in (
+                (codes.RESOURCE_EXHAUSTED, 'query release registry busy; retry the same query', False),
+                (codes.DEADLINE_EXCEEDED, 'deadline exceeded', True),
+                (codes.INVALID_ARGUMENT, 'query cleanup already in progress', True),
+                (codes.INVALID_ARGUMENT, 'unknown query (released or expired)', True),
+            ):
+                with self.subTest(detail=detail):
+                    transport.call.side_effect = RpcError(code, detail)
+                    self.assertIs(_release_range_request('master', 'handle', 5), wait)
+                    self.assertEqual(transport.call.call_args.args[3].request_id, 'handle')
+            transport.call.side_effect = RpcError(codes.INVALID_ARGUMENT, 'query is not terminal')
+            with self.assertRaises(RpcError):
+                _release_range_request('master', 'handle', 5)
+
+
+class CancelledRangeCleanup(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.log = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'master.log'
+        self.release = stack.enter_context(patch('iceberg_read_cases._release_range_request'))
+        self.clock = stack.enter_context(patch('iceberg_read_cases.time'))
+        self.clock.monotonic.side_effect = range(0, 50, 5)
+        self.record('planning_job_started', state='running')
+        self.record('query_cancel_requested', state='running')
+
+    def finish(self):
+        from iceberg_read_cases import _finish_cancelled_range
+        _finish_cancelled_range(self.log, 'master', 'execution')
+
+    def record(self, event, *, state='cancelled', query='execution', request='handle'):
+        with self.log.open('a') as log:
+            log.write(json.dumps(dict(event=event, state=state, query_id=query, request_id=request)) + '\n')
+
+    def test_waits_for_terminal_then_retries_only_the_same_handle(self):
+        self.record('query_released', query='other', request='other-handle')
+        self.release.side_effect = [False, True]
+
+        def advance(_):
+            if self.clock.sleep.call_count == 1:
+                self.release.assert_not_called()
+                self.record('query_state')
+            elif self.clock.sleep.call_count == 3:
+                self.record('query_released')
+            else:
+                self.assertLess(self.clock.sleep.call_count, 4)
+
+        self.clock.sleep.side_effect = advance
+        self.finish()
+        self.assertEqual(self.release.call_count, 2)
+        for attempt in self.release.call_args_list:
+            self.assertEqual(attempt.args, ('master', 'handle', 5))
+
+    def test_pg_release_needs_no_second_release(self):
+        self.record('query_state')
+        self.record('query_released')
+        self.finish()
+        self.release.assert_not_called()
+
+    def test_conflicting_handle_does_not_release_either_request(self):
+        self.record('query_state', request='another')
+        with self.assertRaisesRegex(AssertionError, 'ambiguous Range request'):
+            self.finish()
+        self.release.assert_not_called()
+
+    def test_rpc_completion_cannot_replace_the_matching_release_record(self):
+        self.record('query_state')
+        self.record('query_released', query='other', request='other-handle')
+        self.release.return_value = True
+        self.clock.monotonic.side_effect = [0, 1, 2, 41]
+        with self.assertRaisesRegex(AssertionError, 'cancelled query retained'):
+            self.finish()
+        self.release.assert_called_once()
+
+
 class SeededIcebergSelection(unittest.TestCase):
+    def test_basic_read_cases_use_one_contiguous_group_per_join_strategy(self):
+        import shlex
+        from itertools import groupby
+        from e2e_case_selection import declared_workflow_cases
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        from run_tests import source_tests
+
+        commands, _ = source_tests(ROOT)
+        for entry, expected in (('pg_iceberg', {'basic:range', 'basic:seeded'}),
+                                ('pg_hdfs_iceberg', {'basic:seeded'})):
+            with self.subTest(entry=entry):
+                cases = declared_workflow_cases(shlex.split(commands[entry]))
+                groups = [(key, list(block)) for key, block in groupby(cases, SHARED_ICEBERG_READ_GROUPS.get)
+                          if key in ('basic:range', 'basic:seeded')]
+                self.assertCountEqual([key for key, _ in groups], expected)
+                for key, block in groups:
+                    self.assertCountEqual(block, [case for case, family in SHARED_ICEBERG_READ_GROUPS.items()
+                                                  if family == key])
+
+    def test_combined_partition_seeds_require_a_complete_local_selection(self):
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        base = command('unused')[:6]
+        for family, count, flags in (('typed', 62, []), ('keys', 76, ['--partition-key-operations'])):
+            cases = [case for case, group in SHARED_ICEBERG_READ_GROUPS.items()
+                     if group.startswith(family + ':')]
+            self.assertEqual(len(cases), count)
+            prefix = [*base, *flags, '--master-scan', '/extensions']
+            entries = [[*prefix, '--case', case] for case in cases]
+            pool = shared.SharedEnvironmentPool(entries)
+            for entry in entries:
+                identity, case = pool.selection(entry)
+                self.assertEqual(identity, (*prefix, '--shared-family', family + ':all'))
+                self.assertEqual(case, entry[-1])
+            changed = [*prefix[:-1], '/other', '--case', cases[-1]]
+            for selection in (entries[:1], entries[:-1], [*entries[:-1], entries[0]],
+                              [*entries[:-1], changed], [entries[0], command('other'), *entries[1:]]):
+                pool = shared.SharedEnvironmentPool(selection)
+                self.assertEqual(pool.selection(entries[0]), shared.shared_command(entries[0]))
+                self.assertFalse(pool.partition_batches)
+            for remote in (['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+                commands = [[*prefix, *remote, '--case', case] for case in cases]
+                self.assertFalse(shared.full_partition_batches(commands))
+            with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+                self.assertIsNone(shared.SharedEnvironmentPool(entries).selection(entries[0]))
+
     def test_seed_groups_preserve_topology_and_reject_unreviewed_modes(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps', '/module', '/metadata']
         def select(case, *flags):
@@ -1454,6 +1816,208 @@ class LocalDdlHistoryContracts(unittest.TestCase):
 
 
 class ArchitectureTimingContracts(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {'LEMO_WORKER_TASK_ACTIVITY_ENABLED': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_activity_only_disables_session_trace_and_reads_each_confirmed_id(self):
+        from architecture_query_timing import measure
+        calls = []
+
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql.startswith('SET trace'):
+                return []
+            if sql == 'SHOW lemo.session_last_query_id':
+                return [[f'q{len(calls)}']]
+            return [['1'], ['2'], ['3']]
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'scan',
+                'LEMO_WORKER_TASK_ACTIVITY_ENABLED': 'on'}):
+            timing = Path(folder) / 'timing.json'
+            measure(query, timing, __file__, {})
+            report = json.loads(timing.read_text())
+            self.assertTrue(report['worker_activity_only'])
+            self.assertFalse(report['session_trace'])
+            self.assertEqual(calls[:2], ['SHOW trace', 'SET trace = off'])
+            self.assertEqual(calls[-1], 'SET trace = on')
+            self.assertEqual(calls[3:-1:2], ['SHOW lemo.session_last_query_id'] * 11)
+            self.assertEqual([r['request_id'] for r in report['samples']], [f'q{i}' for i in range(4, 25, 2)])
+            with self.assertRaisesRegex(ValueError, 'untraced'):
+                measure(query, timing, __file__, {}, reference_query=query)
+
+    def test_uninstrumented_control_turns_off_inherited_trace_and_restores_it(self):
+        from architecture_query_timing import measure
+        calls = []
+
+        def query(sql):
+            calls.append(sql)
+            if sql == 'SHOW trace':
+                return [['on']]
+            if sql.startswith('SET trace'):
+                return []
+            return [['1'], ['2'], ['3']]
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'LEMO_ARCHITECTURE_TIMING_TRACE': '0', 'LEMO_ARCHITECTURE_TIMING_CASES': 'scan'}):
+            timing = Path(folder) / 'timing.json'
+            measure(query, timing, __file__, {})
+            report = json.loads(timing.read_text())
+            self.assertFalse(report['worker_activity_only'])
+            self.assertFalse(report['session_trace'])
+            self.assertEqual(calls[:2], ['SHOW trace', 'SET trace = off'])
+            self.assertEqual(calls[2:-1], [report['cases'][0]['sql']] * 11)
+            self.assertEqual(calls[-1], 'SET trace = on')
+
+    def test_activity_only_requires_matching_publication_and_complete_fragment(self):
+        from architecture_query_timing import summarize_execution
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            timing = root / 'architecture-timing.json'
+            sample = dict(case='scan', round=2, warmup=False, elapsed_ns=150, request_id='request')
+            timing.write_text(json.dumps(dict(worker_activity_only=True, samples=[sample])))
+            logs = root / 'master/logs'
+            logs.mkdir(parents=True)
+            stage = dict(event='stage_state', request_id='request', query_id='job', stage_id=2,
+                         stage_round=1, failed_attempts=0, retried_attempts=0, round_selected_tasks=1)
+            selection = dict(stage, event='attempt_state', state='selected', task_id=3, attempt_id=1,
+                             worker_id='worker', incarnation='original')
+            history = [dict(stage, state='running'), selection, dict(stage, state='completed')]
+            (logs / 'query-history.log').write_text('\n'.join(map(json.dumps, history)))
+            publication = dict(selection, event='candidate_output_published')
+            activity = dict(event='worker_task_activity', query_id='job', stage_id=2, task_id=3, attempt_id=1,
+                            query_begin_steady_ns=100, query_end_steady_ns=200, query_ns=100,
+                            duckdb_task_first_ns=110, duckdb_task_last_ns=180,
+                            duckdb_task_active_ns=45, duckdb_task_starts=3)
+
+            def result(*records):
+                (root / 'worker.log').write_text('\n'.join(map(json.dumps, records)))
+                summarize_execution(root, timing)
+                return json.loads((root / 'architecture-execution.json').read_text())['samples'][0]
+
+            self.assertEqual(result(activity, publication),
+                             dict(sample, attempts=1, duckdb_task_active_ns=45,
+                                  duckdb_task_starts=3, outside_duckdb_tasks_ns=105))
+            for records in [(activity,), (publication,), (publication, activity, activity),
+                            (publication, dict(activity, query_ns=10)),
+                            (publication, dict(activity, duckdb_task_last_ns=201)),
+                            (publication, dict(activity, attempt_id=2)),
+                            (dict(publication, incarnation='other'), activity)]:
+                with self.subTest(records=records):
+                    row = result(*records)
+                    self.assertIn('unavailable', row)
+                    self.assertNotIn('outside_duckdb_tasks_ns', row)
+
+    def test_duckdb_activity_requires_disjoint_complete_task_envelopes(self):
+        from architecture_query_timing import _duckdb_activity
+        first = dict(duckdb_task_first_ns=10, duckdb_task_last_ns=30,
+                     duckdb_task_active_ns=16, duckdb_task_starts=5)
+        second = dict(duckdb_task_first_ns=30, duckdb_task_last_ns=50,
+                      duckdb_task_active_ns=11, duckdb_task_starts=3)
+
+        def measure(record):
+            return _duckdb_activity(64, [(20, 51, record), (8, 39, first)])
+
+        self.assertEqual(measure(second), dict(duckdb_task_active_ns=27, outside_duckdb_tasks_ns=37,
+                                               duckdb_task_starts=8))
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            measure(dict(second, duckdb_task_first_ns=29))
+        for record in ({}, dict(second, duckdb_task_starts=0), dict(second, duckdb_task_active_ns=True),
+                       dict(second, duckdb_task_active_ns=0), dict(second, duckdb_task_active_ns=21),
+                       dict(second, duckdb_task_first_ns=19), dict(second, duckdb_task_last_ns=52)):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, 'inconsistent'):
+                measure(record)
+
+    def test_trace_execution_coverage_uses_selected_attempts_and_one_clock(self):
+        from architecture_query_timing import _request_window
+        stage = dict(event='stage_state', query_id='q', stage_id=1, stage_round=1, state='completed',
+                     failed_attempts=0, retried_attempts=0, round_selected_tasks=2)
+        first = dict(event='attempt_state', query_id='q', stage_id=1, stage_round=1, task_id=0,
+                     attempt_id=0, worker_id='w', incarnation='a', state='selected')
+        second = dict(first, task_id=1)
+        fragments = {('q', 1, i, 0): [dict(trace_parent=str(i), query_begin_steady_ns=100 + i * 20,
+                                             query_end_steady_ns=160 + i * 20, query_ns=60)] for i in (0, 1)}
+        submits = {str(i): [dict(begin_steady_ns=110 + i * 20, duration_ns=2, completed=1)] for i in (0, 1)}
+        running = dict(stage, state='running')
+        fetches = {'0': [dict(fetch_ns=21, fetch_calls=4, batches=3)],
+                   '1': [dict(fetch_ns=6, fetch_calls=1, batches=0)]}
+        def measure(rows, timings=fragments, tasks=(first, second)):
+            return _request_window({'elapsed_ns': 100}, [running, *rows], tasks, timings, submits, fetches)
+        # Coverage [110, 160) U [130, 180) excludes pre-submit setup and counts overlap once.
+        rows = [stage, first, second]
+        for i in (0, 1):
+            fragments[('q', 1, i, 0)][0].update(duckdb_task_first_ns=120 + i * 30,
+                                                duckdb_task_last_ns=140 + i * 30,
+                                                duckdb_task_active_ns=16, duckdb_task_starts=3)
+        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2,
+                                             post_submit_window_ns=68, outside_post_submit_ns=32,
+                                             duckdb_task_active_ns=32, outside_duckdb_tasks_ns=68, duckdb_task_starts=6,
+                                             fetch_unavailable='overlapping post-Submit windows'))
+        del fragments[('q', 1, 1, 0)][0]['duckdb_task_active_ns']
+        # The original intervals overlap, but the post-Submit intervals can be disjoint or empty.
+        submits['1'][0]['duration_ns'] = 40
+        self.assertEqual(measure(rows), dict(execution_window_ns=70, outside_execution_ns=30, attempts=2,
+                                             post_submit_window_ns=58, outside_post_submit_ns=42,
+                                             duckdb_activity_unavailable='missing or inconsistent DuckDB task activity',
+                                             fetch_calls=5, fetch_window_ns=27, outside_fetch_ns=73))
+        valid, = fetches['1']
+        for entries in ([], [valid, valid], [dict(valid, fetch_ns=11)], [dict(valid, fetch_ns=-1)],
+                        [dict(valid, fetch_calls=2)], [dict(valid, fetch_ns=True)], [{}]):
+            with self.subTest(entries=entries):
+                fetches['1'] = entries
+                result = measure(rows)
+                self.assertIn('fetch_unavailable', result)
+                self.assertNotIn('outside_fetch_ns', result)
+                self.assertEqual(result['outside_post_submit_ns'], 42)
+        fetches['1'] = [valid]
+        for submit in submits.values():
+            submit[0]['duration_ns'] = 50
+        self.assertEqual(measure(rows)['outside_post_submit_ns'], 100)
+        submits['0'][0]['duration_ns'] = 51
+        with self.assertRaisesRegex(ValueError, 'inconsistent Submit'):
+            measure(rows)
+        for submit in submits.values():
+            submit[0]['duration_ns'] = 2
+        foreign = dict(second, incarnation='b')
+        with self.assertRaisesRegex(ValueError, 'multiple Worker clocks'):
+            measure([stage, first, foreign], tasks=[first, foreign])
+        for history in ([stage, first], [stage, first, first],
+                        [*rows, dict(running, stage_id=2)], [*rows, dict(stage, state='waiting')],
+                        [*rows, dict(first, state='invalidated')], [dict(stage, round_selected_tasks=1), first],
+                        [dict(stage, retried_attempts=1), first, second]):
+            with self.subTest(history=history), self.assertRaises(ValueError):
+                measure(history)
+        for records in ([], fragments[('q', 1, 0, 0)] * 2, [dict(fragments[('q', 1, 0, 0)][0], query_ns=5)]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                measure(rows, {**fragments, ('q', 1, 0, 0): records})
+
+    def test_trace_summary_reports_missing_ids_and_damaged_logs(self):
+        from architecture_query_timing import summarize_execution
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = root / 'master/logs'
+            logs.mkdir(parents=True)
+            history = logs / 'query-history.log'
+            history.write_text('')
+            timing = root / 'architecture-timing.json'
+            output = root / 'architecture-execution.json'
+            samples = [dict(case='scan', round=i, elapsed_ns=10, warmup=False, request_id=q)
+                       for i, q in enumerate((None, 'q1', 'q1', 'q2'))]
+            timing.write_text(json.dumps({'samples': samples}))
+            summarize_execution(root, timing)
+            rows = json.loads(output.read_text())['samples']
+            self.assertTrue(all('request ID' in r['unavailable'] for r in rows[:3]))
+            self.assertIn('selection', rows[3]['unavailable'])
+            history.write_text('{"event":')
+            summarize_execution(root, timing)
+            rows = json.loads(output.read_text())['samples']
+            self.assertTrue(all('incomplete trace logs' in r['unavailable'] and 'outside_execution_ns' not in r
+                                for r in rows))
+
     def run_measurement(self, query, *, report_error=False, missing_source=False):
         from architecture_query_timing import measure
         with tempfile.TemporaryDirectory() as folder:
@@ -1491,6 +2055,8 @@ class ArchitectureTimingContracts(unittest.TestCase):
             calls.append(sql)
             if sql == 'SHOW trace':
                 return [['on']]
+            if sql == 'SHOW lemo.session_last_query_id':
+                return [['q-' + str(len(calls))]]
             if sql.startswith('SET trace = '):
                 return []
             return [['1', '10'], ['2', '20'], ['3', '30']]
@@ -1514,6 +2080,10 @@ class ArchitectureTimingContracts(unittest.TestCase):
             source.write_bytes(b'source')
             calls = []
             def query(sql):
+                if sql == 'SHOW trace':
+                    return [['off']]
+                if sql.startswith('SET trace'):
+                    return []
                 calls.append('lemo')
                 return [['1', '10'], ['2', '20'], ['3', '30']]
             def reference(sql):
@@ -1546,13 +2116,22 @@ class ArchitectureTimingContracts(unittest.TestCase):
             output = root / 'report.json'
             with patch.dict(os.environ, {'LEMO_ARCHITECTURE_TIMING_TRACE': '0',
                                          'LEMO_ARCHITECTURE_TIMING_CASES': 'scan'}):
-                measure(lambda sql: [['3'], ['1'], ['2']], output, binary, {},
+                def query(sql):
+                    if sql == 'SHOW trace':
+                        return [['off']]
+                    if sql.startswith('SET trace'):
+                        return []
+                    return rows
+
+                rows = [['3'], ['1'], ['2']]
+                measure(query, output, binary, {},
                         reference_query=lambda sql: [(2,), (1,), (3,)])
                 report = json.loads(output.read_text())
                 self.assertEqual(report['samples'][0]['rows'], [['3'], ['1'], ['2']])
                 self.assertEqual(len(report['reference_samples']), 11)
+                rows = [['1'], ['2'], ['2']]
                 with self.assertRaises(AssertionError):
-                    measure(lambda sql: [['1'], ['2'], ['2']], output, binary, {})
+                    measure(query, output, binary, {})
                 self.assertEqual(json.loads(output.read_text())['samples'][0]['status'], 'result-mismatch')
 
     def test_duckdb_path_comparison_rejects_trace(self):
@@ -1573,6 +2152,10 @@ class ArchitectureTimingContracts(unittest.TestCase):
             source.write_bytes(b'source')
             calls = []
             def query(path, sql):
+                if path == 'lemo' and sql == 'SHOW trace':
+                    return [['off']]
+                if path == 'lemo' and sql.startswith('SET trace'):
+                    return []
                 case = 'aggregate_join' if 'COUNT(*)' in sql else 'join'
                 calls.append((case, path))
                 return [['3', '60']] if case == 'aggregate_join' else [['1', '10'], ['2', '20'], ['3', '30']]

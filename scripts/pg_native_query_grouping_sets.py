@@ -223,10 +223,12 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             grouping_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
             fallback = explain_native(options + top_n_off)
             assert 'local limit 4 offset 0' not in fallback and 'Sort' in fallback, fallback
+            assert not re.search(r'(?m)^(?:region_topn node \d+|topn) (?:local|global) ', fallback), fallback
             assert_topn_before_gather(explain_native(options))
             one_bucket = ['--native-query', grouping_wire, '--query_partitions', '1']
             assert_topn_before_gather(explain_native(one_bucket))
             if sets == small_sets:
+                check_upstream_result('grouping-upstream-sort', body, options + top_n_off, reference='SELECT 4::BIGINT FROM range(3)')
                 check_upstream_result('grouping-upstream-topn', body, options, reference='SELECT 4::BIGINT FROM range(3)')
 
             gathered_state = grouped_counts('SELECT count(amount) FROM ' + union_source, sets)

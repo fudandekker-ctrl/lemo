@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
@@ -68,11 +69,6 @@ d::unique_ptr<d::Expression> key_template(d::Connection &connection,const c::Ann
         throw std::invalid_argument("native collation key requires deterministic NULL propagation");
     return result;
 }
-bool same_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b) {
-    return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable &&
-        a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
-}
 class Definition final : public c::NativeScalarFunction {
     using Fields = c::PlanningFields<c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<c::AnnotatedType>, std::string>;
     struct GCArgs { Fields fields; };
@@ -96,12 +92,12 @@ public:
     // promise that every non-NULL string yields a non-NULL key.
     bool result_nullable() const override { return true; }
     bool equals(const c::NativeScalarFunction &other) const override {
-        const auto *o=dynamic_cast<const Definition *>(&other);return o && stored_input()==o->stored_input() && same_snapshot(stored_snapshot(),o->stored_snapshot());
+        const auto *o=dynamic_cast<const Definition *>(&other);return o && stored_input()==o->stored_input() && binding_detail::same_snapshot(stored_snapshot(),o->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^stored_input().native_type.Hash()^c::type_annotations_hash(stored_input().annotations); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current=key_template(connection,stored_input());
-        if(!same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
+        if(!binding_detail::same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
             throw std::invalid_argument("Native collation binding environment changed; rebind the planned key");
         return restore_native_expression(connection,stored_snapshot());
     }

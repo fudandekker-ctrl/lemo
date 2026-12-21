@@ -6,10 +6,6 @@
 namespace lemo {
 class DuckDBExecutor;
 class FileIO;
-// Local fixed-source footer collection with one shared metadata session and a
-// source-wide retained-group budget. Requires file_statistics and no existing
-// row-group hints; leaves the source unchanged on failure. Empty sources skip DB setup.
-void collect_local_row_groups(TableDefinition &source, uint64_t max_groups = 10000);
 // Optional local footer facts only; no data scan or implicit ANALYZE. Missing or
 // incomplete metadata stays unknown. Existing provided values survive.
 // The retained metadata-entry budget is source-wide and counts column chunks.

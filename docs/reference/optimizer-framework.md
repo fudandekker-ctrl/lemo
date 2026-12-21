@@ -3,6 +3,16 @@
 生产查询统一使用 C++ Spark 规划。关系优化与物理策略归该规划链，DuckDB 提供计算语义绑定和任务内执行。入口见[规划总览](../design/planning.md)与[规划内核](planning-kernel.md)。旧 DuckDB 全查询规划器、独立 PP 优化库及其专用测试已删除。
 
 <a id="可选优化的独立开关"></a>
+## 可选优化的独立开关
+
+每个开关只交给实际选择该优化的组件。关系规则不得同时改写 DuckDB 的禁用集合，物理候选关闭仍须满足分布、顺序和求值域要求。无对应实现的旧名称在解析时拒绝。用法、默认值和迁移见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。
+
+- [查询准备](../../modules/query/integration/src/native_read_planning.cpp)在新 SQLConf 的 `spark.sql.optimizer.excludedRules` 追加全限定规则名。[Optimizer::batches](../../modules/query/catalyst/src/optimizer/optimizer.cpp) 跨批次排除并保护必要规则。其他合法改写仍可产生相似计划。AQE 的独立排除配置不变。
+- [SpecialLimits::plan_take_ordered](../../modules/query/execution/src/spark_strategies.cpp) 只接受小于阈值的候选。关闭时将查询的物理 Planner 阈值设为零，沿已有 Sort 和 Limit 路径规划。保留逻辑 Window 的独立规则和必要物理准备。
+- [Master 规划实例](../../modules/query/native_fragment/src/runtime.cpp)使用固定 DuckDB 禁用集合，查询策略不随 Task 下发。原 distributed-grouping-sets 只覆盖内核配置，closed-input-pushdown 无生产消费者。InjectRuntimeFilter 在缺失 [Session 后端](../../modules/query/execution/include/lemo/execution/query_execution.hpp) 时[保留原计划](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)。独立的 [runtime-filter](query-parameters.md#group-filter-check) 控制广播键域行过滤。
+
+**OPT-SWITCH-01**（Bug，logical-optimizer，查询规划，L1）。基线 `5d7014ae8` 的注册和生产消费者静态核对确认全局开关落入 DuckDB 或未被读取。范围为原 12 个名称及调用方，不新增 Bloom 后端、执行阶段或协议。关闭条件为规则调用、内核隔离、物理回退、语义结果及旧参数拒绝通过验证和独立审查。依据为固定 Spark 4.0.1 [Optimizer](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)、[规则排除测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/OptimizerRuleExclusionSuite.scala) 和 [SpecialLimits](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)。本地适配保留 CLI 短名和查询级 Planner 设置。验证入口为 [native_optimizer_rules、native_read_planning](../../modules/query/integration/tests/native_read_planning_test.cpp)、[native_fragment_codec](../../modules/query/native_planning/tests/fragment_codec_test.cpp) 与 PG 对照场景。待同步总览。
+
 <a id="exchange-复用候选证明"></a>
 <a id="join-的复合等值键路由"></a>
 <a id="普通-window-的复合路由"></a>

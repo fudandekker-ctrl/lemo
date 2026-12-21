@@ -16,6 +16,7 @@
 #include <duckdb/parser/statement/create_statement.hpp>
 #include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/planner/binder.hpp>
+#include <chrono>
 #include <mutex>
 #include <algorithm>
 #include <limits>
@@ -200,6 +201,24 @@ DuckDBExecutor::~DuckDBExecutor() {
 }
 
 namespace executor_detail {
+// Only the synchronous consumer drains the whole stream here. Keep one
+// constant-size observation per query, including the Fetch that reaches EOF.
+struct FetchTiming {
+    using Clock = std::chrono::steady_clock;
+    Clock::duration elapsed{};
+    uint64_t calls = 0;
+
+    void emit(const QueryStats &stats) const noexcept {
+        capture_log([&] {
+            LogRecord record("worker", "native_plan", "DEBUG", "native_fetch_timing");
+            record.field("trace_parent", current_rpc_trace_parent())
+                .field("fetch_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()))
+                .field("fetch_calls", calls).field("batches", stats.batches);
+            emit_log(std::cerr, std::move(record));
+        });
+    }
+};
+
 // Shared native engine path for the synchronous consumer and owned pull cursor.
 // The synchronous path retains unique chunks and adds no per-batch lease work.
 class NativeQueryState {
@@ -251,11 +270,18 @@ public:
         // Close after such a callback fails is idempotent.
         try { close(); } catch (...) {}
     }
-    duckdb::unique_ptr<duckdb::DataChunk> fetch() {
+    duckdb::unique_ptr<duckdb::DataChunk> fetch(FetchTiming *timing = nullptr) {
         if (finished_) return {};
         check();
         duckdb::unique_ptr<duckdb::DataChunk> chunk;
-        try { chunk = result_->Fetch(); }
+        try {
+            const auto start = timing ? FetchTiming::Clock::now() : FetchTiming::Clock::time_point{};
+            chunk = result_->Fetch();
+            if (timing) {
+                timing->elapsed += FetchTiming::Clock::now() - start;
+                ++timing->calls;
+            }
+        }
         catch (const duckdb::Exception &error) {
             fail(error.what(), DuckDBQueryPhase::Fetch, native_error_type(duckdb::ErrorData(error).Type()));
         }
@@ -310,11 +336,14 @@ private:
 QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
                                 const std::function<bool(duckdb_data_chunk)> &consume) {
     executor_detail::NativeQueryState state(*this, plan);
-    while (auto chunk = state.fetch()) {
+    executor_detail::FetchTiming timing;
+    const bool trace = lemo_query_trace_enabled();
+    while (auto chunk = state.fetch(trace ? &timing : nullptr)) {
         if (consume && !consume(reinterpret_cast<duckdb_data_chunk>(chunk.get()))) {
             request_cancel(); throw Cancelled();
         }
     }
+    if (trace) timing.emit(state.stats());
     return state.stats();
 }
 

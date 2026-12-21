@@ -62,6 +62,14 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 文件绑定阶段保留完整物理 Schema 预检：后续文件的列名、顺序或类型错误必须在交付结果前失败。单文件复用已绑定的逻辑扫描，多文件保留一个原生集合扫描，避免关系构造时隐式绑定和输入替换时重复绑定。私有状态扫描缓存已验证的原生绑定模板，每次执行复制绑定数据，不能共享 Reader 游标；元数据校验不改为逐行预检。因此多文件仍需完成 Schema 预检，不承诺消除所有首批等待。依据固定 DuckDB v2.0.0 的 `TableFunctionRelation`、`MultiFileBindData::Copy` 和 Parquet 绑定 Schema 测试；保留 lemo 更严格的完整 Schema 契约，未执行上游测试。
 
+单次 Task 片段恢复中，输入核对、输出签名检查和事务内计划恢复共用同一连接解码的 I/O 布局。DuckDB v2.0.0 的 `Binder::BindLogicalType` 只解析含 `UNBOUND` 的类型。发现这类字段（含嵌套字段）时，各检查点仍重新解码和绑定。每次均复核绑定环境并创建 Binder 检查深度。逻辑计划仍由 DuckDB 在恢复事务内反序列化，核对实际来源和结果类型。布局不跨片段、连接或重试保留。
+
+Worker 通过 DuckDB v2.0.0 的 `TableFunctionRelation::GetTableRef` 和 `Binder::Bind(TableRef &)` 直接绑定片段的 Parquet 扫描。按返回顺序显式填充 `LogicalGet` 的全部列号，包含范围读取显式启用的行号，再核对类型。保留字段 ID 映射、完整物理列预检及上层的过滤和投影。私有状态读取只复用验证后的扫描绑定，各次扫描仍有独立的读取状态。
+
+Worker 在片段恢复事务内用 DuckDB v2.0.0 的 `LogicalPlanStatement` 初始化表索引分配器，再用同一分配器绑定本次独占的普通文件输入。最后一次引用直接接收计划，先前各次引用仍用 `LogicalOperatorDeepCopy` 独立复制并重映射索引。一般跨连接输入仍独立复制。保留来源校验、列映射和计划验证，遵循 Spark 4.0.1 的 `FileSourceScanExec` / `FileScanRDD` 各次读取独立的语义，读取和绑定仍由 DuckDB 完成。
+
+Worker 对单输出、无共享和拼接、每个节点恰好被消费一次的普通执行区域，在片段内再核对每个输入代理只出现一次。各本地连接独立恢复并绑定文件，仅共用 DuckDB 的表索引分配器。参照 DuckDB v2.0.0 的 `CTEInlining::Inline` 和 `LogicalOperatorDeepCopy`，按后序收集新片段和新扫描的表索引，先排除歧义，再由 `TableBindingReplacer` 更新列引用。接入的上游子树已有独立索引，直接转移给消费方或唯一 Shuffle 输出，保留投影、绑定环境检查及各连接到查询结束的生命周期。无法证明安全的算子、索引冲突、私有输入或重复代理从当前片段起沿用原复制路径。恢复或输出失败仍终止本次尝试，重试从不可变片段重新恢复。
+
 私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
 
 
@@ -130,7 +138,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再唤醒原维护线程推进查询清理；读者退出回调不执行物理回收，异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
 
-执行中的私有输入使用 InputCleanup 持有暂存租约；此路径沿原执行者独占约束在 Worker 状态锁外安装持有，守卫的位置仍晚于暂存预留、早于下载与原生读者。下载、计算及相关读者先退出，守卫再删除私有输入；删除失败记录原诊断并保留租约。执行退出由 TaskRuntime 请求后续清理，不能因执行槽已释放就提前归还磁盘额度。
+Worker 在本地借用、内存预取、广播复用和物理输入去重后，按实际私有下载请求建立磁盘暂存。没有这类请求时，仅保留任务目录，不创建私有输入目录、不查询输入磁盘余量或申请零字节租约。存在请求时仍按完整清单检查总量和最大块，预留后复核可用空间，零字节请求仍由磁盘窗口拒绝。执行中的私有输入使用 InputCleanup 持有暂存租约；此路径沿原执行者独占约束在 Worker 状态锁外安装持有，守卫的位置仍晚于暂存预留、早于下载与原生读者。下载、计算及相关读者先退出，守卫再删除私有输入；删除失败记录原诊断并保留租约。执行退出由 TaskRuntime 请求后续清理，不能因执行槽已释放就提前归还磁盘额度。
 
 `CloseQuery` 只在原状态锁内登记关闭、围栏后续接纳并取消未退出任务，随后唤醒已有 retained reaper；RPC 不释放广播缓存、不遍历删除 Task 目录，也不等待读者排空。首次关闭及未完成清理的重复请求返回 `draining`；只有 reaper 确认回收完成后才返回 `closed`，重复确认不重新登记清理。空查询同样经过后台确认。元信息/传输读者退出仅唤醒维护线程。关闭标记的既有保留窗口、取消状态与注册身份不变。
 
@@ -194,6 +202,8 @@ flowchart TD
 | [原生片段执行](../../modules/cluster/worker/src/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
 | [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+
+Parquet 扩展的加载状态由当前 DuckDB 实例管理。每个 Writer 在独立 sink 连接上检查 `DatabaseInstance::ExtensionIsLoaded`。尚未加载时执行 `LOAD parquet`，由 DuckDB 处理并发加载和失败；已加载时保留 DuckDB 2.0.0 `PhysicalLoad` 的连接搜索路径刷新，省去重复提交 SQL。两个路径都为本次写出单独开启事务、查找并校验 COPY 回调、按输出 Schema 绑定。
 
 原生提交边界保留 Task 声明的完整输出列绑定。独立逻辑树的根尚无最终 Projection 时，`DuckDBExecutor` 在 `Submit` 前用原生列引用建立输出投影，表索引在整棵树的既有索引之外分配；已有根投影继续复用。局部优化可以增加辅助分组键或重写 Window，但结果必须仍是提交时选定的列、顺序和类型。批次宽度、类型及 NULL 合同检查保持严格，不在 Fetch 后截列，不关闭局部优化，也不引入新的物化或编码。
 

@@ -17,23 +17,103 @@ void ok(iceberg::Status value) { if (!value) throw std::runtime_error(value.erro
 template<class Action> void error_code(MetadataErrorCode code, Action action) { try { action(); FAIL() << "expected metadata error"; } catch (const MetadataError &error) { EXPECT_EQ(error.code, code); } }
 TEST(InternalProviderUnit, FixedDescriptionReadsOnlyCapturedMetadataAndKeepsSchemaLayoutIdentity) {
     auto io = std::make_shared<lemo::test::IcebergMemoryIO>(); io->state->files["/fixed/v1.metadata.json"] = metadata;
+    provider_description_detail::Cache cache;
     InternalIcebergProvider::DescriptionRead captured{"catalog-id", {}, io, true};
     captured.description.table.table = {"local", "analytics", "orders"}; captured.description.table.table_id = "catalog-table-id";
     captured.description.table.metadata = "/fixed/v1.metadata.json"; captured.description.table.revision = 7;
-    const auto result = provider_description_detail::read(captured);
+    const auto result = provider_description_detail::read(captured, cache);
     EXPECT_EQ(result.table.table_id, "catalog-table-id"); EXPECT_EQ(result.table.revision, 7);
     EXPECT_EQ(result.source_identity, uuid); EXPECT_EQ(result.definition_version, "/fixed/v1.metadata.json");
     EXPECT_EQ(result.table.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}})); EXPECT_EQ(result.table.location, "/tables/orders");
     EXPECT_EQ(result.table.snapshot, 0); EXPECT_EQ(result.layout.default_spec_id, 0); ASSERT_EQ(result.layout.specs.size(), 1u);
-    captured.schema = false; const auto layout = provider_description_detail::read(captured); EXPECT_TRUE(layout.table.schema.empty()); EXPECT_EQ(layout.source_identity, uuid);
+    captured.schema = false; const auto layout = provider_description_detail::read(captured, cache); EXPECT_TRUE(layout.table.schema.empty()); EXPECT_EQ(layout.source_identity, uuid);
 }
 TEST(InternalProviderUnit, DescriptionPropagatesIoFailureAndCancellationWithoutOpeningAnotherMetadataUri) {
     auto io = std::make_shared<lemo::test::IcebergMemoryIO>(); io->state->files["/fixed/v1.metadata.json"] = metadata;
+    provider_description_detail::Cache cache;
     InternalIcebergProvider::DescriptionRead captured{"catalog-id", {}, io, true}; captured.description.table.metadata = "/fixed/v1.metadata.json";
-    io->state->failures.insert("input"); error_code(MetadataErrorCode::IO, [&] { provider_description_detail::read(captured); });
+    ASSERT_EQ(provider_description_detail::read(captured, cache).source_identity, uuid);
+    io->state->failures.insert("input"); error_code(MetadataErrorCode::IO, [&] { provider_description_detail::read(captured, cache); });
     io->state->failures.clear(); io->state->events.clear();
-    EXPECT_THROW(provider_description_detail::read(captured, [] { throw std::runtime_error("cancelled"); }), std::runtime_error); EXPECT_TRUE(io->state->events.empty());
-    EXPECT_EQ(provider_description_detail::read(captured).source_identity, uuid);
+    EXPECT_THROW(provider_description_detail::read(captured, cache, [] { throw std::runtime_error("cancelled"); }), std::runtime_error); EXPECT_TRUE(io->state->events.empty());
+    EXPECT_EQ(provider_description_detail::read(captured, cache).source_identity, uuid);
+}
+TEST(InternalProviderUnit, RepeatedDescriptionUsesCurrentIdentityAndRereadsExactBytes) {
+    provider_description_detail::Cache cache;
+    auto io = std::make_shared<lemo::test::IcebergMemoryIO>();
+    InternalIcebergProvider::DescriptionRead captured{"catalog-id", {}, io, true};
+    auto &table = captured.description.table;
+    table.metadata = "/fixed/v1.metadata.json";
+    io->state->files[table.metadata] = metadata;
+    auto read = [&] { return provider_description_detail::read(captured, cache); };
+    auto first = read();
+    ASSERT_EQ(first.table.schema.size(), 1u);
+    first.table.schema.front().name = "mutated";
+    const auto entry = cache.find(metadata, true);
+    ASSERT_TRUE(entry);
+    table.table_id = "new-table";
+    table.revision = 8;
+    table.ownership = "managed";
+    table.metadata = "/fixed/v2.metadata.json";
+    io->state->files[table.metadata] = metadata;
+    const auto again = read();
+    EXPECT_EQ(cache.find(metadata, true), entry);
+    EXPECT_EQ(again.table.table_id, table.table_id);
+    EXPECT_EQ(again.table.revision, table.revision);
+    EXPECT_EQ(again.table.ownership, table.ownership);
+    EXPECT_EQ(again.definition_version, table.metadata);
+    EXPECT_EQ(again.table.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}}));
+    auto &events = io->state->events;
+    EXPECT_EQ(std::count(events.begin(), events.end(), "read"), 2);
+
+    // A second parse would return the original location. Seed a distinguishable
+    // value to verify the hit path independently of duplicate suppression.
+    provider_description_detail::Cache seeded;
+    auto sentinel = std::make_shared<provider_description_detail::Entry>(*entry);
+    sentinel->decoded.location = "/cached";
+    seeded.insert(std::move(sentinel));
+    EXPECT_EQ(provider_description_detail::read(captured, seeded).table.location, "/cached");
+    EXPECT_EQ(std::count(events.begin(), events.end(), "read"), 3);
+    captured.schema = false;
+    EXPECT_EQ(provider_description_detail::read(captured, seeded).table.location, "/tables/orders");
+    captured.schema = true;
+
+    auto &file = io->state->files.at(table.metadata);
+    file.replace(file.find("orders"), 6, "people");
+    EXPECT_EQ(read().table.location, "/tables/people");
+    file.front() = '!';
+    error_code(MetadataErrorCode::Validation, read);
+    EXPECT_FALSE(cache.find(file, true));
+    io->state->files.erase(table.metadata);
+    error_code(MetadataErrorCode::NotFound, read);
+}
+TEST(InternalProviderUnit, DescriptionCacheBoundsRetentionAndKeepsCodecValidation) {
+    using provider_description_detail::Cache;
+    Cache cache;
+    auto io = std::make_shared<lemo::test::IcebergMemoryIO>();
+    InternalIcebergProvider::DescriptionRead captured{"catalog-id", {}, io, true};
+    auto &uri = captured.description.table.metadata;
+    uri = "/fixed/v1.metadata.json";
+    auto read = [&] { return provider_description_detail::read(captured, cache); };
+    auto &file = io->state->files[uri];
+    file = metadata;
+    for (size_t i = 0; i <= Cache::capacity; ++i) {
+        ASSERT_EQ(read().source_identity, uuid);
+        ASSERT_TRUE(cache.find(file, true));
+        file.push_back(' ');
+    }
+    EXPECT_FALSE(cache.find(metadata, true));
+    file.resize(Cache::max_json_bytes + 1, ' ');
+    EXPECT_EQ(read().source_identity, uuid);
+    EXPECT_FALSE(cache.find(file, true));
+    uri = "/fixed/v1.gz.metadata.json";
+    io->state->files[uri] = metadata + " ";
+    ASSERT_TRUE(cache.find(io->state->files[uri], true));
+    EXPECT_THROW(read(), MetadataError);
+    uri = "/fixed/invalid";
+    io->state->events.clear();
+    error_code(MetadataErrorCode::Validation, read);
+    EXPECT_TRUE(io->state->events.empty());
 }
 TEST(InternalProviderUnit, PublicSchemaConversionPreservesIdNameNullabilityAndRejectsNestedTypes) {
     iceberg::Schema input({iceberg::SchemaField::MakeRequired(9, "id", std::make_shared<iceberg::LongType>()), iceberg::SchemaField::MakeOptional(2, "name", std::make_shared<iceberg::StringType>())});

@@ -1,11 +1,94 @@
 """Mutation contracts for native numeric oracles and query descriptions."""
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock, patch
 import unittest
 import shlex
 
 from pg_native_query_checks import assert_native_numeric_bag, make_checks
+from pg_native_query_counts import check_count_arities
+from pg_resident_values import _check_projections, _check_single_row, check_basic_typed_comparisons
+from resident_shared_cases import COUNT_ARITY_BATCHES, can_share_native_case
 from metadata_scan_evidence import assert_hash_join_plan, assert_hash_join_routes
+
+
+class ResidentProjectionTests(unittest.TestCase):
+    def test_all_numeric_comparison_pairs_keep_each_operator(self):
+        kinds = ('SMALLINT', 'INTEGER', 'BIGINT', 'NUMERIC(12,2)', 'REAL', 'DOUBLE PRECISION')
+        operators = ('=', '<>', '!=', '<', '<=', '>', '>=', 'IS DISTINCT FROM', 'IS NOT DISTINCT FROM')
+        with patch('pg_resident_values._check_projections') as check:
+            check_basic_typed_comparisons(Mock())
+        actual = [expr for call in check.call_args_list for expr, _ in call.args[2]
+                  if expr.startswith('CAST(amount AS ')]
+        self.assertCountEqual(actual, [
+            f'CAST(amount AS {left}) {operator} CAST(2 AS {right})'
+            for left in kinds for right in kinds for operator in operators
+        ])
+
+    def test_projection_rejects_missing_extra_reordered_and_null_results(self):
+        cases = [('a', ['x', None]), ('b', [None, 'y'])]
+        _check_projections(Mock(return_value=[['x', None], [None, 'y']]), 't ORDER BY id', cases)
+        for rows in ([], [['x', None]], [['x'], [None]], [['x', None, None], [None, 'y', None]],
+                     [[None, 'y'], ['x', None]], [['x', None], [None, None]]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                _check_projections(Mock(return_value=rows), 't ORDER BY id', cases)
+
+    def test_decimal_batch_checks_the_partial_last_group(self):
+        cases = [(str(i), Decimal(i)) for i in range(17)]
+        first = [[str(i) + '.00' for i in range(16)]]
+        for last in ('16.01', None):
+            with self.subTest(last=last), self.assertRaises(AssertionError):
+                _check_single_row(Mock(side_effect=[first, [[last]]]), 't', cases, convert=Decimal)
+        _check_single_row(Mock(side_effect=[first, [['16.00']]]), 't', cases, convert=Decimal)
+
+
+class CountArityTests(unittest.TestCase):
+    def test_runner_can_select_each_registered_range(self):
+        from e2e_case_selection import declared_workflow_cases
+        from run_tests import source_tests
+        commands, _ = source_tests(Path(__file__).resolve().parents[1])
+        for kind in ('aggregate', 'window', 'distinct'):
+            command = commands['pg_native_query_counts_arity_' + kind]
+            selected = declared_workflow_cases(shlex.split(command))
+            expected = [case for case, (family, _) in COUNT_ARITY_BATCHES.items() if family == kind]
+            self.assertCountEqual(selected, expected)
+
+    def test_batches_cover_each_signature_once(self):
+        seen = {'aggregate': [], 'window': [], 'distinct': []}
+        for case, (kind, arities) in COUNT_ARITY_BATCHES.items():
+            with self.subTest(case=case):
+                self.assertEqual(case, f'{kind}_arity_{arities[0]}_to_{arities[-1]}')
+                self.assertTrue(can_share_native_case('native-query-counts', case))
+                seen[kind].extend(arities)
+                distinct = kind == 'distinct'
+                window = kind == 'window'
+                query = Mock(return_value=[['3' if distinct else '4'] * len(arities)] * (6 if window else 1))
+                self.assertTrue(check_count_arities(None, query, case))
+                query.assert_called_once()
+                sql = query.call_args.args[0]
+                self.assertEqual(sql.count('COUNT('), len(arities))
+                self.assertEqual(sql.count('business.native_values'), 1)
+                for n in arities:
+                    pair = ['user_id', 'key_amount' if distinct else 'amount']
+                    args = ','.join((pair * 50)[:n])
+                    if distinct:
+                        self.assertIn(f'COUNT(DISTINCT {args}) AS d{n}', sql)
+                    else:
+                        suffix = ' OVER ()' if window else ''
+                        self.assertIn(f'COUNT({args}){suffix} AS n{n}', sql)
+        self.assertEqual(seen['aggregate'], list(range(4, 100)))
+        self.assertEqual(seen['distinct'], list(range(4, 100)))
+        self.assertEqual(seen['window'], list(range(2, 101)))
+
+    def test_batches_reject_missing_or_wrong_results(self):
+        for case, rows in (
+            ('window_arity_98_to_100', [['4'] * 3] * 5),
+            ('window_arity_98_to_100', [['4'] * 3] * 5 + [['4', '4', None]]),
+            ('aggregate_arity_4_to_7', [['4'] * 3]),
+            ('distinct_arity_96_to_99', [['3', '4', '3', '3']]),
+        ):
+            with self.subTest(case=case, rows=rows), self.assertRaises(AssertionError):
+                check_count_arities(None, Mock(return_value=rows), case)
 
 
 class MetadataHashJoinEvidenceTests(unittest.TestCase):
@@ -142,6 +225,22 @@ class NativeNumericOracleTests(unittest.TestCase):
         self.rejects([['1.5']], [(1,)], ['INTEGER'])
         self.rejects([['bad']], [(1.0,)], ['DOUBLE'])
         self.rejects([], [], ['VARCHAR'])
+
+    def test_orders_join_reference_is_lazy_and_local_to_one_case(self):
+        def reference(db):
+            return make_checks(query=None, db=db, file='/orders.parquet', native_files={},
+                               root=Path('/unused'), explain_native=None, literal=repr)[-1]
+
+        db = Mock()
+        db.execute.return_value.fetchall.side_effect = [[(1, None), (1, None)], [(2, 3)]]
+        first = reference(db)
+        db.execute.assert_not_called()
+        self.assertEqual(first(), [['1', None], ['1', None]])
+        self.assertEqual(first(), [['1', None], ['1', None]])
+        db.execute.assert_called_once()
+        self.assertEqual(db.execute.call_args.args[0].count("read_parquet('/orders.parquet')"), 2)
+        self.assertEqual(reference(db)(), [['2', '3']])
+        self.assertEqual(db.execute.call_count, 2)
 
     def test_factory_preserves_reference_types_and_parameters(self):
         class Reference:

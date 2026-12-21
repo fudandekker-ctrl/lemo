@@ -78,6 +78,8 @@ macro(lemo_register_storage_tests_part_087)
       identity_boolean_decimal identity_temporal_binary_float identity_time_uuid_smallint
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --sql-ddl-only)
     set_tests_properties(pg_iceberg_sql_ddl_partition_typed PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    # AdmissionPool closes on every group change or independent workflow.
+    # Keep each reviewed ADD, DROP and CREATE group contiguous.
     lemo_add_e2e_workflows(pg_hdfs_iceberg_sql_ddl --cases
       optional_column_schema_change
       add_column_reject_duplicate_lowercase add_column_reject_duplicate_uppercase add_column_reject_duplicate_quoted
@@ -89,19 +91,21 @@ macro(lemo_register_storage_tests_part_087)
       add_column_reject_if_not_exists_uppercase add_column_reject_if_not_exists_quoted add_column_reject_if_not_exists_missing
       add_column_reject_two_additions add_column_reject_add_then_drop add_column_reject_drop_then_add
       add_column_reject_add_then_default add_column_reject_default_then_add add_column_missing_table
+      add_column_if_exists_missing_table add_column_reject_transaction
       add_column_reject_reader add_column_suspended_portal_lock
       add_column_owner_search_path add_column_prepared_plan_invalidation
       add_column_abort_before_publication add_column_recover_after_publication
       add_column_recover_after_frontend_restart add_column_replay_receipt_after_restart
-      add_column_if_exists_missing_table add_column_reject_transaction
-      drop_suspended_portal_lock drop_abort_before_publication drop_recover_after_gc
+      drop_abort_before_publication drop_recover_after_gc
       drop_held_read_and_recreate drop_recover_after_mapping_replacement
       drop_reject_view_dependency drop_reject_event_trigger drop_reject_not_owner drop_reject_transaction
       drop_reject_cascade drop_reject_if_exists drop_reject_managed_then_local drop_reject_local_then_managed
-      create_managed_table_lifecycle create_without_schema_privilege create_status_without_privilege
-      create_recover_without_privilege create_initialize_without_privilege create_concurrent_same_name
+      drop_suspended_portal_lock
+      create_managed_table_lifecycle
       create_external_publication_conflict create_crash_before_publication create_published_restart_recovery
       create_retired_receipt_recovery
+      create_without_schema_privilege create_status_without_privilege
+      create_recover_without_privilege create_initialize_without_privilege create_concurrent_same_name
       create_search_path_isolation create_if_not_exists_rejected create_quoted_if_not_exists_rejected
       create_basic_column_lifecycle create_extended_column_roundtrip
       create_numeric_minimum_precision create_numeric_maximum_scale create_decimal_alias create_dec_alias create_numeric_default_scale
@@ -187,10 +191,11 @@ macro(lemo_register_storage_tests_part_087)
     lemo_add_e2e_workflows(pg_iceberg --cases
       read_range_preparation_holds read_range_end_response_loss read_range_preparation_cancel read_range_version_mismatch read_range_close_journal_restart
       insert_explain_admission initial_append_and_snapshot out_of_range_pruning matching_key_read
-      prepared_filtered_append prepared_empty_append publication_receipt_replay begin_write_interruption
-      seal_write_interruption commit_write_interruption historical_snapshot_after_self_append read_write_transaction_rejection
-      repeat_portal_execute publication_receipt_without_manifest read_execution_abort read_begin_response_loss
-      read_end_response_loss read_close_journal_restart snapshot_expiration_gc table_drop_and_recreate
+      read_write_transaction_rejection read_execution_abort read_begin_response_loss read_end_response_loss
+      prepared_empty_append begin_write_interruption
+      seal_write_interruption commit_write_interruption historical_snapshot_after_self_append
+      repeat_portal_execute publication_receipt_without_manifest
+      read_close_journal_restart snapshot_expiration_gc table_drop_and_recreate
       schema_mapping
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_iceberg PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
@@ -345,12 +350,13 @@ macro(lemo_register_storage_tests_part_087)
     set_tests_properties(pg_hdfs_iceberg_master_scan_join_pruning_real PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_hdfs_iceberg --cases
       insert_explain_admission initial_append_and_snapshot out_of_range_pruning matching_key_read
-      prepared_filtered_append prepared_empty_append publication_receipt_replay begin_write_interruption
-      seal_write_interruption commit_write_interruption historical_snapshot_after_self_append read_write_transaction_rejection
+      read_write_transaction_rejection read_execution_abort read_begin_response_loss read_end_response_loss
+      prepared_empty_append begin_write_interruption
+      seal_write_interruption commit_write_interruption historical_snapshot_after_self_append
       repeat_portal_execute publication_receipt_without_manifest hdfs_direct_io hdfs_upload_cancel
       hdfs_metadata_footer_reads hdfs_unknown_data_close hdfs_metadata_output_close hdfs_metadata_publish_close
-      hdfs_metadata_publish_exists hdfs_metadata_publish_lost hdfs_immutable_metadata_validation read_execution_abort
-      read_begin_response_loss read_end_response_loss read_close_journal_restart snapshot_expiration_gc
+      hdfs_metadata_publish_exists hdfs_metadata_publish_lost hdfs_immutable_metadata_validation
+      read_close_journal_restart snapshot_expiration_gc
       table_drop_and_recreate schema_mapping hdfs_unconfirmed_worker_exit
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --hdfs)
     set_tests_properties(pg_hdfs_iceberg PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)

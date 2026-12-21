@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_like.hpp"
@@ -21,7 +22,6 @@
 #include <duckdb/planner/expression/bound_lambda_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include <duckdb/planner/expression_iterator.hpp>
 
 namespace lemo {
 namespace c = catalyst;
@@ -170,51 +170,6 @@ Native multi_template(d::Connection &connection, const Types &types, const Patte
     return result;
 }
 
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version == b.version && a.build == b.build && a.payload == b.payload &&
-        a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable == b.properties.foldable &&
-        a.properties.consistent == b.properties.consistent && a.properties.volatile_expression == b.properties.volatile_expression &&
-        a.properties.can_throw == b.properties.can_throw;
-}
-bool same_kernels(const d::Expression &a, const d::Expression &b) {
-    if (a.GetExpressionClass() != b.GetExpressionClass() || !a.Equals(b) ||
-        !a.GetReturnType().EqualsIncludingCollation(b.GetReturnType())) return false;
-    const auto *af = dynamic_cast<const d::BoundFunctionExpression *>(&a);
-    const auto *bf = dynamic_cast<const d::BoundFunctionExpression *>(&b);
-    if (bool(af) != bool(bf)) return false;
-    if (af) {
-        if (!(af->Function().GetCallbacks() == bf->Function().GetCallbacks()) ||
-            !(af->Function().GetProperties() == bf->Function().GetProperties())) return false;
-        if (bool(af->BindInfo()) != bool(bf->BindInfo())) return false;
-        if (af->BindInfo() && !af->BindInfo()->Equals(*bf->BindInfo())) return false;
-        const auto *al = dynamic_cast<const d::LambdaFunctionData *>(af->BindInfo().get());
-        const auto *bl = dynamic_cast<const d::LambdaFunctionData *>(bf->BindInfo().get());
-        if (bool(al) != bool(bl)) return false;
-        if (al) {
-            const auto ae = al->GetLambdaExpression(), be = bl->GetLambdaExpression();
-            if (bool(ae) != bool(be) || (ae && !same_kernels(*ae, *be))) return false;
-        }
-    }
-    const auto *al = dynamic_cast<const d::BoundLambdaExpression *>(&a);
-    const auto *bl = dynamic_cast<const d::BoundLambdaExpression *>(&b);
-    if (bool(al) != bool(bl)) return false;
-    if (al) {
-        if (al->ParameterCount() != bl->ParameterCount() || bool(al->LambdaExpr()) != bool(bl->LambdaExpr()) ||
-            al->Captures().size() != bl->Captures().size()) return false;
-        if (al->LambdaExpr() && !same_kernels(*al->LambdaExpr(), *bl->LambdaExpr())) return false;
-        for (size_t i = 0; i < al->Captures().size(); ++i)
-            if (!same_kernels(*al->Captures()[i], *bl->Captures()[i])) return false;
-    }
-    // The ordinary iterator deliberately leaves lambda-local references alone.
-    // Kernel verification above explicitly enters both persisted body copies.
-    std::vector<const d::Expression *> left, right;
-    d::ExpressionIterator::EnumerateChildren(a, [&](const auto &child) { left.push_back(&child); });
-    d::ExpressionIterator::EnumerateChildren(b, [&](const auto &child) { right.push_back(&child); });
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i) if (!same_kernels(*left[i], *right[i])) return false;
-    return true;
-}
 
 class LikeDefinition final : public c::NativeLikeDefinition {
     using Fields = c::PlanningFields<c::QualifiedNative<Types>, char16_t, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string>;
@@ -243,15 +198,15 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const LikeDefinition *>(&other);
         return definition && stored_escape() == definition->stored_escape() && stored_arguments() == definition->stored_arguments() &&
-            stored_result() == definition->stored_result() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
+            stored_result() == definition->stored_result() && binding_detail::same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ std::hash<char16_t>{}(stored_escape()); }
     Native restore(d::Connection &connection) const {
         auto current = single_template(connection, stored_arguments(), stored_escape());
-        if (!same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
+        if (!binding_detail::same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("Like native binding environment changed");
         auto restored = restore_native_expression(connection, stored_snapshot());
-        if (!same_kernels(*current, *restored)) throw std::invalid_argument("Like native kernel changed");
+        if (!binding_detail::same_bound_kernels(*current, *restored)) throw std::invalid_argument("Like native kernel changed");
         return restored;
     }
 private:
@@ -293,17 +248,17 @@ public:
         const auto *definition = dynamic_cast<const MultiDefinition *>(&other);
         return definition && stored_patterns() == definition->stored_patterns() && stored_arguments() == definition->stored_arguments() &&
             stored_all() == definition->stored_all() && stored_negated() == definition->stored_negated() && stored_result() == definition->stored_result() &&
-            same_snapshot(stored_snapshot(), definition->stored_snapshot());
+            binding_detail::same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
     size_t hash_code() const override {
         return std::hash<std::string>{}(stored_snapshot().payload) ^ (size_t(stored_all()) << 1) ^ size_t(stored_negated());
     }
     Native restore(d::Connection &connection) const {
         auto current = multi_template(connection, stored_arguments(), stored_patterns(), stored_all(), stored_negated());
-        if (!same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
+        if (!binding_detail::same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("MultiLike native binding environment changed");
         auto restored = restore_native_expression(connection, stored_snapshot());
-        if (!same_kernels(*current, *restored)) throw std::invalid_argument("MultiLike native kernel changed");
+        if (!binding_detail::same_bound_kernels(*current, *restored)) throw std::invalid_argument("MultiLike native kernel changed");
         return restored;
     }
 private:

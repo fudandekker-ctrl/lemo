@@ -70,7 +70,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     auto task=task_for(mode,input,mode=="baseline" || mode=="finish-failure" || mode=="batch-conflict");
     if(consolidated)task.spec.output_ports.front()={0,OutputLayout::Hash,2,0,1};
     fault.key=remote_task_key(task.spec.identity);
-    fault.candidate.enabled=mode=="cancel" || mode=="batch-conflict";
+    fault.candidate.enabled=mode=="baseline" || mode=="cancel" || mode=="batch-conflict";
     fault.inputs.enabled=mode!="baseline";
     fault.maintenance.enabled=mode=="cleanup" || mode=="input-retry" || mode=="cancel";
     fault.fail_inputs=mode=="cleanup" || mode=="input-retry";fault.fail_removal=fault.fail_inputs.load();
@@ -78,7 +78,9 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     const auto root=base/mode;
     NetworkServer producer({"127.0.0.1",0},"127.0.0.1",base/(mode+"-producer"));
     producer.publish("selected",input);producer.start();
-    if(mode=="cleanup" || mode=="input-retry") {
+    // The unwind gate must intercept real private input cleanup. The
+    // direct-read baseline must reach publication with no staging at all.
+    if(fault.inputs.enabled) {
         const auto proof=fingerprint_local_file(input);
         task.spec.inputs={{"/network/input.parquet",proof.bytes}};
         task.files={{producer.endpoint(),"selected",proof.bytes,{},{},InputOrigin::ExchangeOutput}};
@@ -92,7 +94,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     NetworkClient client(worker.endpoint(),1000);
     const auto folder=root/("session-"+worker.incarnation())/"tasks"/fault.key;
     client.submit(worker.incarnation(),task);
-    if(mode=="cancel" || mode=="batch-conflict") {
+    if(fault.candidate.enabled) {
         fault.candidate.wait();
         require(fs::is_regular_file(folder/"output"/"manifest.txt"),"gate did not follow candidate rename");
         if(consolidated)require(fs::is_regular_file(folder/"output"/"port-0.data"),
@@ -101,7 +103,10 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
         require(status.state=="running" && !status.result && client.capacity(worker.incarnation()).running==1,
             "candidate was exposed before publication");
         absent(worker,object(task));
-        if(mode=="cancel") {
+        if(mode=="baseline") {
+            require(fault.staging.expired() && !fs::exists(folder/"inputs"),
+                "direct read acquired a private staging lease or directory");
+        } else if(mode=="cancel") {
             require(!client.close_query(worker.incarnation(),mode),"close acknowledged active candidate execution");
             require(fs::exists(folder/"output"),"close deleted active candidate output");
         } else worker.publish(object(task,1),input); // Conflict in the second key of one atomic batch.

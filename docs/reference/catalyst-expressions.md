@@ -648,11 +648,11 @@ Source companion 中的字符串 multipart parser 不迁入；前端传入已解
 <a id="equivalent-expressions"></a>
 ## EquivalentExpressions 与表达式等价分组
 
-[EquivalentExpressions](../../modules/query/catalyst/include/lemo/catalyst/expressions/equivalent_expressions.hpp) 与[实现](../../modules/query/catalyst/src/expressions/equivalent_expressions.cpp)以固定 Spark 4.0.1 `expressions/EquivalentExpressions.scala` 全文为依据：ExpressionEquals 使用 semanticEquals 和相同树高，ExpressionStats 保留首次表达式及可观察的可变使用计数。add_expr 非递归、可登记叶表达式；add_expr_tree 跳过 LeafExpression，已有父节点命中后停止孩子递归；非确定节点不归组，但其确定子表达式仍可参与树遍历。
+[EquivalentExpressions](../../modules/query/catalyst/include/lemo/catalyst/expressions/equivalent_expressions.hpp) 与[实现](../../modules/query/catalyst/src/expressions/equivalent_expressions.cpp)以固定 Spark 4.0.1 `expressions/EquivalentExpressions.scala` 全文为依据：表达式索引使用 `EquivalentExpressionMemberHash` 和 `EquivalentExpressionMemberEqual`，按语义哈希和树高分桶，并核对树高与语义相等性。ExpressionStats 保留首次表达式及可观察的可变使用计数。add_expr 非递归、可登记叶表达式；add_expr_tree 跳过 LeafExpression，已有父节点命中后停止孩子递归；非确定节点不归组，但其确定子表达式仍可参与树遍历。
 
 条件表达式使用 alwaysEvaluatedInputs 和 branchGroups，各分支独立建表求交、保留首分支计数，从最高公共子树开始移除再加入目标表；删除到零后按计数符号递归孩子，避免祖先与孩子重复计数。短路选项默认 false；开启时保留源代码普通节点 `skipForShortcut(expr).children` 与条件输入 `map(skipForShortcut)` 的差别。返回状态按高度升序，公共表达式筛选 count > 1。
 
-Scala trait 组成通过 LeafExpressionMarker 保留：LeafExpression、Attribute、OuterReference 和两个命名 lambda 变量拥有叶表达式身份；只有 LeafLike 的 DropField 及零孩子 CreateArray 不能误判为叶表达式。旧 ExpressionSet 等容器的结构比较器改名为 StructuralExpressionEquals，行为不变；它与本模块 semantic+height 的 ExpressionEquals 明确分开。
+Scala trait 组成通过 LeafExpressionMarker 保留：LeafExpression、Attribute、OuterReference 和两个命名 lambda 变量拥有叶表达式身份；只有 LeafLike 的 DropField 及零孩子 CreateArray 不能误判为叶表达式。ExpressionSet 等容器使用 `StructuralExpressionEquals` 做结构比较，与本模块的语义和树高比较分开。
 
 运行 Task 时的 PLAN_EXPRESSION 门禁和 JVM CodegenFallback 的遍历边界经显式 predicate 适配，避免表达式库依赖 RDD。in_running_task 应由消费者动态查询 TaskContext；默认是规划上下文，当前尚无 Worker 消费接线。is_codegen_fallback 只承接后端需要的遍历身份，默认空；本项目没有迁移 JVM eval/codegen，也没有把全部原生 UDF 当作 fallback。LAMBDA_VARIABLE 门禁对 add/get 和整个树入口一致；不为固定源码未声明此 pattern 的 NamedLambdaVariable 擅自添加它。
 

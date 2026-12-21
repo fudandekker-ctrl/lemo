@@ -132,7 +132,6 @@ inline const NativeTaskFragment &plan_native_fragment(const PlanStage &stage, co
 inline bool is_table_output(const PlanStage &stage) {
     return stage.table_output.has_value();
 }
-const Schema &table_output_schema(const PlanStage &stage);
 struct ExecutionPlan {
     std::vector<SourceSnapshot> snapshots;
     std::string strategy_reason;

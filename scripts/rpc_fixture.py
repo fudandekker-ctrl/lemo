@@ -53,7 +53,7 @@ def values():
 def convert(mode, data, cls=None):
     root = Path(__file__).resolve().parents[1]
     binary = Path(os.environ.get('LEMO_WIRE_FIXTURE', root/'build/test-runner/protocol_wire_fixture'))
-    if not binary.is_file():
+    if 'LEMO_WIRE_FIXTURE' not in os.environ and not binary.is_file():
         binary = root/'build/protocol_wire_fixture'
     result = subprocess.run([str(binary), mode], input=data.encode() if isinstance(data,str) else data,
                             capture_output=True, check=True).stdout

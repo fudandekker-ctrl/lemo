@@ -18,7 +18,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/catalyst/query_planning_tracker.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/plan/comparison.hpp"
@@ -151,6 +154,8 @@ void actual_native_owner_provenance() {
     check(observed && !observed->HasError(), "compile services must use the original Runtime database");
     auto configured=original.Query("SET SESSION dialect_compatibility_mode='SPARK'");
     check(configured && !configured->HasError(),"compile environment fixture configuration failed");
+    configured = original.Query("SET SESSION default_order='ASC'");
+    check(configured && !configured->HasError(), "compile environment fixture order setup failed");
     const auto expected_environment=capture_native_binding_environment(original);
     const auto bound_services=services.with_environment(original);
     auto inherited=bound_services.get()->open_compile_session();
@@ -160,6 +165,15 @@ void actual_native_owner_provenance() {
         "later RDD/AQE compile sessions changed the query environment");
     check(capture_native_binding_environment(compile_session->connection())!=expected_environment,
         "query-scoped compile services changed an unrelated session");
+    auto &held = inherited->connection();
+    auto changed = held.Query("SET SESSION default_order='DESC'");
+    check(changed && !changed->HasError(), "compile session order change failed");
+    rejects<std::invalid_argument>([&] { (void)inherited->connection(); });
+    check(capture_native_binding_environment(later->connection()) == expected_environment,
+        "a changed compile session affected an independent session");
+    auto restored = held.Query("SET SESSION default_order='ASC'");
+    check(restored && !restored->HasError() && &inherited->connection() == &held,
+        "restored compile session lost its original connection");
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(wrong_runtime, context); });
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(runtime, wrong_context); });
     auto ordinary_context = std::make_shared<NativeSparkContext>(&native_provenance_call_site);
@@ -502,6 +516,47 @@ void query_policy_configuration() {
                 check(bool(artifact.query.result_action_factory), "ordinary aggregation must retain a legal native Result action");
             }
         }
+    }
+    host.collect(); host.close();
+}
+void optimizer_rule_configuration() {
+    const TableDefinition fixed({"rules.parquet"}, {{1, "key", {TypeKind::BigInt}, false}});
+    const auto query = test::scan_query_fixture("source", fixed);
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
+    auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
+    e::PlanningHeapHost host;
+    const std::vector<std::pair<std::string, std::string>> rules{
+        {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
+        {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
+        {"window-group-limit", "InferWindowGroupLimit"}};
+    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "all", "none"}) {
+        NativePlanningOptions options;
+        for (const auto &[name, rule] : rules)
+            set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
+        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread = util::ThreadContext::bind_root();
+            auto configuration = prepared.configure(access);
+            auto connection = NativeReadConnectionAttachment::create(std::make_unique<duckdb::Connection>(runtime->database()));
+            auto session = NativeReadSession::create(access, connection, make_bound_native_read_catalog(access),
+                c::NodeFactory<Hints>::make(access), NativeReadSQLConfAttachment::acquire(prepared.conf),
+                c::NodeFactory<sql::ExperimentalMethods>::make(access),
+                c::NodeFactory<NativeSparkPlanRDDBackend>::make(access, services), make_native_read_log_diagnostics(access),
+                NativeReadCachePolicy::DisabledRegistration, std::move(configuration.session));
+            auto active = session->activate_query();
+            auto tracker = c::NodeFactory<c::QueryPlanningTracker>::make(access);
+            auto row = c::NodeFactory<c::OneRowRelation>::make(access);
+            auto result = session->optimizer()->execute_and_track(row, *tracker);
+            check(result->fast_equals(*row), "optimizer changed the one-row relation");
+            const auto calls = tracker->rules();
+            const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+            for (const auto &[name, rule] : rules) {
+                if (bool(calls.count(prefix + rule)) != (disabled != name && disabled != "all"))
+                    throw std::runtime_error("unexpected optimizer invocation for " + rule + " with disabled=" + disabled);
+            }
+            check(calls.count(prefix + "RewritePredicateSubquery"), "required predicate lowering must still run");
+        });
     }
     host.collect(); host.close();
 }
@@ -1478,10 +1533,15 @@ void default_pipeline_composition() {
                 {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
             for(unsigned profile=0;profile<8;++profile) {
                 auto query=test::window_terminal_query(source,profile);
-                const auto configured=[configuration,profile](e::PlanningOwnerAccess &access) {
+                NativePlanningOptions policy;
+                set_native_optimizer_rule(policy.optimizer, "distributed-topn", profile != 7);
+                const auto prepared = prepare_native_read_query(query, 2, policy, false, false, false);
+                const auto configured=[configuration, &prepared](e::PlanningOwnerAccess &access) {
                     auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;
-                    if(profile==7)result.session.planner.top_k_sort_fallback_threshold=1;return result;
+                    result.session.planner.top_k_sort_fallback_threshold =
+                        prepared.configure(access).session.planner.top_k_sort_fallback_threshold;
+                    return result;
                 };
                 auto planned = [&] {
                     try {
@@ -1551,9 +1611,14 @@ void default_pipeline_composition() {
                 result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
             };
             for(bool enabled:{true,false}) {
-                auto selected_conf=sql::internal::SQLConf::create_native_safe();selected_conf->set_conf_string("spark.sql.shuffle.partitions","4");
+                NativePlanningOptions policy;
+                set_native_optimizer_rule(policy.optimizer, "window-group-limit", enabled);
+                auto selected_conf = prepare_native_read_query(window, 4, policy, false, false, false).conf;
                 auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("");
-                if(!enabled){if(!excluded.empty())excluded+=',';excluded+="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}
+                if (const auto window_rules = selected_conf->optimizer_excluded_rules()) {
+                    if (!excluded.empty()) excluded += ',';
+                    excluded += *window_rules;
+                }
                 if(!excluded.empty())selected_conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
                 auto planned=application.compile(window,{{"window_source",source}},selected_conf,configured,
                     identity(),session_identity(),[]{},schema);
@@ -1910,6 +1975,33 @@ void mapped_required_read_contract() {
                 has_mapped_input |= input.parquet_read_schema == schema;
     check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
         "planning must preserve the IS NULL scan and its required field mapping");
+    // The same one-column projection must stop qualifying when the actual
+    // mapped read schema is duplicated across enough input files.
+    TableDefinition wide = mapped;
+    for (uint32_t id = 8; id < 39; ++id)
+        wide.schema.push_back({id, "col_" + std::to_string(id), {TypeKind::BigInt}, true});
+    wide.parquet_read_schema = wide.schema;
+    auto projection = test::scan_query_fixture("orders", wide);
+    auto &block = projection.native_blocks.front();
+    block.projections.resize(1);
+    block.output_schema.resize(1);
+    const auto eligible = [&] {
+        auto request_conf = sql::internal::SQLConf::create_native_safe();
+        auto result = application.compile(projection, {{"orders", wide}}, request_conf, configuration,
+            identity(), session_identity(), [] {}, block.output_schema);
+        size_t files = 0;
+        for (const auto &task : result.query.stages.at(0).tasks)
+            for (const auto &input : task.inputs) {
+                check(input.parquet_read_schema == wide.schema, "full physical mapping required per input");
+                ++files;
+            }
+        check(files == wide.files.size() && result.query.stages.size() == 1, "all mapped inputs in one stage");
+        return bool(capture_result_recipe(result, request_conf));
+    };
+    check(eligible(), "small mapped input should qualify for result reuse");
+    for (int i = 1; i < 96; ++i)
+        wide.files.emplace_back("mapped-source-" + std::to_string(i) + ".parquet");
+    check(!eligible(), "expanded per-file schema must exceed result reuse budget");
     auto incompatible = schema;
     incompatible.front().type = {TypeKind::Integer};
     rejects<ClusterQueryError>([&] {
@@ -2293,6 +2385,10 @@ int main(int argc,char **argv) {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
+        if (argc == 2 && std::string(argv[1]) == "--optimizer-rules") {
+            optimizer_rule_configuration();
+            return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--preparation-read") {
             preparation_result_consumption_contract();
             std::cout<<"Preparation result formal application contracts passed\n";return 0;

@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "../src/native_result_budget.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/catalog/metadata_client.hpp"
@@ -155,6 +156,26 @@ TEST(QueryPreparation, CopiedCallbacksKeepIndependentState) {
 
 TEST(QueryPreparation, CompilerPreservesSourceFailure) {
     compiler_preserves_source_failure();
+}
+
+TEST(QueryPreparation, ResultReuseChargesEveryFileSchema) {
+    using lemo::native_result_stage_detail::Budget;
+    const lemo::Schema fields{{1, "key", {}}, {2, "payload", {}}};
+    const size_t file_bytes = fields.size() * sizeof(lemo::ColumnField) + 10;
+    Budget budget(2 * file_bytes);
+    EXPECT_TRUE(budget.schema(fields));
+    EXPECT_TRUE(budget.schema(fields));
+    EXPECT_FALSE(budget.schema(fields));
+    Budget admission(256 * 1024);
+    lemo::Schema wide(256, fields.front());
+    ASSERT_TRUE(admission.schema(wide));
+    bool admitted = true;
+    for (size_t i = 1; i < 256 && admitted; ++i) admitted = admission.schema(wide);
+    EXPECT_FALSE(admitted);
+    EXPECT_FALSE(admission.charge(SIZE_MAX, sizeof(lemo::ColumnField)));
+    auto nested = fields;
+    nested.front().type.children.emplace_back();
+    EXPECT_FALSE(Budget(file_bytes).schema(nested));
 }
 
 int main(int argc, char **argv) {

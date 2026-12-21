@@ -3,6 +3,7 @@
 The pytest side owns the child process group.  The workflow child retains all normal
 fixture setup/cleanup and accepts only the reviewed, non-mutating case IDs.
 """
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ class FixtureTimings:
         try:
             temporary.write_text(json.dumps({'version': 1, 'status': status,
                 'total_seconds': time.monotonic() - self.started, 'phases': self.records,
-                'scope': 'fixture creation through cleanup; excludes Python startup/imports'}, indent=2) + '\n')
+                'scope': 'fixture creation through cleanup; excludes Python startup and pre-fixture imports'}, indent=2) + '\n')
             temporary.replace(self.path)
         except OSError as error:
             print('Fixture timing unavailable: ' + str(error), file=sys.stderr, flush=True)
@@ -91,7 +92,7 @@ def shared_command(command):
             if index + 1 >= len(args) or args.count('--metadata-binary') != 1:
                 return None
             metadata, args = args[index:index+2], args[:index] + args[index+2:]
-        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
+        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES, WINDOW_CASE_GROUPS
         if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
             return tuple([*args[:5], *metadata, '--shared-session-gucs']), args[6]
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
@@ -106,6 +107,9 @@ def shared_command(command):
             return tuple([*args[:-2], *metadata, '--shared-protocol-permissions']), args[-1]
         if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
             return tuple([*args[:-2], *metadata, '--shared-chain-oracle']), args[-1]
+        if args[6] in WINDOW_CASE_GROUPS:
+            group = WINDOW_CASE_GROUPS[args[6]][args[-1]]
+            return tuple([*args[:-2], *metadata, '--shared-window-group', group]), args[-1]
         return tuple([*args[:-2], *metadata]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None
@@ -187,9 +191,37 @@ class SharedEnvironment(SharedFixtureEnvironment):
 
 
 
+def full_partition_batches(commands):
+    """Combine only a complete, contiguous local selection with identical flags."""
+    from iceberg_shared_cases import FULL_PARTITION_CASES
+
+    def batch(command):
+        if '--master-scan' not in command:
+            return None
+        selected = shared_command(command)
+        if not selected:
+            return None
+        identity, _ = selected
+        if (identity[-2] != '--shared-family' or not identity[-1].startswith(('typed:', 'keys:'))
+                or any(flag in identity for flag in ('--hdfs', '--real-hdfs', '--webhdfs-read'))):
+            return None
+        return (*identity[:-1], identity[-1].split(':')[0] + ':all')
+
+    batches = {}
+    for identity, block in groupby(commands, batch):
+        if identity is None:
+            continue
+        entries = list(block)
+        cases = FULL_PARTITION_CASES[identity[-1]]
+        if len(entries) == len(cases) and {entry[-1] for entry in entries} == cases:
+            batches.update((tuple(entry), (identity, entry[-1])) for entry in entries)
+    return batches
+
+
 class SharedEnvironmentPool:
     def __init__(self, selected_commands=None):
         self.selected_commands = selected_commands
+        self.partition_batches = full_partition_batches(selected_commands or ())
         self.environments = {}
         self.broken = False
 
@@ -214,10 +246,13 @@ class SharedEnvironmentPool:
         existing = self.environments.get(selected[0]) if selected else None
         return seconds * len(cases) if cases and (existing is None or existing.closed) else seconds
 
+    def selection(self, command):
+        return self.partition_batches.get(tuple(command)) or shared_command(command)
+
     def run_if_supported(self, command, properties=None):
         if self.broken:
             raise RuntimeError('Shared fixture owner requires cleanup before another case can start')
-        selected = shared_command(command)
+        selected = self.selection(command)
         if selected is None:
             self.close()
             return False
@@ -247,7 +282,7 @@ class SharedEnvironmentPool:
                 'fixture': environment.root, 'seconds_by_phase': response['seconds_by_phase']}
 
     def finish_case(self, next_command):
-        selected = shared_command(next_command) if next_command is not None else None
+        selected = self.selection(next_command) if next_command is not None else None
         if selected is None or selected[0] not in self.environments:
             self.close()
 

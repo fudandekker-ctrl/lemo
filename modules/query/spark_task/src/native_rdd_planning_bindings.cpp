@@ -14,6 +14,7 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning_bindings.hpp"
+#include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
@@ -614,7 +615,23 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, NativeTakeOrderedScope scope,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
     require_native_metrics_full_input(node->child());
-    auto actual = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
+    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(parent);
+    // Only the exact detached origin of our internal Shuffle can supply
+    // an existing witness. An ordinary single-partition parent cannot.
+    const auto candidate = scope == NativeTakeOrderedScope::Final && shuffle && shuffle->take_ordered_origin() == node
+        ? access.cast<const NativeTakeOrderedPlanningRDD>(shuffle->parent())
+        : e::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
+    const bool reuse = candidate && candidate->phase_binding()->actual() == node;
+    // The direct parent's region is already detached. Keep a fresh TopK
+    // root, and validate the original node against both this copy and its
+    // parent below. A Final above an internal Shuffle has a different input.
+    auto actual = node;
+    if (!reuse) {
+        const bool internal = scope == NativeTakeOrderedScope::Final && shuffle &&
+            (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin());
+        actual = access.cast<const e::TakeOrderedAndProjectExec>(
+            internal ? clone_native_region(node) : native_rdd_compile_detail::copy_unary_region(node, *parent));
+    }
     const auto bounds = take_ordered_bounds(*node, scope);
     auto layout = prepare_native_rdd_output_layout(parent);
     auto orders = bind_take_ordered(connection, *node);
@@ -750,10 +767,6 @@ e::aggregate::AggregateExecRequest aggregate_request(const e::SparkPlan &node) {
     return aggregate_request_fields(static_cast<const e::aggregate::SortAggregateExec &>(node));
 }
 
-bool distinct_integer_key(const c::Attribute &key) {
-    return !key.data_type().HasAlias() && !key.type_annotations() &&
-        (key.data_type() == d::LogicalType::INTEGER || key.data_type() == d::LogicalType::BIGINT);
-}
 e::PlanningBorrow<const NativeBatchPlanningRDD> ordering_only_input(
         e::PlanningBorrow<const NativeBatchPlanningRDD> input) {
     auto access=e::CurrentAccess::get();
@@ -1000,12 +1013,12 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(clone_native_region(node)), false, parent, input_layout);
+    return prepare_actual(access, connection, native_rdd_compile_detail::copy_unary_region(node, *parent), false, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, NativeRDDOutputLayout::Ptr input_layout) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(clone_native_region(node)), true, parent, input_layout);
+    return prepare_actual(access, connection, native_rdd_compile_detail::copy_unary_region(node, *parent), true, parent, input_layout);
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
         d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,
@@ -1512,95 +1525,6 @@ void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection,
 
 
 namespace {
-void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
-        bool allow_equivalent_attributes = false) {
-    const c::AttributeSeq attributes(input);
-    for (const auto &order : orders) {
-        require(bool(order) && (allow_equivalent_attributes || order->same_order_expressions().empty()),
-            "native Window requires ordinary direct ordering keys");
-        c::Expression::Children keys{order->child()};
-        const auto equivalents = order->same_order_expressions();
-        keys.insert(keys.end(), equivalents.begin(), equivalents.end());
-        for (const auto &key : keys) {
-            const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(key);
-            const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
-            // FinishAnalysis removes SubqueryAlias without rewriting bound key qualifiers.
-            // Spark BindReferences resolves the actual ordinal by ExprId, not qualifier.
-            require(reference && ordinal>=0 && reference->data_type().EqualsIncludingCollation(input[size_t(ordinal)]->data_type()) &&
-                reference->metadata()==input[size_t(ordinal)]->metadata() &&
-                c::same_type_annotations(reference->type_annotations(),input[size_t(ordinal)]->type_annotations()) &&
-                (reference->nullable() || !input[size_t(ordinal)]->nullable()),
-                "native Window ordering lost its actual input attribute occurrence");
-            require(reference->data_type().EqualsIncludingCollation(order->child()->data_type()) &&
-                c::same_type_annotations(reference->type_annotations(), order->child()->type_annotations()),
-                "native Window equivalent order attribute changed its comparison type");
-        }
-    }
-}
-void metadata(const e::window::WindowExec &node) {
-    auto access=e::CurrentAccess::get();
-    require(!node.window_expressions().empty(),"native Window requires actual window expressions");
-    validate_native_basic_window_frames(node.window_expressions());
-    require(node.child() && node.child()->output_partitioning()->num_partitions()>0 &&
-        e::exchange::ValidateRequirements::validate_node(node),
-        node.partition_spec().empty()?"native Window requires its actual complete Single input and ordering":
-            "native Window requires its actual complete Hash input and ordering");
-    const auto input=node.child()->output();
-    std::vector<c::ExprId> ids;
-    for (const auto &attribute : input) {
-        require(attribute && std::find(ids.begin(),ids.end(),attribute->expr_id())==ids.end(),
-            "native Window first profile requires distinct actual input identities");
-        ids.push_back(attribute->expr_id());
-    }
-    const c::AttributeSeq attributes(input);
-    for(const auto &key:node.partition_spec()) {
-        const auto attribute=c::CurrentAccess::get().cast<const c::AttributeReference>(key);
-        const auto ordinal=attribute?attributes.index_of(attribute->expr_id()):-1;
-        // FinishAnalysis may remove the source qualifier while retaining the
-        // bound partition reference. Match the actual ExprId ordinal, preserving
-        // name/type/metadata/annotations and conservative input nullability.
-        require(attribute && ordinal>=0 && (attribute->nullable() || !input[size_t(ordinal)]->nullable()) &&
-            attribute->with_qualifier({})->with_nullability(input[size_t(ordinal)]->nullable())->fast_equals(
-                *input[size_t(ordinal)]->with_qualifier({})),
-            "native Window partition requires its exact direct input attribute");
-    }
-    direct_orders(node.order_spec(),input);
-    // Keep the actual child's equivalent attribute metadata; only the primary
-    // key is evaluated by the native restoration of Window's declared order.
-    direct_orders(node.output_ordering(),input,true);
-    for (const auto &named : node.window_expressions()) {
-        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
-        const auto expression=c::CurrentAccess::get().cast<const c::WindowExpression>(alias ? alias->child() : c::Expression::Ptr{});
-        require(alias && expression && expression->resolved(),"native Window requires an actual resolved Window Alias");
-        require(expression->window_spec()->partition_spec().size()==node.partition_spec().size() &&
-            expression->window_spec()->order_spec().size()==node.order_spec().size(),
-            "native Window expression specification differs from its actual operator");
-        for(size_t i=0;i<node.partition_spec().size();++i)
-            require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
-                "native Window expression PARTITION differs from its actual operator");
-        for (size_t i=0;i<node.order_spec().size();++i)
-            require(expression->window_spec()->order_spec()[i]->fast_equals(*node.order_spec()[i]),
-                "native Window expression ORDER differs from its actual operator");
-        const auto frame=e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
-        const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
-        const auto navigation=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
-        const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
-        const auto runtime=e::CurrentAccess::get().cast<const c::BoundValueWindow>(expression->window_function());
-        const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
-        const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
-            ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
-             (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
-             (runtime && runtime->function_name()!="ntile" && runtime->check_input_data_types().is_success()) ||
-             (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
-             (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                !aggregate->is_distinct())),
-            "native Window requires a bound function and its complete actual frame");
-        require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
-            "native Window result identity shadows an actual input/result");
-        ids.push_back(alias->expr_id());
-    }
-}
 template <class Node>
 e::PlanningBorrow<const c::HashPartitioning> window_hash_partitioning(
         const Node &node, const NativeBatchPlanningRDD &parent) {
@@ -1737,7 +1661,7 @@ NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
 NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &node,
         const NativeBatchPlanningRDD &parent,NativeHashShuffleBinding::Ptr sealed_hash={}) {
     auto access=e::CurrentAccess::get();
-    metadata(node);
+    native_rdd_compile_detail::validate_window_metadata(node);
     require(!node.uses_global_ntile_phases() || !NativeWindowBinding::global_ntile_counts(node).empty(),
         "Global NTILE phase selection requires a complete constant NTILE window");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&

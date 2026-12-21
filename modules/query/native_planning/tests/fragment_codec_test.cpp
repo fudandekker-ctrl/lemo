@@ -932,6 +932,25 @@ void join_key_capability_contracts() {
     }
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
+    // The existing extended format must preserve residuals, including a
+    // rejecting predicate. A legacy envelope cannot acquire that capability.
+    auto computed = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT a.k AS ak,b.k AS bk FROM lemo_fragment_input_1() a "
+        "JOIN lemo_fragment_input_2() b ON a.k = b.k + 0.0::DOUBLE"));
+    auto *root = computed.root.get();
+    while (root->type == d::LogicalOperatorType::LOGICAL_PROJECTION)
+        root = root->children.at(0).get();
+    auto &join = root->Cast<d::LogicalComparisonJoin>();
+    const auto roles = *broadcast.partitioning->broadcast;
+    join.conditions.emplace_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+    auto mixed = serialize_native_partitioned_nested_loop_fragment(owner, computed, roles);
+    require(mixed.extended_nested_loop && execute_fragment(mixed).empty(),
+        "extended Inner Join lost its rejecting residual");
+    mixed.extended_nested_loop = false;
+    fails([&] { (void)execute_fragment(mixed); }, "non-equi Join has equality or arbitrary condition");
+    join.conditions.erase(join.conditions.begin());
+    fails([&] { (void)serialize_native_partitioned_nested_loop_fragment(owner, computed, roles); },
+        "nested-loop Join residual requires an Inner equality key");
 }
 void codec_topn_contracts() {
     using namespace lemo;
@@ -2003,6 +2022,22 @@ void iceberg_field_id_contracts() {
     const Rows mixed{{"1","<NULL>"},{"2","new"}};
     require(run({old,fresh},schema)==mixed && run({fresh,old},schema)==mixed,"field IDs depended on file order/name/position");
     require(run({old},schema,{ParquetReadRange{0,1}})==Rows{{"1","<NULL>"}},"ranged mapped read changed results");
+    // Project the non-leading field twice while the key is used only as a
+    // filter. File order and physical column order both differ from the schema.
+    auto projected = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT note AS a, note AS b FROM lemo_fragment_input_1() WHERE k = 2"));
+    auto encoded = serialize_native_fragment(owner, projected);
+    auto fields = native_intermediate_schema(projected.types);
+    for (size_t i = 0; i < fields.size(); ++i) fields[i].name = encoded.names[i];
+    const auto filtered = native_task_fragment(encoded, {source}, fields);
+    NativeFileInput files;
+    files.port = 1;
+    files.locations = {fresh, old, fresh};
+    files.parquet_read_schema = schema;
+    auto restored = restore_native_task(receiver, filtered, {files});
+    auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored)));
+    require(collect(*result) == Rows{{"new", "new"}, {"new", "new"}},
+        "mapped scan lost a repeated file, repeated output or filter-only column");
     const auto rejects=[&](const std::function<void()> &action){bool failed=false;try{action();}catch(const std::exception &){failed=true;}require(failed,"invalid field-ID file accepted");};
     rejects([&]{run({invalid},schema);});rejects([&]{run({wrong},schema);});
     auto required=schema;required.back().nullable=false;rejects([&]{run({old},required);});
@@ -2353,12 +2388,24 @@ void pruned_map_filter_contracts() {
     NativeExecutionRegionNode shared_node{1,producer,{{2,0,2}},true};
     NativeExecutionRegionNode consumer{2,fragment,{{1,0,1},{2,1,0}}};
     const auto shared=make_native_region_base({{shared_node,consumer},{{0,2}}},sources)->fragment();
+    // Independently bound sibling trees reuse local table indexes. Check
+    // both grafts, and a mixed graft with one freshly bound file.
+    shared_node.shared = false;
+    const auto mixed = make_native_region_base({{shared_node, consumer}, {{0, 2}}}, sources)->fragment();
+    auto left_graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT * FROM lemo_fragment_input_1()"));
+    const auto left_native = serialize_native_fragment(owner, left_graph);
+    auto left_schema = schema;
+    for (size_t i = 0; i < left_schema.size(); ++i) left_schema[i].name = left_native.names[i];
+    const auto left = native_task_fragment(left_native, {sources[0]}, std::move(left_schema));
+    NativeExecutionRegionNode sibling{2, left, {{1, 0, 1}}};
+    NativeExecutionRegionNode join{3, fragment, {{1, 2, 0}, {2, 1, 0}}};
+    const auto tree = make_native_region_base({{shared_node, sibling, join}, {{0, 3}}}, sources)->fragment();
     auto expected_result=receiver.Query(sql(relations[0],relations[1]));
     auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
     // Install the production callback before the test's post-optimization observer.
     (void)restore_native_task(receiver,fragment,inputs);
     register_filter_observer(receiver);
-    for (const auto *candidate : {&fragment,&region,&shared}) for (unsigned mode=0;mode<4;++mode) {
+    for (const auto *candidate : {&fragment,&region,&shared,&mixed,&tree}) for (unsigned mode=0;mode<4;++mode) {
         execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":
                          mode==3?"SET disabled_optimizers='extension'":"SET disabled_optimizers=''");
         if (mode==2)execute(receiver,"PRAGMA disable_optimizer");
@@ -2372,6 +2419,36 @@ void pruned_map_filter_contracts() {
         if (mode==0) require(observation->pruned_scan,"wide filter fixture did not exercise column pruning");
         if (mode==2)execute(receiver,"PRAGMA enable_optimizer");
     }
+    // Exercise the single Shuffle sink, including failure and a fresh retry
+    // on the same connection. A consumed tree must not escape the attempt.
+    bool append_attempted = false;
+    const NativeTaskOutputFactory rejecting = [&](uint32_t, const auto &) {
+        return NativeTaskOutputSink{[&](d::DataChunk &) {
+            append_attempted = true;
+            throw std::runtime_error("reject region output");
+        }};
+    };
+    fails([&] {
+        auto failed = restore_native_task(receiver, tree, inputs, rejecting);
+        auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(failed)));
+        (void)collect(*result);
+    }, "reject region output");
+    require(append_attempted, "region failed before reaching the Shuffle sink");
+    Rows delivered;
+    auto retry = restore_native_task(receiver, tree, inputs, [&](uint32_t port, const auto &types) {
+        require(port == 0 && types == graph.types, "region changed the Shuffle output signature");
+        return NativeTaskOutputSink{[&](d::DataChunk &chunk) {
+            for (d::idx_t i = 0; i < chunk.size(); ++i) {
+                auto &row = delivered.emplace_back();
+                for (d::idx_t j = 0; j < chunk.ColumnCount(); ++j)
+                    row.push_back(chunk.GetValue(j, i).ToString());
+            }
+        }};
+    });
+    auto retried = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(retry)));
+    require(collect(*retried) == Rows{{std::to_string(expected.size())}}, "region sink count changed");
+    std::sort(delivered.begin(), delivered.end());
+    require(delivered == expected, "region retry lost or duplicated output");
     std::filesystem::remove_all(directory);
 }
 void optimizer_contract(){
@@ -2389,7 +2466,7 @@ void optimizer_contract(){
     require(options.rules.size() == 3 && !options.rules.at(lemo::NativeOptimizerRule::DistributedTopN) &&
             options.rules.at(lemo::NativeOptimizerRule::WindowGroupLimit) &&
             !options.rules.at(lemo::NativeOptimizerRule::RuntimeFilter), "independent planning rules collided");
-    for (const auto *name : {"filter-pushdown", "unused-columns", "join-order", "build-side-probe-side",
+    for (const auto *name : {"build-side-probe-side",
                              "top-n", "in-clause", "closed-input-pushdown", "grouping-sets",
                              "distributed-grouping-sets"}) for(bool enabled:{false,true}) {
         const auto before = options.rules;

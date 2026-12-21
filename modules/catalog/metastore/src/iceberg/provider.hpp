@@ -2,11 +2,27 @@
 #include "lemo/catalog/provider.hpp"
 #include "../catalog_manager.hpp"
 #include "sqlite_store.hpp"
+#include <array>
 #include <functional>
 #include <mutex>
 #include <iceberg/file_io.h>
 #include <iceberg/schema.h>
 namespace lemo::metadata {
+namespace provider_description_detail {
+struct Entry;
+class Cache {
+  public:
+    static constexpr size_t max_json_bytes = 64 * 1024;
+    static constexpr size_t capacity = 16;
+    std::shared_ptr<const Entry> find(const std::string &json, bool schema) const;
+    void insert(std::shared_ptr<const Entry> entry);
+  private:
+    mutable std::mutex mutex_;
+    std::array<std::shared_ptr<const Entry>, capacity> entries_;
+    size_t next_ = 0;
+};
+} // namespace provider_description_detail
+
 // The IO factory injects existing immutable-file access. Neither
 // the public provider nor dispatcher depends on the transaction service.
 class InternalIcebergProvider final : public CatalogProvider {
@@ -44,6 +60,7 @@ class InternalIcebergProvider final : public CatalogProvider {
     MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema, const std::function<void()> &cancelled = {}) const;
     std::shared_ptr<SqliteStore> store(const std::string &catalog_id) const;
     std::shared_ptr<SqliteStore> description_reader(const std::string &catalog_id) const;
+    mutable provider_description_detail::Cache descriptions_;
     mutable std::mutex reader_mutex_;
     mutable std::string reader_catalog_;
     mutable std::shared_ptr<SqliteStore> reader_;

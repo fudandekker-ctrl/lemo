@@ -142,6 +142,18 @@ void ordering_root_and_errors() {
     check(!V::validate(*parent({},make_node<c::AllTuples>())), "distributed input cannot satisfy AllTuples");
     check(V::validate(*child,*make_node<c::ClusteredDistribution>(Keys{a})) && !V::validate(*child,*make_node<c::AllTuples>()), "root distribution overload");
     auto unknown=make_node<Properties>(); check(V::validate(*unknown) && !V::validate(*unknown,*make_node<c::AllTuples>()), "unknown leaf is not implicitly single");
+    check(unknown->SparkPlan::required_child_distribution().empty(), "default leaf has no child distributions");
+    auto invalid_leaf = make_node<Properties>(e::SparkPlan::Children{}, make_node<c::UnknownPartitioning>(0),
+        Orders{}, std::vector<Dist>{make_node<c::UnspecifiedDistribution>()});
+    rejects([&] { V::validate(*invalid_leaf); });
+    auto unconstrained = parent({}, make_node<c::UnspecifiedDistribution>());
+    check(V::validate(*unconstrained), "unconstrained unary input passes");
+    const auto reads = child->partition_reads();
+    child->throw_partition(true);
+    rejects([&] { V::validate(*unconstrained); });
+    child->throw_partition(false);
+    check(child->partition_reads() == reads + 1 && V::validate(*unconstrained),
+        "unconstrained child properties are read anew across validation calls");
     auto malformed=make_node<Properties>(e::SparkPlan::Children{child});
     rejects([&] { V::validate(*malformed); });
     auto only_order_arity=make_node<Properties>(e::SparkPlan::Children{child},make_node<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{make_node<c::UnspecifiedDistribution>()});

@@ -123,6 +123,11 @@ void generator_and_cleanup(Fixture &f) {
     const auto filter_only = planning_node<c::Filter>(condition, f.leaf);
     check(rule->apply(filter_only) == filter_only, "filter without a projection keeps its identity");
     auto cleaned=planning_cast<const c::Project>(rule->apply(base));check(planning_cast<const c::Filter>(cleaned->child())->child()==f.leaf,"cleanup removes attribute-only Project beneath Filter");
+    const auto right = project({unused}, leaf);
+    const auto branches = planning_node<c::Join>(base, right, planning_node<c::Inner>(), condition, c::JoinHint::NONE);
+    const auto joined = planning_cast<const c::Join>(rule->apply(branches));
+    check(joined->left()->fast_equals(*cleaned) && joined->right() == right,
+          "cleanup still visits a matching branch after top-down pruning marked it unchanged");
     auto conflict=project({f.a},planning_node<c::Filter>(planning_node<c::Exists>(planning_node<c::LocalRelation>(Attrs{f.b})),lower));
     auto protected_plan=planning_cast<const c::Project>(rule->apply(conflict));check(dynamic_cast<const c::Project *>((&*planning_cast<const c::Filter>(protected_plan->child())->child())),"subquery output conflict protects inner projection");
     auto alias=planning_node<c::Alias>(f.a,"rename",f.a->expr_id());auto alias_lower=project({alias},f.leaf);auto alias_plan=project({alias->to_attribute()},planning_node<c::Filter>(condition,alias_lower));
@@ -141,6 +146,19 @@ void nested_handoff(Fixture &f) {
     auto build=[&]{return project({planning_node<c::Alias>(field,"selected")},planning_node<c::Sort>(c::SortOrder::Ordering{planning_node<c::SortOrder>(f.b,c::SortDirection::ascending())},false,leaf));};
     auto result=planning_cast<const c::Project>(planning_node<Batches>()->execute(build()));auto sort=planning_cast<const c::Sort>(result->child());auto projection=planning_cast<const c::Project>(sort->child());
     check(projection&&projection->project_list()[0]->name()=="_extract_keep"&&result->project_list()[0]->references().subset_of(projection->output_set()),"ColumnPruning actually consumes ordinary nested helper before generic fallback");
+    const auto key = f.compiler.bind_order(planning_node<c::SortOrder>(field, c::SortDirection::ascending()));
+    const auto sort_field = planning_node<c::Sort>(c::SortOrder::Ordering{key}, false, leaf);
+    ASSERT_TRUE(sort_field->resolved());
+    const auto only_key = planning_cast<const c::Project>(
+        planning_node<c::ColumnPruning>()->apply(project({f.b}, sort_field)));
+    const auto rewritten_sort = planning_cast<const c::Sort>(only_key->child());
+    EXPECT_TRUE(only_key->resolved());
+    ASSERT_EQ(rewritten_sort->child()->output().size(), 2U);
+    EXPECT_FALSE(rewritten_sort->child()->output_set().contains(*root));
+    EXPECT_EQ(rewritten_sort->child()->output().front()->name(), "_extract_keep");
+    const auto whole = project({root, f.b}, sort_field);
+    check(planning_node<c::ColumnPruning>()->apply(whole) == whole,
+          "projecting the full struct blocks aliasing of the same sort key");
     c::NestedColumnAliasingOptions options;options.nested_schema_pruning_enabled=false;
     auto conservative=planning_cast<const c::Project>(planning_node<c::ColumnPruning>(options)->apply(build()));auto unchanged_sort=planning_cast<const c::Sort>(conservative->child());
     check(unchanged_sort->child()->output_set().contains(*root),"nested schema optimization off retains whole native struct without invalid plan");

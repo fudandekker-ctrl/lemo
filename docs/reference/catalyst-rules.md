@@ -1233,7 +1233,9 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 <a id="column-pruning"></a>
 ## ColumnPruning
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后单独普通 transformUp 清理 Project→Filter→Project；不将清理合并为同一方向遍历。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/column_pruning.hpp)及[实现](../../modules/query/catalyst/src/optimizer/column_pruning.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:961–1103`。采用已登记的 ColumnPruning ruleId，主树按 AlwaysProcess 向下改写，之后在改写后的树上单独向上清理 Project→Filter→Project。清理通过 transformUpWithPruning 只遍历同时含 PROJECT 和 FILTER 的子树。清理只删除投影，因此缺少任一标记的子树不会在清理过程中产生匹配。清理用 unknown_rule_id，避免复用向下改写的无效标记。
+
+普通和 Generator 嵌套别名改写都需要字段提取。仅当整棵当前子树含 EXTRACT_VALUE 时才进入对应助手，保留子节点排序键、过滤条件和生成器中的提取。命中后仍收集全部相关表达式中的整列引用，防止将同时使用整列与字段的输入错误裁窄。普通列裁剪和 Generate 输入索引重算不受此条件限制。
 
 当前 native 批处理 LP 域保留源分支顺序：Project 下 Project/Aggregate 输出与 Expand 输出/各 projection 同位置剪裁；DeserializeToObject、Aggregate、Expand、MergeRows 输入剪裁；Generate 输入/未输出索引；GeneratorNestedColumnAliasing；LeftExistence 右输入；SetOperation/Distinct 保护；Union 位置剪裁；Window 结果剪裁及空节点删除；WithCTE 主计划；Leaf 保护；NestedColumnAliasing；最后通用 Project fallback。返回原树也是已匹配，保护分支不能落入 fallback。
 
@@ -2681,6 +2683,8 @@ OptimizeCsvJsonExprs
 | COUNT guard / 365–383 | 仅Scalar、配置true、may_have_count_bug=true且实际PhysicalOperation抽取到Aggregate时保护。通过aggregate.references投影其child，只对这个输入调用owner.execute，不把受保护聚合送去constant folding；返回必须仍为Subquery且输出arity不变，否则明确internal error |
 | ExprId恢复 / 384–404 | 按位置比较优化输入的旧/新ExprId，有变化则以actual名字和old ExprId构造Alias Project；无变化且输入是纯Attribute Project则按源去掉该Project；保留Aggregate自身输出/引用合同 |
 | 405–413 | 复用真实PhysicalOperation，重建原projections及按源reduce顺序的And predicates；按源zip比较输出ExprId决定是否保留顶层Project，不另造简化子查询模型 |
+
+原生读取有一处限定适配。Spark 4.0.1 的 OptimizeSubqueries 逐项递归，MergeScalarSubqueries.scala:167–219 在后续批次检查非相关性、确定性和规范化计划。这里在单次 OptimizeSubqueries 调用内、开启 `spark.sql.execution.reuseSubquery` 且无 CTE 作用域时，允许固定来源、无分组的单列标量聚合复用已经成功优化的子树。按规范化哈希分组后仍比较完整规范化计划，过滤谓词按输入位置换回属性编号后还需原树相等，保留可能抛错的计算顺序。相关、含嵌套计划、依赖顺序或不能证明常量表示一致的输入均回退。命中时复制子树，按本次原有别名恢复输出身份，仍通过同一读取校验器检查该项的原始输入和重绑后输出，失败直接传播。该适配不处理 IN、跨请求或未展开的 CTE，不替代[物理复用](spark-plan.md#reuse-exchange-and-subquery)的独立资格检查。
 
 C++规则借用所属query Optimizer，生命周期不得超过owner；这是Scala类内对象对外层实例的对应，不是可跨查询复用的全局规则。PhysicalOperation使用同一query的CollapseProjectOptions；重建Project保留本项目查询配置，并清除被新孩子/排序改变影响的native排序兼容附件。类型、函数和局部计算仍归DuckDB，本规则不执行COUNT或数据行计算。
 

@@ -1,8 +1,10 @@
 #include "fragment_internal.hpp"
+#include "task_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
+#include <duckdb/common/type_visitor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -82,7 +84,8 @@ void check_source(const NativeFragmentSource &actual, const NativeFragmentSource
 }
 }
 
-NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std::string &bytes) {
+static NativeFragmentLayout decode_layout(d::Connection &connection, const std::string &bytes,
+        std::optional<std::string> *reusable_environment) {
     require(!bytes.empty() && bytes.size()<=max_payload,"native I/O payload size limit");
     d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data())),bytes.size());
     d::BinaryDeserializer decoder(stream);decoder.Begin();auto payload=Payload::Deserialize(decoder);decoder.End();
@@ -90,17 +93,37 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
     require(payload.sources.size()<=128 && !payload.outputs.empty() && payload.outputs.size()<=10000 && !payload.plan.empty(),"invalid native I/O layout");
     adopt_native_binding_environment(connection,payload.environment);
     NativeFragmentLayout result;result.outputs.assign(payload.outputs.begin(),payload.outputs.end());result.plan=std::move(payload.plan);
-    auto binder=d::Binder::CreateBinder(*connection.context);
-    for(auto &source:payload.sources) {
-        for(auto &type:source.value.types)binder->BindLogicalType(type);
+    // DuckDB 2.0 BindLogicalType only resolves UNBOUND, including nested types.
+    // Such types may depend on the catalog at each binding point. Keep the
+    // original decode and binding path for the entire layout in that case.
+    auto binder = d::Binder::CreateBinder(*connection.context);
+    const auto bind = [&](d::LogicalType &type) {
+        if (!d::TypeVisitor::Contains(type, d::LogicalTypeId::UNBOUND)) return;
+        reusable_environment = nullptr;
+        binder->BindLogicalType(type);
+    };
+    for (auto &source : payload.sources) {
+        for (auto &type : source.value.types) bind(type);
         result.sources.push_back(std::move(source.value));
     }
-    for(auto &type:result.outputs)binder->BindLogicalType(type);
+    for (auto &type : result.outputs) bind(type);
+    if (reusable_environment) reusable_environment->emplace(std::move(payload.environment));
     return result;
 }
 
-namespace native_fragment_detail {
-void require_engine_version() { check_version(); }
+NativeFragmentLayout native_fragment_layout(d::Connection &connection, const std::string &bytes) {
+    return decode_layout(connection, bytes, nullptr);
+}
+
+NativeFragmentLayout &native_task_detail::TaskFragmentReader::read_layout() {
+    if (environment_) {
+        adopt_native_binding_environment(connection_, *environment_);
+        // Binder construction also enforces the current expression depth limit.
+        (void)d::Binder::CreateBinder(*connection_.context);
+    } else {
+        layout_ = decode_layout(connection_, task_.payload, &environment_);
+    }
+    return layout_;
 }
 
 } // namespace lemo

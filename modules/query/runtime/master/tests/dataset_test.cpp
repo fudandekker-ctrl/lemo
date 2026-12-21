@@ -443,48 +443,58 @@ TEST(Dataset, TrackerTableHandoff) {
     tracker_table_handoff();
 }
 
-void selected_output_contract(const std::string &scenario) {
-    const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
-    const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
-    ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
-    const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);
-    const auto fragment=lemo::test::fixed_task_fragment(
-        lemo::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
-    check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
-    const auto input_port=fragment.sources.front().port;
-    PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
-    for(uint32_t i=0;i<inputs.size();++i) {
-        auto task=lemo::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
-        task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
-    }
-    PlanStage merge;merge.id=11;merge.native_fragment=fragment;
-    for(uint32_t i=0;i<2;++i) {
-        PlanTask task;task.id=i;PlanInputPort port;port.port=input_port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
-        for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
-            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
+struct SelectedOutputFixture {
+    ExecutionPlan coalesced_plan;
+    std::vector<ResultManifest> selected;
+
+    SelectedOutputFixture() {
+        const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
+        const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
+        coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
+        const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);
+        const auto fragment=lemo::test::fixed_task_fragment(
+            lemo::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
+        check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
+        const auto input_port=fragment.sources.front().port;
+        PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t i=0;i<inputs.size();++i) {
+            auto task=lemo::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
+            task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
         }
-        task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
+        PlanStage merge;merge.id=11;merge.native_fragment=fragment;
+        for(uint32_t i=0;i<2;++i) {
+            PlanTask task;task.id=i;PlanInputPort port;port.port=input_port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
+                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
+            }
+            task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
+        }
+        coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
+        for (uint32_t task = 0; task < 2; ++task) {
+            ResultManifest manifest{{"q", 7, task, 0}, {}};
+            for (uint32_t bucket = 0; bucket < 4; ++bucket)
+                manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
+            selected.push_back(manifest);
+        }
     }
-    coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
+};
+
+TEST(Dataset, SelectedOutputPlanValidation) {
+    SelectedOutputFixture fixture;
+    const auto &coalesced_plan = fixture.coalesced_plan;
     shuffle_plan_adoption(coalesced_plan);
     check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
     auto split=coalesced_plan;std::swap(split.stages[1].tasks[0].inputs[0],split.stages[1].tasks[1].inputs[0]);
     rejects([&]{validate_plan(split);});
     auto incomplete=coalesced_plan;incomplete.stages[1].tasks[0].inputs.pop_back();
     rejects([&]{validate_plan(incomplete);});
+}
+
+TEST(Dataset, SelectedOutputGenerationAndInvalidation) {
+    SelectedOutputFixture fixture;
+    const auto &coalesced_plan = fixture.coalesced_plan;
+    auto &selected = fixture.selected;
     OutputTracker runtime(coalesced_plan, "q", std::string(64, 'a'));
-    std::vector<ResultManifest> selected;
-    for (uint32_t task = 0; task < 2; ++task) {
-        ResultManifest manifest{{"q", 7, task, 0}, {}};
-        for (uint32_t bucket = 0; bucket < 4; ++bucket)
-            manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
-        selected.push_back(manifest);
-    }
-    if (scenario == "inputs") { tracker_input_snapshot(coalesced_plan, selected); return; }
-    if (scenario == "job") { tracker_job_rebinding(coalesced_plan, selected); return; }
-    if (scenario == "locations") { tracker_location_rejections(coalesced_plan, selected); return; }
-    tracker_snapshot_lifetime(coalesced_plan, selected);
-    if (scenario == "snapshot") return;
     tracker_contract(coalesced_plan,selected);
     check(!runtime.ready(7));
     for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
@@ -504,12 +514,26 @@ void selected_output_contract(const std::string &scenario) {
     check(!runtime.invalidate({"q", 7, 0, 0}));
 }
 
-TEST(Dataset, SelectedOutputGenerationAndInvalidation) { selected_output_contract("all"); }
-TEST(Dataset, SnapshotLifetime) { selected_output_contract("snapshot"); }
+TEST(Dataset, SnapshotLifetime) {
+    SelectedOutputFixture fixture;
+    tracker_snapshot_lifetime(fixture.coalesced_plan, fixture.selected);
+}
 
-TEST(Dataset, InputSnapshot) { selected_output_contract("inputs"); }
-TEST(Dataset, JobRebinding) { selected_output_contract("job"); }
-TEST(Dataset, LocationRejections) { selected_output_contract("locations"); }
+TEST(Dataset, InputSnapshot) {
+    SelectedOutputFixture fixture;
+    tracker_input_snapshot(fixture.coalesced_plan, fixture.selected);
+}
+
+TEST(Dataset, JobRebinding) {
+    SelectedOutputFixture fixture;
+    tracker_job_rebinding(fixture.coalesced_plan, fixture.selected);
+}
+
+TEST(Dataset, LocationRejections) {
+    SelectedOutputFixture fixture;
+    tracker_location_rejections(fixture.coalesced_plan, fixture.selected);
+}
+
 
 namespace {
 class OutputTrackerContracts : public ::testing::Test {

@@ -23,6 +23,7 @@
 #include <duckdb.hpp>
 
 namespace lemo {
+namespace native_rdd_execution_detail { class RangeCompilationReuse; }
 class NativeReadSession final : public execution::QueryExecutionSession {
 public:
     using Ptr = execution::PlanningBorrow<const NativeReadSession>;
@@ -46,7 +47,8 @@ public:
     bool supports_source_hash_result_action(const NativeRDDExecution &, execution::QueryExecution::Ptr) const;
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext,
-        const NativeAdaptiveRevisionDriverDecorator & = {}) const;
+        const NativeAdaptiveRevisionDriverDecorator & = {},
+        std::shared_ptr<native_rdd_execution_detail::RangeCompilationReuse> reuse = {}) const;
     // Explicit bounded source-AQE entries; default Result actions are unchanged.
     std::shared_ptr<const ResultActionFactory> make_source_coalesced_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;

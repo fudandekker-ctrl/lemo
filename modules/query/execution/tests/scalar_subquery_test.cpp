@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
@@ -149,6 +150,12 @@ void scalar_contract() {
         catch (const e::ScalarSubqueryTooManyRows &restored) { check(restored.fragment == error.fragment, "cardinality failure preserves copied context"); }
     }
     check(cardinality && !two->updated(), "two-row scalar error stays structured and does not publish a value");
+    auto repeated = make<e::ScalarSubquery>(make<e::ReusedSubqueryExec>(two->plan()), c::ExprId(911), runtime);
+    bool reused_cardinality = false;
+    try { repeated->update_result(); }
+    catch (const e::ScalarSubqueryTooManyRows &error) { reused_cardinality = error.sql_state == "21000"; }
+    check(reused_cardinality && !repeated->updated() && !two->updated(),
+        "a reused two-row result must still fail cardinality without publishing a scalar");
     c::Origin dataframe_origin;
     dataframe_origin.stack_trace = std::make_shared<const std::vector<c::StackTraceElement>>();
     dataframe_origin.foreign_error_context = std::make_pair(std::u16string(u"scalar()"), std::u16string(u"query.cpp:17"));
@@ -167,6 +174,10 @@ void scalar_contract() {
     auto failing = make<e::ScalarSubquery>(source(one, make<CollectionBackend>(one, true)), c::ExprId(906), runtime);
     rejects([&] { failing->update_result(); }, "original scalar collection error");
     check(!failing->updated(), "original collection failure does not become a result");
+    auto retry = make<e::ScalarSubquery>(make<e::ReusedSubqueryExec>(failing->plan()), c::ExprId(912), runtime);
+    retry->update_result();
+    check(!failing->updated() && retry->to_literal()->value().GetValue<int32_t>() == 42,
+        "a reused producer retries collection without modifying the failed consumer");
     failing->update_result();
     check(failing->updated() && failing->to_literal()->value().GetValue<int32_t>() == 42,
         "failed completed-result acquisition can retry without caching a fake terminal value");

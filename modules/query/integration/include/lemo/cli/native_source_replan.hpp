@@ -117,7 +117,8 @@ public:
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot> base,
         execution::SparkPlan::Ptr candidate, physical::PlanIdentity, physical::SessionId,
         const std::optional<Schema> &storage_output_schema = {},
-        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext> source_context = {});
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext> source_context = {},
+        native_rdd_execution_detail::RangeCompilationReuse *reuse = nullptr);
     NativeSourceReplanCompilation(const NativeSourceReplanCompilation &) = delete;
     NativeSourceReplanCompilation &operator=(const NativeSourceReplanCompilation &) = delete;
     const std::shared_ptr<const ExecutionPlanSnapshot> &base() const { return base_; }

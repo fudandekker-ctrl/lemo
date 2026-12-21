@@ -1,5 +1,6 @@
 #include "catalog_sqlite_fixture.hpp"
 #include "../src/iceberg/sqlite_store.hpp"
+#include <chrono>
 #include <stdexcept>
 namespace {
 using namespace lemo::metadata;
@@ -115,6 +116,76 @@ TEST_F(IcebergStoreUnit, HeadCasDoesNotPublishReceiptForStaleBaseAndKeepsHistori
     EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v1")), 1); EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v2")), 2);
     EXPECT_EQ(take(store->metadata_identity("analytics", "orders", "/metadata/v1")), "table-id");
     const auto old = take(store->receipt(context)); ASSERT_TRUE(old); EXPECT_EQ(old->metadata_location, "/metadata/v1");
+}
+TEST_F(IcebergStoreUnit, HistoricalReadsStayScopedToTheTableAcrossCatalogUpgrade) {
+    create();
+    // Reopen a populated pre-index catalog. Interleaved receipts of other
+    // tables must not affect this table's revision numbers or pin selection.
+    store.reset();
+    sql("DROP INDEX ice_commits_table; DROP INDEX ice_commits_metadata;"
+        "WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<4096) "
+        "INSERT INTO ice_commits SELECT 'catalog','op-'||n,'payload','other-'||(n%64),"
+        "'analytics','other_'||(n%64),'/other/'||n FROM history;"
+        "INSERT INTO ice_commits VALUES('peer','operation','payload','table-id','analytics','orders','/metadata/v1')");
+    store = std::make_unique<SqliteStore>(database, "catalog");
+    require_ok(store->InitializeSchema());
+    require_ok(store->Initialize());
+    const auto next = update();
+    committing(next);
+    SqliteStore writer(database, "catalog", next);
+    require_ok(writer.Initialize());
+    ASSERT_EQ(take(writer.UpdateTableMetadataLocation("analytics", "orders", "/metadata/v2",
+                                                     "/metadata/v1", "/metadata/v1")), 1);
+    EXPECT_EQ(take(store->table_versions("analytics", "orders")),
+              (std::vector<std::string>{"/metadata/v1", "/metadata/v2"}));
+    EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v1")), 1);
+    EXPECT_EQ(take(store->revision_by_id("table-id", "/other/1")), 0);
+    const auto unrelated = store->metadata_identity("analytics", "orders", "/other/1");
+    ASSERT_FALSE(unrelated);
+    EXPECT_EQ(unrelated.error().kind, iceberg::ErrorKind::kNotFound);
+    const auto missing = store->begin_read_transaction("missing", "analytics", "orders", 3, "table-id");
+    ASSERT_FALSE(missing);
+    EXPECT_EQ(missing.error().kind, iceberg::ErrorKind::kNotFound);
+    const auto unresolved = store->read_identity("missing");
+    ASSERT_FALSE(unresolved);
+    EXPECT_EQ(unresolved.error().kind, iceberg::ErrorKind::kValidationFailed);
+
+    // Record diagnostics only. No timing threshold participates in correctness.
+    using Clock = std::chrono::steady_clock;
+    for (int i = 0; i < 10; ++i) {
+        const auto id = "history-" + std::to_string(i);
+        const auto start = Clock::now();
+        const auto location = take(store->begin_read_transaction(id, "analytics", "orders", 2, "table-id"));
+        const auto acquired = Clock::now();
+        const auto table_id = take(store->metadata_identity("analytics", "orders", location));
+        const auto revision = take(store->revision_by_id(table_id, location));
+        const auto described = Clock::now();
+        EXPECT_EQ(location, "/metadata/v2");
+        EXPECT_EQ(table_id, "table-id");
+        EXPECT_EQ(revision, 2);
+        EXPECT_EQ(take(store->read_identity(id)).revision, 2);
+        require_ok(store->finish_read_transaction(id, "analytics", "orders", true));
+        if (i == 0) continue;
+        using Ns = std::chrono::nanoseconds;
+        RecordProperty("acquire_ns_" + std::to_string(i),
+                       std::to_string(std::chrono::duration_cast<Ns>(acquired - start).count()));
+        RecordProperty("identity_ns_" + std::to_string(i),
+                       std::to_string(std::chrono::duration_cast<Ns>(described - acquired).count()));
+    }
+    EXPECT_FALSE(take(store->is_pinned("/metadata/v2")));
+    // Verify installation on upgrade without forcing production query plans.
+    sql("SELECT 1 FROM ice_commits INDEXED BY ice_commits_table LIMIT 1;"
+        "SELECT 1 FROM ice_commits INDEXED BY ice_commits_metadata LIMIT 1");
+}
+TEST_F(IcebergStoreUnit, MetadataIdentityRejectsConflictingTableIdsForTheSameVersion) {
+    create();
+    sql("INSERT INTO ice_commits VALUES('catalog','other-ns','payload','another-id','sales','orders','/metadata/v1')");
+    EXPECT_EQ(take(store->metadata_identity("analytics", "orders", "/metadata/v1")), "table-id");
+    sql("INSERT INTO ice_commits VALUES('catalog','old','payload','old-id','analytics','orders','/metadata/v1')");
+    const auto ambiguous = store->metadata_identity("analytics", "orders", "/metadata/v1");
+    ASSERT_FALSE(ambiguous);
+    EXPECT_EQ(ambiguous.error().kind, iceberg::ErrorKind::kValidationFailed);
+    EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v1")), 1);
 }
 TEST_F(IcebergStoreUnit, CommitResultRequiresReceiptAndRemainsImmutableAfterReopen) {
     EXPECT_FALSE(store->save_commit_result(context, "result")); EXPECT_FALSE(take(store->commit_result(context)));

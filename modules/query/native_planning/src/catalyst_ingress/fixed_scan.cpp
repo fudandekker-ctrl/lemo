@@ -5,6 +5,7 @@
 #include "../shared/fixed_source.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <duckdb/common/types/date.hpp>
+#include <duckdb/common/types/row/tuple_data_layout.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -146,6 +147,7 @@ public:
         selected_batch_ = access.member(c::Batch::Ptr(batch));
     }
     std::optional<int64_t> runtime_filter_cost_row_count() const override {
+        if (selected_input_) return {};
         const auto &stats = input()->definition().statistics;
         if (stats && stats->rows_known && stats->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             return static_cast<int64_t>(stats->rows);
@@ -153,7 +155,28 @@ public:
     }
     c::ScanStatistics estimate_statistics() const override {
         c::ScanStatistics result;
-        const auto &statistics = input()->definition().statistics;
+        // Runtime pruning owns a different file bag. Do not transfer whole-source
+        // facts to it, even when the pinned snapshot itself is unchanged.
+        if (selected_input_) return result;
+        const auto &source = input()->definition();
+        const auto &statistics = source.statistics;
+        if (!statistics && source.snapshot && source.selected_file_rows) {
+            const auto rows = *source.selected_file_rows;
+            if (rows > uint64_t(INT64_MAX) || (source.empty_source && rows != 0)) return result;
+            result.num_rows = static_cast<int64_t>(rows);
+            // Iceberg SparkSchemaUtil.estimateSize with the same native widths
+            // and row header as Catalyst EstimationUtils::get_size_per_row.
+            uint64_t width = 8;
+            for (const auto &field : fields_.get<1>().get().fields) {
+                duckdb::TupleDataLayout layout;
+                layout.Initialize({field.data_type}, duckdb::TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+                if (layout.GetDataWidth() > uint64_t(INT64_MAX) - width) return result;
+                width += layout.GetDataWidth();
+            }
+            if (rows <= uint64_t(INT64_MAX) / width)
+                result.size_in_bytes = static_cast<int64_t>(rows * width);
+            return result;
+        }
         result.num_rows = runtime_filter_cost_row_count();
         // Stored file bytes are not Spark FileScan size estimates.
         if (!statistics) return result;

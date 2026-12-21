@@ -243,6 +243,8 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
         }
     } else check(!cast<NativeTakeOrderedPlanningRDD>(current) &&
         !cast<NativeShuffledPlanningRDD>(current),"single TopK invented candidate/Shuffle");
+    check(selected != final->phase_binding()->actual() && selected->child() == current->region(),
+        "TopK must retain a distinct execution root over its actual detached input");
     while(const auto narrow=cast<NativeNarrowPlanningRDD>(current))current=narrow->parent();
     const auto source=cast<NativeDataSourcePlanningRDD>(current);
     check(source && size_t(source->get_num_partitions())==source_parts && splits->value==1,"TopK lost/resplit actual fixed source domain");

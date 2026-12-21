@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -33,12 +34,6 @@ namespace {
 namespace c = catalyst;
 namespace d = duckdb;
 using DecimalPrimitive = c::NativeDecimalPrimitive;
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version == b.version && a.build == b.build && a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
-        a.payload == b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) &&
-        a.properties.consistent == b.properties.consistent && a.properties.volatile_expression == b.properties.volatile_expression &&
-        a.properties.can_throw == b.properties.can_throw && a.properties.foldable == b.properties.foldable;
-}
 d::unique_ptr<d::Expression> bind_decimal_intrinsic(d::Connection &connection, bool finalize,
         d::vector<d::unique_ptr<d::Expression>> inputs) {
     auto prototype = finalize ? d::LemoDecimalSumResultFun::GetFunction() : d::LemoUnscaledValueFun::GetFunction();
@@ -109,7 +104,7 @@ public:
         const auto *other = dynamic_cast<const DecimalDefinition *>(&function);
         return other && kind() == other->kind() && argument() == other->argument() && precision() == other->precision() &&
             scale() == other->scale() && null_on_overflow() == other->null_on_overflow() &&
-            null_intolerant() == other->null_intolerant() && same_snapshot(snapshot(), other->snapshot());
+            null_intolerant() == other->null_intolerant() && binding_detail::same_snapshot(snapshot(), other->snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(snapshot().payload) ^ size_t(kind()); }
     DecimalPrimitive kind() const override { return fields_.get<0>(); }
@@ -121,7 +116,7 @@ public:
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current = kind() == DecimalPrimitive::UnscaledValue ? unscaled_template(connection, argument()) :
             decimal_template(connection, argument(), precision(), scale(), null_on_overflow());
-        if (current->PropagatesNullValues() != null_intolerant() || !same_snapshot(snapshot(), snapshot_native_expression(connection, *current)))
+        if (current->PropagatesNullValues() != null_intolerant() || !binding_detail::same_snapshot(snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("native decimal primitive environment changed; rebind");
         // Metadata and bind state were just recreated and compared. Retain
         // these intrinsic callbacks rather than a same-name catalog overload.
@@ -295,7 +290,7 @@ public:
             time_zone_id() == other->time_zone_id() && fields_.get<6>().get() == other->fields_.get<6>().get() &&
             result_type() == other->result_type() && null_intolerant() == other->null_intolerant() &&
             can_prune_schema() == other->can_prune_schema() && round_trip_qualified() == other->round_trip_qualified() &&
-            same_snapshot(snapshot(), other->snapshot());
+            binding_detail::same_snapshot(snapshot(), other->snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(snapshot().payload) ^ size_t(kind()); }
     const NativeExpressionSnapshot &snapshot() const { return fields_.get<8>().get(); }
@@ -358,7 +353,7 @@ d::unique_ptr<d::Expression> restore_native_format_expression(d::Connection &con
     if (json_pruning_domain(expression) != definition->can_prune_schema() ||
         json_round_trip_domain(expression) != definition->round_trip_qualified() ||
         current->PropagatesNullValues() != definition->null_intolerant() ||
-        !same_snapshot(definition->snapshot(), snapshot_native_expression(connection, *current)))
+        !binding_detail::same_snapshot(definition->snapshot(), snapshot_native_expression(connection, *current)))
         throw std::invalid_argument("native format binding environment changed; rebind");
     return current;
 }

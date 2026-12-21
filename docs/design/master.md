@@ -247,6 +247,8 @@ Master 在逻辑 Task 的首次请求准备中，通过 `StageTaskBase::bind_wit
 
 支持 `task_result_protocol=1` 且主查询开启优化时，合法成功终态通知进入原结果读取 FIFO，在取得每查询两份读取额度之一后，由原四线程结果池调用 `FetchTaskResult`。一次返回完整 Manifest、逐输出 SHA256 和同 incarnation 的观察序号；完成后进入原 query-serial confirm 和最终取消/注册围栏下的选择。通知只允许等待结果，不登记选中输出、不确认终止，也不提前归还 Registry 的未知预留。失败/取消状态仍走原 TaskStatus；旧能力、关闭优化及大响应继续原 TaskStatus + OutputMetadata 路径。没有逐 Task inventory 探测或新的工作线程。
 
+Master 将组合读取、兼容路径的摘要读取和串行确认投递到结果池时，核对 Attempt 身份及注册代次，并让作业持有派发时的只读请求快照。各回调共享这份快照，无需再复制调度器中的可变请求。回执、摘要及取消令牌按各自生命周期持有，最终选择仍由控制线程完成。
+
 Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回执并取得 immutable Manifest 与 MetadataRead，锁外检查文件存在/大小、物理段或 ManagedBuffer，锁内重验相同回执/产物记录、未取消/未退役及服务仍在运行，然后分配观察序号。返回拥有数据的协议对象，读者在状态锁外释放。这里使用发布摘要，不新增整文件重哈希，不保证回复后文件永不丢失；实际块丢失仍沿原 Shuffle FetchFailed/DAG 重算。
 
 新接口不传 SQL 行或计算 payload，不改变 ArtifactLifecycle/OutputTracker 权威。`task_result_header` 只构造一次 wire Manifest，并为摘要与观察字段预留保守的消息上限；组合超限返回小型 `use_legacy` 回执，不创建新的间接结果存储。此少见路径会多一次小回执，正常成功从两个主动 RPC 变为一个。坏身份、坏摘要及网络失败不能伪装成兼容降级。优化配置由[部署指南](../guides/deployment/cluster.md)维护。

@@ -23,7 +23,7 @@ from test_worker_resources import rpc
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def check_session_behavior(*, subcase, sockets, client, query, failed, literal, empty_registry):
+def check_session_behavior(*, frontend, subcase, sockets, client, query, failed, literal, empty_registry):
     if subcase in (None, 'invalid_client_encoding'):
         initial_encoding = query('SHOW client_encoding')
         assert initial_encoding == [['UTF8']], initial_encoding
@@ -129,6 +129,170 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
         finally:
             query('RESET lemo.query_partitions')
         assert query(setting) == initial_partitions
+
+    def traced_select(sql):
+        with (frontend/'postgres.log').open('rb') as log:
+            log.seek(0, 2)
+            assert query(sql) == [['1']]
+            spans = [json.loads(line) for line in log if line.startswith(b'{') and b'"rpc_span"' in line]
+        methods = Counter(x['method'].split('/')[-1] for x in spans
+                          if x['pid'] == client.key[0] and x['side'] == 'CLIENT')
+        assert methods['SubmitCursorPlan'] == methods['ReleaseQuery'] == 1, methods
+        return methods
+
+    if subcase in (None, 'simple_plan_query_id'):
+        sql = 'SELECT user_id FROM business.orders WHERE user_id=1'
+        peer = Client(sockets/'.s.PGSQL.55439')
+        try:
+            for setting in ('off', 'on', 'off'):
+                query('SET compute_query_id=' + setting)
+                for _ in range(4):
+                    assert query(sql) == [['1']]
+                    rows, errors, _, _ = peer.query(
+                        'SELECT query_id FROM pg_catalog.pg_stat_activity WHERE pid=' + str(client.key[0]))
+                    assert not errors and len(rows) == 1, (rows, errors)
+                    if setting == 'on':
+                        assert rows[0][0] and int(rows[0][0]) != 0, rows
+                    else:
+                        assert rows == [[None]], rows
+        finally:
+            peer.close()
+            query('RESET compute_query_id')
+
+    if subcase in (None, 'simple_plan_view_fallback'):
+        previous_trace = query('SHOW trace')[0][0]
+        query('CREATE VIEW public.reuse_view AS SELECT user_id FROM business.orders WHERE user_id=1')
+        try:
+            query('SET trace=on')
+            sql = 'SELECT user_id FROM public.reuse_view'
+            query('SET lemo.query_plan_reuse=off')
+            ordinary = traced_select(sql)
+            assert ordinary['ReadContext'] >= 2, ordinary
+            query('SET lemo.query_plan_reuse=on')
+            for _ in range(4):
+                methods = traced_select(sql)
+                assert methods['ReadContext'] == ordinary['ReadContext'], (methods, ordinary)
+        finally:
+            query('RESET lemo.query_plan_reuse')
+            query('SET trace=' + previous_trace)
+            query('DROP VIEW public.reuse_view')
+
+    if subcase in (None, 'simple_plan_repeated_select'):
+        sql = 'SELECT user_id FROM business.orders WHERE user_id=1'
+        assert query('SHOW lemo.query_plan_reuse') == [['on']]
+        previous_trace = query('SHOW trace')[0][0]
+        ids = set()
+        try:
+            query('SET trace=on')
+            for enabled in (False, True, True, True, True, False):
+                query('SET lemo.query_plan_reuse=' + ('on' if enabled else 'off'))
+                methods = traced_select(sql)
+                # First repeat builds PG's generic plan. Later repeats need
+                # only the execution-time read, even for the same SQL text.
+                if enabled and len(ids) >= 3:
+                    assert methods['ReadContext'] == 1 and not methods['DescribeNative'], methods
+                if not enabled:
+                    assert methods['ReadContext'] == 2 and methods['DescribeNative'] == 1, methods
+                identity = query('SHOW lemo.session_last_query_id')[0][0]
+                assert identity and identity not in ids
+                ids.add(identity)
+            query('RESET lemo.query_plan_reuse')
+            query('BEGIN')
+            try:
+                failed(sql, '25006')
+            finally:
+                query('ROLLBACK')
+            query('DISCARD PLANS')
+            methods = traced_select(sql)
+            assert methods['ReadContext'] == 2 and methods['DescribeNative'] == 1, methods
+            empty_registry()
+        finally:
+            query('RESET lemo.query_plan_reuse')
+            query('SET trace=' + previous_trace)
+
+    if subcase in (None, 'simple_plan_binding_changes'):
+        original_style = query('SHOW DateStyle')[0][0]
+        original_path = query('SHOW search_path')[0][0]
+        query('CREATE SCHEMA earlier_mapping')
+        try:
+            query("SET DateStyle='ISO, MDY'")
+            dated = "SELECT DATE '01/02/2024' FROM business.money WHERE id=1"
+            query('SET search_path TO earlier_mapping,business')
+            for _ in range(3):
+                assert query(dated) == [['2024-01-02']]
+                assert query('SELECT COUNT(*) FROM money') == [['3']]
+            query("SET DateStyle='ISO, DMY'")
+            assert query(dated) == [['2024-02-01']]
+            query(query("SELECT pg_catalog.lemo_source_ddl('earlier_mapping','money','items')")[0][0])
+            try:
+                assert query('SELECT COUNT(*) FROM money') == [['23']]
+            finally:
+                query('DROP FOREIGN TABLE earlier_mapping.money')
+            assert query('SELECT COUNT(*) FROM money') == [['3']]
+        finally:
+            query('SET DateStyle=' + literal(original_style))
+            query('SET search_path TO ' + original_path)
+            query('DROP SCHEMA earlier_mapping')
+
+    if subcase in (None, 'simple_plan_revoke'):
+        sql = 'SELECT user_id FROM business.orders WHERE user_id=1'
+        query('CREATE ROLE lemo_reader')
+        try:
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader')
+            query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+            for _ in range(3):
+                assert query(sql) == [['1']]
+            query('SET ROLE lemo_reader')
+            try:
+                for _ in range(4):
+                    assert query(sql) == [['1']]
+                previous_id = query('SHOW lemo.session_last_query_id')
+                peer = Client(sockets/'.s.PGSQL.55439')
+                try:
+                    _, errors, _, _ = peer.query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+                    assert not errors, errors
+                finally:
+                    peer.close()
+                failed(sql, '42501')
+                assert query('SHOW lemo.session_last_query_id') == previous_id
+            finally:
+                query('RESET ROLE')
+            assert query(sql) == [['1']]
+        finally:
+            query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+            query('REVOKE USAGE ON SCHEMA business FROM lemo_reader')
+            query('DROP ROLE lemo_reader')
+
+    if subcase in (None, 'simple_plan_concurrent_ddl'):
+        sql = 'SELECT COUNT(*) FROM business.reuse_target'
+        def mapping(source):
+            return query("SELECT pg_catalog.lemo_source_ddl('business','reuse_target'," + literal(source) + ")")[0][0]
+        query(mapping('money'))
+        try:
+            for _ in range(3):
+                assert query(sql) == [['3']]
+            peer = Client(sockets/'.s.PGSQL.55439')
+            try:
+                _, errors, _, _ = peer.query('BEGIN; DROP FOREIGN TABLE business.reuse_target')
+                assert not errors, errors
+                # The cached statement must still wait for the peer's DDL lock.
+                query("SET statement_timeout='150ms'")
+                try:
+                    failed(sql, '57014')
+                finally:
+                    query('RESET statement_timeout')
+                _, errors, _, _ = peer.query('ROLLBACK')
+                assert not errors, errors
+                assert query(sql) == [['3']]
+                ddl = mapping('items')
+                _, errors, _, _ = peer.query('BEGIN; DROP FOREIGN TABLE business.reuse_target; ' + ddl + '; COMMIT')
+                assert not errors, errors
+                assert query(sql) == [['23']]
+                empty_registry()
+            finally:
+                peer.close()
+        finally:
+            query('DROP FOREIGN TABLE business.reuse_target')
 
     if subcase in (None, 'prepared_session_isolation'):
         setting = 'SHOW lemo.query_partitions'
@@ -946,6 +1110,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             'transaction_partition_reset_set_default_commit',
             'transaction_partition_reset_set_default_rollback',
             'prepared_session_isolation',
+            'simple_plan_repeated_select',
+            'simple_plan_view_fallback',
+            'simple_plan_query_id',
+            'simple_plan_binding_changes',
+            'simple_plan_revoke',
+            'simple_plan_concurrent_ddl',
             'discard_sequences',
             'discard_temporary_objects',
             'current_setting_known_default',
@@ -1014,7 +1184,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             'write_operation_id_non_hex',
         ):
             raise ValueError(f'Unknown resident lifecycle case: {subcase}')
-        check_session_behavior(subcase=subcase, sockets=sockets, client=client,
+        check_session_behavior(frontend=frontend, subcase=subcase, sockets=sockets, client=client,
                                query=query, failed=failed, literal=literal,
                                empty_registry=empty_registry)
         if subcase is not None:
@@ -3464,9 +3634,63 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed('FETCH NEXT FROM partial_cursor', '34000')
             assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
 
+    reuse_enabled = os.environ.get('LEMO_MASTER_READ_PLAN_REUSE_ENABLED') not in ('0', 'off', 'false')
+    coordinator_log = fixture_root / 'coordinator.log'
+
+    def check_reused_since(offset, count):
+        with coordinator_log.open('rb') as stream:
+            stream.seek(offset)
+            observed = [json.loads(line) for line in stream if b'bound_result_reused' in line]
+        hits = [event['trace_parent'] for event in observed if event['event'] == 'bound_result_reused']
+        assert len(hits) == len(set(hits)) == (count if reuse_enabled else 0), hits
+
     if subcase in (None, 'native_execution_path'):
         if subcase is not None:
+            # Observe a hit, eviction and a clean bind on the same connection.
+            # All SELECTs must still traverse the native Portal with reuse off.
+            previous_trace = query('SHOW trace')[0][0]
+
+            def check_read(sql, expected, hit):
+                offset = coordinator_log.stat().st_size
+                assert query(sql) == expected, sql
+                check_reused_since(offset, int(hit))
+
+            try:
+                query('SET trace=on')
+                repeated = 'SELECT user_id,user_id FROM business.orders WHERE user_id=999'
+                check_read(repeated, [['999', '999']], False)
+                check_read(repeated, [['999', '999']], True)
+                for value in range(16):
+                    sql = f'SELECT user_id FROM business.orders WHERE user_id={value}'
+                    check_read(sql, [[str(value)]], False)
+                check_read(repeated, [['999', '999']], False)
+                check_read(repeated, [['999', '999']], True)
+            finally:
+                query('SET trace=' + previous_trace)
+
             assert query(count_orders) == [['1000']]
+            peer = Client(sockets / '.s.PGSQL.55439')
+            try:
+                query('SET trace=on')
+                _, errors, _, _ = peer.query('SET trace=on')
+                assert not errors, errors
+                offset = coordinator_log.stat().st_size
+                identities = set()
+                for _ in range(10):
+                    for connection in (client, peer):
+                        connection.socket.sendall(packet(b'Q', count_orders.encode() + b'\0'))
+                    for connection in (client, peer):
+                        rows, errors, _, _ = connection.read_until(b'Z')
+                        assert not errors and rows == [['1000']], (rows, errors)
+                        ids, errors, _, _ = connection.query('SHOW lemo.session_last_query_id')
+                        assert not errors and ids[0][0], (ids, errors)
+                        identities.add(ids[0][0])
+                assert len(identities) == 20, identities
+                check_reused_since(offset, 20)
+                empty_registry()
+            finally:
+                peer.close()
+                query('SET trace=' + previous_trace)
         path=engine_stats();assert path['portal_starts']>0 and path['portal_runs']>0
         assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
         (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')
@@ -3475,15 +3699,29 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         # Real native cancellation and timeout while an owned test Worker is
         # stopped. No production fault-injection switches are installed.
         query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
+        for _ in range(2):
+            assert query('EXECUTE cancel_bound(0)') == [['1000']]
+        previous_trace = query('SHOW trace')[0][0]
+        query('SET trace=on')
+        offset = coordinator_log.stat().st_size
         os.kill(worker_process.pid,signal.SIGSTOP)
         try:
             client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
             deadline=time.monotonic()+3
             while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+            if reuse_enabled:
+                while b'bound_result_reused' not in coordinator_log.read_bytes()[offset:]:
+                    assert time.monotonic() < deadline, diagnostics()
+                    time.sleep(.01)
             client.cancel();time.sleep(.05)
         finally:os.kill(worker_process.pid,signal.SIGCONT)
         _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+        check_reused_since(offset, 1)
+        query('SET trace=' + previous_trace)
         assert query('SELECT 1')==[['1']];empty_registry()
+
+        assert query('EXECUTE cancel_bound(0)') == [['1000']]
+        empty_registry()
 
     if subcase in (None, 'parameterized_timeout_savepoint'):
         if subcase is not None:
@@ -3501,12 +3739,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
 
     if subcase in (None, 'worker_replacement'):
+        recovery_sql = 'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders'
+        expected = query(recovery_sql)
+        assert expected[0][0] == '1000'
+        assert query(recovery_sql) == expected
+        empty_registry()
         from pg_worker_replacement import check_worker_replacement
+        previous_trace = query('SHOW trace')[0][0]
+        query('SET trace=on')
+        offset = coordinator_log.stat().st_size
         worker_process = check_worker_replacement(
             binary=binary, root=root, endpoint=endpoint, start=start, run=run,
             children=children, client=client, db=db, worker_process=worker_process,
             diagnostics=diagnostics, empty_registry=empty_registry,
             gate_root=worker_replacement_gate)
+
+        check_reused_since(offset, 1)
+        query('SET trace=' + previous_trace)
+        assert query(recovery_sql) == expected
+        empty_registry()
 
     # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
     def suspended():

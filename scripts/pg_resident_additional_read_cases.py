@@ -1527,10 +1527,26 @@ def run_grouped_quantified(*, args, check, client, evidence, root):
     (root/'grouped-quantified-acceptance.json').write_text(json.dumps({'queries':evidence,'non_equality_gate':non_equality,'rounding_cast_gate':sql if args.subcase in (None, 'rounding_cast_gate') else None},indent=2)+'\n')
     print('PASS grouped quantified '+str(len(evidence))+' native results and retained PG checks and native reference boundaries',flush=True);return
 
-def run_grouping_series(*, args, check, evidence, grouping_series_ids, grouping_series_sql, literal, query, root):
-    if args.subcase is not None and args.subcase not in grouping_series_ids:
+GROUPING_SERIES_CASES = (
+    'series_rollup',
+    'series_cube',
+    'series_empty_rollup',
+    'series_duplicate_grouping_sets',
+    'series_having_rollup',
+)
+
+GROUPING_SERIES_QUERIES = (
+    'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
+    'SELECT active,label,GROUPING(active,label),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<4 GROUP BY CUBE(active,label) ORDER BY GROUPING(active,label),active NULLS FIRST,label NULLS FIRST,value',
+    'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<0 GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
+    'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY GROUPING SETS ((active),(active),()) ORDER BY GROUPING(active),active NULLS FIRST,value',
+    'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<3 GROUP BY ROLLUP(active) HAVING GROUPING(active)=1 OR COUNT(*)>1 ORDER BY GROUPING(active),active NULLS FIRST,value',
+)
+
+def run_grouping_series(*, args, check, evidence, literal, query, root):
+    if args.subcase is not None and args.subcase not in GROUPING_SERIES_CASES:
         raise ValueError(f'unknown grouping-series subcase: {args.subcase}')
-    for case_id, sql in zip(grouping_series_ids, grouping_series_sql, strict=True):
+    for case_id, sql in zip(GROUPING_SERIES_CASES, GROUPING_SERIES_QUERIES, strict=True):
         if args.subcase not in (None, case_id):
             continue
         if case_id == 'series_rollup':

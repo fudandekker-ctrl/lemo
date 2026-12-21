@@ -496,18 +496,9 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
     require(node && parent, "native narrow RDD requires its real node and parent");
     execution::SparkPlan::Ptr region;
-    const auto parent_region = parent->region();
-    const bool is_project = bool(access.cast<const execution::ProjectExec>(node));
-    const bool is_filter = bool(access.cast<const execution::FilterExec>(node));
-    if ((is_project || is_filter) &&
-            (access.cast<const execution::ProjectExec>(parent_region) || access.cast<const execution::FilterExec>(parent_region))) {
-        // Prove the original child before replacing it with the actual parent
-        // region; checking only afterwards would compare the parent to itself.
-        require(node->children().size() == 1 &&
-            node->children()[0]->fast_equals(*parent_region) &&
-            same_attributes(node->children()[0]->output(), parent_region->output()),
-            "native narrow RDD parent does not match the planned physical input");
-        region = node->make_copy({parent_region});
+    if (access.cast<const execution::ProjectExec>(node) || access.cast<const execution::FilterExec>(node) ||
+            access.cast<const execution::SortExec>(node)) {
+        region = native_rdd_compile_detail::copy_unary_region(node, *parent);
     } else {
         region = clone_native_region(node);
     }
@@ -609,7 +600,9 @@ NativeTakeOrderedBinding::Ptr NativeTakeOrderedPlanningRDD::phase_binding() cons
 NativeTakeOrderedPlanningRDD::GCArgs NativeTakeOrderedPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeTakeOrderedBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = clone_native_region(node);
+    const auto frozen = binding->actual();
+    require(node->fast_equals(*frozen), "native TakeOrdered phase differs from its physical owner");
+    auto region = frozen->make_copy(frozen->children().to_vector());
     auto actual = access.cast<const execution::TakeOrderedAndProjectExec>(region);
     require(bool(actual), "native phase RDD has a different physical owner");
     binding->validate(*actual, *parent);
@@ -880,13 +873,19 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         execution::SparkPlan::Ptr node, Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency,
         NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin, NativeRangeShuffleBinding::Ptr range) {
     require(node && parent, "native Gather requires its actual physical node and parent");
-    auto region = clone_native_region(node);
     execution::PlanningBorrow<const execution::CollectLimitExec> collect;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk;
     execution::PlanningBorrow<const execution::CollectTailExec> tail;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectLimitExec>>(&origin)) collect = *value;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>(&origin)) topk = *value;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectTailExec>>(&origin)) tail = *value;
+    const auto candidate = topk ? access.cast<const NativeTakeOrderedPlanningRDD>(parent) : execution::PlanningBorrow<const NativeTakeOrderedPlanningRDD>{};
+    const bool frozen_topk = candidate && topk == node && candidate->phase_binding()->actual() == topk;
+    execution::SparkPlan::Ptr region;
+    if (frozen_topk) region = node->make_copy(node->children().to_vector());
+    else if (!range && !collect && !topk && !tail && access.cast<const execution::exchange::ShuffleExchangeExec>(node))
+        region = native_rdd_compile_detail::copy_unary_region(node, *parent);
+    else region = clone_native_region(node);
     auto stored_tail = access.member(tail);
     auto stored_hash = access.member(hash);
     auto stored_collect = access.member(collect);
@@ -1363,6 +1362,15 @@ bool is_complete_single_gather_join_input(const NativeBatchPlanningRDD::Ptr &inp
     const auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(reader->partition_specs().front());
     return spec && spec->start_reducer_index==0 && spec->end_reducer_index==1;
 }
+bool is_single_fixed_join_input(const NativeBatchPlanningRDD::Ptr &input) {
+    auto access = e::CurrentAccess::get();
+    const auto grouped = access.cast<const NativeCoalescedPlanningRDD>(input);
+    if (!grouped || grouped->get_num_partitions() != 1 || grouped->parent()->get_num_partitions() != 1 ||
+            !access.cast<const c::SinglePartition>(grouped->region()->output_partitioning()) ||
+            !native_coalesced_source_input(*grouped)) return false;
+    const auto source = grouped->source_rdd();
+    return source && !source->cache_generation() && source->source_partitions().size() == 1;
+}
 bool is_single_key_full_outer_hash(e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> join) {
     return join && e::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) &&
         join->left_keys().size()==1 && join->right_keys().size()==1;
@@ -1450,7 +1458,9 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         same_attributes(node->children()[0]->output(),left->region()->output()) && same_attributes(node->children()[1]->output(),right->region()->output()) &&
         left->context()==right->context() && left->services()==right->services() &&
         e::exchange::ValidateRequirements::validate_node(*node),"native Join lost its actual prepared same-query inputs");
-    if (is_complete_single_gather_join_input(left) && is_complete_single_gather_join_input(right)) {
+    const bool fixed_pair = hash && !hash->condition() && access.cast<const c::Inner>(hash->join_type()) &&
+        is_single_fixed_join_input(left) && is_single_fixed_join_input(right);
+    if (fixed_pair || (is_complete_single_gather_join_input(left) && is_complete_single_gather_join_input(right))) {
         qualify_broadcast_parent(left);qualify_broadcast_parent(right);
         (void)join_key_ordinals(left,physical->left_keys());(void)join_key_ordinals(right,physical->right_keys());
         return;
@@ -1549,7 +1559,11 @@ bool NativeJoinPlanningRDD::single_input_domain() const {
     return left_input()->get_num_partitions()==1 && right_input()->get_num_partitions()==1 &&
         (is_computed_join_input(left_input(), sort_merge, full_outer_hash) ||
          is_computed_join_input(right_input(), sort_merge, full_outer_hash) ||
-         (is_complete_single_gather_join_input(left_input()) && is_complete_single_gather_join_input(right_input())));
+         (is_complete_single_gather_join_input(left_input()) && is_complete_single_gather_join_input(right_input())) ||
+         // Only qualify_join_inputs admits two Coalesced parents. Their
+         // immutable identities distinguish this pair from one-bucket Hash.
+         (access.cast<const NativeCoalescedPlanningRDD>(left_input()) &&
+          access.cast<const NativeCoalescedPlanningRDD>(right_input())));
 }
 NativeHashShuffleBinding::Ptr NativeJoinPlanningRDD::input_hash_binding(bool right) const {
     require(!single_input_domain(),"complete Single Join has no Hash witness");

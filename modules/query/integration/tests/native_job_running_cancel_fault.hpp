@@ -18,30 +18,30 @@ public:
         : identity(std::move(value)), key(remote_task_key(identity)), listener_errors_(listener_errors),require_context_(require_context) {}
     const TaskIdentity identity;
     const std::string key;
-    void appended(const std::filesystem::path &committed, size_t rows) {
+    void appended(const std::filesystem::path &committed, size_t rows, const std::weak_ptr<TaskContext> &owner) {
         if (!rows || committed.parent_path().filename()!=key) return;
         std::unique_lock<std::mutex> lock(mutex_);
         if (entered_) return;
         if (require_context_) {
-        auto *context=TaskContext::get();
-        if (!context || context->domain()!=TaskContextDomain::NativeExecution)
-            throw std::runtime_error("real Worker fragment has no native TaskContext TLS");
-        const auto *actual=context->native_execution_identity();
-        if (!actual || actual->query_id!=identity.query_id || actual->stage_id!=identity.stage_id ||
-            actual->task_id!=identity.task_id || actual->attempt_id!=identity.attempt_id)
-            throw std::runtime_error("real Worker Context differs from canonical Attempt");
-        observed_context_=context->weak_from_this();
-        const auto self=shared_from_this();
-        context->add_task_failure_listener([self](TaskContext &current,std::exception_ptr error) {
-            if (TaskContext::get()!=&current || !error)throw std::runtime_error("failure callback lost original Context");
-            {std::lock_guard<std::mutex> guard(self->mutex_);++self->failures_;}
-            if (self->listener_errors_)throw std::runtime_error("native-context-failure-attachment");
-        });
-        context->add_task_completion_listener([self](TaskContext &current) {
-            if (TaskContext::get()!=&current)throw std::runtime_error("completion callback lost original Context");
-            {std::lock_guard<std::mutex> guard(self->mutex_);++self->completions_;}
-            if (self->listener_errors_)throw std::runtime_error("native-context-completion-attachment");
-        });
+            const auto context = owner.lock();
+            if (!context || context->domain()!=TaskContextDomain::NativeExecution)
+                throw std::runtime_error("Worker writer lost its native TaskContext");
+            const auto *actual=context->native_execution_identity();
+            if (!actual || actual->query_id!=identity.query_id || actual->stage_id!=identity.stage_id ||
+                actual->task_id!=identity.task_id || actual->attempt_id!=identity.attempt_id)
+                throw std::runtime_error("real Worker Context differs from canonical Attempt");
+            observed_context_ = owner;
+            const auto self=shared_from_this();
+            context->add_task_failure_listener([self](TaskContext &current,std::exception_ptr error) {
+                if (TaskContext::get()!=&current || !error)throw std::runtime_error("failure callback lost original Context");
+                {std::lock_guard<std::mutex> guard(self->mutex_);++self->failures_;}
+                if (self->listener_errors_)throw std::runtime_error("native-context-failure-attachment");
+            });
+            context->add_task_completion_listener([self](TaskContext &current) {
+                if (TaskContext::get()!=&current)throw std::runtime_error("completion callback lost original Context");
+                {std::lock_guard<std::mutex> guard(self->mutex_);++self->completions_;}
+                if (self->listener_errors_)throw std::runtime_error("native-context-completion-attachment");
+            });
         }
         entered_=true;changed_.notify_all();
         if (!changed_.wait_for(lock,std::chrono::seconds(20),[&]{return released_;})) {

@@ -114,6 +114,16 @@ void native_compilation() {
     });
     check(!output.GetValue(0).GetValue<bool>() && output.GetValue(1).GetValue<bool>() && !output.GetValue(2).GetValue<bool>(),
         "native vector execution uses ExprId-bound second slot, not duplicate display name");
+    auto renamed = compiler.compile(planning_node<c::Alias>(planning_node<c::Alias>(b, "inner"), "outer"));
+    check(renamed->GetAlias().GetIdentifierName() == "outer" && renamed->GetReturnType() == d::LogicalType::VARCHAR,
+        "nested aliases retain the outer name and original input type");
+    d::Vector renamed_values(d::LogicalType::VARCHAR);
+    connection.context->RunFunctionInTransaction([&] {
+        d::ExpressionExecutor executor(*connection.context, *renamed);
+        executor.ExecuteExpression(chunk, renamed_values);
+    });
+    check(renamed_values.GetValue(0).IsNull() && renamed_values.GetValue(1).GetValue<std::string>() == "present" &&
+        renamed_values.GetValue(2).IsNull(), "nested aliases preserve the bound slot and NULLs");
     CatalystExpressionCompiler constants(connection, c::AttributeSeq(std::vector<c::AttributePtr>{}));
     auto null = planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER));
     check(constants.evaluate_constant(planning_node<c::IsNull>(null)).GetValue<bool>(), "native NULL check constant evaluation");

@@ -74,7 +74,7 @@ HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器�
 
 此项不删除 WebHDFS 传输：`WebHdfsReader`、显式 WebHDFS 读取后端、默认 libhdfspp 后端及结果写入均保留。原生写入依赖中的 `libhdfs_bridge.a` 是另一套字节客户端桥接，与已退役的 HTTP 服务无关。FileStatus 解析继续由原生读取后端共享，长度/mtime/fileId 校验不能替代不可变文件或表快照保证。
 
-`hdfs_scan` 取代旧 `hdfs_bridge` 测试名，通用断言改走原生会话，覆盖无 fileId 的成功扫描、定点读取和 9 MiB 请求的有界分段及字节对照。专属 HTTP 接纳、Range 语法和直接桥接取消合同随接口退出；会话隔离、持有读者销毁、停止后拒绝、Task 取消及 FileIO 多实例配置继续验证，不依赖加载 httpfs 或设置其重试值。此模拟验证不等于真实集群验收或性能收益。
+历史 `hdfs_scan` 曾取代旧 `hdfs_bridge` 测试名，通用断言改走原生会话，覆盖无 fileId 的成功扫描、定点读取和 9 MiB 请求的有界分段及字节对照。专属 HTTP 接纳、Range 语法和直接桥接取消合同随接口退出；会话隔离、持有读者销毁、停止后拒绝、Task 取消及 FileIO 多实例配置属于历史夹具范围，现行覆盖见下文，不依赖加载 httpfs 或设置其重试值。此模拟验证不等于真实集群验收或性能收益。
 
 ## 取消与资源释放
 
@@ -149,19 +149,14 @@ Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规�
 
 ## 当前扫描与故障验证边界
 
-`hdfs_transport` 覆盖 WebHDFS 字节传输、元信息状态校验、请求复用和停止，以及兼容结果上传/读取/取消。`hdfs_scan` 通过现行 FileIO 和原生文件系统验证 Parquet 行内容、无 fileId、页脚统计与重复文件身份、有界定点读取、非法状态/短读/文件变化拒绝、会话隔离及 Task 取消输出清理。专属 WebHDFS Worker 身份标记和永远不启用的故障开关已删除，正常短读与停顿场景仍由命名故障输入触发。
-
-`hdfs_native` 另验证默认 libhdfspp 的 TCP 模拟协议、跨块精确内容、短读/变化拒绝、持有读者取消，以及下述 Worker RPC 围栏。上述合同不恢复旧独立 CLI Catalog/SQL 端到端场景，不证明真实 HDFS、HA 或进程崩溃恢复。
-
+当前测试入口为 `storage_hdfs_contract`、`storage_native_hdfs_contract` 和 `storage_hdfs_writer_contract`，注册与场景由[测试入口](../../testing/runner.md)维护。旧 `hdfs_transport`、`hdfs_scan`、`hdfs_result_contract`、`hdfs_native` 及其 Python 启动脚本已退役。历史测试范围不能作为当前制品覆盖，跨块 TCP 读取、Worker RPC 取消及槽位围栏仍需逐项核对迁移。
 
 ## 远程取消与重试归属
 
 Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 httpfs，因此不依赖 `http_retries=0` 来保证退出。`HdfsFileIO.configure` 仅注册原生文件系统，不再修改 httpfs 重试设置。Task 混合 S3 输入由原有 S3 配置处理，原生 HDFS 适配不再调整 httpfs 重试值。WebHdfsReader 没有应用层自动重试；Worker 的任务重试仍由调度器决定。这不是禁用分布式任务恢复。
 
 
-`hdfs_native` 的 `worker-stat`、`worker-open`、`worker-read` 在模拟协议端确认 Worker 到达停顿请求后，通过 NetworkClient.cancel 发送 RPC。保留重复取消、3 秒窗口内进入 cancelled 并清除 attempt 目录/释放槽位、另一 Task 继续完成的断言；迟到的同一 attempt 提交保持 executions=1 且无结果，close_query 后再次提交被拒绝。这些是原生后端当前在执行的取消与围栏合同，不依赖已删除的旧 `cancel-rpc` 夹具。
 
-3 秒是该本机故障测试的窗口，不是对真实 DNS、TLS 或 HDFS 的硬实时保证；原生会话取消不依赖旧 HTTP 转接层的重试设置。
 
 
 ## libhdfspp 默认读取后端
@@ -195,4 +190,4 @@ TCP 适配门槛用预热后的单一句柄发起两个有重叠区间的跨块�
 
 定点读取并发及调用方缓冲区依据同版 `fs/filehandle.h` 的 PositionRead 线程约定、`fs/filehandle.cc` 的独立 BlockReader、`reader/readergroup.cc` 的登记/取消同步，以及 Doris 4.1.3 `HdfsFileReader::do_read_at_impl` 的 Slice/hdfsPread。保留本项目 Task 私有取消域和每次读前后状态检查；不迁移 Doris 的 JNI 客户端、全局句柄池或较弱的路径变化检测。
 
-实际核对同版 `fs/filesystem.cc`、`fs/filehandle.cc`、`fs/namenode_operations.cc`、`rpc/rpc_engine.cc`、`rpc/rpc_connection_impl.{cc,h}`、`reader/block_reader.cc`、`connection/datanodeconnection.cc` 与 `rpc_engine_test.cc`、`remote_block_reader_test.cc`。采用原生 RPC/DataTransfer、精确状态和句柄取消，补齐终态 RPC 清退；未迁移 SDK 完整 HA/认证策略。独立 SDK 门槛 `hdfspp_contract`（含待连接取消）与 TCP 适配/Worker 门槛 `hdfs_native` 均须显式选取；后者检查跨八个块的精确字节补足、持有读者时销毁会话，以及持续停顿到客户端断连的取消，不借服务端恢复制造取消成功。扩展夹具门控同一文件的八个定点读取，校验实际重叠、跨块精确内容与缓冲区哨兵；取消或销毁扫描会话后，全部读取必须完成、TCP 连接清退，已返回的缓冲区不得再被回调修改，另一 Task 仍可读取。它们是模拟协议合同，不能代替真实集群性能验收。
+实际核对同版 `fs/filesystem.cc`、`fs/filehandle.cc`、`fs/namenode_operations.cc`、`rpc/rpc_engine.cc`、`rpc/rpc_connection_impl.{cc,h}`、`reader/block_reader.cc`、`connection/datanodeconnection.cc` 与 `rpc_engine_test.cc`、`remote_block_reader_test.cc`。采用原生 RPC/DataTransfer、精确状态和句柄取消，补齐终态 RPC 清退；未迁移 SDK 完整 HA/认证策略。独立 SDK 门槛 `hdfspp_contract` 仍可显式选取。旧 TCP 适配/Worker 门槛 `hdfs_native` 已退役，原跨八块读取、并行缓冲区哨兵和取消清退断言的迁移待核对，历史结果不能作为当前覆盖。

@@ -1,5 +1,6 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
+#include "task_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -98,9 +99,10 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
     });
 }
 
-d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
-    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
-    std::map<d::TableIndex,uint32_t> *shared_references) {
+static d::unique_ptr<d::LogicalOperator> restore_fragment(d::Connection &connection,
+    const NativeFragment &fragment, size_t payload_size, const std::vector<NativeFragmentInput> &inputs,
+    std::map<d::TableIndex,uint32_t> *shared_references, const native_task_detail::RestoreInputs &restore,
+    const std::function<NativeFragmentLayout &()> &read_layout) {
     check_version();
     if(fragment.offset || fragment.rank)register_native_offset_functions(connection);
     require(!fragment.general_window_candidates || fragment.ordered_window_candidates,
@@ -113,7 +115,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         "native fragment version mismatch");
     require(!fragment.topn_codec_candidate || (fragment.topn && fragment.topn->role==NativeTopNRole::Local &&
         fragment.state_codec),"invalid codec TopN capability");
-    require(!fragment.payload.empty() && fragment.payload.size() <= max_payload, "invalid native fragment payload size");
+    require(payload_size && payload_size <= max_payload, "invalid native fragment payload size");
     require(fragment.names.size() == fragment.types.size(), "native fragment result signature mismatch");
     std::map<uint32_t, const NativeFragmentInput *> by_port;
     for (const auto &input : inputs) {
@@ -142,7 +144,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
-        auto layout=native_fragment_layout(connection,fragment.payload);
+        auto &layout = read_layout();
         require(same_types(layout.outputs,fragment.types),"native fragment I/O result type mismatch");
         d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(layout.plan.data()),layout.plan.size());
         d::bound_parameter_map_t parameters;
@@ -390,9 +392,27 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage,fragment.composite_aggregate_lineage,fragment.dedup_lineage),
                 "native output lineage differs from actual computation");
         }
-        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);
+        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references, &restore);
     });
     return root;
+}
+
+d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
+    std::map<d::TableIndex,uint32_t> *shared_references) {
+    NativeFragmentLayout layout;
+    return restore_fragment(connection, fragment, fragment.payload.size(), inputs, shared_references, {},
+        [&]() -> NativeFragmentLayout & {
+            layout = native_fragment_layout(connection, fragment.payload);
+            return layout;
+        });
+}
+
+d::unique_ptr<d::LogicalOperator> native_task_detail::TaskFragmentReader::restore(
+    const std::vector<NativeFragmentInput> &inputs, std::map<d::TableIndex,uint32_t> *shared_references,
+    const RestoreInputs &restore) {
+    return restore_fragment(connection_, signature(), task_.payload.size(), inputs, shared_references, restore,
+        [&]() -> NativeFragmentLayout & { return read_layout(); });
 }
 
 namespace native_fragment_detail {

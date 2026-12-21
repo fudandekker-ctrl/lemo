@@ -75,8 +75,9 @@ def check_bind_function_revocation(admin, root, selected=None):
     print('PASS Bind function revocation: PG-local/native and generic/custom Portal boundaries',flush=True)
 
 
-def run_core(*, assert_composition, client, db, distributed_explain, expected, explain_native, failed, file, literal, native_expected, native_files, numeric_bag, query, root, sql, subcase=None):
+def run_core(*, assert_composition, client, db, distributed_explain, expected_join_rows, explain_native, failed, file, literal, native_expected, native_files, numeric_bag, query, root, sql, subcase=None):
     def check_native_query_result_and_plan():
+        expected = expected_join_rows()
         rows,errors,desc,_=client.query(sql)
         assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(errors,rows[:4])
         assert desc and struct.unpack('!H',desc[:2])[0]==2 and b'Key\0' in desc and b'value\0' in desc,desc
@@ -123,6 +124,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
             assert names == expected_names, (label_sql, names, expected_names)
 
     def check_cached_join_plan():
+        expected = expected_join_rows()
         join_explain=distributed_explain(sql)
         query('PREPARE native_cached AS '+sql)
         assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))

@@ -34,6 +34,22 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 } // namespace native_rdd_compile_detail
 
 namespace native_rdd_compile_detail {
+// For a direct unary edge, only the operator root needs a fresh execution
+// identity. Prove the original edge before substituting the detached region.
+e::SparkPlan::Ptr copy_unary_region(const e::SparkPlan::Ptr &node, const NativeBatchPlanningRDD &parent) {
+    // Range equality does not include the resolved default parallelism.
+    // Keep the independent leaf for the later physical partition proof.
+    if (node->exists([](const e::SparkPlan::Ptr &item) {
+            return dynamic_cast<const e::RangeExec *>(&*item) != nullptr;
+        })) return clone_native_region(node);
+    const auto children = node->children();
+    const auto input = parent.region();
+    require(children.size() == 1 && children[0]->fast_equals(*input) &&
+        same_attributes(children[0]->output(), input->output()),
+        "native unary RDD parent does not match the planned physical input");
+    return node->make_copy({input});
+}
+
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right) {
     if (left == right) return true;
     auto access = e::CurrentAccess::get();
@@ -140,17 +156,24 @@ NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd) { ret
 namespace native_rdd_compile_detail {
 e::PlanningBorrow<const NativeJoinPlanningRDD> computed_join_input_owner(const Correspondence &allowed,
         e::SparkPlan::Ptr boundary, NativeBatchPlanningRDD::Ptr owner, size_t *matched_side) {
-    for(const auto &candidate:allowed)if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(candidate.owner))
+    for(const auto &candidate:allowed)if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(candidate.owner)) {
+        // A cutoff can pair a BroadcastExchange with the Join RDD producing
+        // its payload. Only the actual binary Join exposes its input sides.
+        if (!candidate.boundary->fast_equals(*join->region())) continue;
+        require(candidate.boundary->children().size() == 2, "native Join physical child arity differs");
         for(size_t side=0;side<2;++side)if(join->computed_input(side!=0) &&
                 candidate.boundary->children()[side]==boundary && (side?join->right_input():join->left_input())==owner) {
             if (matched_side) *matched_side = side;
             return join;
         }
+    }
     return {};
 }
 void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,
         Correspondence &result, bool leaves_only) {
-    require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
+    const auto region = rdd ? rdd->region() : e::SparkPlan::Ptr{};
+    require(region && node && (node == region ||
+            (node->fast_equals(*region) && same_attributes(node->output(), region->output()))),
         "native region boundary does not match its actual RDD/physical child identity");
     if (!leaves_only) result.push_back({node,rdd});
     if(const auto coalesced=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(rdd)) {

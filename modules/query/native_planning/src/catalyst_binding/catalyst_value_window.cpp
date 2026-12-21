@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
@@ -43,7 +44,6 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate_native_value_window_kernel(*result,type,ignore,value_window_type(kind));
     });return result;
 }
-bool same_snapshot(const NativeExpressionSnapshot&a,const NativeExpressionSnapshot&b){return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;}
 class Definition final:public c::NativeNthValueDefinition{
     using Fields = c::PlanningFields<c::QualifiedNative<d::LogicalType>, int32_t, bool, c::QualifiedNative<NativeExpressionSnapshot>, c::NativeValueWindowKind>;
     struct GCArgs { Fields fields; };
@@ -61,11 +61,11 @@ public:
     c::NativeValueWindowKind value_window_kind() const override { return fields_.get<4>(); }
     const d::LogicalType &input_type()const override{return stored_type();}int32_t offset()const override{return stored_offset();}bool ignore_nulls()const override{return stored_ignore();}
     bool deterministic()const override{return stored_snapshot().properties.consistent&&!stored_snapshot().properties.volatile_expression;}
-    bool equals(const c::NativeNthValueDefinition&other)const override{const auto*p=dynamic_cast<const Definition*>(&other);return p&&value_window_kind()==p->value_window_kind()&&stored_type().EqualsIncludingCollation(p->stored_type())&&stored_offset()==p->stored_offset()&&stored_ignore()==p->stored_ignore()&&same_snapshot(stored_snapshot(),p->stored_snapshot());}
+    bool equals(const c::NativeNthValueDefinition&other)const override{const auto*p=dynamic_cast<const Definition*>(&other);return p&&value_window_kind()==p->value_window_kind()&&stored_type().EqualsIncludingCollation(p->stored_type())&&stored_offset()==p->stored_offset()&&stored_ignore()==p->stored_ignore()&&binding_detail::same_snapshot(stored_snapshot(),p->stored_snapshot());}
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload);}
     d::unique_ptr<d::BoundWindowExpression> restore(d::Connection&connection)const{
         auto current=bind_template(connection,stored_type(),stored_offset(),stored_ignore(),value_window_kind());
-        if(!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("native NthValue binding environment changed; rebind required");
+        if(!binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("native NthValue binding environment changed; rebind required");
         auto restored=restore_native_expression(connection,stored_snapshot());auto *window=dynamic_cast<d::BoundWindowExpression*>(restored.get());
         if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate_native_value_window_kernel(*window,stored_type(),stored_ignore(),value_window_type(value_window_kind()));
         restored.release();return d::unique_ptr<d::BoundWindowExpression>(window);

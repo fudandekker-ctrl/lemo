@@ -123,7 +123,7 @@ d::unique_ptr<d::LogicalOperator> native_tail_plan(d::Connection &connection,
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references,
-    std::optional<uint32_t> sample_partition, bool *freeze_joins) {
+    std::optional<uint32_t> sample_partition, bool *freeze_joins, RegionIndexes *indexes) {
     validate_native_task_fragment(fragment);
     if (is_native_sample(fragment)) {
         const auto program = decode_native_sample(fragment);
@@ -153,7 +153,10 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         return restore_execution_region(connection, fragment, inputs, metadata);
     }
     std::vector<NativeFragmentInput> bindings;
-    for (auto definition : task_sources(connection,fragment)) {
+    RestoreInputs restore;
+    restore.indexes = indexes;
+    TaskFragmentReader reader(connection, fragment);
+    for (auto definition : reader.sources()) {
         const auto port=definition.port;
         register_native_fragment_source(connection, definition);
         const auto upstream = internal.find(port);
@@ -179,13 +182,19 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         NativeFragmentInput binding;binding.source=definition;
         if(input->empty)binding.query=empty_file_query(definition);
         else if (std::any_of(definition.types.begin(), definition.types.end(), native_value_codec_type)) {
+            if (indexes) indexes->enabled = false;
             if (input->native_catalogs.empty()) binding.query = private_file_query(connection, definition, *input);
             else binding.logical = mixed_private_file_plan(connection, definition, *input);
-        } else binding.logical = file_plan(connection, definition, *input, {});
+        } else {
+            // Registration may acquire the connection lock. Bind the scan in
+            // the restore transaction only after the fragment owns its indexes.
+            prepare_file_functions(connection, definition, *input);
+            restore.files.emplace(port, input);
+        }
         bindings.push_back(std::move(binding));
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
-    auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
+    auto root = reader.restore(bindings, shared_references, restore);
     if (freeze_joins && fragment.format_version == 22) *freeze_joins = true;
     return root;
 }

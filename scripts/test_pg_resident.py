@@ -82,7 +82,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
     'extension-assessment',
     'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery',
     'fractional-ranking', 'lag-lead', 'window-initialization', 'calendar-expression',
-    'window-prefix', 'sql-udf-contract', 'uuid', 'blob', 'timestamp', 'temporal',
+    'window-prefix', 'uuid', 'blob', 'timestamp', 'temporal',
     'integer-types', 'uint64-boundary', 'resident-lifecycle',
 })
 
@@ -99,10 +99,11 @@ def select_distributed_scenarios(scenarios, subcase, additional_ids=()):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['spark-cross-join-direct-reuse-on', 'spark-cross-join-direct-reuse-off', 'spark-cross-join-direct-coalesce-off', 'spark-cross-join-reuse-on', 'spark-cross-join-reuse-off', 'spark-cross-join-reuse-coalesce-off', 'spark-join-aggregate-reuse-terminal-on', 'spark-join-aggregate-reuse-on', 'spark-join-aggregate-reuse-off', 'spark-join-aggregate-reuse-aqe-off', 'spark-join-aggregate-reuse-coalesce-off', 'spark-join-aggregate-reuse-loss-first', 'spark-join-aggregate-loss-first','spark-join-aggregate-loss-second','spark-multi-hash-on', 'spark-multi-hash-off', 'spark-multi-hash-coalesce-off', 'spark-join-aggregate-on', 'spark-join-aggregate-off', 'spark-join-aggregate-coalesce-off','spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-source-adoption-failure', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-decimal-bindings', 'resident-pinned-queries', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'uint64-boundary', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['spark-cross-join-direct-reuse-on', 'spark-cross-join-direct-reuse-off', 'spark-cross-join-direct-coalesce-off', 'spark-cross-join-reuse-on', 'spark-cross-join-reuse-off', 'spark-cross-join-reuse-coalesce-off', 'spark-join-aggregate-reuse-terminal-on', 'spark-join-aggregate-reuse-on', 'spark-join-aggregate-reuse-off', 'spark-join-aggregate-reuse-aqe-off', 'spark-join-aggregate-reuse-coalesce-off', 'spark-join-aggregate-reuse-loss-first', 'spark-join-aggregate-loss-first','spark-join-aggregate-loss-second','spark-multi-hash-on', 'spark-multi-hash-off', 'spark-multi-hash-coalesce-off', 'spark-join-aggregate-on', 'spark-join-aggregate-off', 'spark-join-aggregate-coalesce-off','spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-source-adoption-failure', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-decimal-bindings', 'resident-pinned-queries', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'uint64-boundary', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--shared-native-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-session-gucs', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-chain-oracle', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--shared-window-group', help=argparse.SUPPRESS)
     parser.add_argument('--shared-protocol-permissions', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-read-revocation-cases', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--shared-bind-function-cases', action='store_true', help=argparse.SUPPRESS)
@@ -112,8 +113,12 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     parser.add_argument('--metadata-binary', type=Path, required=True)
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
-    from resident_shared_cases import required_seed_tables
-    seed_tables = required_seed_tables(args.case, args.subcase)
+    from resident_shared_cases import required_seed_tables, shared_replay_policies, WINDOW_CASE_GROUPS, WINDOW_GROUP_SEEDS
+    seed_tables = required_seed_tables(args.case, args.subcase, shared_host=args.shared_native_cases)
+    if args.shared_window_group is not None:
+        if not args.shared_native_cases or (args.case, args.shared_window_group) not in WINDOW_GROUP_SEEDS:
+            parser.error('Window group requires a matching shared window host')
+        seed_tables = WINDOW_GROUP_SEEDS[args.case, args.shared_window_group]
     if args.shared_bind_function_cases or args.shared_read_revocation_cases:
         if not args.shared_native_cases or args.case != 'native-query':
             parser.error('Permission fixture requires shared native-query host')
@@ -174,7 +179,6 @@ def main():
         'distributed-set-ops',
         'partitioned-window',
         'native-sql-udf',
-        'sql-udf-contract',
         'integer-types',
         'temporal',
         'timestamp',
@@ -317,6 +321,9 @@ def main():
         print('artifacts='+str(root), flush=True)
         tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'on')
         assert tpcds_aqe in ('on', 'off'), 'LEMO_TPCDS_AQE must be on or off'
+        require_match = os.environ.get('LEMO_TPCDS_REQUIRE_MATCH', '0')
+        if require_match not in ('0', '1'):
+            raise ValueError('LEMO_TPCDS_REQUIRE_MATCH must be 0 or 1')
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
@@ -343,7 +350,16 @@ def main():
         subprocess.run(command, check=True)
         report = json.loads((root/'observation/report.json').read_text())
         assert report['status'] == 'completed' and [row['query'] for row in report['queries']] == selected, report['status']
-        print('PASS TPC-DS observation complete: '+str(len(selected))+' queries (query failures are recorded, not passes)', flush=True)
+        if require_match == '1':
+            failures = [(row['query'], row['compile'], row['execution'], row['oracle'], row['comparison'])
+                        for row in report['queries']
+                        if row['compile'] != 'accepted' or row['execution'] != 'succeeded'
+                        or row['oracle'] != 'succeeded' or row['comparison'] not in ('ordered_equal', 'bag_equal')]
+            if failures:
+                raise AssertionError(f'TPC-DS result check failed (query, compile, execution, oracle, comparison): {failures}')
+            print(f'PASS TPC-DS: {len(selected)} queries matched DuckDB', flush=True)
+        else:
+            print('PASS TPC-DS observation complete: '+str(len(selected))+' queries (query failures are recorded, not passes)', flush=True)
         return
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -552,6 +568,8 @@ def main():
             if args.case=='window-values':lag_types['double']='i/8.0'
             for name,value in lag_types.items():
                 table='lag_'+name
+                if seed_tables is not None and table not in seed_tables:
+                    continue
                 db.execute('CREATE TABLE '+table+' AS SELECT i::INTEGER id,CASE WHEN i=3 THEN NULL ELSE '+value+' END AS value FROM range(8) t(i)')
                 extra_tables.append(table)
         using_files={}
@@ -679,6 +697,11 @@ def main():
             fixture_sources[name]=[path]
         for name,path in using_files.items():fixture_sources[name]=[path]
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
+        # The lineage and branch-switch assertions require initial SMJ inputs
+        # even when the fixture tables are small enough for automatic broadcast.
+        if args.case in ('native-query-inner-join-lineage', 'spark-shared-branches-aqe-off',
+                         'spark-shared-branches-reuse-off'):
+            master_args.extend(['--query-auto-broadcast-enabled', 'off'])
         for name,path in native_files.items():fixture_sources[name]=[path]
         if seed_tables is not None:
             assert seed_tables <= fixture_sources.keys(), ('Missing declared seed', seed_tables)
@@ -804,9 +827,10 @@ def main():
             return rows
         # Canonical names use one native PG GUC stack, including subtransaction restoration.
         policy_masters={}
+        fixed_policies = None
         def run_shared_resident_cases(execute_case, *, reset_case=None, check_state=None):
             from resident_shared_cases import can_share_native_case
-            from e2e_shared_environment import serve_shared_cases
+            from e2e_shared_environment import retire_case_services, serve_shared_cases
             fixture_root = root
             oracle_database = db
             def drain_shared_queries():
@@ -845,33 +869,50 @@ def main():
                     if not released():
                         raise
 
-            topn_pool_group = None
-            topn_pool_marks = None
-            topn_pool_generation = 0
+            pool_group = None
+            pool_marks = None
+            pool_generation = 0
 
             def execute_shared_case(case):
-                nonlocal client, db, active_case_root, topn_pool_group, topn_pool_marks, topn_pool_generation
+                nonlocal client, db, active_case_root, pool_group, pool_marks, pool_generation, fixed_policies
+                args.subcase = case
                 policy_started = time.monotonic()
+                fixed_policies = shared_replay_policies(args.case, case)
                 if args.case == 'distributed-topn':
-                    from e2e_shared_environment import retire_case_services
                     wanted_group = 'error' if case in ('selected_case_error', 'order_case_error') else 'normal'
+                elif args.case == 'native-query-ordering' and fixed_policies:
+                    wanted_group = 'native-sort' if fixed_policies == ((),) else 'native-topn-off'
+                else:
+                    wanted_group = 'aqe-off' if fixed_policies else None
+
+                # Include teardown in the new case's timing even when it runs privately.
+                measure_policy = pool_group is not None or wanted_group is not None
+                # Retire a retained pool before a case starts private services.
+                # The previous pool's processes must not count against the next case.
+                if pool_group != wanted_group or args.case == 'distributed-topn':
                     drain_shared_queries()
-                    if topn_pool_group is not None and topn_pool_group != wanted_group:
+                if pool_group != wanted_group:
+                    if pool_group is not None:
                         retire_case_services(children=children, logs=logs, workers=shared_workers,
-                            marks=topn_pool_marks, queries=shared_cli_queries, policies=policy_masters,
+                            marks=pool_marks, queries=shared_cli_queries, policies=policy_masters,
                             release=release_shared_cli_query, drain=drain_shared_queries)
-                        topn_pool_group = None
-                    if topn_pool_group is None:
-                        topn_pool_marks = (len(children), len(logs), len(shared_workers))
-                        topn_pool_group = wanted_group
-                        topn_pool_generation += 1
-                    active_case_root = fixture_root/('policy-pool-'+str(topn_pool_generation))
+                    pool_group = wanted_group
+                    if pool_group is not None:
+                        pool_marks = (len(children), len(logs), len(shared_workers))
+                        pool_generation += 1
+                # A later TopN case can require additional optimizer settings.
+                if pool_group is not None and (not fixed_policies or not policy_masters):
+                    active_case_root = fixture_root/('policy-pool-'+str(pool_generation))
                     active_case_root.mkdir(exist_ok=True)
-                    from pg_resident_special_read_cases import distributed_topn_policy
-                    for mode in ('on', 'off'):
-                        policy = distributed_topn_policy(mode, default_aqe=wanted_group=='error')
-                        policy_master(policy, execute=True)
-                    assert len(policy_masters) <= 2, 'TopN policy pool exceeded the two distributed policies'
+                    if fixed_policies:
+                        for policy in fixed_policies:
+                            policy_master(policy, execute=True)
+                    else:
+                        from pg_resident_special_read_cases import distributed_topn_policy
+                        for mode in ('on', 'off'):
+                            policy = distributed_topn_policy(mode, default_aqe=wanted_group=='error')
+                            policy_master(policy, execute=True)
+                        assert len(policy_masters) <= 2, 'TopN policy pool exceeded the two distributed policies'
                     active_case_root = fixture_root
                 if args.shared_protocol_permissions:
                     from resident_shared_cases import SHARED_PERMISSION_PROTOCOL_CASES
@@ -886,9 +927,10 @@ def main():
                 case_root.mkdir(parents=True, exist_ok=False)
                 active_case_root = case_root
                 child_mark, log_mark, worker_mark = len(children), len(logs), len(shared_workers)
-                phases = {'policy_preparation': time.monotonic()-policy_started} if args.case == 'distributed-topn' else {}
+                pooled = pool_group is not None
                 phase_started = time.monotonic()
-                started_case = policy_started if args.case == 'distributed-topn' else phase_started
+                phases = {'policy_preparation': phase_started - policy_started} if measure_policy else {}
+                started_case = policy_started if measure_policy else phase_started
                 phase = 'case_preparation'
                 def mark(next_phase):
                     nonlocal phase, phase_started
@@ -909,7 +951,6 @@ def main():
                         query('SET trace = on')
                     oracle = oracle_database.cursor()
                     db = oracle
-                    args.subcase = case
                     mark('case_execution')
                     execute_case(case_root, oracle)
                     mark('case_cleanup')
@@ -919,16 +960,15 @@ def main():
                     oracle = None
                     # Keep query observations until the helper has asserted
                     # the runtime plan, then release each owned CLI query.
-                    from e2e_shared_environment import retire_case_services
                     retire_case_services(children=children, logs=logs, workers=shared_workers,
                         marks=(child_mark, log_mark, worker_mark), queries=shared_cli_queries,
                         policies=policy_masters,
                         release=release_shared_cli_query,
-                        drain=drain_shared_queries, retain_policies=args.case == 'distributed-topn')
-                    if args.case == 'distributed-topn':
-                        assert len(policy_masters) <= 2
+                        drain=drain_shared_queries, retain_policies=pooled)
+                    if pooled:
+                        assert len(policy_masters) <= (len(fixed_policies) if fixed_policies else 2)
                         (case_root/'policy-pool.json').write_text(json.dumps({
-                            'generation':topn_pool_generation, 'group':topn_pool_group,
+                            'generation':pool_generation, 'group':pool_group,
                             'policies':[{'options':list(key[:-1]), 'endpoint':entry[0], 'directory':str(entry[1])}
                                         for key,entry in policy_masters.items()],
                             'queries_released':not shared_cli_queries, 'idle_confirmed':True},indent=2)+'\n')
@@ -954,6 +994,7 @@ def main():
                     }, indent=2) + '\n')
             from resident_shared_cases import SHARED_CHAIN_CASES
             serve_shared_cases(root, execute_shared_case, lambda case: can_share_native_case(args.case, case)
+                and (args.shared_window_group is None or WINDOW_CASE_GROUPS[args.case].get(case) == args.shared_window_group)
                 and ((case in SHARED_CHAIN_CASES) == args.shared_chain_oracle))
 
         from pg_resident_special_read_cases import check_session_gucs
@@ -990,6 +1031,9 @@ def main():
             from parameter_names import NAMES
             names = NAMES['cli']['master']
             key=tuple(policy)+(os.environ.get('LEMO_QUERY_TRACE_ENABLED',''),)
+            if fixed_policies is not None:
+                assert tuple(policy) in fixed_policies, (args.subcase, policy)
+                assert all(current[-1] == key[-1] for current in policy_masters), 'Shared replay trace changed'
             if key not in policy_masters:
                 directory=active_case_root/('policy-master-'+str(len(policy_masters)))
                 # Source and authorization configuration is shared; every replay
@@ -1175,7 +1219,7 @@ def main():
                     stats={key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
                     assert stats['backend_pid']==client.key[0]
                     if args.subcase in SHARED_SESSION_CASES:
-                        check_session_behavior(subcase=args.subcase, sockets=sockets, client=client,
+                        check_session_behavior(frontend=frontend, subcase=args.subcase, sockets=sockets, client=client,
                             query=query, failed=failed, literal=literal, empty_registry=empty_session_registry)
                     else:
                         permission_case = args.subcase in SHARED_PERMISSION_PROTOCOL_CASES
@@ -2173,17 +2217,17 @@ print(json.dumps(result))
             def run_native_case(root, db):
                 query('SET lemo.query_partitions=5')
                 from pg_native_query_checks import make_checks
-                assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected = make_checks(
+                assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected_join_rows = make_checks(
                     query=query, db=db, file=file, native_files=native_files, root=root, explain_native=explain_native, literal=literal)
                 if args.case=='native-query':
                     from pg_native_query_core import run_core
-                    run_core(subcase=args.subcase, assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
+                    run_core(subcase=args.subcase, assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected_join_rows=expected_join_rows, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
                 elif args.case=='native-query-ordering':
                     from pg_native_query_ordering import run_ordering
                     run_ordering(subcase=args.subcase, assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed, observed_native_plan=observed_native_plan)
                 elif args.case=='native-query-protocol':
                     from pg_native_query_protocol import run_protocol
-                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)
+                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, expected=expected_join_rows(), query=query, root=root, sql=sql)
                 elif args.case=='native-query-scalars':
                     from pg_native_query_scalars import run_scalars
                     run_scalars(subcase=args.subcase, client=client, literal=literal, native_expected=native_expected, query=query)
@@ -2799,24 +2843,10 @@ print(json.dumps(result))
                 else:
                     execute_read_case(root)
                 return
-            grouping_series_ids = (
-                'series_rollup',
-                'series_cube',
-                'series_empty_rollup',
-                'series_duplicate_grouping_sets',
-                'series_having_rollup',
-            )
-            grouping_series_sql=[
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,label,GROUPING(active,label),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<4 GROUP BY CUBE(active,label) ORDER BY GROUPING(active,label),active NULLS FIRST,label NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<0 GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY GROUPING SETS ((active),(active),()) ORDER BY GROUPING(active),active NULLS FIRST,value',
-                'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<3 GROUP BY ROLLUP(active) HAVING GROUPING(active)=1 OR COUNT(*)>1 ORDER BY GROUPING(active),active NULLS FIRST,value',
-            ]
             if args.case=='grouping-series':
                 from pg_resident_additional_read_cases import run_grouping_series
                 def execute_read_case(case_root):
-                    return run_grouping_series(args=args, check=check, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, query=query, root=case_root)
+                    return run_grouping_series(args=args, check=check, evidence=evidence, literal=literal, query=query, root=case_root)
                 if args.shared_native_cases:
                     run_shared_oracle_cases(execute_read_case)
                 else:
@@ -2833,7 +2863,7 @@ print(json.dumps(result))
                         evidence=[];error_evidence=[]
                         prepare_oracle_session()
                         query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
-                        run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
+                        run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                     finally:
                         try:
                             reference.close()
@@ -2845,7 +2875,7 @@ print(json.dumps(result))
                     run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
                 else:
                     case_root=root
-                    run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, grouping_series_ids=grouping_series_ids, grouping_series_sql=grouping_series_sql, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
+                    run_expression_exists(subcase=args.subcase, check=check, client=client, error_evidence=error_evidence, evidence=evidence, literal=literal, native_baseline=native_baseline, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                 return
             if args.case=='boolean-exists':
                 from pg_resident_additional_read_cases import run_boolean_exists
@@ -4407,7 +4437,7 @@ print(json.dumps(result))
             if args.subcase is not None:
                 return
 
-        if args.case in ('native-sql-udf','sql-udf-contract','extension-assessment'):
+        if args.case in ('native-sql-udf','extension-assessment'):
             from pg_resident_special_read_cases import run_sql_udf
             def execute_special_case(case_root, duckdb_cursor):
                 if args.shared_native_cases:
@@ -5055,6 +5085,12 @@ print(json.dumps(result))
             cleanup_action(f'stop child {process.pid}', lambda process=process: stop_child(process))
         for index, log in enumerate(logs):
             cleanup_action(f'close log {index}', log.close)
+        if body_ok and args.case == 'optimizer' and os.environ.get('LEMO_ARCHITECTURE_TIMING') == '1':
+            from architecture_query_timing import summarize_execution, worker_activity_enabled
+            if os.environ.get('LEMO_ARCHITECTURE_TIMING_TRACE') == '1' or worker_activity_enabled():
+                for timing in [root / 'architecture-timing.json', *root.glob('shared-cases/*/architecture-timing.json')]:
+                    if timing.is_file():
+                        cleanup_action('summarize Worker execution', lambda: summarize_execution(root, timing))
         if body_ok and args.case=='trace-contract':
             cleanup_action('trace assertions', check_trace)
         # Failed teardown retains the frontend for diagnosis, as does a failed body.

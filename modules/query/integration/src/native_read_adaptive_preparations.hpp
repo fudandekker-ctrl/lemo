@@ -76,6 +76,7 @@ public:
     execution::adaptive::ResultQueryStageExec::Handler result_handler() const;
     void Trace(cppgc::Visitor *) const override;
 private:
+    execution::SparkPlan::Ptr validated_task_plan(execution::SparkPlan::Ptr) const;
     mutable cppgc::Member<const State> state_;
 };
 bool supports_native_read_preparation_aqe(execution::SparkPlan::Ptr,

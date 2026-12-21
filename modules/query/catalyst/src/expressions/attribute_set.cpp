@@ -117,8 +117,26 @@ AttributeSet AttributeSet::removed(AttributePtr attribute) const { return differ
 AttributeSet AttributeSet::united(const AttributeSet &other) const {
     auto items = iterator(), more = other.iterator(); items.insert(items.end(), more.begin(), more.end()); return from_items(items);
 }
-AttributeSet AttributeSet::difference(const AttributeSet &other) const { return filter([&](const auto &a) { return !other.contains(*a); }); }
-AttributeSet AttributeSet::intersect(const AttributeSet &other) const { return filter([&](const auto &a) { return other.contains(*a); }); }
+AttributeSet AttributeSet::difference(const AttributeSet &other) const {
+    auto access = execution::CurrentAccess::get();
+    const auto &members = state(access).fields_.get<0>();
+    const auto &index = other.state(access).fields_.get<1>();
+    std::vector<AttributePtr> items;
+    for (const auto &member : members) {
+        if (!index.count(member)) items.push_back(access.local(member));
+    }
+    return from_items(items);
+}
+AttributeSet AttributeSet::intersect(const AttributeSet &other) const {
+    auto access = execution::CurrentAccess::get();
+    const auto &members = state(access).fields_.get<0>();
+    const auto &index = other.state(access).fields_.get<1>();
+    std::vector<AttributePtr> items;
+    for (const auto &member : members) {
+        if (index.count(member)) items.push_back(access.local(member));
+    }
+    return from_items(items);
+}
 AttributeSet AttributeSet::filter(const std::function<bool(const AttributePtr &)> &predicate) const {
     std::vector<AttributePtr> items; for (auto a : iterator()) if (predicate(a)) items.push_back(std::move(a)); return from_items(items);
 }

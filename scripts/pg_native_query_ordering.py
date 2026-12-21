@@ -64,6 +64,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         physical = observed_native_plan(options, output)
         assert physical.startswith('LEMO_PLAN 1\n') and ' native_fragment\n' in physical, physical
         assert ' local_plan' not in physical and 'local limit 4 offset 0' not in physical, physical
+        assert not re.search(r'(?m)^(?:region_topn node \d+|topn) (?:local|global) ', physical), physical
         exchange = ' kind 2 buckets 1 ' if materialized else ' kind 3 buckets 2 '
         assert any(line.startswith('exchange ') and exchange in line for line in physical.splitlines()), physical
 

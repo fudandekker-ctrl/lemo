@@ -165,6 +165,7 @@ void broadcast_hash_properties(){
     check(*mode==*mode->canonicalized() && !(*mode==*make_node<j::HashedRelationBroadcastMode>(mode->keys(),true)),"hashed mode canonicalization and null-aware identity");
     auto expanded=c::CurrentAccess::get().cast<const c::PartitioningCollection>(plan->output_partitioning());
     check(expanded && expanded->partitionings().size()==8 && expanded->num_partitions()==7 && *expanded->partitionings()[0]==*left->output_partitioning(),"source lazy one-to-many expansion keeps original first and limit eight");
+    check(plan->output_partitioning() == expanded, "repeated BHJ property reads reuse the expansion");
     auto a2=attr("a2");auto two_key_left=leaf({a,a2},hash({a,a2}));
     const std::vector<Exprs> expected_keys{{a,a2},{b,a2},{a,c_key},{b,c_key}};
     for(int limit=1;limit<=4;++limit){
@@ -185,6 +186,12 @@ void broadcast_hash_properties(){
     check(disabled->output_partitioning()==left->output_partitioning(),"expansion off preserves correct streamed guarantee");
     auto copy=c::CurrentAccess::get().cast<const j::BroadcastHashJoinExec>(plan->clone());
     check(copy && copy->fast_equals(*plan) && copy->hash_code()==plan->hash_code() && copy->same_result(*plan),"BHJ fields and config survive copy");
+    check(copy->output_partitioning() != expanded && *copy->output_partitioning() == *expanded,
+        "a cloned BHJ computes its own equivalent partitioning");
+    auto replaced = plan->with_new_children({two_key_left, right});
+    auto changed = c::CurrentAccess::get().cast<const c::PartitioningCollection>(replaced->output_partitioning());
+    check(changed && changed != expanded && *changed->partitionings().at(0) == *two_key_left->output_partitioning(),
+        "a changed streamed child supplies the new partitioning");
     auto prepared=make_node<x::EnsureRequirements>()->apply(plan);
     check(dynamic_cast<const x::BroadcastExchangeExec *>(prepared->children()[1].operator->()) && prepared->children()[0]==left && x::ValidateRequirements::validate(*prepared),"BHJ required hashed mode creates broadcast without changing streamed input");
     auto anti=make_node<j::BroadcastHashJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftAnti>(),c::BuildRight,std::nullopt,left,right,true);

@@ -180,7 +180,9 @@ SparkPlan::Ptr prepare_native_session_plan(QueryExecutionSession::Ptr session,co
     }
     auto planned=rule->apply(input);
     logger.log_rule(rule->rule_name(),input,planned);
-    return prepare_native_batch_plan(planned,options,std::move(logging));
+    auto effective = options;
+    effective.subquery_reuse = options.subquery_reuse && conf->subquery_reuse_enabled();
+    return prepare_native_batch_plan(planned,effective,std::move(logging));
 }
 }
 QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession::Ptr session,

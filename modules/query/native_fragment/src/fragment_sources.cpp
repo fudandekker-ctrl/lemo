@@ -259,27 +259,33 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
     static std::mutex registration_mutex;
     std::lock_guard<std::mutex> guard(registration_mutex);
     connection.context->RunFunctionInTransaction([&] {
-        d::TableFunction function(d::Identifier(native_source_function(source.port)),
-            d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
-        function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
-        function.projection_pushdown = true;
-        function.filter_pushdown = source.port>=1024;
-        function.filter_prune = source.port>=1024;
-        function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
-            const auto &types=data.Cast<SourceData>().source.types;
-            return column<types.size() && !native_value_codec_type(types[column]);
-        };
-        function.cardinality = source_cardinality;
-        function.statistics = source_statistics;
-        function.serialize = serialize_source; function.deserialize = deserialize_source;
-        d::TableFunctionSet functions(function.name);functions.AddFunction(function);
-        function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
-        d::CreateTableFunctionInfo info(std::move(functions));
-        info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
-        d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
-        auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
-            d::QualifiedName("system", "main", d::Identifier(native_source_function(source.port))));
-        require(entry.functions.GetFunctionByArguments(*connection.context, {})->bind == bind_source,
+        // Only the function definition belongs to the shared database. Use
+        // the transaction's catalog view, never a process-local port registry.
+        const d::QualifiedName name("system", "main", d::Identifier(native_source_function(source.port)));
+        auto entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(
+            *connection.context, name, d::OnEntryNotFound::RETURN_NULL);
+        if (!entry) {
+            d::TableFunction function(name.Name(),
+                d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
+            function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
+            function.projection_pushdown = true;
+            function.filter_pushdown = source.port>=1024;
+            function.filter_prune = source.port>=1024;
+            function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
+                const auto &types=data.Cast<SourceData>().source.types;
+                return column<types.size() && !native_value_codec_type(types[column]);
+            };
+            function.cardinality = source_cardinality;
+            function.statistics = source_statistics;
+            function.serialize = serialize_source; function.deserialize = deserialize_source;
+            d::TableFunctionSet functions(function.name);functions.AddFunction(function);
+            function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
+            d::CreateTableFunctionInfo info(std::move(functions));
+            info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
+            d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
+            entry = &d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context, name);
+        }
+        require(entry->functions.GetFunctionByArguments(*connection.context, {})->bind == bind_source,
             "native source function registration conflict");
         auto state = connection.context->registered_state->GetOrCreate<SourceState>("lemo_native_sources_v1");
         const auto found = state->sources.find(source.port);

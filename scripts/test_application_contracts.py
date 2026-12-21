@@ -32,8 +32,15 @@ class ApplicationParameters(unittest.TestCase):
             normalize_arguments('console', ['--console-port=123', '--console-port=456'])
         for role, names in NAMES['cli'].items():
             for old, new in names.items():
-                with self.subTest(role=role, old=old), self.assertRaisesRegex(ValueError, 'use ' + new):
-                    normalize_arguments(role, [old + '=value'])
+                with self.subTest(role=role, old=old):
+                    if old == new:
+                        token = new + '=value'
+                        self.assertEqual(normalize_arguments(role, [token]), [token])
+                        with self.assertRaisesRegex(ValueError, 'duplicate'):
+                            normalize_arguments(role, [token, token])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'use ' + new):
+                            normalize_arguments(role, [old + '=value'])
         self.assertEqual(normalize_arguments('frontend', ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b']),
                          ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b'])
 

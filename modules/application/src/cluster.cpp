@@ -152,7 +152,7 @@ bool run_cluster_cli(int argc,char **argv) {
             if(option=="--master-advertise-host")advertise=value;
 
             else if (option == "--master-auto-rewrite-enabled") {
-                require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
+                require(value == "on" || value == "off","--master-auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
             } else if (option == "--master-auto-rewrite-mode") {
                 require(value == "independent" || value == "embedded", "automatic rewrite mode requires independent|embedded");
@@ -161,7 +161,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto first = value.find(',');
                 const auto last = value.rfind(',');
                 require(auto_rewrite.source.empty() && first != value.npos && first > 0 && last + 1 < value.size(),
-                    "--auto-rewrite requires SOURCE,PRINCIPAL");
+                    "--master-auto-rewrite-target requires SOURCE,PRINCIPAL");
                 if (first != last) {
                     const auto key = std::string_view(value).substr(first + 1,last - first - 1);
                     const auto parsed = std::from_chars(key.data(),key.data()+key.size(),auto_rewrite.partition.emplace());
@@ -266,7 +266,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 execution_options.aqe_enabled = value == "on";
             }
             else if(option=="--master-legacy-catalog-endpoint" || option=="--master-metadata-endpoint") {
-                require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");
+                require(!catalog_endpoint, "choose either --master-legacy-catalog-endpoint or --master-metadata-endpoint");
                 catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--master-metadata-endpoint";
             }
             else if(option=="--query-iceberg-scan-planner") {
@@ -344,15 +344,15 @@ bool run_cluster_cli(int argc,char **argv) {
         }
 #endif
         require(!catalog_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
-        require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --catalog");
+        require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --master-metadata-endpoint or --master-legacy-catalog-endpoint");
         if (master_iceberg_scan) {
             require(iceberg_metadata, "--query-iceberg-scan-planner master requires --master-metadata-endpoint");
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
                     "--query-iceberg-scan-planner master requires the Avro extension");
         }
-        require(internal_tables.empty() || iceberg_metadata,"internal tables require --metadata");
+        require(internal_tables.empty() || iceberg_metadata,"internal tables require --master-metadata-endpoint");
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        require(managed_namespaces.empty() || (iceberg_metadata && (catalog_endpoint || standalone)),"managed namespaces require --metadata");
+        require(managed_namespaces.empty() || (iceberg_metadata && (catalog_endpoint || standalone)),"managed namespaces require --master-metadata-endpoint");
 #ifdef LEMO_WITH_STANDALONE_HOST
         if(standalone) {
             require(!catalog_endpoint,"standalone owns its metastore; do not supply another catalog endpoint");
@@ -396,7 +396,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 registered_rewrite_tables.emplace(auto_rewrite.source,internal_target(auto_rewrite.source));
             }
         } else {
-            require(auto_rewrite.source.empty(),"automatic rewrite requires --metadata");
+            require(auto_rewrite.source.empty(),"automatic rewrite requires --master-metadata-endpoint");
         }
         const bool discover_rewrite_namespaces = auto_rewrite.source.empty();
         const lemo::MetadataRewriteSelector::Discover discover_rewrites =

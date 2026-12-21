@@ -141,11 +141,8 @@ struct NativeFragment {
     std::optional<NativeRankContract> rank;
     std::vector<NativeMetricsMarker> metrics;
 };
-bool native_subquery_graph(duckdb::LogicalOperator &root);
 // Logical child path to the only input whose row domain may be partitioned.
 std::optional<std::vector<uint32_t>> native_subquery_probe_path(duckdb::ClientContext &context, duckdb::LogicalOperator &root);
-bool native_subquery_repeatable(duckdb::ClientContext &context, duckdb::LogicalOperator &root);
-bool native_generator_graph(duckdb::LogicalOperator &root);
 bool native_grouped_union_graph(duckdb::LogicalOperator &root);
 bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordinal);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
@@ -158,10 +155,7 @@ NativeFragment serialize_native_collection_fragment(duckdb::Connection &, Native
 duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperator &, uint32_t partitions, bool input_pipeline = false, bool input_limits = false, bool input_topk = false, bool input_sort = false);
 // State export describes a value, not a distributed Partial execution phase.
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
-NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
-NativeFragment serialize_native_ordered_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_general_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
-NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0, uint32_t outer = 0, bool retain_lineage = false);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);

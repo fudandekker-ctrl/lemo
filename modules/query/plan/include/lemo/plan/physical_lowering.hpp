@@ -1,6 +1,5 @@
 #pragma once
 #include "lemo/plan/rdd.hpp"
-#include <set>
 
 namespace lemo::physical {
 // Stable wire slots are positional; ValueId stays in the owning physical plan.
@@ -90,22 +89,8 @@ struct ExchangeReuseAnalysis {
 // Borrowed compiler proof checker, consumed synchronously; never stored in a plan or Task.
 using ExchangeReuseProofVerifier = std::function<bool(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &)>;
-class PhysicalExchangeReusePlan {
-public:
-    const ExchangeReuseAnalysis &proof() const noexcept { return proof_; }
-    const std::map<OutputRef,OutputRef> &references() const noexcept { return references_; }
-private:
-    friend PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &,
-        const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
-    explicit PhysicalExchangeReusePlan(ExchangeReuseAnalysis proof) : proof_(std::move(proof)) {}
-    ExchangeReuseAnalysis proof_;
-    std::map<OutputRef,OutputRef> references_;
-};
-// Mandatory pure contract verification, independent of optional selection.
 void validate_physical_exchange_reuse_analysis(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
-void validate_physical_exchange_reuse(const PreparedPhysicalPlan &, const PartitionedPhysicalPlan &,
-    const PhysicalExchangeReusePlan &, const ExchangeReuseProofVerifier &);
 
 struct PhysicalStageOutput {
     RddId rdd;
@@ -130,7 +115,6 @@ struct PhysicalStageTrace {
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
-    std::optional<bool> describe_exchange_reuse;
 };
 // Compiler-only provenance of an external input after region fusion. The
 // original computation partition/port and final Task port are different domains.
@@ -154,14 +138,10 @@ struct LoweringResult {
     std::map<OutputRef, PhysicalStageOutput> outputs;
     std::map<OutputRef, NodeId> inline_outputs;
     std::vector<PhysicalStageTrace> traces;
-    std::map<OutputRef,OutputRef> reused_exchanges;
-    std::set<NodeId> pruned_nodes;
     std::vector<PhysicalTaskInputTrace> input_origins;
 };
-// Implemented in master/planning. Factory borrows the native session only for
-// this call; returned plans/fragments own their bytes and contain no callbacks.
+// The factory is borrowed only for this call. Returned plans own their encoded fragments.
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const NativeFragmentFactory &,
-    const PhysicalStageLoweringOptions &options = {},
-    const PhysicalExchangeReusePlan *reuse = nullptr, const ExchangeReuseProofVerifier &verify = {});
+    const PhysicalStageLoweringOptions &options = {});
 } // namespace lemo::physical

@@ -374,6 +374,9 @@ static int run_contract() {
                 check(decode_native_query(outer_wire).native_blocks[0].joins.back().kind==kind &&
                     encode_native_query(decode_native_query(outer_wire))==outer_wire);
             }
+            auto physical = extended;
+            physical.relational->relations.front().definition.selected_file_rows = 0;
+            rejects([&]{ encode_native_query(physical); });
             auto multi=extended;
             multi.relational->relations.push_back({3,"third","t",TableDefinition({},fields)});
             auto &multi_block=multi.native_blocks[0];multi_block.inputs.push_back({3,0,"t",fields});

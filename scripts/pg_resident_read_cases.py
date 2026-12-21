@@ -4,6 +4,7 @@ from decimal import Decimal
 import json
 import math
 import struct
+from resident_shared_cases import WINDOW_CASE_GROUPS
 from test_pg_custom_scan import packet
 from pg_native_query_checks import assert_composition as assert_native_wire_composition
 import shlex
@@ -175,7 +176,6 @@ def run_quantified_subquery(*, subcase, db, typed, literal, query, root, worker_
 def run_window_frames(*, subcase, db, client, query, literal, typed, native_baseline, root, worker_endpoint, peer_endpoint):
     import duckdb
     evidence=[]
-    base=[(int(r[0]),int(r[1]),r[2]) for r in query('SELECT id,amount,active FROM business.items')]
     exclusions=['NO OTHERS','CURRENT ROW','GROUP','TIES']
     frames = (
         ('unbounded_prefix', 'UNBOUNDED PRECEDING AND CURRENT ROW', None, 0),
@@ -188,13 +188,19 @@ def run_window_frames(*, subcase, db, client, query, literal, typed, native_base
         ('saturated_following', '9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING', 9223372036854775807, None),
     )
     group_formula_count = 0
+    base = None
     for descending in [False,True]:
-        ordered=sorted(base,key=lambda r:(r[2] is not None,r[2]=='t'),reverse=descending)
+        direction = 'desc' if descending else 'asc'
+        if subcase is not None and not subcase.startswith(direction + '_'):
+            continue
+        # Derive peer groups from the fixture, independently of the PG scan under test.
+        if base is None:
+            base = db.execute('SELECT id, amount, active FROM read_parquet(?)', [str(typed)]).fetchall()
+        ordered = sorted(base, key=lambda row: (row[2] is not None, row[2]), reverse=descending)
         peers=[]
         for row in ordered:
             if not peers or peers[-1][0][2]!=row[2]:peers.append([])
             peers[-1].append(row)
-        direction = 'desc' if descending else 'asc'
         for frame_id, frame, start, end in frames:
             for exclusion in exclusions:
                 case_id = f"{direction}_{frame_id}_{exclusion.lower().replace(' ', '_')}"
@@ -834,35 +840,7 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
 
 
 def run_lag_lead(*, subcase, client, db, failed, floating_file, lag_types, literal, money, native_baseline, native_oracle, peer_endpoint, query, real_file, root, small_file, typed, worker_endpoint):
-    if subcase is not None and subcase not in (
-        'items_id_lag_implicit_offset', 'items_id_lag_zero_offset', 'items_id_lag_explicit_default', 'items_amount_lag_implicit_offset',
-        'items_amount_lag_zero_offset', 'items_amount_lag_explicit_default', 'items_label_lag_implicit_offset', 'items_label_lag_zero_offset',
-        'items_label_lag_explicit_default', 'items_active_lag_implicit_offset', 'items_active_lag_zero_offset', 'items_active_lag_explicit_default',
-        'items_day_lag_implicit_offset', 'items_day_lag_zero_offset', 'items_day_lag_explicit_default', 'money_price_lag_implicit_offset',
-        'money_price_lag_zero_offset', 'money_price_lag_explicit_default', 'money_wide_lag_implicit_offset', 'money_wide_lag_zero_offset',
-        'money_wide_lag_explicit_default', 'small_numbers_value_lag_implicit_offset', 'small_numbers_value_lag_zero_offset', 'small_numbers_value_lag_explicit_default',
-        'real_numbers_value_lag_implicit_offset', 'real_numbers_value_lag_zero_offset', 'real_numbers_value_lag_explicit_default', 'floating_value_lag_implicit_offset',
-        'floating_value_lag_zero_offset', 'floating_value_lag_explicit_default', 'items_id_lead_implicit_offset', 'items_id_lead_zero_offset',
-        'items_id_lead_explicit_default', 'items_amount_lead_implicit_offset', 'items_amount_lead_zero_offset', 'items_amount_lead_explicit_default',
-        'items_label_lead_implicit_offset', 'items_label_lead_zero_offset', 'items_label_lead_explicit_default', 'items_active_lead_implicit_offset',
-        'items_active_lead_zero_offset', 'items_active_lead_explicit_default', 'items_day_lead_implicit_offset', 'items_day_lead_zero_offset',
-        'items_day_lead_explicit_default', 'money_price_lead_implicit_offset', 'money_price_lead_zero_offset', 'money_price_lead_explicit_default',
-        'money_wide_lead_implicit_offset', 'money_wide_lead_zero_offset', 'money_wide_lead_explicit_default', 'small_numbers_value_lead_implicit_offset',
-        'small_numbers_value_lead_zero_offset', 'small_numbers_value_lead_explicit_default', 'real_numbers_value_lead_implicit_offset', 'real_numbers_value_lead_zero_offset',
-        'real_numbers_value_lead_explicit_default', 'floating_value_lead_implicit_offset', 'floating_value_lead_zero_offset', 'floating_value_lead_explicit_default',
-        'native_uuid', 'native_blob', 'native_timestamp', 'native_time',
-        'native_timestamptz', 'native_tinyint', 'native_utinyint', 'native_usmallint',
-        'native_uinteger', 'native_ubigint', 'lag_negative', 'lag_null',
-        'lag_max_int', 'lag_min_int', 'lag_row_dependent', 'lead_negative',
-        'lead_null', 'lead_max_int', 'lead_min_int', 'lead_row_dependent',
-        'lag_lead_ignore_rows', 'lag_lead_ignore_range', 'lag_lead_ignore_groups_exclusion', 'negative_rows_bound',
-        'null_groups_bound', 'null_range_bound', 'mixed_range_independent_oracle', 'partitioned_mixed_window',
-        'empty_input', 'null_numeric_default', 'nested_lead_of_lag', 'nested_lag_of_lag',
-        'nested_lead_of_lead', 'nested_filter_and_slice', 'materialized_aggregate_before_lag', 'materialized_division_before_lead',
-        'peer_order_shared_by_row_number_and_offsets', 'unordered_neighbor_identity', 'prepared_offsets_and_defaults', 'narrowed_frame_error_and_recovery',
-        'cached_function_permission_revocation', 'describe_integer_lag', 'describe_text_lead', 'describe_decimal_lag',
-        'throwing_lag_value', 'throwing_lead_default', 'throwing_lag_offset',
-    ):
+    if subcase is not None and subcase not in WINDOW_CASE_GROUPS['lag-lead']:
         raise ValueError(f'unknown lag-lead subcase: {subcase}')
     evidence=[];schemas=[]
     sources={'items':typed,'money':money,'small_numbers':small_file,'real_numbers':real_file,'floating':floating_file}
@@ -1046,7 +1024,7 @@ def run_lag_lead(*, subcase, client, db, failed, floating_file, lag_types, liter
     print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
 
 
-def run_expression_exists(*, subcase, check, client, error_evidence, evidence, grouping_series_ids, grouping_series_sql, literal, native_baseline, oracle, oracle_client, query, root):
+def run_expression_exists(*, subcase, check, client, error_evidence, evidence, literal, native_baseline, oracle, oracle_client, query, root):
     if subcase is not None and subcase not in (
         'coalesced_labels_and_range', 'inner_case_comparison', 'outer_case_equality', 'cast_equality_and_range',
         'outer_only_predicate', 'disjoined_coalesce_and_cast', 'null_and_duplicate_outer_values', 'cte_exists_aggregate_filter',
@@ -1076,8 +1054,7 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
         'series_inline_cte', 'series_materialized_cte', 'series_cte_self_join', 'series_materialized_distinct_on',
         'series_empty_cte', 'series_global_count', 'series_grouped_aggregates', 'series_empty_global_count',
         'series_empty_grouped_count', 'series_grouped_distinct_count', 'series_distinct_on_boolean', 'series_distinct_on_id_order',
-        'series_distinct_boolean', 'series_distinct_constant_tag', 'series_rollup', 'series_cube',
-        'series_empty_rollup', 'series_duplicate_grouping_sets', 'series_having_rollup', 'rollup_outer_coalesce',
+        'series_distinct_boolean', 'series_distinct_constant_tag', 'rollup_outer_coalesce',
         'narrowing_cast_in_key', 'division_by_zero_in_key', 'mixed_scope_arithmetic', 'zero_limit_still_checks_column_permissions',
         'division_by_zero_in_values', 'prepared_coalesce_and_case', 'prepared_boolean_controls', 'prepared_simple_case_controls',
         'prepared_clamp_controls', 'prepared_target_series', 'prepared_target_companion',
@@ -1359,10 +1336,6 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
         check(sql)
     if subcase in (None, 'series_distinct_constant_tag'):
         check('SELECT DISTINCT ON(tag) 7 AS tag,generate_series(1,3) AS value ORDER BY tag')
-    for case_id, sql in zip(grouping_series_ids, grouping_series_sql, strict=True):
-        if subcase in (None, case_id):
-            check(sql)
-
     for case_id, sql in (
         ('series_global_count', 'SELECT COUNT(*),generate_series(1,2) AS value FROM business.items ORDER BY value'),
         ('series_grouped_aggregates', 'SELECT a.active,COUNT(*),MIN(a.amount),generate_series(1,2) AS value FROM business.items a GROUP BY a.active HAVING COUNT(*)>0 ORDER BY a.active NULLS FIRST,value'),
@@ -1526,25 +1499,7 @@ def run_lazy_offset(*, subcase, literal, native_baseline, peer_endpoint, query, 
 
 
 def run_window_values_read(*, subcase, client, db, lag_types, literal, money, native_baseline, peer_endpoint, query, root, typed, worker_endpoint):
-    if subcase is not None and subcase not in (
-        'items_id', 'items_amount', 'items_label', 'items_active',
-        'items_day', 'money_price', 'small_numbers_value', 'real_numbers_value',
-        'lag_uuid_value', 'lag_blob_value', 'lag_timestamp_value', 'lag_time_value',
-        'lag_timestamptz_value', 'lag_tinyint_value', 'lag_utinyint_value', 'lag_usmallint_value',
-        'lag_uinteger_value', 'lag_ubigint_value', 'lag_double_value', 'rows_with_preceding_and_following_no_others',
-        'rows_with_preceding_and_following_current_row', 'rows_with_preceding_and_following_group', 'rows_with_preceding_and_following_ties', 'rows_current_no_others',
-        'rows_current_current_row', 'rows_current_group', 'rows_current_ties', 'rows_empty_no_others',
-        'rows_empty_current_row', 'rows_empty_group', 'rows_empty_ties', 'range_prefix_no_others',
-        'range_prefix_current_row', 'range_prefix_group', 'range_prefix_ties', 'groups_neighbors_no_others',
-        'groups_neighbors_current_row', 'groups_neighbors_group', 'groups_neighbors_ties', 'nested_last_value',
-        'nested_rank', 'mixed_partitioned_group_frame', 'empty_input_invalid_nth', 'nth_null_and_beyond_frame',
-        'saturated_following', 'materialized_last_value_self_join', 'window_over_grouped_average', 'typed_null_values',
-        'prepared_nth_valid_null_and_invalid_index', 'first_and_last_only_requested_values', 'first_and_last_skip_empty_frame', 'nth_only_requested_value',
-        'nth_null_skips_throwing_value', 'last_value_excludes_current_error_row', 'nth_dynamic_index', 'first_value_skips_later_substring_error',
-        'throwing_nth_index', 'throwing_index_even_with_empty_frame', 'first_value_requires_throwing_input', 'last_value_requires_throwing_substring',
-        'group_neighbors_no_exclusion', 'group_neighbors_exclude_current', 'group_neighbors_exclude_group', 'group_neighbors_exclude_ties',
-        'empty_excluded_group_skips_value_errors', 'empty_input_skips_nth_index_error', 'compile_lazy_frame_value', 'compile_mixed_partitioned_frame',
-    ):
+    if subcase is not None and subcase not in WINDOW_CASE_GROUPS['window-values']:
         raise ValueError(f'unknown window-values subcase: {subcase}')
     evidence=[];descriptions=[]
     def value_fields(description):

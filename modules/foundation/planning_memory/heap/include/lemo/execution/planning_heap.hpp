@@ -9,11 +9,14 @@
 #error "planning heap requires the pinned cppgc object-names ABI for concrete allocation callbacks"
 #endif
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <string>
+#include <type_traits>
 #include <typeindex>
+#include <typeinfo>
 #include <vector>
 
 namespace lemo::execution {
@@ -42,7 +45,6 @@ std::shared_ptr<Control> dispatcher_control(const std::shared_ptr<DispatcherLeas
 void check_dispatcher_owner(const std::shared_ptr<DispatcherLease> &);
 void release_native(const std::shared_ptr<DispatcherLease> &, std::function<void()>) noexcept;
 void release_root(const std::shared_ptr<Control> &, uint64_t) noexcept;
-std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
 std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &, const void *,
     bool (*matches)(PlanningHeapObject *, const void *));
 void check_pin(const std::shared_ptr<BorrowPin> &);
@@ -306,7 +308,7 @@ public:
     }
     template<class T> PlanningBorrow<T> local(const cppgc::Member<T> &value) {
         heap_detail::check_frame(frame_);
-        return local_object(value.Get());
+        return local_checked(frame_, value.Get());
     }
     template<class T> PlanningBorrow<T> borrow(const PlanningRoot<T> &root) {
         auto *object = dynamic_cast<T *>(heap_detail::resolve(frame_, root.control_, root.token_));
@@ -320,6 +322,12 @@ public:
     PlanningBorrow<U> cast(const PlanningBorrow<T> &value) {
         heap_detail::check_pin_in(frame_, value.pin_);
         if (!value.pin_) return {};
+        // A final target cannot be a base of another dynamic type. Reject
+        // misses before searching the hierarchy, but keep dynamic_cast for
+        // access checks and pointer adjustment through mixins.
+        if constexpr (std::is_final_v<U> && !std::is_convertible_v<T *, U *>) {
+            if (typeid(*value.pointer_) != typeid(U)) return {};
+        }
         auto *object = dynamic_cast<U *>(value.pointer_);
         return object ? PlanningBorrow<U>(value.pin_, object) : PlanningBorrow<U>();
     }
@@ -382,13 +390,19 @@ private:
         heap_detail::object_completed(base->heap_record_, base);
         return object;
     }
+    // The scope owns this reference. Consume it synchronously, with only
+    // Member::Get or addressof between validation and the typed pin lookup.
+    static const std::shared_ptr<heap_detail::AccessFrame> &current_for_read();
+    static std::shared_ptr<heap_detail::BorrowPin> pin_after_check(
+        const std::shared_ptr<heap_detail::AccessFrame> &, const void *, bool (*)(PlanningHeapObject *, const void *));
+    template<class T> static PlanningBorrow<T> local_checked(
+            const std::shared_ptr<heap_detail::AccessFrame> &frame, T *object) {
+        if (!object) return {};
+        return PlanningBorrow<T>(pin_after_check(frame, object, canonical_matcher<T>()), object);
+    }
     template<class T> PlanningBorrow<T> local_object(T *object) {
-        if (!object) {
-            heap_detail::check_frame(frame_);
-            return {};
-        }
-        // pin_view validates the live frame before inspecting or pinning the candidate.
-        return PlanningBorrow<T>(heap_detail::pin_view(frame_, object, canonical_matcher<T>()), object);
+        heap_detail::check_frame(frame_);
+        return local_checked(frame_, object);
     }
     template<class T> PlanningRoot<T> root_object(T *object) {
         auto *base = canonical_object(object);
@@ -417,20 +431,20 @@ public:
     static PlanningOwnerAccess get() { return PlanningOwnerAccess(heap_detail::current_access_frame()); }
 private:
     friend class PlanningHeapObject;
+    template<class> friend class PlanningMemberView;
     template<class T> static PlanningBorrow<const T> local_self(const T &object) {
-        auto access = get();
-        return access.local_object(&object);
+        const auto &frame = PlanningOwnerAccess::current_for_read();
+        return PlanningOwnerAccess::local_checked(frame, std::addressof(object));
+    }
+    template<class T> static PlanningBorrow<T> local_member(const cppgc::Member<T> &member) {
+        const auto &frame = PlanningOwnerAccess::current_for_read();
+        return PlanningOwnerAccess::local_checked(frame, member.Get());
     }
 };
 // Explicit local-container policies. They never turn a Borrow into a stored field.
 struct PlanningBorrowIdentityHash {
     template<class T> size_t operator()(const PlanningBorrow<T> &value) const {
         return CurrentAccess::get().identity_hash(value);
-    }
-};
-struct PlanningBorrowIdentityEqual {
-    template<class A, class B> bool operator()(const PlanningBorrow<A> &left, const PlanningBorrow<B> &right) const {
-        return CurrentAccess::get().same_identity(left, right);
     }
 };
 template<class T> PlanningBorrow<const T> PlanningHeapObject::local_self() const {

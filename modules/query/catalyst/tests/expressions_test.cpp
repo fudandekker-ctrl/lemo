@@ -182,6 +182,11 @@ void attribute_containers() {
     const auto different = planning_node<UnresolvedAttribute>(std::vector<std::string>{"other"});
     check(AttributeSet(unresolved).subset_of(AttributeSet(equivalent)) &&
         !AttributeSet(unresolved).subset_of(AttributeSet(different)), "subset uses structural equality for unresolved attributes");
+    const auto ordered = bs.added(upper).added(unresolved);
+    const auto matching = AttributeSet(equivalent).added(lower);
+    check(ordered.intersect(matching).iterator() == std::vector<AttributePtr>{upper, unresolved} &&
+        ordered.difference(matching).iterator() == std::vector<AttributePtr>{b},
+        "intersection and difference retain left representatives and insertion order");
     auto pair = planning_node<Pair>(upper, planning_node<Alias>(b, "out"));
     check(AttributeSet::from_expressions({pair}) == a.united(bs), "recursive references must include Alias child");
     auto both = a.united(bs);

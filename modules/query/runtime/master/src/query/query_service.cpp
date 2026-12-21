@@ -22,7 +22,6 @@
 #include "lemo/common/runtime_sessions.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/uri.hpp"
-#include "lemo/common/runtime_log.hpp"
 #include "lemo/protocol/query_status.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/protocol/read_context.hpp"

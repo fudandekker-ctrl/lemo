@@ -38,8 +38,6 @@ struct PhysicalComputationPlan {
     std::map<OutputRef, PhysicalStageOutput> outputs;
     std::map<OutputRef, NodeId> inline_outputs;
     std::vector<PhysicalStageTrace> traces;
-    std::map<OutputRef, OutputRef> reused_exchanges;
-    std::set<NodeId> pruned_nodes;
 };
 // Query-owned immutable facts consumed by region selection. These are not
 // planning policies, callbacks, dispatch state or an alternative plan owner.

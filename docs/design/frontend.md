@@ -67,7 +67,7 @@ PG core 适配须保持协议、缓存与 Portal 生命周期；跨模块接口�
 
 ## 2. 调用链与接管
 
-Simple：exec_simple_query → analyze/rewrite → pg_plan_queries → PortalDefineQuery → PortalStart → PortalRun。
+Simple：exec_simple_query 解析消息后，通常经 analyze/rewrite、pg_plan_queries 生成本次计划。符合下文条件时可由 PG 会话提供计划。两条路径都在规划快照弹出后创建独立 Portal，沿 PortalDefineQuery → PortalStart → PortalRun 执行。
 
 Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得初始计划并调用 PortalStart；Describe 返回已固定结果类型；Execute 调用 PortalRun，未完成则 PortalSuspended，后续 Execute 继续原 Portal。
 
@@ -76,6 +76,18 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 可缓存标记/描述与运行句柄分开，复制和缓存重建须验证。PlannedStmt 保存 externalExecution 与 externalBindings（编译期稳定表结构描述、全局排序要求及 converter 输出签名），不保存运行句柄；PortalStart 只从这些描述转换，不再次读取远端 head。Bind/Describe 不提交任务，首次实际 Execute 获取一次执行读取上下文、刷新固定版本并提交一次，分批/限行消费保持同一查询。
 
 SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固定输出 Schema，完成描述构造后释放；不为读取 Schema 再对 wire 做一轮整图编解码。wire 复制和 PG 描述分配由 PG_TRY/PG_FINALLY 保证清理，运行对象仍按 Portal 独立建立，不跨缓存计划保存。
+
+### 简单查询的会话计划复用
+
+[PG 17.4 补丁](../../patches/postgresql/0001-portal-engine.patch)在简单协议的单条 SELECT 规划处查询后端私有回调。缺少回调、存在其他分析或规划 hook、[关闭复用](../reference/configuration.md#pg-会话参数)或条件不符时保留普通路径。扩展协议和显式 PREPARE 保留 PG 自身的准备与失效机制。
+
+[复用入口](../../modules/frontend/postgres/src/pg/simple_plan.c)只处理 READ COMMITTED 自动提交、显式指定 Schema 且带固定表身份的映射表和受限语法树。排除视图、非整数常量、参数、显式转换、行锁和未通过不可变性检查的函数等。普通语句必须重新解析。相同文本不足以证明绑定相同，例如日期字面量受 DateStyle 影响，未限定表名可能被新建的同名表遮蔽。
+
+- 首次仍分析、改写、规划并执行原始查询。PG 的 CreateCachedPlan、CompleteCachedPlan 和 SaveCachedPlan 保存可失效的分析副本，首次重复提交时由 GetCachedPlan 建立通用计划。
+- 每次复用都核对文本、原始语法树、角色、搜索路径、Master 端点、分区配置、PG 查询标识计算状态与失效状态。出现共享失效消息即保守放弃。PG 重新获取规划和执行锁后再次检查，复核来源映射及 Schema 使用权限。失效后普通提交允许新的输出描述。
+- 仅在当前后端轮换保存 16 个条目，限 8192 字节 SQL、16 个表引用。分析与通用计划各自在准入时检查其上下文分配量，超过 512 KiB 则放弃对应复用。瞬时引用受 ResourceOwner 保护，复制到本次消息后释放。执行错误和取消按原出口处理，不能自动重提。
+
+每次执行仍须复核函数、表和列权限，检查映射及签名，并按下文刷新来源。提交后的事务、调度、结果与清理均独立。会话缓存不保存 Portal、运行句柄或查询结果。
 
 ### 来源描述与执行读取的生命周期
 

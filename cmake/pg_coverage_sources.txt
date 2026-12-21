@@ -2,6 +2,7 @@ modules/frontend/postgres/src/pg/ddl.c
 modules/frontend/postgres/src/pg/plan_adapter.c
 modules/frontend/postgres/src/pg/resident.c
 modules/frontend/postgres/src/pg/runtime.c
+modules/frontend/postgres/src/pg/simple_plan.c
 modules/frontend/postgres/src/pg_adapter.cpp
 modules/frontend/postgres/src/pg_gateway.cpp
 modules/frontend/postgres/src/pg/field_contract.h

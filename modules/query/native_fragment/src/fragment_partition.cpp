@@ -408,9 +408,24 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
         type==d::JoinType::SEMI || type==d::JoinType::ANTI)),"nested-loop Join cannot independently preserve the build side");
     if(comparison){
         const auto &join=op->Cast<d::LogicalComparisonJoin>();require(!join.conditions.empty(),"non-equi Join predicate is empty");
-        for(const auto &condition:join.conditions)require(condition.IsComparison() &&
-            (extended || (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)),
-            "non-equi Join has equality or arbitrary condition");
+        // DuckDB keeps a residual ON expression alongside the equality keys.
+        // It must stay in the candidate-pair domain, including on restore.
+        bool equality = false, residual = false;
+        for (const auto &condition : join.conditions) {
+            if (condition.IsComparison()) {
+                const auto comparison_type = condition.GetComparisonType();
+                equality |= comparison_type == d::ExpressionType::COMPARE_EQUAL ||
+                    comparison_type == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+            } else {
+                require(condition.JoinExpressionReference() &&
+                        condition.GetJoinExpression().GetReturnType() == d::LogicalType::BOOLEAN,
+                    "nested-loop Join residual must be boolean");
+                residual = true;
+            }
+        }
+        require(extended || (!equality && !residual), "non-equi Join has equality or arbitrary condition");
+        require(!residual || (type == d::JoinType::INNER && equality),
+            "nested-loop Join residual requires an Inner equality key");
     }
     require(!left_build || type==d::JoinType::INNER,"left-build nested-loop requires Inner/Cross");
     const bool right=type==d::JoinType::RIGHT || left_build;

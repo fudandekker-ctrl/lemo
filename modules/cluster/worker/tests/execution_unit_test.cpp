@@ -1,16 +1,62 @@
 #include "gtest_runner.hpp"
+#include "../src/task_activity.hpp"
 #include "../../../../tests/native_resource_fixture.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/worker/block_store.hpp"
 #include "lemo/worker/shuffle_io.hpp"
-#include "lemo/executor/executor.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/executor/native_plan.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
 #include "lemo/storage/immutable_file.hpp"
 #include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;
+using lemo::worker_detail::TaskActivity;
+using Event = TaskActivity::Event;
+
+TEST(WorkerTaskActivity, UnionsNestedAndConcurrentTasksOutsideEachThreadsWriter) {
+    TaskActivity clock;
+    const auto a = std::this_thread::get_id();
+    const std::thread::id b{};
+    clock.observe(a, Event::Start, 10);
+    clock.observe(a, Event::Start, 11);
+    clock.observe(a, Event::EnterWriter, 12);
+    clock.observe(b, Event::Start, 13);
+    clock.observe(a, Event::LeaveWriter, 15);
+    clock.observe(a, Event::Stop, 17);
+    clock.observe(b, Event::Stop, 18);
+    clock.observe(a, Event::Stop, 20);
+    clock.observe(a, Event::EnterWriter, 21);
+    clock.observe(a, Event::LeaveWriter, 28);
+    clock.observe(b, Event::Start, 30);
+    clock.observe(b, Event::Stop, 35);
+    const auto result = clock.summary();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->first_ns, 10u);
+    EXPECT_EQ(result->last_ns, 35u);
+    EXPECT_EQ(result->starts, 4u);
+    EXPECT_EQ(result->active_ns, 14u); // [10,12), [13,20), [30,35)
+}
+
+TEST(WorkerTaskActivity, RejectsMissingUnbalancedOrReversedEvents) {
+    TaskActivity clock;
+    const auto thread = std::this_thread::get_id();
+    EXPECT_FALSE(clock.summary());
+    clock.observe(thread, Event::Start, 10);
+    EXPECT_FALSE(clock.summary());
+    clock.observe(thread, Event::Stop, 9);
+    EXPECT_FALSE(clock.summary());
+    TaskActivity mismatch;
+    mismatch.observe(thread, Event::Stop, 10);
+    mismatch.observe(thread, Event::Start, 11);
+    mismatch.observe(thread, Event::Stop, 12);
+    EXPECT_FALSE(mismatch.summary());
+}
+
 struct ExecutionMode { const char *name; lemo::PartitionWriteMode mode; bool managed; };
-class WorkerExecutionUnit : public testing::TestWithParam<ExecutionMode> {
+class WorkerTaskFixture : public testing::Test {
 protected:
     fs::path root;
     lemo::TaskSpec spec;
@@ -23,6 +69,49 @@ protected:
     }
     void TearDown() override { if (!HasFailure()) fs::remove_all(root); }
 };
+TEST_F(WorkerTaskFixture, RemovesActivityObserverOnWriterFailureAndSameConnectionRetry) {
+    struct TraceScope {
+        int previous = lemo_query_trace_exchange(1);
+        ~TraceScope() { lemo_query_trace_exchange(previous); }
+    } trace;
+    struct FailingOutput : lemo::BlockSinkFactory {
+        duckdb::shared_ptr<duckdb::ClientContext> context;
+        bool observed = false;
+
+        bool attached() const {
+            return bool(context->registered_state->Get<duckdb::ClientContextState>("lemo.worker.fragment_activity"));
+        }
+        std::unique_ptr<lemo::BlockSink> create(const std::string &) override {
+            observed = attached();
+            throw std::runtime_error("injected output open failure");
+        }
+    };
+    lemo::DuckDBExecutor executor((root / "spill").string());
+    auto output = std::make_shared<FailingOutput>();
+    executor.query(lemo::DuckDBPlan{[&](duckdb::Connection &connection) {
+        output->context = connection.context;
+        return connection.ExtractPlan("SELECT 1");
+    }});
+    std::vector<lemo::MaterializedShuffleBlock> blocks;
+    ASSERT_FALSE(output->attached());
+    try {
+        lemo::execute_task(spec, &executor, lemo::PartitionWriteMode::Immediate, nullptr, {}, {}, false,
+                           &blocks, output);
+        FAIL() << "writer failure did not reach the caller";
+    } catch (const std::exception &error) {
+        EXPECT_NE(std::string(error.what()).find("injected output open failure"), std::string::npos) << error.what();
+    }
+    EXPECT_TRUE(output->observed);
+    EXPECT_TRUE(blocks.empty());
+    EXPECT_FALSE(output->attached());
+    EXPECT_FALSE(fs::exists(spec.output_directory));
+    EXPECT_FALSE(fs::exists(spec.output_directory.string() + ".tmp"));
+    ASSERT_NO_THROW(lemo::execute_task(spec, &executor));
+    EXPECT_FALSE(output->attached());
+    EXPECT_EQ(lemo::read_result_manifest(spec.output_directory / "manifest.txt").outputs.at(0).rows, 1u);
+}
+
+class WorkerExecutionUnit : public WorkerTaskFixture, public testing::WithParamInterface<ExecutionMode> {};
 TEST_P(WorkerExecutionUnit, PublishesFixedTaskRowsManifestAndReceiptAtomically) {
     lemo::DuckDBExecutor executor((root / "spill").string()); std::vector<std::string> hashes;
     std::vector<lemo::MaterializedShuffleBlock> blocks;

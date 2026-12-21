@@ -39,13 +39,13 @@
 <a id="logical"></a>
 ## 1. 逻辑优化器
 
-O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 O01–O09 已退役。保留的三项默认开启。见[规则解析与映射](../../modules/query/native_fragment/src/optimizer.cpp)、[规划实例默认处理](../../modules/query/native_fragment/src/runtime.cpp)、[Catalyst 批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)与[Spark 规则组装](../../modules/query/execution/src/spark_optimizer.cpp)。规划实例的 DuckDB 设置不能证明 Worker 或 Catalyst 同名规则改变。
+O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 O04–O09 已退役。保留的六项默认开启。见[规则解析与映射](../../modules/query/native_fragment/src/optimizer.cpp)、[规划实例默认处理](../../modules/query/native_fragment/src/runtime.cpp)、[Catalyst 批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)与[Spark 规则组装](../../modules/query/execution/src/spark_optimizer.cpp)。规划实例的 DuckDB 设置不能证明 Worker 或 Catalyst 同名规则改变。
 
 | 编号 | 参数或规则 | 当前依据 | 评价 | 判断与验收要点 |
 |---|---|---|---|---|
-| O01 | `filter-pushdown` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) 谓词下推由 Catalyst PushDownPredicates 等规则处理。 |
-| O02 | `unused-columns` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) ColumnPruning 不读取该配置。 |
-| O03 | `join-order` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) 普通 ReorderJoin 与成本重排 O15 各有入口。 |
+| O01 | `filter-pushdown` | 开 | 已完成 | [规则排除](#kernel-retirement) 关闭排除 PushDownPredicates，其他扫描过滤仍可执行。 |
+| O02 | `unused-columns` | 开 | 已完成 | [规则排除](#kernel-retirement) 关闭排除 ColumnPruning，保留必要的输出绑定。 |
+| O03 | `join-order` | 开 | 已完成 | [规则排除](#kernel-retirement) 关闭同时排除 ReorderJoin 和 CostBasedJoinReorder。开启仍受 O14、O15 等成本门槛限制，不强制物理策略。 |
 | O04 | `build-side-probe-side` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) 构建侧由物理 Join 选择，见 P01–P04。 |
 | O05 | `top-n` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) 分布式候选用 O10 控制。 |
 | O06 | `in-clause` | 已删除，不提供别名 | 已完成 | [退役依据](#kernel-retirement) 保留规划内核 IN_CLAUSE 固定关闭。Catalyst OptimizeIn 独立。 |
@@ -57,10 +57,14 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 | O12 | `runtime-filter` | 默认开，可用 [trace](../../scripts/nightly_remote.py) 显式传参 | 已完成 | [显式重分区](#first-check)与 [PG 单键分组](#group-filter-check)均验证开关与扫描绑定。DPP 独立。 |
 
 <a id="kernel-retirement"></a>
-**O01–O06 退役依据**　对照 DuckDB 2.0.0 的 `src/optimizer/optimizer.cpp`，六个名称曾映射到 DuckDB 逻辑优化批次。Master 的[类型分析](../../modules/query/native_planning/src/query/analysis.cpp)只绑定语句，用户查询由[原生会话](../../modules/query/integration/src/native_read_session.cpp)使用 Catalyst 规则与 Spark 物理策略规划。规划连接还会查询[函数目录](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp)，不能据此认定用户计划采用 DuckDB 的同名改写。Worker 不继承这些 Master 设置。保留规划内核原默认值，移除无效覆盖，不把同名配置重新绑定到其他规则。脚本按需使用 P01 的初始 Join 策略和 O10 的候选开关。
+**O01–O06 归属**　对照 DuckDB 2.0.0 的 `src/optimizer/optimizer.cpp`，六个名称曾映射到 DuckDB 逻辑优化批次。Master 的[类型分析](../../modules/query/native_planning/src/query/analysis.cpp)只绑定语句，用户查询由[原生会话](../../modules/query/integration/src/native_read_session.cpp)使用 Catalyst 规则与 Spark 物理策略规划。规划连接还会查询[函数目录](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp)，不能据此认定用户计划采用 DuckDB 的同名改写。Worker 不继承这些 Master 设置。合入 `3275e1977` 后 O01–O03 由 Catalyst 实际消费，按查询追加到 excludedRules。O04–O06 移除无效覆盖，规划内核保留原默认值。脚本按需使用 P01 的初始 Join 策略和 O10 的候选开关。
 
 <a id="grouping-check"></a>
-**O01–O06 验收**　`20261220T170112Z-81935e5e` 中 [CLI](../../modules/application/tests/cli_admission_test.cpp) 和[规划内核](../../modules/query/native_planning/tests/fragment_codec_test.cpp)校验旧名拒绝和固定禁用集。PG 覆盖四表 Join、分组集、窗口、集合运算、LIMIT 与 TopN。选中行报错用例在 O10 单列。`20261220T171143Z-463b1219` 补验 ColumnPruning 和 OptimizeIn。
+**O01–O03 合并验证**　与主干 `b2db91511` 整合后，`20261221T030812Z-bb4c3a7e` 的 [native_optimizer_rules](../../modules/query/integration/tests/native_read_planning_test.cpp)（`8e90627cc638`）单独关闭、全部关闭、全部开启时逐次核对 Catalyst 规则调用。O03 同时排除普通和成本重排，必要的 RewritePredicateSubquery 仍执行。同轮 [CLI](../../modules/application/tests/cli_admission_test.cpp) 与 [native_fragment_codec](../../modules/query/native_planning/tests/fragment_codec_test.cpp) 核验合法名称、退役名称和固定 DuckDB 配置。该轮 Python 参数表测试误把四个无旧名的扫描选项当成了旧名，另行复验。
+
+`20261221T031405Z-1647598d` 中 `application_contracts` 已通过。PG 窗口和集合运算用例核对关闭 O01、O02 后的结果，`pg_optimizer_next` 核对同一四表 Join 在 O03 开、关时的结果，并检查本地输出目录没有旧执行文件。同轮 Console 用例原先假定 HTTP 返回时读事务仍活跃且单文件求和必有父阶段。结合主干的及时释放和单分区规划，`20261221T032918Z-9bf726d4` 中 `metadata_read_scope` 和 `metadata_read_poll_schedule` 验证释放条件与轮询，`20261221T033526Z-74866d91` 中 `console_resident` 用两个文件关闭 S02，核对新增事务提交、阶段依赖和结果，15 项通过。
+
+**O04–O06 验收**　`20261220T170112Z-81935e5e` 中 [CLI](../../modules/application/tests/cli_admission_test.cpp) 和[规划内核](../../modules/query/native_planning/tests/fragment_codec_test.cpp)校验旧名拒绝和固定禁用集。PG 覆盖四表 Join、分组集、窗口、集合运算、LIMIT 与 TopN。选中行报错用例在 O10 单列。`20261220T171143Z-463b1219` 补验 ColumnPruning 和 OptimizeIn。
 
 **O07、O08 验收**　DuckDB 2.0.0 的 `src/optimizer/grouping_sets_optimizer.cpp` 与 `test/optimizer/grouping_sets_optimizer.test` 用级联 CTE 复用聚合。Lemo 的[分析入口](../../modules/query/native_planning/src/query/analysis.cpp)只用 CreatePlan 绑定，读查询由 Catalyst 展开。直接给 DuckDB 发送 ROLLUP 的对照无法证明用户查询有可切换路径。两个旧名均退役，保留原默认禁用集合与分组语义。`20261220T165227Z-e03b0963` 的 [CLI](../../modules/application/tests/cli_admission_test.cpp) 和 [optimizer_contract](../../modules/query/native_planning/tests/fragment_codec_test.cpp) 验证旧名拒绝、配置不变与固定禁用。[PG 组合与边界](../../scripts/pg_native_query_grouping_sets.py)验证重复分组、空分组、大量分组与上游分页，主程序 `0cbfbf10f21d`。
 
@@ -75,7 +79,7 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 
 - `20261220T170112Z-81935e5e` 的 selected_case_error 在禁用 O10、默认 AQE 下提前报输入不匹配。[Limit](../../modules/query/spark_task/src/native_rdd.cpp)现在先核对实际读者的 RDD 身份和输出列再建立绑定。对照 Spark 4.0.1 [BaseLimitExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 消费实际子节点。`20261220T171143Z-463b1219` 通过 Limit、CollectLimit、Range 以及两行成功、三行转换失败对照，另四个 PG 用例在夹具收尾时超时。
 
-- `20261220T172025Z-5baeb0c8`（主程序 `2a6e317ec1a8`）通过全部六个 pg_distributed_topn_errors 用例。夹具预热与执行共用同一参数顺序，未更改资源或超时。该报告也通过 O01–O06、P01–P07 对应的 CLI、读取准备、分布、复用、聚合和 PG 对照。前一轮 CLI 把 true 错当非法值，四表 Join 在测试期间加载了不同版本脚本，均以本次固定版本为准。
+- `20261220T172025Z-5baeb0c8`（主程序 `2a6e317ec1a8`）通过全部六个 pg_distributed_topn_errors 用例。夹具预热与执行共用同一参数顺序，未更改资源或超时。该报告也通过 O04–O06、P01–P07 对应的 CLI、读取准备、分布、复用、聚合和 PG 对照。前一轮 CLI 把 true 错当非法值，四表 Join 在测试期间加载了不同版本脚本，均以本次固定版本为准。
 
 **O09–O11 控制范围**　[规则解析](../../modules/query/native_fragment/src/optimizer.cpp)不再接收 O09。[查询准备](../../modules/query/integration/src/native_read_planning.cpp)将 O10 关闭映射为 [SpecialLimits](../../modules/query/execution/src/spark_strategies.cpp) 的回退阈值 0，将 O11 关闭映射为 [SparkOptimizer](../../modules/query/execution/src/spark_optimizer.cpp) 规则排除。规划日志 `limit_candidates` 记录两个开关，是否命中还需检查实际计划。
 

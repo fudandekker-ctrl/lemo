@@ -2,7 +2,7 @@
 
 远端打包测试按本文的编译打包、安装部署、执行测试三个脚本运行；各阶段内部完成其检查，不另跑独立预检。日常开发构建用 `prepare_dev.py`，本地测试与工程检查用 `run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、绕过依赖来源校验作为准备捷径；编译等级、缓存策略和规模可用正式参数选择；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
-HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。默认从统一独立组件缓存消费只读安装；首次缺包时，固定来源、锁定的 Rust 依赖及工具链由 `bootstrap_hdfs_extension.py` 在当前工作区准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。默认从统一独立组件缓存消费只读安装；首次缺包时，固定来源、锁定的 Rust 依赖及工具链由 `bootstrap_hdfs_extension.py` 在当前工作区准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。已退役的 HDFS 结果夹具 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
 生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/lemo/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_spark_read_application` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
@@ -98,9 +98,37 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 拒绝及独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+<a id="iceberg-read-fixtures"></a>
+本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。
+
+本地模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
+
+本地和模拟 HDFS 的七个具名 identity 分区 DDL 用例各自独立启动，只绑定 `business.input`，保留空写入、分批追加和 `dates` 下的分区校验。它们不准备无关的 `orders`、`sql_created` 和 `sql_created_peer`。
+
+本地 `pg_iceberg_sql_ddl` 和模拟 HDFS `pg_hdfs_iceberg_sql_ddl` 中列入 `LOCAL_DDL_INDEPENDENT_CASES` 的用例各自启动服务，保留空写入、分批追加及三行输入核对。它们跳过分区用的 `dates` 和跨命名空间检查用的 `sql_created_peer`。其中 CREATE 用例准备 `sql_created`，只绑定 `business.input`，其余用例保留 `orders`，包括 DROP 权限检查所需的源。共享 DDL 的表和命名空间保持不变。
+
+Iceberg 夹具通过 SQL 准备托管输入。只有旧 Schema 写入候选、真实 HDFS 分区恢复、GC 和 Manifest 重写需要额外的 `source.parquet`，同一夹具按需生成一次。
+
+以下场景在 PG 初始化期间依次启动 Worker 并加载 PyIceberg，三项都成功后才启动 PG。
+
+- 本地 identity 分区 DDL、上述独立 DDL、具名读写及共享的 COW、普通种子读取和 Range 组。
+- 模拟 HDFS 的具名 DDL（含准入组）、具名读写及共享的 `basic:empty` 和 `basic:seeded` 组。夹具仍先验证错误配置被拒绝及同目录重新启动，并在启动 PG 前配置 PyIceberg 的 HDFS 路径映射。
+
+未按用例筛选的完整脚本、恢复专项及真实 HDFS 保持原有准备流程。`timing.json` 的 `worker_start_frontend_init_oracle` 记录这段重叠墙钟。比较优化前后的总耗时应使用包含进程启动和导入的 pytest 或 runner 测试时间。
+
+在 `pg_iceberg` 和 `pg_hdfs_iceberg` 中，`--case prepared_empty_append` 先执行原 `prepared_filtered_append` 的单行追加，再核对空追加的行数、表头和数据。`--case publication_receipt_without_manifest` 先执行原 `publication_receipt_replay` 的回执重放，再临时移走 manifest list，确认能凭回执重放，恢复文件后核对数据。两个原短用例不再单独注册。真实 HDFS 入口 `pg_hdfs_iceberg_real` 的选择保持不变。
+
+`pg_iceberg` 和 `pg_hdfs_iceberg` 默认各为[连续注册的六个读取场景](README.md#共享环境与-case-隔离)启动一次 `basic:seeded` 环境。Range 自连接使用 `--query-join-strategy shuffle` 保留分布式排序准备路径，避免小表广播后改走单分区排序。该策略适用于 `basic:range` 共享组、独立的 `read_range_close_journal_restart` 及关闭共享后的 Range 单例。模拟 HDFS 的普通读写入口不包含 Range 用例。
+
+`read_range_preparation_cancel` 在 Worker 暂停期间核对取消请求与读取身份，恢复后验证 PG 返回 `57014`、原读取已中止、读取日志排空且会话可继续查询。PG 可能在执行退出前用完释放重试。夹具确认同一执行的取消终态后，如尚无释放记录，就用该执行对应的 `request_id` 调用 [ReleaseQuery](../reference/protocols/frontend-master.md#consumer-submit-documentation-drift)。无论由谁释放，原 40 秒预算内都必须观察到同一执行、同一请求的 `query_released`。该用例保留默认消费租约，耗时不代表失联消费者自然到期的回收延迟。
+
 本地完整 SQL DDL 入口使用 `python3 scripts/run_tests.py --tests pg_iceberg_sql_ddl --build-type Release`。除准入拒绝外，显式纳入的正常 CREATE、局部 ALTER 和发布冲突 case 也复用同一服务基座；准备、对象回收、终态历史与失败退出遵循上述共享夹具合同。注册中先连续运行共享 case，再关闭宿主执行独立恢复流程；`--case ID` 仍可只运行其中一项，报告保留其独立结果及分项耗时。HDFS DDL 保留原有入口和分组。
 
-`pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。两个专项入口不再夹带其他 DDL 家族；DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。专项耗时下降属于消除重复覆盖，不表示产品恢复机制加速。完整 DDL 入口的 case、断言与资源预算不变。
+<a id="iceberg-schema-recovery"></a>
+
+`pg_iceberg_schema_recovery` 仅运行完整 Schema 演进及恢复流程；`pg_iceberg_create_recovery` 仅运行原 CREATE recovery-only 流程。DROP 与普通 CREATE 的具名覆盖仍由 `pg_iceberg_sql_ddl` 承担。
+
+本地 `--tests pg_iceberg_sql_ddl --case optional_column_schema_change` 验证空表和已有数据时的可空列变更，检查原字段及快照保持不变，并用 SQL 和 PyIceberg 核对旧行补 NULL、新行显式 NULL、空字符串和普通文本。需要完整的 Schema 故障恢复覆盖时，运行 `--tests pg_iceberg_schema_recovery`。本地具名加列用例不再重复执行这条故障链。模拟和真实 HDFS 的同名用例、未指定 DDL case 的完整脚本流程仍执行原故障链。用例注册及资源预算不变。
 
 `pg_resident_protocol_recovery --case worker_replacement` 与 `pg_native_lifecycle_recovery --case replace_killed_worker_during_query` 共用测试专用 Worker 可执行程序；它复用真实 Worker 与默认注册参数，在测试显式布防后，通过已有状态回调等待真实 Attempt 进入 running，并同步暂停进程。测试确认进程已停止后将其杀掉，启动普通生产 Worker，校验原 PG 查询的结果、替换 Worker 的执行计数及查询清理；上述两个具名 Worker 替换用例将测试 Master 成员租约设为 3000 ms（原生生命周期仍支持整族选择时使用该配置；resident-lifecycle 整族选择保留默认租约），Worker 按注册回执自动调整心跳；其他用例及生产默认租约不变，Task 超时不变。正式选择为 `python3 scripts/run_tests.py --tests pg_resident_protocol_recovery --case worker_replacement --build-type Release`。分项耗时与被杀 Attempt 身份写入本次报告的 `pytest/*-worker-replacement.json`，其范围不含初始数据/服务准备和最终夹具退出。
 
@@ -108,11 +136,21 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 
 `parameter-acl/cached_column_revoke`、`expression-exists/zero_limit_still_checks_column_permissions`、`lag-lead/cached_function_permission_revocation` 与各自同族用例复用服务。三者保留列或函数权限拒绝断言，恢复授权后通过既有独立结果 oracle 验证继续执行，并清理自有角色、prepared statement 及参考会话设置；LAG 的 PUBLIC 函数授权在失败退出时也恢复。三个测试族的共享 case 前后核对 PG 目录与权限快照，内置函数范围包含 `lag`。`parameter-acl` 两个已审核 case 仅导入和绑定 `items`，未知选择仍完整准备；`expression-exists` 与 `lag-lead` 的种表按下文依赖集合准备，不调整样本数据规模或超时。
 
-原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`；沿用完整种表与原有超时。
+原生窗口的 `prepared_window_read_permissions`、RANGE 的 `prepared_range_permissions`、窗口值的 `prepared_window_function_permissions` 与统计聚合的 `cached_statistical_function_permissions` 复用各自同族共享宿主。四例保留缓存计划撤权后的 `42501`，恢复授权后用既有独立 DuckDB 行袋/数值 oracle 核对结果；退出清理自有角色和 prepared statement，函数 PUBLIC 权限在失败时也恢复。四族共享 case 前后核对 PG 目录与权限，内置函数快照包含 `lag` 与 `stddev_pop`。各族按下文 `SHARED_HOST_SEEDS` 准备所需种表，超时设置不变。
 
 多参数 COUNT、regr_count、GROUPING SETS 的具名缓存撤权用例及 generate_series 的 execute/LIMIT 0 两个撤权用例复用各自同族宿主，前后检查 PG 状态。角色、prepared statement 及 PUBLIC 函数授权按自有对象和恢复责任在异常退出时清理；保留 `42501`，恢复后用独立 DuckDB 数值/行袋 oracle 或既有显式序列结果验收。多参数 COUNT 的参考查询显式排除任一参数为 NULL 的行。函数状态快照包含 `count`、`regr_count`、`generate_series`；两个权限组别名仍独立执行，超时不变；受管种表准备采用下文的最小集合。
 
 已审核 COUNT 与 GROUPING SETS 的共享选择仅准备 `native_values`、`native_empty`；生成器仅准备 `orders`。按场景处理器及已注册用例维护种表白名单，未知选择完整准备，原独立权限组别名不进入共享。十二个 `column_*` 及同族已审核的二十个角色、会话身份、表权限/撤权用例共用专用 orders-only Resident 宿主。每例保留原 libpq 结果/错误码/命令标签及事务身份断言，退出关闭 reader、回滚未完成事务、恢复控制连接身份、清理本例角色授权并恢复 `pg_hba.conf` 字节与重新加载配置；PG 状态围栏仍逐例检查。SCRAM 错误密码认证用例保持独立，私有宿主拒绝其他 case；未知和整族选择保留完整种表准备。
+
+<a id="resident-policy-pool"></a>
+
+[共享清单](../../scripts/resident_shared_cases.py)中的 `shared_replay_policies` 按用例选择宿主内可复用的 CLI 重放服务。本段列出的分布式测试族每种策略使用一个 Master 和两个 Worker。全局窗口、分区窗口、分布式排序、集合运算、子查询和生成器的常规重放使用 `--aqe off`。分布式 LIMIT 额外指定 `top-n=off`，分布式聚合分别保留 `--state-aggregates on` 和 `off` 两种策略。仅做 PG 检查的用例不启动重放服务。
+
+上述测试族中，读取独立 Worker 日志、切换其他策略、仅检查 Explain 或预期 CLI 执行失败的用例不复用策略服务。进入这些用例前先回收已有池，之后按需重新启动。各用例保留计划和结果断言，需要运行计划时按查询 ID 读取。每例完成后按 ID 释放成功提交并取得回执的 CLI 查询，等待基础服务和重放服务空闲。固定策略或追踪配置失配、清理失败时停止复用。服务日志保存在宿主的 `policy-pool-<代次>`，查询结果和计划证据按 case 隔离。固定策略池与 TopN 采用相同的计时和记录格式。
+
+原生排序的 `pg_native_query_ordering_distributed` 和 `pg_native_query_ordering_cte` 沿用每个重放 Master 一个 Worker 的配置。连续的默认排序用例共享一组服务，连续的 `distributed-topn=off` 用例共享另一组。切换前先回收前一组，同一时刻只保留一组。每个入口中唯一的 `distributed-topn=on` 用例仍单独启动重放服务。每例保留独立 PG 会话、参考结果、计划和输出目录，按查询 ID 释放并确认空闲。仅检查 Explain 的用例不进入共享重放组。
+
+`offset_worker_coverage` 只重放能提供 OFFSET 输入阶段证据的 `offset_unordered`。`window_worker_coverage` 和 `set_worker_coverage` 只重放参与双 Worker 断言的分布式场景。按原查询和阶段身份检查两名不同 Worker 的发布日志，其他场景保留各自的具名测试，整族执行仍覆盖全部查询。
 
 `distributed-topn` 已审核共享用例在宿主内复用同策略测试 Master/Worker；每例仍释放 CLI 查询、确认查询与 Worker 空闲，失败丢弃宿主。同一池最多四种策略，AQE 配置改变前先回收旧池，不扩大原四策略峰值；服务在宿主退出时统一清理。`policy_preparation` 单独计时，`policy-pool.json` 记录池代次和端点供核查复用。
 
@@ -120,7 +158,19 @@ Join 的 `prepared_outer_join_and_permissions`、Join tree 的两个 `prepared_j
 
 `native-query-scopes/relation_alias_binding` 沿原 DDL 流程检查类型不匹配 `0A000`，恢复类型后核对行袋，退出删除自有临时外表；现与同族用例复用服务，PG 状态围栏确认临时关系与授权已恢复。已审核 `resident-relations` 仅准备 `orders`、`items`、`money`、`floating`；`resident-windows` 在这四张基础表之外保留固定 Q12/Q49/Q51/Q63 依赖的九张 TPC-DS 表。声明含 TPC-DS 表时仍沿原样本构造准备完整本地参考，只裁剪受管创建、导入和绑定。保留原样本、结果/类型/NULL/顺序/边界断言及双 Worker 检查和退出 drain。未知选择保持完整准备。
 
-已审核 `expression-exists` 仅创建、导入和绑定 `items`；`lag-lead` 保留 `items`、`money`、`small_numbers`、`real_numbers`、`floating` 及十张 `lag_*` 类型表。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
+[Resident 共享清单](../../scripts/resident_shared_cases.py)中的 `SHARED_READ_SEEDS` 按族声明受管种表集合，适用于共享宿主和清单内的单例。只用 `business.items` 或内联数据的场景统一绑定 `items`。分布式聚合还绑定单文件的 `aggregate_single`，集合运算还绑定 `native_values`，聚合需求检查保留 `orders`。其他已审核场景按需绑定订单、金额、日期或 JOIN USING 的来源表，均跳过无关的 TPC-DS 表。未列入同族共享清单的具名选择沿用原有准备。独立 PostgreSQL 参考会话、DuckDB 参考数据和逐例结果及错误检查保持不变。
+
+同一清单的 `SHARED_HOST_SEEDS` 只用于共享宿主启动，按测试族准备所需受管表的并集。原生类型、参数和标量检查按需使用 `orders`、`items` 和 `native_values`。整数、时间、BYTEA、UUID、条件 DECIMAL 和量化子查询保留各自的类型样本。窗口帧、延迟偏移、分数排名和 slice 族保留 `items` 绑定。独立启动、二进制协议恢复和未列出的测试族沿用原有准备方式。
+
+原生聚合、集合运算、RANGE、窗口、排序和连接键测试按 `SHARED_HOST_SEEDS` 导入和绑定所需表。排序与窗口值保留 `window_cte_split` 的两个输入分片。连接键和聚合执行的显式连接策略还会核对 `orders` 和全部原生输入文件的注册路径，因此保留这五张表。独立参考查询仍使用原始 Parquet 文件。
+
+多参数 COUNT 的三个 E2E 入口按连续参数个数合并为具名用例。普通聚合与 DISTINCT（4–99）每组 4 列，窗口（2–100）每组最多 8 列。每个参数个数占一列，逐行核对列数和结果。DISTINCT 通过物化 CTE 构造含重复元组和 NULL 的六行输入。原来的单个参数个数 ID 改为范围 ID，例如 `python3 scripts/run_tests.py --build-type Release --tests pg_native_query_counts_arity_window --case window_arity_98_to_100`。分组范围见 [COUNT_ARITY_BATCHES](../../scripts/resident_shared_cases.py)，NULL 位置、重复元组、空输入、超限拒绝及协议场景仍单独注册。
+
+原生查询的订单自连接参考结果只在需要时由 DuckDB 计算，同一用例的结果比较与 EXPLAIN ANALYZE 行数检查复用该结果，跨用例不共享。窗口帧 GROUPS 的同值组按原始 Parquet 的布尔键及 NULL 顺序构造，仍以独立公式逐行核对 PG 聚合结果。其他窗口帧用例跳过这项输入准备。
+
+`lag-lead` 和 `window-values` 的共享环境按[用例组及表清单](../../scripts/resident_shared_cases.py)准备受管表。普通组只导入和绑定 `items`、`money`。`pg_lag_lead_typed` 另需 `small_numbers`、`real_numbers` 和 `floating`，`pg_lag_lead_native_types` 只需十张 `lag_*` 表。`pg_window_values` 使用 `items`、`money`、`small_numbers`、`real_numbers` 和含 `lag_double` 的十一张类型表。组别参与共享环境匹配，宿主拒绝跨组用例。独立运行仍按原测试族准备，未知用例不进入共享环境。
+
+已审核 `expression-exists` 仅创建、导入和绑定 `items`。`resident-values` 保留五张基础表（`orders`、`items`、`money`、`floating`、`date_values`）和固定 Q71 的六张来源表（`web_sales`、`catalog_sales`、`store_sales`、`date_dim`、`time_dim`、`item`）。仍按原完整本地样本构造独立参考，Q71 原 SQL、SHA 和类型保留；未知选择完整准备，全部具名结果/类型/NULL/顺序/错误及权限断言不减。
 
 `pg_distinct_on_protocol` 的 `hidden_order_permission_and_cached_revoke` 与同族已审核用例复用服务；权限撤销仍检查隐藏排序列与缓存计划的 `42501`，恢复列权限后用独立 DuckDB 结果核对再次执行，并在退出时清理自有角色及 prepared statement。共享 case 前后核对 PG 目录与权限快照。已审核 `distinct-on` 选择只创建、导入和绑定 `items`、`using_left`、`using_right` 三张受管种表；公共本地 oracle 小样本生成保留，未知选择沿用完整准备。
 
@@ -189,7 +239,7 @@ RDD Source 与 AQE 私有执行组使用同一宿主的数据模式，不额外�
 
 每场景保留独立查询、规划 owner 和输出目录；前后检查 Worker 未完成工作与固定输入指纹，排空异步诊断后检查场景日志及 stderr 中的清理未知状态。场景拥有的 Query 若曾返回 `draining`，夹具以原 Query ID 向本环境 Worker 重试 `close_query`，在 10 秒确认期限内取得成功并核对 Worker 排空后才回收场景目录；RPC 错误、超时和明确的清理未知仍失败，不把历史 `draining` 日志当作最终确认。失败或清理未知时停止该环境接纳后续场景，并停止后续组的共享复用；失败现场和环境报告保留。HTML 中每项链接同一环境证据及自身阶段耗时。恢复、取消、生命周期和缓存初始状态场景逐项核查后决定，不因具备 Worker 就强制共享。具体复用与清理结果以当次报告为准，接入本身不表示运行验收或已证明提速。
 
-`pg_iceberg_partition_key_operations` 的 76 项按既有九种固定种子分组相邻注册，同组内部保留原相对顺序，避免跨组后再次启动相同环境；单项选择、全部断言、数据、串行限制和期限不变。共享与独立路径仍使用同一注册次序，不跨不同配置复用服务。
+本地 `pg_iceberg_master_scan_typed_partitions` 和 `pg_iceberg_partition_key_operations` 按[共享夹具合同](README.md#共享环境与-case-隔离)分别合并完整类型裁剪组和分区键操作组的准备。多字段分区仍独立分组。单项选择沿用原种子，全部断言、数据、注册次序、串行限制和期限不变。
 
 Iceberg 夹具启动时通过既有 `bind_test_source` 完成来源绑定：来源 DDL 查询仅对 SQLSTATE `08006` 且消息精确为 `lemo: metadata planning registry busy; retry` 的响应进行短暂等待及重试，使用新连接并共用原 45 秒绑定预算。映射 DDL 仅执行一次，其他错误、连接失败或预算耗尽明确失败。Resident 其他调用默认不启用重试，保留原单次行为。
 
@@ -217,7 +267,7 @@ PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖�
 
 `master_scheduler_events` 使用真实共享调度宿主、DAG事件等待和受控异步Backend，检查无事件时不刷新/查状态、通知先于等待、取消与停服、容量变化、Query锁与选择锁竞争恢复、执行/准入到期、唯一根Stage可选准备截止/移动期限上限、重算次数耗尽的失败交付以及Registry容量订阅；不执行SQL或物理多机通信。测试等待包含独立的有界观察期限，不能据此声称生产尾延迟或集群吞吐。
 
-`master_result_progress` 是独立结果推进白盒mock：同步测试所有者调用真实Query/TaskSet状态转换，使用四线程有界结果池、真实完成邮箱和测试宿主5ms有界通知等待；不派发、无网络或SQL。gate断言两个读取额度及确认串行标志占到future被控制线程消费；消费后立即按空闲容量通知依赖项，重复提示去重且不会唤醒整批任务，普通无资源变化的唤醒不改变既有期限。为排除偶然定时到期，确认通知断言在确认等待项没有周期期限后，再经真实future消费验证直接入队。覆盖退休、取消、detach、读取/确认失败、旧Attempt/轮次不被重新激活及迭代器清理；实际填满四线程结果池和256项队列时，入池拒绝等待容量通知而不立即通知整批依赖；跨TaskSet验证退休确认排空后将Query确认槽交给仍有效的同查询任务集。100/1000逻辑Worker均16槽，同样1024个已提交Task分别从成功状态、摘要或PreparedTaskResult就绪开始推进，各三轮；测试不再替生产补通知。`confirmed` 只说明预先准备好确认后的发布路径成本；不同预置阶段不能作为等价端到端加速或分摊重叠瓶颈百分比。`LEMO_RESULT_PROGRESS_OUTPUT` 保存逐轮CSV，区分回调执行与前置等待；同步结果驱动不等同生产宿主完整路径或真实I/O。
+`master_result_progress` 直接运行 GoogleTest，按 `ResultHandoff` 和 `ResultProgress` 分别记录快照交接与结果推进用例。前者使用单线程结果池验证读取、兼容回退及确认复用同一快照，覆盖采样开关、非法父上下文、确认失败后的线程状态恢复，以及缺失快照、旧 Attempt 和旧注册代次在确认前被拒绝。后者是独立结果推进白盒 mock：同步测试所有者调用真实Query/TaskSet状态转换，使用四线程有界结果池、真实完成邮箱和测试宿主5ms有界通知等待；不派发、无网络或SQL。gate断言两个读取额度及确认串行标志占到future被控制线程消费；消费后立即按空闲容量通知依赖项，重复提示去重且不会唤醒整批任务，普通无资源变化的唤醒不改变既有期限。为排除偶然定时到期，确认通知断言在确认等待项没有周期期限后，再经真实future消费验证直接入队。覆盖退休、取消、detach、读取/确认失败、旧Attempt/轮次不被重新激活及迭代器清理；实际填满四线程结果池和256项队列时，入池拒绝等待容量通知而不立即通知整批依赖；跨TaskSet验证退休确认排空后将Query确认槽交给仍有效的同查询任务集。100/1000逻辑Worker均16槽，同样1024个已提交Task分别从成功状态、摘要或PreparedTaskResult就绪开始推进，各三轮；测试不再替生产补通知。`confirmed` 只说明预先准备好确认后的发布路径成本；不同预置阶段不能作为等价端到端加速或分摊重叠瓶颈百分比。`LEMO_RESULT_PROGRESS_OUTPUT` 保存逐轮CSV，区分回调执行与前置等待；同步结果驱动不等同生产宿主完整路径或真实I/O。
 
 `transport_channel_cache` 在无网络条件下核对千对端、分域、并发创建、共享引用、回收和在途引用；`cluster_registry` 核对有效成员、重入、过期、失败注册与销毁的传输引用交接。
 
@@ -324,13 +374,13 @@ Source 候选图重新 lowering 与安装的聚焦选择为 `--tests native_aqe_
 AQE 崩溃夹具的 Exchange 闸门同时识别普通任务及定义缓存任务提交。共享 Shuffle 输入通过只读 `Cluster.ShuffleMetadata` 解析固定快照，核对两侧各三个实际块、端口覆盖和生产者身份后阻止消费任务提交；不关闭生产缓存、不转发消费任务、不把诊断计划作为恢复权威。
 
 
-`pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
+`pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关。
 
-`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec`、`native_physical_boundaries` 承接。
+`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec` 承接。
 
-`pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 的合法路径比较行袋与浮点容差；非空多分区的全局聚合及含空分组集合的 ROLLUP/CUBE/重复集合在 off 路径检查精确的原始行 Gather 能力拒绝，空输入及重复空集合仍验证结果。内部阶段、原始输入先缩减再交换及关闭路径由 `native_physical_aggregate_states` 验证；有限错误需求、codec/协议篡改归各自现有合同入口。
+`pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 的合法路径比较行袋与浮点容差；非空多分区的全局聚合及含空分组集合的 ROLLUP/CUBE/重复集合在 off 路径检查精确的原始行 Gather 能力拒绝，空输入及重复空集合仍验证结果。有限错误需求、codec/协议篡改归各自现有合同入口。
 
-`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；各可执行路径对照完整有序结果。关闭 `distributed-topn` 后，能够确认 `TopN(GlobalFinal)` 会汇集多分区原始行的用例，检查 `ExplainPlan` 在 Stage 生成前拒绝。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉验证内核 TopN 与分布式 Top-N 开关。能执行的路径继续检查排序键和选中行的必要转换错误。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
+`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；各可执行路径对照完整有序结果。关闭 `distributed-topn` 后，能够确认 `TopN(GlobalFinal)` 会汇集多分区原始行的用例，检查 `ExplainPlan` 在 Stage 生成前拒绝。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉验证内核 TopN 与分布式 Top-N 开关。能执行的路径继续检查排序键和选中行的必要转换错误。codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
 
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
@@ -344,7 +394,9 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
 | `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
 
-语义入口使用 `--case resident-windows`、`resident-relations`、`resident-values` 和 `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+语义入口使用 `--case resident-windows`、`resident-relations`、`resident-values` 和 `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。保留原 Schema 数据、双 Worker/三分区及 300 秒期限；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+
+[值语义用例](../../scripts/pg_resident_values.py)把相同输入上的布尔、条件、类型比较和极值表达式合并投影，按列核对有序结果和 NULL。六种数值类型保留 36 个有序类型对，每对覆盖九种比较运算。类型化 NULL 与极值用例还核对 PG 返回的列数和类型 OID。单行文本函数和日期边界的 EXTRACT 每批最多 16 列，日期提取结果按 Decimal 精确比较。集合运算、连接、拒绝和恢复查询保留独立断言。
 
 `pg_native_query` 大包也按行为拆为十八个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
 
@@ -379,11 +431,9 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 `pg_resident --case physical-chain-audit` 是四条主干组合与消费需求的观测入口，分别记录 oracle、原生 EXPLAIN、产品结果/错误和提交基线。`observation_complete` 只说明采集完成，必须读取 `product_pass` 及逐项 `matched` / `execution_error` / `mismatch` / `explicit_capability` / `type_blocker`；oracle 场景前提不成立会在采集结束后失败。晚错误场景沿固定 DuckDB 2.0.0 上游测试的 1000 万/500 万行边界，不能通过删错误、缩规模或改超时获得通过。
 
-`pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
+`pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。物理合同另见 `native_physical_contract`。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
 
-C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，历史验证边界见[源码记录](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。当前各入口是否通过须读取所测制品的实际报告，不能把迁出前某个组合入口的通过外推为所有新入口验收。
-
-`LEMO_AQE_SNAPSHOT_PLAN=/absolute/path/execution.plan` 可配合 `--tests native_physical_adaptive` 对已有计划做快照专项计时：先核对原始文本与显式导出逐字节一致，再交替比较七组直接对象快照和编码→完整解码，打印各自中位毫秒数，并另测整图复制、移动冻结、完整图校验和带基版本的未变图复用（`reuse_snapshot_median_ms`）。未变图指标不代表真实改写成本。它不派发保存计划、不重跑原 SQL，也没有性能通过阈值；仍执行该入口原有功能断言。Debug/Release、机器负载及计划制品必须随计时说明，不将快照时间等同于完整 AQE 或查询耗时。
+原生 RDD、批次执行和恢复场景按[夹具职责](README.md#已拆分场景的断言所有权)选择。旧分布式规划器已退役，旧管线的优化器输入审计和 AQE 快照计时参数不再对应可执行入口。
 
 `--tests native_optimizer_scan_description` 复用原 native_optimizer_read_test 的固定来源 fixture，只选 scan 描述与实际准入边界，在两个 ANSI 配置验证实际固定 scan 身份、普通 scan 接纳、非空 reported key/order 和 schema 不匹配拒绝，split provider 保持零调用；不执行源文件读取或整个默认 optimizer profile。沿用60秒与 resource_1，原默认入口仍包含同一合同。
 
@@ -397,6 +447,8 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
 
+默认模式仅检查观测是否完成。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，全部所选 SQL 完成观测后逐条要求编译、执行和 DuckDB 参考查询成功，先核对返回列数（包括空结果）及每行宽度。有顶层 ORDER BY 时按序比较，其余按保留重复次数的行袋比较。任一失败、缺失或不一致均使测试失败，仍保留逐条报告。例如用 `LEMO_TPCDS_QUERY_IDS=24,70` 分别配合 `LEMO_TPCDS_AQE=on` 和 `off` 检查 Range 采样后的 Stage 复用及广播边界下的嵌套 Join。
+
 本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。
 
 `LEMO_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`LEMO_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
@@ -409,8 +461,6 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
 
-`native_physical_pipeline` 可在 `LEMO_NATIVE_OPTIMIZER_AUDIT=/absolute/manifest.txt` 下运行仅规划的输入统计诊断，替代该次默认 Worker 场景，不能把此模式的通过计为普通管线回归。manifest 使用 `dataset "绝对路径"`、`source "表名" 行数`、`query "标签" "owned-plan绝对路径"`；输出同目录未知统计/仅行数两组计划、Join 与 Filter 摘录及回调命中数，拒绝覆盖已有输出。当前诊断通过 TableDefinition 的行数可用性，对照真实来源注册路径；保留原 Query、Schema 和优化规则，不执行代理来源、不修改默认生产配置。原先仅替换测试回调的隔离实验另以其历史报告为准。
-
 原生规划优化专项夹具显式启用 `LEMO_QUERY_TRACE_ENABLED`，将诊断根配置为本次夹具目录，结束后恢复原环境；读取 AQE 诊断前检查文件存在，不把缺少诊断当作规则未触发。计算键专项检查安全表达式物化为隐藏 Join 键及公开输出不扩列，并保留 NULL、重复行和完整结果袋对照，不再要求已退役的完整 Single Join 形状。
 
 ## 并发与资源
@@ -421,7 +471,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `pg_iceberg_sql_ddl` 的本地受审共享 case 统一由通用 E2E 宿主管理，准入与隔离边界见[共享夹具合同](README.md#共享环境与-case-隔离)。原 CREATE 专用进程池不再承接本地路径；下述 HDFS 分组沿用原宿主。
 
-`pg_hdfs_iceberg_sql_ddl` 的 93 个场景按 ADD（29）、CREATE（55）、DROP（9）分组，在连续同组用例间共用服务及基础表；允许集合由 `iceberg_ddl_admission_cases.py` 维护。每项继续执行原有 SQLSTATE、结果/命令标签、metadata 与 PG 元数据断言；CREATE 清理临时表/角色并核对空命名空间、用户和 search_path，DROP 清理权限角色并核对原表身份、head 和 Prepared Statement。单选仍可独立运行。共享宿主通过测试私有 socket 接收用例，单 case 预算包含首次启动；断言失败、超时或宿主退出后销毁环境，后续 case 重新准备。离开组或切组时确认正常清理；其余 18 个场景继续独立启动，不回流通用池中另行接入的 HDFS 白名单；本地/真实 HDFS 的通用共享路径保持原归属，不修改串行限制。
+`pg_hdfs_iceberg_sql_ddl` 的 93 个共享场景按 ADD（29）、DROP（9）、CREATE（55）分别连续注册。默认完整执行且各项成功时，每组只启动一次宿主，组内共用服务及基础表。DROP 组最后执行 `drop_suspended_portal_lock`，随宿主关闭回收命名语句 `drop_stmt`，避免后续 case 继承。允许集合由 `iceberg_ddl_admission_cases.py` 维护。每项继续执行原有 SQLSTATE、结果/命令标签、metadata 与 PG 元数据断言；CREATE 清理临时表/角色并核对空命名空间、用户和 search_path，DROP 清理权限角色并核对原表身份、head 和 Prepared Statement。单选仍可独立运行。共享宿主通过测试私有 socket 接收用例，单 case 预算包含首次启动；断言失败、超时或宿主退出后销毁环境，后续 case 重新准备。离开组或切组时确认正常清理；其余 18 个场景继续独立启动，不回流通用池中另行接入的 HDFS 白名单；本地/真实 HDFS 的通用共享路径保持原归属，不修改串行限制。
 
 脚本驱动的多 case E2E 将入口原有的 `TIMEOUT` 用作每个 case 的执行预算。整入口运行的 CTest 外层期限覆盖所有已声明 case 与收尾时间，单独使用 `--case` 时只分配所选用例的预算与收尾时间。用例超时由 pytest 记录为失败，清理后继续执行同入口的其他用例。资源槽位和串行约束仍以入口为单位。
 
@@ -523,7 +573,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 源码依据为固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `BUILDING.md`、CMake 包导出和 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh`；PG 17.4 的 `src/bin/pg_config/pg_config.c`、`src/port/path.c::make_relative_path`、`src/Makefile.shlib` 及安装 PGXS 的 `Makefile.global`。采用安装后消费和 PG 原有路径重定位，新增包锁、回执、归档及平台动态库修正；未改变运行时协议。未运行上游发行测试，也未检查出上游覆盖本项目整包生命周期的测试；包迁移/损坏/并发/恢复由本项目 `build_cache` 契约检查，真实运行边界按实际所选测试报告。
 
-当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
+当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
 
 ## standalone 同进程宿主准备
 
@@ -669,7 +719,7 @@ Java Hudi/metadata oracle 仍按 checkout 内来源与输出回执复用；其�
 
 `python3 scripts/prepare_dev.py --with-hdfspp` 默认取得固定 Hadoop 3.4.2 C++ SDK 组件包，缺包时才在当前 checkout 构建并密封发布；非 HDFS 开发构建可不带该 SDK；使用默认 HDFS 读取的制品必须包含它，缺失时不会自动回退 WebHDFS。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。
 
-先预览 `python3 scripts/run_tests.py --tests hdfspp_contract hdfs_native --with-hdfspp --list`，再用相同选择执行。两项是显式 opt-in，不因默认 all/it 选择而安装原生 SDK。`hdfspp_contract` 运行固定上游 RPC/块读取夹具及项目新增的待连接取消断言；`hdfs_native` 使用该 SDK 生成的固定 Hadoop protobuf，验证真实 TCP 的跨块成功读取、持有读者销毁会话、持续停顿下的状态/打开/读取取消、Task 隔离及 Worker 槽位和关闭边界。SDK 构建失败属于准备失败；夹具或产品断言失败保留独立日志。真实 SF10 对比单独授权、使用独立实例，不属于普通回归的隐式负载。
+原生 HDFS SDK 验证使用 `python3 scripts/run_tests.py --tests hdfspp_contract --with-hdfspp`。当前受管存储合同可选择 `storage_hdfs_contract storage_native_hdfs_contract storage_hdfs_writer_contract storage_s3_contract storage_s3_engine_contract storage_s3_metadata_contract`。这些入口各自覆盖所命名的合同，不能合并推断真实服务验收。旧 `hdfs_native` TCP/Worker 夹具已随 C++ 驱动退役，其跨块读取、Worker RPC 取消与槽位围栏尚未逐项确认迁移。真实服务验证见环境指南。
 
 nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远端资源，默认共享；`--nightly-exclusive` 等待已有登记任务及其他 `lemo-` 容器退出，持有期间不接纳新的共享任务。旧 runner 的整机独占锁仍兼容：新共享任务持同名共享锁，性能任务持排他锁；只有登记和容器创建短暂持有资源登记锁。默认等待 600 秒，受站点 `resource_wait_seconds` 控制；等待期间显示进度，不降低数据规模、轮次或超时换取通过，也不提供 FIFO 公平性保证。
 
@@ -743,11 +793,13 @@ LEMO_SCHEDULER_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests scheduler_p
 
 仅复用本轮自有源码目录时可指定 `LEMO_SCHEDULER_PROCESS_RESUME`，使用新的 `LEMO_SCHEDULER_STATE_SUFFIX`，不得覆盖既有结果或借用其他 checkout 的 build；来源和制品继续通过 runner 校验。`LEMO_SCHEDULER_PIDS_LIMIT` 可显式选择 Worker 组的进程/线程配额，须随报告说明。新源码、制品、逐轮结果、Master 采样及清理状态保存在 `runs/lemo-scheduler-process-*` 和远端独立状态目录；finally 仅停止并移除本轮自有容器，不改宿主资源参数或其他服务。
 
+`worker_shuffle_busy` 和 `worker_shuffle_io_retry` 各自在单条读取通道上重叠两组请求的退避时间。第一组验证文件、内存读取各自重试一次，健康来源在等待期间可读。第二组分别验证重试耗尽后报错和切换备用来源。每组按请求核对主来源调用次数，按共享预算核对 Busy 重试总数和读取通道释放。取消、单次读取租约、永久错误和无进展超时仍分开验证。保留生产重试间隔和次数上限。
+
 Worker Shuffle 事件等待的聚焦覆盖使用 `worker_input_budget`、`worker_shuffle_contract` 和 `transport_rpc`：检查通知早于等待、订阅撤销/回调排空、满额度静默等待与取消、既有 owner/批次公平性、共享广播单需求/末需求取消，以及真实 Download 空闲/部分接收取消和同 channel 隔离。测试中的异步取消必须使用 CancellationSource 发出通知，不以反复调用检查函数的次数模拟运行时取消。既有请求数、额度、故障强度和超时保持不变；外围生命周期/网络恢复按受影响行为另选，后台维护专项不由此扩大。
 
-SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、consumption（公共Fetch延期、同序号重试/容量及显式Close中断）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。
+SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、长Fetch续租、背压、下一批需求/EOF及在途RPC取消）、pg_gateway_status_retry（原退避/未知状态）、result_cursor（通知取消/关闭/重放），实际PG的中断/Portal边界另用pg_native_lifecycle。CLI终态等待复用WaitQuery，相关服务合同由plan_service覆盖；共享transport helper影响另核对transport_rpc。不将这些功能检查解释为端到端性能测量。
 
-结果保留事件调度的聚焦入口为 `result_retention`（窗口 1/4、单 Worker 单在途、完成/取消通知、失败及 RPC 超时归属和客户端排空、准备期及最终逐 key 续租）。`consumption` 检查原消费合同；`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
+结果保留的直接合同由 `scheduler_lifecycle_contract` 覆盖，`master_task_handoff` 使用受控 gRPC 服务验证窗口 1/4、单 Worker 单在途、取消、失败和 RPC 超时排空、准备期和最终逐 key 续租。旧 S3/WebHDFS 夹具曾在生产 Coordinator 上使用窗口 1/4 核对顺序、NULL 与释放、上传取消及未知写入责任，驱动现已退役，当前等价覆盖待逐项核对。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
 
 `shuffle_batch` 聚焦真实 gRPC 批量获取：逐块完成、部分失败/损坏的备用位置、取消及真实无进展超时排空、原输入失败索引、内存/文件载荷、旧方法拒绝及独立关闭路径；`worker_input_budget` 保留原 A/B/C 轮转与额度断言（恢复默认批量模式后执行）。其多块执行上下文夹具及既有局部计量明确关闭批量，保留每块独立阻塞回调的原断言；批量回调在调用线程顺序通知，不要求每块独立线程，开启路径的回调抛错/不重复/排空及全部许可归还另由 `shuffle_batch` 覆盖，`worker_shuffle_contract` 保留原摘要和主备合同。DAG 交接选 `network_concurrent_recovery` / `network_managed_recovery`。这些是行为验证，不等于已证明多机或端到端加速。
 
@@ -756,11 +808,9 @@ SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、�
 
 Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通知链路开启时逐 Task 一次合并读取、关闭时原两步 RPC；真实 Worker 与旧检查一致、身份/摘要拒绝、取消/超时、文件存在性及退役；独立大信封边界和受控旧路径标记）、`master_result_progress`（新读取两份额度/FIFO、一次读取、旧路径回退、取消排空和坏回复拒绝）。`master_control_status` / `master_control_recovery` 与两项 network recovery 保留状态及 DAG 交接；`membership_wire` / `cluster_registry` 核对能力的注册代与兼容；`worker_publication_cleanup` 保留读者保护回收合同。源码/夹具断言与实际执行结果分别报告，不将受控大响应模型称为真实万分区生产验收。
 
-`task_definition` 还覆盖分段重放与旧canonical的逐字节等价、引号/反斜杠及不同分段边界、完整/引用双向重放、共享字节淘汰持有/额度归还、不同计算/输入拒绝、2MiB合法动态字段和零共享额度真实Worker回退。取消、执行退出与删除失败/重试的回执寿命由原`worker_publication_cleanup`及其TaskRuntime/ArtifactLifecycle夹具共同验证。
+调度与任务交接使用 `master_task_handoff`。受控 gRPC 服务检查提交丢回复后的请求一致性、归档 Busy 重试与未知结果退出。计算定义和 Broadcast 元信息夹具核对重放字节、输入顺序及计费持有期。共享 Exchange 场景用受控 Worker 检查丢失输出重算、迟到失败和取消。该入口没有覆盖真实 Worker 重启或整个旧 `task_definition` 入口的场景。
 
-`task_definition` 同时覆盖 Broadcast 元信息包的精确恢复、位置与内容身份区分、空块/重复出现、坏覆盖、首发合并、旧能力和 miss/额度回退，以及真实 Worker 输入读取、规范重放、注册替换和重启；已安装能力下删除 Broadcast 生产输出的 DAG 补算核对结果42。
-
-`task_definition` 聚焦 Stage 公共定义：真实注册查询开关及缓存拒绝、已安装定义能力下删除选中输出的 DAG 重算并核对结果42、真实 Worker 完整/引用规范重放、身份/绑定拒绝、同地址重启与注册替换；受控 gRPC peer 断言首发合并、引用 miss 回退、未知后 Busy/回退、大信封保留完整请求域、等待取消与异期限及实际 TaskSet 期限事件；私有缓存夹具断言持有者计费和迟到装载拒绝。恢复与公平策略沿 `master_control_recovery`、`network_concurrent_recovery`、`network_managed_recovery`、`master_dispatch_pipeline`、`master_scheduler_events` 补验。夹具不证明真实多机容量或端到端加速。
+`native_batch_execution` 检查 Range 批次路由、采样边界及权重、共享区域多端口结果和失败清理。两项集成测试均可用 `python3 scripts/run_tests.py --tests master_task_handoff native_batch_execution` 运行。
 
 ### 模块构建输入
 

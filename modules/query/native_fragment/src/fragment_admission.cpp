@@ -378,8 +378,4 @@ void validate_fragment(d::LogicalOperator &op, size_t depth, std::vector<d::vect
 }
 }
 
-namespace native_fragment_detail {
-void validate_planned_fragment(duckdb::LogicalOperator &root) { validate_fragment(root); }
-}
-
 } // namespace lemo

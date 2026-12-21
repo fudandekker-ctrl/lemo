@@ -393,12 +393,19 @@ void channel_cache_contracts(const Endpoint &endpoint,const std::string &incarna
     check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
     configure_rpc_channel_cache(2);
     auto retained=transport_detail::channel_for(endpoint);
-    (void)transport_detail::channel_for(endpoint,true);
+    auto transport = transport_detail::stub_for(endpoint);
+    check(transport == transport_detail::stub_for(endpoint), "control stub was recreated");
+    auto worker = transport_detail::channel_slot_for(endpoint)->stub<wire::Worker::Stub>();
+    check(transport == transport_detail::stub_for(endpoint) &&
+        worker == transport_detail::channel_slot_for(endpoint)->stub<wire::Worker::Stub>(),
+        "different generated services displaced one another");
+    check(transport != transport_detail::stub_for(endpoint, true), "data and control reused the same stub");
     (void)transport_detail::channel_for({"127.0.0.1",1});
     check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
+    check(transport != transport_detail::stub_for(endpoint), "retired stub escaped into a new channel");
     grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
     wire::HealthResponse identity;
-    check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==incarnation,
+    check(transport->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==incarnation,
         "eviction invalidated a retained channel");
     // A hit must promote the entry, independently of clock resolution.
     configure_rpc_channel_cache(3);
@@ -511,6 +518,8 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
     server.add_service(&held); server.start();
     std::vector<std::future<std::string>> pending;
     try {
+        std::weak_ptr<wire::Worker::Stub> held_stub =
+            transport_detail::channel_slot_for(server.endpoint())->stub<wire::Worker::Stub>();
         for (unsigned i = 0; i < 128; ++i) pending.push_back(async_held_call(server.endpoint()));
         wait_for([&] { return held.pending() == 128; });
         bool busy = false;
@@ -528,8 +537,20 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
         check((invoke_rpc<wire::Ack, wire::Worker::Stub>(server.endpoint(), 1000, wire::TaskRequest{},
             &wire::Worker::Stub::CancelTask, transport_detail::RpcClass::Lifecycle).state() == "accepted"),
             "synchronous lifecycle adapter used ordinary admission");
+        auto lifecycle = transport_detail::channel_slot_for(server.endpoint(), false, true)->stub<wire::Worker::Stub>();
+        check(lifecycle != held_stub.lock(), "lifecycle and control shared a stub");
+        const auto capacity = rpc_channel_cache_capacity();
+        configure_rpc_channel_cache(1);
+        configure_rpc_channel_cache(capacity);
+        check(!held_stub.expired() &&
+            held_stub.lock() != transport_detail::channel_slot_for(server.endpoint())->stub<wire::Worker::Stub>(),
+            "eviction failed to isolate an in-flight callback stub from its replacement");
         held.release();
         for (auto &reply : pending) check(reply.get() == "done", "async responses changed");
+        wait_for([&] { return held_stub.expired(); });
+        // Keep cold connection setup outside the short deadline check below.
+        check(RpcClient(server.endpoint(), 3000).health() == server.incarnation(),
+            "replacement control channel reached the wrong server");
         auto expired = async_held_call(server.endpoint(), 50);
         wait_for([&] { return held.pending() == 1; });
         bool timeout = false;

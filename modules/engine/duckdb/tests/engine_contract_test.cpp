@@ -5,14 +5,19 @@
 #include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/common/task_metrics_state.hpp"
+#include "lemo/common/native_engine_identity.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/function/table_function.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/main/config.hpp>
+#include <iomanip>
+#include <sstream>
 
 namespace {
 namespace d = duckdb;
@@ -139,9 +144,173 @@ TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
     EXPECT_EQ(capture_native_binding_environment(target),env);
     EXPECT_THROW(validate_native_binding_environment(sibling,env),std::invalid_argument);
 }
+TEST_F(EngineContract, ReplayedEnvironmentChecksCanonicalBytesAndLiveSettings) {
+    const auto bytes = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    adopt_native_binding_environment(target, bytes);
+    EXPECT_NO_THROW(validate_native_binding_environment(target, bytes));
+    d::Connection other(database);
+    ASSERT_FALSE(other.Query("SET SESSION integer_division=true")->HasError());
+    const auto different = capture_native_binding_environment(other);
+    ASSERT_NE(different, bytes);
+    EXPECT_THROW(validate_native_binding_environment(target, different), std::invalid_argument);
+    auto noncanonical = bytes;
+    noncanonical.insert(noncanonical.find(' '), " ");
+    for (const auto &invalid : {noncanonical, bytes + '\0'}) {
+        try {
+            adopt_native_binding_environment(target, invalid);
+            FAIL() << "accepted a noncanonical environment on replay";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string_view(error.what()).find("noncanonical or trailing metadata"),
+                      std::string_view::npos);
+        }
+    }
+    EXPECT_NO_THROW(adopt_native_binding_environment(target, bytes));
+    auto changed = target.Query("SET SESSION integer_division=true");
+    ASSERT_FALSE(changed->HasError());
+    EXPECT_THROW(adopt_native_binding_environment(target, bytes), std::invalid_argument);
+    EXPECT_THROW(validate_native_binding_environment(target, bytes), std::invalid_argument);
+    // Matching the mutated live connection cannot override its frozen settings.
+    EXPECT_THROW(validate_native_binding_environment(target, different), std::invalid_argument);
+    // A bad descriptor must still fail decoding before checking live settings.
+    for (const auto &invalid : {noncanonical, bytes + '\0'}) {
+        try {
+            validate_native_binding_environment(target, invalid);
+            FAIL() << "accepted a malformed binding environment during validation";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string_view(error.what()).find("noncanonical or trailing metadata"),
+                      std::string_view::npos);
+        }
+    }
+    ASSERT_FALSE(target.Query("SET SESSION integer_division=false")->HasError());
+    EXPECT_NO_THROW(validate_native_binding_environment(target, bytes));
+    EXPECT_EQ(capture_native_binding_environment(connection), bytes);
+}
+TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV1ForEscapedValues) {
+    const std::string text = std::string("quote\" space\\ newline\n") + '\0' + "tail";
+    auto &config = d::DBConfig::GetConfig(*connection.context);
+    config.AddExtensionOption("integer_division", "Override for wire check", d::LogicalType::VARCHAR, d::Value(text));
+    std::ostringstream expected;
+    expected << "LEMO_BINDING_ENVIRONMENT 1 " << std::quoted(d::DuckDB::LibraryVersion())
+             << ' ' << std::quoted(native_engine_build_id);
+    for (const auto *name : {"dialect_compatibility_mode", "default_collation", "default_order",
+                             "default_null_order", "integer_division", "ieee_floating_point_ops",
+                             "old_implicit_casting", "TimeZone", "Calendar"}) {
+        d::Value value;
+        const bool present = connection.context->TryGetCurrentSetting(d::Identifier(name), value);
+        auto setting = present ? value.ToString() : std::string{};
+        if (std::string_view(name) == "integer_division") ASSERT_EQ(setting, text);
+        if (std::string_view(name) == "default_order" && setting == "ASCENDING") setting = "ASC";
+        expected << ' ' << std::quoted(name) << ' ' << present << ' ' << std::quoted(setting);
+    }
+    EXPECT_EQ(capture_native_binding_environment(connection), expected.str());
+    EXPECT_NO_THROW(validate_native_binding_environment(connection, expected.str()));
+}
+TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSessionChanges) {
+    sql("SET SESSION default_order='DESCENDING'");
+    sql("SET SESSION default_null_order='postgres'");
+    sql("SET SESSION default_collation='nocase'");
+    for (bool enabled : {true, false}) {
+        sql(enabled ? "SET SESSION integer_division=true" : "SET SESSION integer_division=false");
+        sql(enabled ? "SET SESSION ieee_floating_point_ops=false" : "SET SESSION ieee_floating_point_ops=true");
+        const auto environment = capture_native_binding_environment(connection);
+        // Use the engine's generic conversion as an independent wire-text oracle.
+        for (const auto *name : {"default_order", "default_null_order", "default_collation",
+                                 "integer_division", "ieee_floating_point_ops", "old_implicit_casting"}) {
+            d::Value actual;
+            const bool found = connection.context->TryGetCurrentSetting(d::Identifier(name), actual);
+            ASSERT_TRUE(found) << name;
+            std::ostringstream expected;
+            expected << ' ' << std::quoted(name) << " 1 " << std::quoted(actual.ToString());
+            EXPECT_NE(environment.find(expected.str()), std::string::npos) << name;
+        }
+        d::Connection target(database);
+        adopt_native_binding_environment(target, environment);
+        EXPECT_EQ(capture_native_binding_environment(target), environment);
+    }
+}
+TEST_F(EngineContract, InstallingBooleanSettingsHonorsRegisteredTextCasts) {
+    const auto env = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    auto reject = [](d::Vector &, d::Vector &, d::idx_t, d::CastParameters &) -> bool {
+        throw std::runtime_error("registered setting cast invoked");
+    };
+    d::CastFunctionSet::Get(*target.context).RegisterCastFunction(d::LogicalType::VARCHAR,
+        d::LogicalType::BOOLEAN, d::BoundCastInfo(reject));
+    try {
+        adopt_native_binding_environment(target, env);
+        FAIL() << "setting installation bypassed the registered cast";
+    } catch (const std::exception &error) {
+        EXPECT_NE(std::string_view(error.what()).find("registered setting cast invoked"), std::string_view::npos);
+    }
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(connection), env);
+}
+TEST_F(EngineContract, InstallingBooleanSettingsRespectsConfigurationLock) {
+    const auto env = capture_native_binding_environment(connection);
+    d::Connection target(database);
+    sql("SET allowed_configs=['dialect_compatibility_mode','default_collation','default_order','default_null_order']");
+    sql("SET lock_configuration=true");
+    try {
+        adopt_native_binding_environment(target, env);
+        FAIL() << "an equal inherited boolean escaped the configuration lock";
+    } catch (const std::exception &error) {
+        const std::string_view message(error.what());
+        EXPECT_NE(message.find("integer_division"), std::string_view::npos);
+        EXPECT_NE(message.find("configuration has been locked"), std::string_view::npos);
+    }
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(connection), env);
+}
+TEST_F(EngineContract, BindingDefaultsFollowSessionAndGlobalResets) {
+    d::Connection sibling(database);
+    const auto initial = capture_native_binding_environment(connection);
+    ASSERT_NE(initial.find(R"("default_order" 1 "ASC")"), std::string::npos);
+    ASSERT_NE(initial.find(R"("integer_division" 1 "false")"), std::string::npos);
+    sql("SET GLOBAL default_order='DESC'");
+    sql("SET GLOBAL integer_division=true");
+    const auto inherited = capture_native_binding_environment(sibling);
+    EXPECT_NE(inherited.find(R"("default_order" 1 "DESC")"), std::string::npos);
+    EXPECT_NE(inherited.find(R"("integer_division" 1 "true")"), std::string::npos);
+    sql("SET SESSION default_order='ASC'");
+    sql("SET SESSION integer_division=false");
+    EXPECT_EQ(capture_native_binding_environment(connection), initial);
+    EXPECT_EQ(capture_native_binding_environment(sibling), inherited);
+    sql("RESET SESSION default_order");
+    sql("RESET SESSION integer_division");
+    EXPECT_EQ(capture_native_binding_environment(connection), inherited);
+    sql("RESET GLOBAL default_order");
+    sql("RESET GLOBAL integer_division");
+    EXPECT_EQ(capture_native_binding_environment(connection), initial);
+    EXPECT_EQ(capture_native_binding_environment(sibling), initial);
+}
+TEST_F(EngineContract, BindingEnvironmentHonorsLateExtensionOverridesOnlyInTheirDatabase) {
+    d::DuckDB other_database(nullptr);
+    d::Connection other(other_database);
+    const auto original = capture_native_binding_environment(other);
+    freeze_native_binding_environment(connection);
+    auto &config = d::DBConfig::GetConfig(*connection.context);
+    config.AddExtensionOption("integer_division", "Override in this database",
+                              d::LogicalType::BIGINT, d::Value::BIGINT(17));
+    EXPECT_THROW(check_native_binding_environment(connection), std::invalid_argument);
+    d::Connection fresh(database);
+    const auto overridden = capture_native_binding_environment(fresh);
+    EXPECT_NE(overridden.find(R"("integer_division" 1 "17")"), std::string::npos);
+    EXPECT_EQ(capture_native_binding_environment(other), original);
+}
 TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
     const auto env = capture_native_binding_environment(connection);
-    for (const auto &bad : {std::string{},env+" ",env+" trailing",std::string(65537,'x'),std::string("LEMO_BINDING_ENVIRONMENT 99")}) {
+    const std::string field = R"("integer_division" 1 "false")";
+    const auto at = env.find(field);
+    ASSERT_NE(at, std::string::npos);
+    const auto replace = [&](const std::string &replacement) {
+        return std::string(env).replace(at, field.size(), replacement);
+    };
+    for (const auto &bad : {std::string{}, env+" ", env+" trailing", std::string(65537,'x'),
+            std::string("LEMO_BINDING_ENVIRONMENT 99"), env.substr(0, env.size()-1), env.substr(0, at + field.size() - 1) + '\\',
+            replace(R"("integer_division" 1 "fa\lse")"), replace(R"("integer_division" 1 false)"),
+            replace(R"("integer_division" 01 "false")"), replace(R"("integer_division" 0 "")"),
+            replace(R"("default_order" 1 "false")"), replace("\"integer_division\" 1 \"" + std::string(4097,'x') + "\"")}) {
         EXPECT_THROW(validate_native_binding_environment(connection,bad),std::invalid_argument);
         EXPECT_THROW(adopt_native_binding_environment(connection,bad),std::invalid_argument);
         EXPECT_NO_THROW(check_native_binding_environment(connection));

@@ -3,6 +3,7 @@ from urllib.parse import unquote, urlsplit
 from collections import Counter
 from pathlib import Path
 from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
+from resident_shared_cases import GLOBAL_WINDOW_PG_ONLY_CASES
 import duckdb
 from plan_description import input_summaries,stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
 import json
@@ -81,7 +82,7 @@ def run_distributed_global_windows(*, args, db, execute_native, explain_native, 
         ('state_ordered_whole','SELECT id,SUM(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS s,AVG(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS a FROM business.items'),
         ('text_state_whole','SELECT id,MIN(label) OVER () AS lo,MAX(label) OVER () AS hi FROM business.items'),
     ]
-    scenarios = select_distributed_scenarios(scenarios, args.subcase, ('invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand', 'negative_preceding', 'negative_following', 'negative_range_empty_demand'))
+    scenarios = select_distributed_scenarios(scenarios, args.subcase, GLOBAL_WINDOW_PG_ONLY_CASES)
     records=[]
     for name,sql in scenarios:
         print('RUN distributed-global-windows '+name,flush=True)
@@ -118,8 +119,7 @@ def run_distributed_global_windows(*, args, db, execute_native, explain_native, 
         'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND -1 FOLLOWING) FROM business.items',
         'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM business.items LIMIT 0',
     ]
-    invalid_ids = ('invalid_dynamic_ntile', 'invalid_negative_ntile', 'ntile_zero_empty_demand', 'negative_preceding', 'negative_following', 'negative_range_empty_demand')
-    for case_id, sql in zip(invalid_ids, invalid_windows, strict=True):
+    for case_id, sql in zip(GLOBAL_WINDOW_PG_ONLY_CASES, invalid_windows, strict=True):
         if args.subcase in (None, case_id):
             outcome_checks.append(native_baseline(sql,ordered=False,integer_slots=(1,) if 'NTILE(' in sql else ()))
             (root/'distributed-global-windows.json').write_text(
@@ -154,7 +154,8 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
     ]
     records=[];window_workers=set();window_executions=set()
     for name,sql,distributed in scenarios:
-        if args.subcase not in (None, name, 'window_worker_coverage'):
+        # Only distributed scenarios contribute a (query, stage) to the Worker check.
+        if args.subcase not in (None, name) and not (args.subcase == 'window_worker_coverage' and distributed):
             continue
         record=native_oracle(sql,ordered=False)
         expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
@@ -192,7 +193,8 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
         for reuse in ['on','off']:
-            options=['--native-query',saved,'--query_partitions','3','--aqe','off','--reuse-hash-partitioning',reuse]
+            options=['--native-query',saved,'--query_partitions','3','--aqe','off','--reuse-hash-partitioning',reuse,
+                     '--native-optimizer-rule','unused-columns=off','--native-optimizer-rule','filter-pushdown=off']
             output=execute_native(root/('switches-'+reuse),options)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
             assert sorted(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall(),key=repr)==sorted(expected,key=repr),reuse
@@ -236,6 +238,26 @@ def run_partitioned_window(*, args, db, execute_native, explain_native, literal,
     print('PASS partitioned-window complete groups, native order/frames, NULL/NaN/zero, empty/global and switches',flush=True)
     return
 
+def planning_events(root, output, event):
+    request = next(line.split('=', 1)[1] for line in output.splitlines()
+                   if line.startswith('accepted query_id='))
+    deadline = time.monotonic() + 5
+    while True:
+        for log in root.glob('coordinator-policy-*.log'):
+            # Asynchronous sinks can leave a partial UTF-8 line while writing.
+            records = [json.loads(line) for line in log.read_bytes().split(b'\n')[:-1]
+                       if line.startswith(b'{') and (b'"query_state"' in line or event.encode() in line)]
+            traces = {e['trace_parent'] for e in records if e.get('event') == 'query_state'
+                      and e.get('request_id') == request and e.get('state') == 'succeeded'}
+            if traces:
+                assert len(traces) == 1, (request, traces)
+                events = [e for e in records if e.get('event') == event and e.get('trace_parent') in traces]
+                if events:
+                    return events
+        assert time.monotonic() < deadline, (request, event, root)
+        time.sleep(.02)
+
+
 def run_distributed_subqueries(*, args, db, execute_native, explain_native, literal, native_oracle, observed_native_plan, observed_result_stage, query, root, typed):
     if args.subcase in (None, 'grouped_runtime_filter'):
         from unittest.mock import patch
@@ -253,17 +275,12 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
             for mode in ('on','off'):
                 options=['--native-query',saved,'--query_partitions','3','--join-strategy','broadcast-right',
                          '--aqe','off','--native-optimizer-rule','runtime-filter='+mode]
-                offsets={log:log.stat().st_size for log in root.glob('coordinator-policy-*.log')}
                 with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
                     output=execute_native(root/(name+'-'+mode),options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 assert Counter(observed)==Counter(expected),(name,mode,observed,expected)
-                events=[]
-                for log in root.glob('coordinator-policy-*.log'):
-                    with log.open() as stream:
-                        stream.seek(offsets.get(log,0))
-                        events.extend(json.loads(line) for line in stream if line.startswith('{') and 'broadcast_scan_preparation' in line)
+                events = planning_events(root, output, 'broadcast_scan_preparation')
                 assert events and all(e['runtime_filter']==mode and e['row_candidates']==int(eligible) and
                                       e['row_bindings']==int(eligible and mode=='on') for e in events),(name,mode,events)
                 print('PASS grouped_runtime_filter',name,mode,flush=True)
@@ -518,7 +535,8 @@ def run_distributed_set_ops(*, args, client, db, execute_native, explain_native,
         records.append(ordered_record)
         print('PASS distributed-set-ops wide_window_distinct_ordered', flush=True)
     for name,sql,distributed in input_scenarios+scenarios:
-        if args.subcase not in (None, name, 'set_worker_coverage'):
+        # Only distributed scenarios contribute a (query, stage) to the Worker check.
+        if args.subcase not in (None, name) and not (args.subcase == 'set_worker_coverage' and distributed):
             continue
         oracle=sql.replace('business.items','read_parquet('+literal(typed)+')').replace(
             'business.native_values','read_parquet('+literal(native_files['native_values'])+')')
@@ -585,7 +603,8 @@ def run_distributed_set_ops(*, args, client, db, execute_native, explain_native,
             saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(except_all)+')')[0][0])
         oracle = except_all.replace('business.items','read_parquet('+literal(typed)+')')
         for reuse in ['on','off']:
-            options=['--native-query',saved,'--query_partitions','3','--aqe','on','--reuse-hash-partitioning',reuse]
+            options=['--native-query',saved,'--query_partitions','3','--aqe','on','--reuse-hash-partitioning',reuse,
+                     '--native-optimizer-rule','unused-columns=off','--native-optimizer-rule','filter-pushdown=off']
             output=execute_native(root/('switches-'+reuse),options)
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
             actual='SELECT * FROM read_parquet('+literal(result)+')'
@@ -821,7 +840,9 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
         ('empty','SELECT id FROM business.items WHERE id<0 LIMIT 3',False,False),
         ('zero','SELECT id FROM business.items LIMIT 0',False,False),
     ]
-    scenarios = select_distributed_scenarios(scenarios, None if args.subcase == 'offset_worker_coverage' else args.subcase, ('offset_worker_coverage',))
+    # Only offset_unordered contributes the producer stage to offset_inputs.
+    selected = 'offset_unordered' if args.subcase == 'offset_worker_coverage' else args.subcase
+    scenarios = select_distributed_scenarios(scenarios, selected)
     records=[]; executions=set(); workers=set(); offset_inputs=set(); offset_workers=set()
     for name,sql,ordered,candidate in scenarios:
         saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
@@ -1270,8 +1291,8 @@ def run_statistics_contract(*, args, binary, db, execute_native, observed_native
             command=['--native-query',bound,'--shared-table',name+'='+str(path)]
             text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
             assert 'native_fragment' in text and ' local_plan' not in text and ('source_snapshot '+json.dumps(table_ids[name])) in text,text
-            # Collection provenance is covered by scan_test; native Explain
-            # exposes execution stages, without retired width estimates.
+            # Native Explain exposes execution stages. Collection provenance
+            # is not established by this footer assertion.
             import pyarrow.parquet as pq
             footer=pq.read_metadata(path);assert footer.num_rows==4 and footer.num_row_groups==2,footer
             if name=='footer_complete':
@@ -1358,6 +1379,11 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
     if args.subcase in (None, 'unknown_rule_rejection'):
         bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--query-aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
         assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
+        for name in ('distributed-grouping-sets', 'closed-input-pushdown', 'grouping-sets'):
+            bad = subprocess.run([binary, 'master', '127.0.0.1:0', root / name,
+                                  '--query-optimizer-rule', name + '=off'],
+                                 capture_output=True, text=True, timeout=30)
+            assert bad.returncode and 'unknown native optimizer rule: ' + name in bad.stderr, bad
     if args.subcase in (None, 'nested_ordered_results'):
         assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
     replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
@@ -1406,7 +1432,7 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
         for name,path in optimizer_tables:oracle=oracle.replace('business.'+name,'read_parquet('+literal(path)+')')
         expected=db.execute(oracle).fetchall()
         if args.subcase in (None, 'four_way_join_explain_and_pg_rows'):
-            described=explain_native(command)
+            described=explain_native(command+['--native-optimizer-rule','join-order=on'])
             (root/'join-order-explain.txt').write_text(described)
             assert 'native_fragment' in described,described
             assert ' local_plan' not in described,described
@@ -1416,20 +1442,25 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
         for case_id, strategy in (('four_way_shuffle', 'shuffle'), ('four_way_auto_and_retired_resume', 'auto')):
             if args.subcase not in (None, case_id):
                 continue
+            if strategy == 'auto':
+                # Compare logical rule exclusion with identical physical strategy and inputs.
+                for mode in ('on', 'off'):
+                    replay_root = root / ('join-order-' + mode)
+                    replay_output = execute_native(replay_root, command+['--native-optimizer-rule','join-order='+mode])
+                    replay_result = next(shlex.split(line.split('=',1)[1])[0]
+                                         for line in replay_output.splitlines() if line.startswith('result='))
+                    assert db.execute('SELECT * FROM read_parquet('+literal(replay_result)+')').fetchall() == expected, (mode,replay_output)
+                    assert not (replay_root/'execution.context').exists()
+                    assert not any(path.suffix in ('.reservation','.remote','.selected') for path in (replay_root/'tasks').glob('*'))
             job=root/('join-order-'+strategy)
             from unittest.mock import patch
             options=command+['--join-strategy',strategy]
             if strategy=='shuffle':
                 options.extend(['--auto-broadcast','off','--auto-broadcast-threshold-bytes','4096',
                                 '--non-equi-broadcast-max-rows','18446744073709551615'])
-            offsets={log:log.stat().st_size for log in root.glob('coordinator-policy-*.log')}
             with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
                 output=execute_native(job,options)
-            policies=[]
-            for log in root.glob('coordinator-policy-*.log'):
-                with log.open() as stream:
-                    stream.seek(offsets.get(log,0))
-                    policies.extend(json.loads(line) for line in stream if line.startswith('{') and '"physical_policy"' in line)
+            policies = planning_events(root, output, 'physical_policy')
             expected_policy=('off','4096','-1',2**64-1) if strategy=='shuffle' else ('on','10485760','10485760',10000)
             assert policies and all(event['query_join_strategy']==strategy and
                 all(event[key]=='on' for key in ('query_exchange_reuse_enabled','query_hash_partition_reuse_enabled',

@@ -1,10 +1,12 @@
 // Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "native_result_recipe.hpp"
+#include "native_result_budget.hpp"
 #include "lemo/cli/metrics_completion.hpp"
 #include "lemo/query/compiled_query.hpp"
 #include "lemo/query/native_job.hpp"
-#include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"
@@ -241,5 +243,98 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     }
     require(reachable.size()==compiled->stages.size(),"native Job retained a Shuffle outside actual result lineage");
     return compiled;
+}
+// Immutable lineage from the actual one-stage lowering. RDD ids, operation
+// scopes, call sites and registration closures belong to the current request.
+class NativeJobShape final {
+public:
+    struct Node {
+        std::string name;
+        int32_t partitions;
+        std::vector<size_t> parents;
+        rdd::DeterministicLevel level;
+    };
+    std::vector<Node> nodes;
+    int32_t profile;
+};
+namespace {
+bool only_call_site(const LocalProperties &properties) {
+    auto values = properties.snapshot();
+    values.erase(util::CallSite::SHORT_FORM);
+    values.erase(util::CallSite::LONG_FORM);
+    return values.empty();
+}
+} // namespace
+std::shared_ptr<const NativeJobShape> capture_result_shape(const NativeJobCompilation &job) {
+    if (!job.properties || job.stages.size() != 1 || job.result_stage != 0) return {};
+    const auto &stage = job.stages.front();
+    if (stage.id || !stage.parents.empty() || stage.broadcast || stage.exchange || stage.shuffle_id ||
+            !stage.provenance) return {};
+    const auto &p = *stage.provenance;
+    if (p.rdd_infos.empty() || p.rdd_infos.size() > 128 || !p.rdd_infos.front() ||
+            p.rdd_infos.front()->id != p.rdd_id) return {};
+    auto shape = std::make_shared<NativeJobShape>();
+    shape->profile = p.profile_id;
+    if (!only_call_site(*job.properties)) return {};
+    native_result_stage_detail::Budget budget(32 * 1024);
+    std::map<int32_t, size_t> ids;
+    for (const auto &info : p.rdd_infos) {
+        if (!info || info->scope || info->is_barrier || info->is_cached() ||
+                !budget.charge(info->name.size()) || !budget.charge(info->parent_ids.size(), sizeof(size_t)) ||
+                !ids.emplace(info->id, ids.size()).second) return {};
+    }
+    for (const auto &info : p.rdd_infos) {
+        NativeJobShape::Node node{info->name, info->num_partitions, {}, info->output_deterministic_level};
+        for (auto parent : info->parent_ids) {
+            if (!ids.count(parent)) return {};
+            node.parents.push_back(ids.at(parent));
+        }
+        shape->nodes.push_back(std::move(node));
+    }
+    return shape;
+}
+std::shared_ptr<const NativeJobCompilation> bind_result_shape(const NativeJobShape &shape,
+        const std::shared_ptr<NativeSparkContext> &context, const CompiledQuery &query) {
+    auto profile = actual_default_profile(context);
+    auto props = context->get_local_properties();
+    if (!profile || profile->id() != shape.profile || !props) return {};
+    if (!only_call_site(*props)) return {};
+    std::vector<int32_t> ids;
+    for (size_t i = 0; i < shape.nodes.size(); ++i) ids.push_back(context->new_rdd_id());
+    const auto site = context->get_call_site();
+    const auto env = SparkEnv::get();
+    const auto &label = env && env->event_log_callsite_long_form() ? site.long_form : site.short_form;
+    auto provenance = std::make_shared<scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
+        ids.front(), site, {}, profile->id(), shape.nodes.front().level, {}});
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto &node = shape.nodes[i];
+        std::vector<int32_t> parents;
+        for (auto index : node.parents) parents.push_back(ids.at(index));
+        provenance->rdd_infos.push_back(std::make_shared<const storage::RDDInfo>(ids[i],
+            node.name, node.partitions, storage::StorageLevel::none(), false, std::move(parents),
+            label, std::nullopt, node.level));
+    }
+    provenance->make_registered_metrics = [context] {
+        auto metrics = std::make_shared<executor::TaskMetrics>();
+        metrics->register_with_context(*context);
+        return metrics;
+    };
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->definition = query.validation;
+    job->properties = props->clone();
+    NativeCompiledStage result;
+    result.execution_stage = query.result_stage;
+    result.output_port = query.result_port;
+    result.provenance = std::move(provenance);
+    job->stages.push_back(std::move(result));
+    job->make_metrics_completion = [] {
+        auto completion = std::make_shared<execution::MetricsCompletion>(
+            std::vector<execution::AggregatingAccumulator::NativePtr>{},
+            std::vector<execution::metric::SQLMetric::Ptr>{});
+        return [completion](const TaskSpec &spec, const ResultManifest &manifest, bool final) {
+            return completion->prepare(spec, manifest, final);
+        };
+    };
+    return job;
 }
 } // namespace lemo

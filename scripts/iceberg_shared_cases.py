@@ -88,13 +88,15 @@ SHARED_CONDITIONAL_CREATE = frozenset({
 })
 
 
+RANGE_READ_CASES = (
+    'read_range_preparation_holds', 'read_range_end_response_loss',
+    'read_range_preparation_cancel', 'read_range_version_mismatch',
+)
+
 # Seeded read/admission groups. Topology, extension path and flags stay in the full identity.
 SHARED_ICEBERG_READ_GROUPS = {
     'insert_explain_admission': 'basic:empty',
-    'read_range_preparation_holds': 'basic:seeded',
-    'read_range_end_response_loss': 'basic:seeded',
-    'read_range_preparation_cancel': 'basic:seeded',
-    'read_range_version_mismatch': 'basic:seeded',
+    **dict.fromkeys(RANGE_READ_CASES, 'basic:range'),
     'read_execution_abort': 'basic:seeded',
     'read_begin_response_loss': 'basic:seeded',
     'read_end_response_loss': 'basic:seeded',
@@ -356,6 +358,15 @@ SHARED_ICEBERG_READ_GROUPS = {
     'uuids_join': 'keys:time-uuid-smallint',
     'uuids_join_keys': 'keys:time-uuid-smallint',
     'uuids_join_plan': 'keys:time-uuid-smallint',
+}
+
+
+# The full preparations use separate tables for typed pruning and key operations.
+# In particular only the latter derives bigints and appends to day_instants.
+FULL_PARTITION_CASES = {
+    family + ':all': frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items()
+                               if group.startswith(family + ':'))
+    for family in ('typed', 'keys')
 }
 
 

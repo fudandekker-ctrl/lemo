@@ -304,7 +304,7 @@ def exercise_rewrites(query, location, rewrite, case=None):
 
 
 def exercise_automatic_rewrites(query, location, checked_directory, checks, restart_selector=None, case=None):
-    query('CREATE SCHEMA dates')
+    """Exercise each layout alongside the fixture's single-file dates.input."""
     layouts = [
         ('auto_unpartitioned', '', '1::bigint', None),
         ('auto_identity', "WITH (lemo_partition_by = 'part_key')", '1::bigint', '2::bigint'),

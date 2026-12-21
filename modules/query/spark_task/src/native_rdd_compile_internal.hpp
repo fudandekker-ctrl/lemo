@@ -10,6 +10,7 @@ using Correspondence = std::vector<NativeRDDTaskInput>;
 enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate, HashOutput };
 void require(bool value,const char *message);
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
+e::SparkPlan::Ptr copy_unary_region(const e::SparkPlan::Ptr &node, const NativeBatchPlanningRDD &parent);
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);
 void qualify_native_filter_nullability(const e::FilterExec &filter, const NativeBatchPlanningRDD &parent);
 void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd);
@@ -39,7 +40,5 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         bool prepare_direct_output = false);
 NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
-void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
-    bool allow_equivalent_attributes = false);
-void metadata(const e::window::WindowExec &node);
+void validate_window_metadata(const e::window::WindowExec &node);
 } // namespace lemo::native_rdd_compile_detail

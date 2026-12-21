@@ -91,13 +91,4 @@ void validate_physical_exchange_reuse_analysis(const PreparedPhysicalPlan &prepa
         else for(const auto &input:node.inputs())stack.push_back({input.producer.node,false});
     }
 }
-void validate_physical_exchange_reuse(const PreparedPhysicalPlan &prepared, const PartitionedPhysicalPlan &partitioned,
-        const PhysicalExchangeReusePlan &selected, const ExchangeReuseProofVerifier &verify) {
-    validate_physical_exchange_reuse_analysis(prepared,partitioned,selected.proof(),verify);
-    require(selected.references().size()==selected.proof().candidates.size(),"incomplete selected Exchange reference map");
-    for(const auto &candidate:selected.proof().candidates) {
-        const auto found=selected.references().find(candidate.requested);
-        require(found!=selected.references().end() && found->second==candidate.representative,"Exchange representative differs from selected proof");
-    }
-}
 } // namespace lemo::physical

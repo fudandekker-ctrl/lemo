@@ -1,7 +1,6 @@
 #pragma once
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
 #include "lemo/common/parameter_names.h"
 
 /* C-compatible lookup also used by the PostgreSQL trace observer. */
@@ -23,20 +22,17 @@ static inline LemoEnvironmentValue lemo_environment_lookup(const char *name) {
     LemoEnvironmentValue result = {NULL,NULL,NULL,NULL};
     const char *style = "";
     size_t i;
-    char spelling[160];
     if (strncmp(name,"LEMO_",5)!=0) { result.value=getenv(name); return result; }
+    /* Only the spellings are static. Check the current environment in declaration order. */
     for (i=0;i<sizeof(lemo_environment_names)/sizeof(lemo_environment_names[0]);++i) {
         const LemoParameterName *entry=&lemo_environment_names[i];
-        if (strcmp(entry->old_name,entry->name)!=0) {
-            snprintf(spelling,sizeof(spelling),"LEMO_%s",entry->old_name);
-            if (getenv(spelling) || strcmp(name,spelling)==0) {
-                result.error="retired environment setting";
-                result.retired_suffix=entry->old_name;
-                result.replacement_suffix=entry->name;
-                return result;
-            }
+        if (entry->retired_key && (getenv(entry->retired_key) || strcmp(name,entry->retired_key)==0)) {
+            result.error="retired environment setting";
+            result.retired_suffix=entry->old_name;
+            result.replacement_suffix=entry->name;
+            return result;
         }
-        if (strcmp(name+5,entry->name)==0) style=entry->style;
+        if (*entry->style && strcmp(name+5,entry->name)==0) style=entry->style;
     }
     result.value=getenv(name);
     if (result.value) {

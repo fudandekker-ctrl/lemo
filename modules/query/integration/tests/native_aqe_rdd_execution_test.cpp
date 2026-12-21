@@ -8,6 +8,7 @@
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/async_log.hpp"
 #include <fcntl.h>
 #include <fstream>
@@ -583,6 +584,12 @@ private:
 };
 struct ResultDriverFacts {
     size_t adapters=0, validated=0, closed=0, jobs=0;
+    std::string expected_parent;
+    bool trace_matches = true;
+    void observe_trace() {
+        trace_matches &= current_rpc_trace_parent() == expected_parent &&
+            bool(lemo_query_trace_enabled()) == !expected_parent.empty();
+    }
     bool reject_result=false, source_final=false, fail_close=false;
     std::exception_ptr error;
     e::PlanningObjectIdentity previous_context;
@@ -593,6 +600,7 @@ public:
             NativeRDDExecution execution,std::shared_ptr<ResultDriverFacts> facts)
         : plan_(access.export_root(plan)),execution_(std::move(execution)),facts_(std::move(facts)) {
         check(!access.matches_identity(facts_->previous_context,plan->context()),"factory replay must have a fresh query context");
+        facts_->observe_trace();
         facts_->previous_context=access.identity_key(plan->context());++facts_->adapters;
     }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &,NativeAdaptiveSparkPlanExec::NativePtr,
@@ -601,6 +609,7 @@ public:
             std::shared_ptr<const ExecutionPlanSnapshot>,bool) override { throw std::logic_error("fixture has no source candidate outcome"); }
     void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
         ++facts_->validated;
+        facts_->observe_trace();
         if(facts_->reject_result)throw std::runtime_error("actual Result plan admission rejected");
         check(execution_.result_plan.matches(access,plan,execution_.query),"source Result must retain its real lowering identity");
     }
@@ -609,6 +618,7 @@ public:
         check(NativeReadSession::active_session()==access.cast<const NativeReadSession>(plan->context()->session()) &&
             util::ThreadContext::is_bound(),"terminal cleanup must retain the actual Session and captured request on success and failure");
         ++facts_->closed;facts_->error=error;facts_->source_final=plan->is_final_plan();
+        facts_->observe_trace();
         if(facts_->fail_close)throw std::runtime_error("fixture terminal cleanup failed");
     }
 private:
@@ -2465,6 +2475,11 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             check(final_node && hash_input,"row service fixture requires its actual grouped Hash Final input");
             auto broken=final_node->make_copy({hash_input->child()});
             rejects([&] { (void)plan_services->post_stage_creation(broken,false); });
+            auto restored = broken->make_copy({hash_input});
+            check(restored != final_node && restored->fast_equals(*final_node) &&
+                plan_services->post_stage_creation(restored, false) == restored,
+                "post-stage validation must preserve the restored plan instance after a rejected rewrite");
+            rejects([&] { (void)plan_services->post_stage_creation(broken, false); });
             auto foreign=session->execute_plan(qe->logical());
             auto wrong_context=make<e::adaptive::AdaptiveExecutionContext>(session,foreign);
             rejects([&] { (void)plan_services->preprocessing_rules(wrong_context); });
@@ -4555,6 +4570,12 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     });
     for(size_t run=0;run<4;++run) {
         const bool cancel=run==2,reject=run==3;
+        const auto owner_trace = [] { return std::make_pair(current_rpc_trace_parent(), lemo_query_trace_enabled()); };
+        std::pair<std::string, int> original;
+        heap.invoke([&](e::PlanningOwnerAccess &) { original = owner_trace(); });
+        facts->expected_parent = run == 0 ? "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" :
+            run == 1 ? "" : "00-abcdef0123456789abcdef0123456789-abcdef0123456789-01";
+        RpcTraceContext trace(facts->expected_parent);
         facts->reject_result=reject;facts->error={};facts->source_final=false;facts->fail_close=run==1;
         const auto delivery=run==1?QueryResultDelivery::RemotePartitions:QueryResultDelivery::LocalFile;
         auto action=factory->create();
@@ -4579,6 +4600,10 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
             else for(const auto &file:value.remote_files)NetworkClient(file.owner,30000).release_result(file.incarnation,file.key);
         }
         check(facts->adapters==run+1 && facts->validated==run+1 && facts->closed==run+1,"each source action has one actual adapter, Result submission and close");
+        check(facts->trace_matches, "adaptive owner lost the action trace during admission or cleanup");
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            check(owner_trace() == original, "adaptive action leaked its trace to the planning owner");
+        });
         rejects([&] { (void)action->execute(coordinator,{},delivery); });
         heap.collect();
     }

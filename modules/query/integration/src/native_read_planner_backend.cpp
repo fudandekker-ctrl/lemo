@@ -57,6 +57,7 @@ public:
         slot = access.cast<const c::AttributeReference>(slot->with_type_annotations(expression->type_annotations()));
         return hash_value_supported(slot);
     }
+    bool supports_outer_build_tracking() const override { return false; }
     bool supports_hash_existence_join() const override { return false; }
     bool hash_key_supported(const c::Expression::Ptr &expression) const override {
         auto access = e::CurrentAccess::get();

@@ -79,6 +79,14 @@
 #include <limits>
 
 namespace lemo::metadata::service_algorithms {
+inline void add_file_rows(std::optional<uint64_t> &total, int64_t rows) {
+    if (!total) return;
+    if (rows < 0 || uint64_t(rows) > UINT64_MAX - *total)
+        total.reset();
+    else
+        *total += uint64_t(rows);
+}
+
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 inline void require(bool ok, const std::string &message) {
@@ -258,12 +266,15 @@ inline std::shared_ptr<ice::Schema> ice_schema(const Schema &schema, bool extend
 // denied; explicit reclaim below requires a durable abort and matching receipt.
 class MetadataPhase {
 public:
-    MetadataPhase(const char *phase,const std::string &operation = {}, const std::string &object_uri = {})
-        : phase_(phase),operation_(operation),object_uri_(object_uri),started_(std::chrono::steady_clock::now()) {}
+    MetadataPhase(const char *phase,const std::string &operation = {})
+        : phase_(phase),operation_(operation),started_(std::chrono::steady_clock::now()) {}
+    void set_checked_uri(const std::string &uri) { object_uri_ = uri; }
+    void mark_reused() noexcept { reused_ = true; }
     ~MetadataPhase() {
         if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
         try {
             LogRecord record("metadata","iceberg","INFO","metadata_phase");
+            if (reused_) record.field("reused", uint64_t(1));
             record.field("phase",phase_).field("operation_id",operation_).field("object_uri",object_uri_).field("duration_ns",static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started_).count()));
             emit_log(std::cout,std::move(record));
@@ -271,6 +282,7 @@ public:
     }
 private:
     const char *phase_;std::string operation_,object_uri_;std::chrono::steady_clock::time_point started_;
+    bool reused_ = false;
 };
 inline int manifest_rewrite_threshold() {
     const auto *setting = lemo::get_environment("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT");
@@ -407,14 +419,22 @@ class OwnedIO final : public ice::FileIO {
     };
     ice::Result<std::unique_ptr<ice::InputFile>> NewInputFile(std::string name) override {
         try {
-            checked(name);
-            MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{},name);
+            MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{});
             std::lock_guard lock(inputs_mutex_);
             const auto reuse=lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
             const bool enabled=!reuse || std::string_view(reuse)!="0";
-            auto found=inputs_.find(name);
-            const auto path=enabled && found!=inputs_.end()?found->second:warehouse_->read(name);
-            if(enabled)inputs_.insert_or_assign(name,path);
+            const auto found = enabled ? inputs_.find(name) : inputs_.end();
+            fs::path path;
+            if (found != inputs_.end()) {
+                // A cached location does not grant access to the URI on a later open.
+                checked(name);
+                path = found->second;
+            } else {
+                // Warehouse::read validates the URI before resolving or staging it.
+                path = warehouse_->read(name);
+                if (enabled) inputs_.emplace(name, path);
+            }
+            phase.set_checked_uri(name);
             auto local = take(base_->NewInputFile(path.string()));
             return std::unique_ptr<ice::InputFile>(new Input(std::move(name), std::move(local)));
         } catch (const std::exception &e) {

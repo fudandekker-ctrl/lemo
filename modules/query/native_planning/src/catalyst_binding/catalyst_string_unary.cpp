@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
@@ -6,7 +7,6 @@
 #include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
-#include <duckdb/planner/expression_iterator.hpp>
 namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
@@ -30,19 +30,6 @@ bool introduces_null(const d::Expression &expression){
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(&expression);if(!function || function->GetChildren().size()!=1)return true;
     for(size_t i=0;i<1;++i){const auto *reference=dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[i].get());if(!reference || reference->Index()!=i)return true;}
     return false;
-}
-bool same_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b){
-    return a.version==b.version && a.build==b.build && a.payload==b.payload && a.dialect_compatibility_mode==b.dialect_compatibility_mode &&
-        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable &&
-        a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
-}
-bool same_kernels(const d::Expression &a,const d::Expression &b){
-    if(a.GetExpressionClass()!=b.GetExpressionClass() || !a.GetReturnType().EqualsIncludingCollation(b.GetReturnType()))return false;
-    const auto *af=dynamic_cast<const d::BoundFunctionExpression *>(&a),*bf=dynamic_cast<const d::BoundFunctionExpression *>(&b);
-    if(bool(af)!=bool(bf))return false;
-    if(af && (!(af->Function().GetCallbacks()==bf->Function().GetCallbacks()) || !(af->Function().GetProperties()==bf->Function().GetProperties())))return false;
-    std::vector<const d::Expression *> left,right;d::ExpressionIterator::EnumerateChildren(a,[&](const auto &e){left.push_back(&e);});d::ExpressionIterator::EnumerateChildren(b,[&](const auto &e){right.push_back(&e);});
-    if(left.size()!=right.size())return false;for(size_t i=0;i<left.size();++i)if(!same_kernels(*left[i],*right[i]))return false;return true;
 }
 class Definition final:public c::NativeStringUnaryDefinition{
     using Fields = c::PlanningFields<c::StringUnaryKind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string, bool, bool, std::string>;
@@ -69,13 +56,13 @@ public:
     bool result_nullable()const override{return stored_nullable();}bool null_intolerant()const override{return stored_null_intolerant();}
     bool deterministic()const override{return stored_snapshot().properties.consistent&&!stored_snapshot().properties.volatile_expression;}bool throwable()const override{return stored_snapshot().properties.can_throw;}
     bool equals(const c::NativeScalarFunction &other)const override{
-        const auto *definition=dynamic_cast<const Definition *>(&other);return definition&&stored_kind()==definition->stored_kind()&&stored_arguments()==definition->stored_arguments()&&stored_collation()==definition->stored_collation()&&stored_nullable()==definition->stored_nullable()&&stored_null_intolerant()==definition->stored_null_intolerant()&&same_snapshot(stored_snapshot(),definition->stored_snapshot());
+        const auto *definition=dynamic_cast<const Definition *>(&other);return definition&&stored_kind()==definition->stored_kind()&&stored_arguments()==definition->stored_arguments()&&stored_collation()==definition->stored_collation()&&stored_nullable()==definition->stored_nullable()&&stored_null_intolerant()==definition->stored_null_intolerant()&&binding_detail::same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^std::hash<std::string>{}(stored_collation())^(static_cast<size_t>(stored_kind())<<3);}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
         if(default_collation(connection)!=stored_collation())throw std::invalid_argument("StringUnary default collation environment changed");
-        auto current=bind_template(connection,stored_kind(),stored_arguments());if(introduces_null(*current)!=stored_nullable() || current->PropagatesNullValues()!=stored_null_intolerant() || !same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("StringUnary native binding environment changed");
-        auto restored=restore_native_expression(connection,stored_snapshot());if(!same_kernels(*current,*restored))throw std::invalid_argument("StringUnary native kernel changed");return restored;
+        auto current=bind_template(connection,stored_kind(),stored_arguments());if(introduces_null(*current)!=stored_nullable() || current->PropagatesNullValues()!=stored_null_intolerant() || !binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("StringUnary native binding environment changed");
+        auto restored=restore_native_expression(connection,stored_snapshot());if(!binding_detail::same_string_kernels(*current,*restored))throw std::invalid_argument("StringUnary native kernel changed");return restored;
     }
 private:
     const Fields fields_;

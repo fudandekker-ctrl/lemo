@@ -365,21 +365,11 @@ void sampled_range_same_tree(d::LogicalOperator &,d::LogicalOperator &);
 
 
 }
-bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
-
-bool native_subquery_repeatable(d::ClientContext &context, d::LogicalOperator &root) {
-    bool result = false;
-    context.RunFunctionInTransaction([&] { result = repeatable_subquery(context, root); });
-    return result;
-}
-
 std::optional<std::vector<uint32_t>> native_subquery_probe_path(d::ClientContext &context, d::LogicalOperator &root) {
     std::optional<std::vector<uint32_t>> result;
     context.RunFunctionInTransaction([&] { result = subquery_probe_path(context, root); });
     return result;
 }
-
-bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
 
 bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionProof{}.prove(root);}
 

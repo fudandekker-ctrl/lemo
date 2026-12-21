@@ -20,6 +20,41 @@ from pyiceberg.table import StaticTable
 from test_pg_custom_scan import packet
 
 
+def check_optional_column_values(query, client, location, reads_drained, root):
+    """Check SQL and Iceberg null semantics across two generations of files."""
+    query("INSERT INTO business.orders SELECT user_id,amount,'before'::text FROM business.input")
+    assert client.tags == ['INSERT 0 3'], client.tags
+    before = StaticTable.from_metadata(location())
+    query('ALTER TABLE business.orders ADD COLUMN note text NULL')
+    assert client.tags == ['ALTER TABLE'], client.tags
+    evolved = StaticTable.from_metadata(location())
+    assert evolved.current_snapshot().snapshot_id == before.current_snapshot().snapshot_id
+    assert evolved.schema().fields[:-1] == before.schema().fields
+    note = evolved.schema().fields[-1]
+    assert note.name == 'note' and not note.required
+    assert query('SELECT COUNT(*),COUNT(note) FROM business.orders') == [['3', '0']]
+
+    query("INSERT INTO business.orders SELECT user_id,amount,'after'::text,"
+          "CASE WHEN user_id=1 THEN ''::text WHEN user_id=2 THEN 'value'::text ELSE NULL::text END "
+          "FROM business.input")
+    assert client.tags == ['INSERT 0 3'], client.tags
+    expected = Counter([
+        (1, 'before', None), (2, 'before', None), (None, 'before', None),
+        (1, 'after', ''), (2, 'after', 'value'), (None, 'after', None),
+    ])
+    sql = Counter((None if key is None else int(key), generation, value)
+                  for key, generation, value in query('SELECT user_id,empty_note,note FROM business.orders'))
+    assert sql == expected, sql
+    rows = StaticTable.from_metadata(location()).scan().to_arrow().to_pylist()
+    actual = Counter((row['user_id'], row['empty_note'], row['note']) for row in rows)
+    assert actual == expected, actual
+    reads_drained()
+    (root / 'schema-result.json').write_text(json.dumps({
+        'status': 'passed', 'existing_fields_preserved': True, 'snapshot_preserved_on_add': True,
+        'old_rows_read_as_null': True, 'null_and_empty_text_distinct': True,
+    }, indent=2) + '\n')
+
+
 def check_add_column_admission(case, store, query, client, head):
     sql_after = head()
     for case_id, ddl, state in ADD_COLUMN_ADMISSION_CASES:

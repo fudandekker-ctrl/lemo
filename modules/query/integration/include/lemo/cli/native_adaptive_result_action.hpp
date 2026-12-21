@@ -4,6 +4,7 @@
 #include "lemo/cli/planning_request_context.hpp"
 
 namespace lemo {
+namespace native_rdd_execution_detail { class RangeCompilationReuse; }
 // External, query-owned native lowering/admission adapter. Methods run on the
 // planning owner with captured request/Session active. Retained graph views
 // require explicit Roots; never retain a Borrow or put this object in GC state.
@@ -49,7 +50,7 @@ public:
 // to existing TaskBase admission. Unsupported families keep the original plan.
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory();
 NativeAdaptiveRevisionDriverFactory make_native_replanning_revision_driver_factory(std::shared_ptr<const NativeJobCompilation>,
-    NativeResultPlanBinding = {});
+    NativeResultPlanBinding = {}, std::shared_ptr<native_rdd_execution_detail::RangeCompilationReuse> reuse = {});
 // Authenticate and submit the original EP computation through the same source
 // Result gate. Produces rejection/no-change receipts, never an EP revision.
 NativeAdaptiveRevisionDriverFactory make_native_conservative_revision_driver_factory();

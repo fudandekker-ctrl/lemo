@@ -3287,11 +3287,13 @@ void busy_admission_rpc(const fs::path &root) {
 #include "control_scenario_groups.hpp"
 
 int main(int argc,char **argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--group" && std::string(argv[2]) == "result-progress")
+        return result_progress_probe(argc - 2, argv + 2);
     std::string group = "scheduling";
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
     else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment|dispatch-timing|batch-finalization|result-progress\n"; return 1; }
-    if (group != "submit-unknown" && group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
+    if (group != "submit-unknown" && group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("lemo-control-" + std::to_string(getpid()));

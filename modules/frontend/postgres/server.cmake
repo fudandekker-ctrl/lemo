@@ -22,7 +22,7 @@ file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/patches/postgresql/0001-portal-engine.p
 if(NOT pg_portal_patch STREQUAL expected_portal_patch)
   message(FATAL_ERROR "PG Portal patch differs from installed build; provision a fresh PG installation")
 endif()
-add_library(lemo_pg MODULE modules/frontend/postgres/src/pg/resident.c modules/frontend/postgres/src/pg/plan_adapter.c modules/frontend/postgres/src/pg/runtime.c modules/frontend/postgres/src/pg/ddl.c)
+add_library(lemo_pg MODULE modules/frontend/postgres/src/pg/resident.c modules/frontend/postgres/src/pg/simple_plan.c modules/frontend/postgres/src/pg/plan_adapter.c modules/frontend/postgres/src/pg/runtime.c modules/frontend/postgres/src/pg/ddl.c)
 target_compile_options(lemo_pg PRIVATE -Wall -Wextra)
 target_include_directories(lemo_pg PRIVATE include)
 target_include_directories(lemo_pg SYSTEM PRIVATE "${LEMO_PG_SERVER_INCLUDE}")

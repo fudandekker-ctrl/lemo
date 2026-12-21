@@ -97,14 +97,6 @@ c::StatisticsOptions complete_statistics_options(c::StatisticsOptions options, b
     return options;
 }
 } // namespace
-NativeOptimizerLocalServices make_native_optimizer_local_services(
-        c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
-    (void)connection.get();
-    return {c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection),
-        make_cast_factory(access, connection),
-        {make_constant_evaluator(access, connection), make_least_binder(access, connection)},
-        make_grouping_type_check(access, connection)};
-}
 c::StatisticsOptions make_native_read_statistics_options(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection, c::NativeSQLConfLease conf) {
     (void)connection.get();

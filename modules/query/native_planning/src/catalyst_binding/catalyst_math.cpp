@@ -1,3 +1,4 @@
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
@@ -43,12 +44,6 @@ d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryMa
     }
     if (kind == c::UnaryMathKind::Rint) arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)));
     return bind_native_scalar(connection, "main", function_name(kind), std::move(arguments));
-}
-bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
-    return a.version == b.version && a.build == b.build && a.payload == b.payload &&
-        a.dialect_compatibility_mode == b.dialect_compatibility_mode && a.properties.type.EqualsIncludingCollation(b.properties.type) &&
-        a.properties.foldable == b.properties.foldable && a.properties.consistent == b.properties.consistent &&
-        a.properties.volatile_expression == b.properties.volatile_expression && a.properties.can_throw == b.properties.can_throw;
 }
 bool same_kernels(const d::Expression &a, const d::Expression &b) {
     if (a.GetExpressionClass() != b.GetExpressionClass() || !a.GetReturnType().EqualsIncludingCollation(b.GetReturnType())) return false;
@@ -134,7 +129,7 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const MathDefinition *>(&other);
         return definition && stored_kind() == definition->stored_kind() && stored_arguments() == definition->stored_arguments() &&
-            stored_ieee() == definition->stored_ieee() && stored_natural() == definition->stored_natural() && stored_nullable() == definition->stored_nullable() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
+            stored_ieee() == definition->stored_ieee() && stored_natural() == definition->stored_natural() && stored_nullable() == definition->stored_nullable() && binding_detail::same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
     size_t hash_code() const override {
         return std::hash<std::string>{}(stored_snapshot().payload) ^ (static_cast<size_t>(stored_kind()) << 4) ^
@@ -142,7 +137,7 @@ public:
     }
     d::unique_ptr<d::Expression> restore(d::Connection &connection, d::unique_ptr<d::Expression> fresh) const {
         if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("math IEEE binding environment changed");
-        if (math_may_introduce_null(*fresh) != stored_nullable() || !same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *fresh)))
+        if (math_may_introduce_null(*fresh) != stored_nullable() || !binding_detail::same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *fresh)))
             throw std::invalid_argument("native math binding environment changed");
         auto restored = restore_native_expression(connection, stored_snapshot());
         if (!same_kernels(*restored, *fresh)) throw std::invalid_argument("native math kernel changed");
@@ -216,7 +211,7 @@ public:
         const auto *definition=dynamic_cast<const RoundDefinition *>(&other);
         return definition && stored_kind()==definition->stored_kind() && stored_ansi()==definition->stored_ansi() && stored_arguments()==definition->stored_arguments() &&
             stored_scale()->fast_equals(*definition->stored_scale()) && d::Value::NotDistinctFrom(stored_scale_value(),definition->stored_scale_value()) &&
-            same_snapshot(stored_scale_snapshot(),definition->stored_scale_snapshot()) && same_snapshot(stored_snapshot(),definition->stored_snapshot());
+            binding_detail::same_snapshot(stored_scale_snapshot(),definition->stored_scale_snapshot()) && binding_detail::same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ std::hash<std::string>{}(stored_scale_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_ansi())<<1); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
@@ -224,7 +219,7 @@ public:
         // its original expression here could execute constant bind callbacks
         // again; the Task needs only the cached native INTEGER value.
         auto current=bind_round_template(connection,stored_kind(),stored_arguments()[0],stored_scale_value());
-        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native round binding environment changed");
+        if (!binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native round binding environment changed");
         auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native round kernel changed");
         return restored;
@@ -285,13 +280,13 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition=dynamic_cast<const EncodingDefinition *>(&other);
         return definition && stored_kind()==definition->stored_kind() && stored_argument()==definition->stored_argument() && stored_nullable()==definition->stored_nullable() &&
-            stored_null_intolerant()==definition->stored_null_intolerant() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
+            stored_null_intolerant()==definition->stored_null_intolerant() && binding_detail::same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ (static_cast<size_t>(stored_kind())<<3) ^ static_cast<size_t>(stored_nullable()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current=bind_encoding_template(connection,stored_kind(),stored_argument());
         if (encoding_may_introduce_null(*current)!=stored_nullable() || current->PropagatesNullValues()!=stored_null_intolerant() ||
-            !same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native encoding binding environment changed");
+            !binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native encoding binding environment changed");
         auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native encoding kernel changed");
         return restored;
@@ -339,12 +334,12 @@ public:
     bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition=dynamic_cast<const FactorialDefinition *>(&other);
-        return definition && stored_argument()==definition->stored_argument() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
+        return definition && stored_argument()==definition->stored_argument() && binding_detail::same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         auto current=bind_factorial_template(connection,stored_argument());
-        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native factorial binding environment changed");
+        if (!binding_detail::same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native factorial binding environment changed");
         auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native factorial kernel changed");
         return restored;
@@ -383,13 +378,13 @@ public:
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const Definition *>(&other);
         return value && stored_kind() == value->stored_kind() && stored_argument() == value->stored_argument() && stored_result() == value->stored_result() &&
-            stored_null_intolerant() == value->stored_null_intolerant() && stored_ieee() == value->stored_ieee() && same_snapshot(stored_snapshot(), value->stored_snapshot());
+            stored_null_intolerant() == value->stored_null_intolerant() && stored_ieee() == value->stored_ieee() && binding_detail::same_snapshot(stored_snapshot(), value->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ std::hash<bool>{}(stored_ieee()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("Native unary math IEEE binding environment changed; rebind the expression");
         auto current = bind_template(connection, stored_kind(), stored_argument());
-        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native unary math binding environment changed; rebind the expression");
         auto restored = restore_native_expression(connection, stored_snapshot());
         if (!same_kernels(*current, *restored)) throw std::invalid_argument("Native unary math restored calculation differs");

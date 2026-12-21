@@ -319,6 +319,29 @@ void indexed_mixin_lookup_and_collection() {
             check(dynamic_cast<MixinView *>(base) == view.Get(), "indexed offset view resolves its exact allocation");
         }
         check(lookup_probes == views.size(), "view lookup needs one trusted RTTI probe independent of heap size");
+        const auto frame = heap_detail::current_access_frame();
+        std::vector<std::shared_ptr<heap_detail::BorrowPin>> pins;
+        lookup_probes = 0;
+        for (const auto &view : views) {
+            pins.push_back(heap_detail::pin_view(frame, view.Get(), match_mixin));
+            // Warm the same indexed view before and after growth. An old
+            // hint must never outlive the backing slots it points into.
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                check(heap_detail::pin_view(frame, views.front().Get(), match_mixin) == pins.front(),
+                    "a recent view survives intervening insertions and index growth");
+            }
+        }
+        check(lookup_probes == views.size(), "each distinct offset view must be authenticated");
+        for (size_t i = views.size(); i > 0; --i) {
+            const auto &view = views[i - 1];
+            auto pin = heap_detail::pin_view(frame, view.Get(), match_mixin);
+            check(pin == pins[i - 1] && heap_detail::pin_object(frame, pin) ==
+                dynamic_cast<MixinNode *>(view.Get()), "growth must preserve each canonical object and pin");
+        }
+        const auto reject_view = +[](PlanningHeapObject *, const void *) { return false; };
+        rejects([&] { heap_detail::pin_view(frame, views.front().Get(), reject_view); });
+        check(heap_detail::pin_view(frame, views.front().Get(), match_mixin) == pins.front() &&
+              lookup_probes == views.size(), "failed matcher must not replace an authenticated view");
         retired_view = views.front().Get();
         int foreign = 0;
         rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), &foreign, match_mixin); });
@@ -326,17 +349,25 @@ void indexed_mixin_lookup_and_collection() {
     host.collect();
     check(facts->destroyed == 512, "native lookup index does not keep managed allocations alive");
     host.invoke([&](PlanningOwnerAccess &) {
-        rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), retired_view, match_mixin); });
+        const auto current = heap_detail::current_access_frame();
+        rejects([&] { heap_detail::canonical(current, retired_view, match_mixin); });
+        rejects([&] { heap_detail::pin_view(current, retired_view, match_mixin); });
     });
     host.close();
 }
 void shared_frame_pins_and_slot_growth() {
     PlanningHeapHost host;
+    PlanningHeapHost other;
     auto facts = std::make_shared<Facts>();
     std::shared_ptr<heap_detail::BorrowPin> escaped_pin;
+    std::weak_ptr<heap_detail::AccessFrame> observed_frame;
     host.invoke([&](PlanningOwnerAccess &access) {
         auto node = access.make_local<MixinNode>(facts, 77);
         auto frame = heap_detail::current_access_frame();
+        observed_frame = frame;
+        // A matching address alone cannot authorize another control block.
+        const std::shared_ptr<heap_detail::AccessFrame> alias(facts, frame.get());
+        rejects([&] { heap_detail::check_frame(alias); });
         auto concrete_match = +[](PlanningHeapObject *base, const void *candidate) {
             return dynamic_cast<MixinNode *>(base) == candidate;
         };
@@ -351,16 +382,32 @@ void shared_frame_pins_and_slot_growth() {
         check(offset == escaped_pin && offset_again == offset,
               "distinct authenticated view types share one canonical frame pin");
         check(lookup_probes == 1, "a rooted cached typed view is authenticated once per frame");
+        // Both heaps have their first local root in slot zero. A live frame
+        // with matching slot and token must not authorize a foreign borrow.
+        std::async(std::launch::async, [&] {
+            other.invoke([&](PlanningOwnerAccess &other_access) {
+                auto local = other_access.make_local<MixinNode>(std::make_shared<Facts>(), 78);
+                rejects([&] { (void)node->value(); });
+                rejects([&] { (void)other_access.member(node); });
+                rejects([&] { (void)(node == local); });
+                rejects([&] { (void)(local == node); });
+                rejects([&] { local = node; });
+                check(local->value() == 78, "failed assignment leaves the local pin intact");
+            });
+        }).get();
         for (int i = 0; i < 512; ++i) (void)access.make_local<MixinNode>(facts, i);
         heap_detail::check_pin(escaped_pin);
         check(node->value() == 77, "numeric pin slots survive frame vector growth");
     });
+    other.close();
+    check(observed_frame.expired(), "owner thread releases its callback frame on return");
     rejects([&] { heap_detail::check_pin(escaped_pin); });
     host.collect();
     check(facts->created == facts->destroyed,
           "escaped shared pin cells do not retain the frame or its managed roots");
     host.invoke([&](PlanningOwnerAccess &access) {
         (void)access.make_local<MixinNode>(facts, 88);
+        rejects([&] { heap_detail::check_pin_in(heap_detail::current_access_frame(), escaped_pin); });
         rejects([&] { heap_detail::check_pin(escaped_pin); });
     });
     host.close();
@@ -509,6 +556,12 @@ void current_frames_and_mixin_views() {
         PlanningBorrow<const MixinView> empty_view = nullptr;
         check(empty_view == nullptr && nullptr == empty_view && view != nullptr,
             "nullptr is only an empty borrow sentinel");
+        check(!access.cast<const MixinNode>(empty_view) && !access.cast<const Node>(implicit_view),
+            "empty and unrelated mixin views cannot yield a final node");
+        auto base = access.cast<const PlanningHeapObject>(implicit_view);
+        check(access.cast<const MixinView>(base) == implicit_view &&
+            access.cast<const MixinNode>(implicit_view) == concrete,
+            "cross-casts and final downcasts must preserve the offset view's canonical pin");
         auto member = access.member(view);
         auto local = access.local(member);
         check(local->value() == 101 && access.same_identity(local, concrete), "mixin Member local promotion preserves identity");
@@ -825,19 +878,19 @@ void copyable_frame_protocol() {
             "nested success and exception do not retire outer pins");
         std::atomic<unsigned> rejected{0};
         std::thread outsider([&] {
+            try { (void)CurrentAccess::get(); } catch (const std::logic_error &) { ++rejected; }
             try { auto invalid = first; } catch (const std::logic_error &) { ++rejected; }
             try { auto invalid = std::move(first); } catch (const std::logic_error &) { ++rejected; }
             try { (void)first->value(); } catch (const std::logic_error &) { ++rejected; }
             try { (void)access.local(cppgc::Member<Node>{}); } catch (const std::logic_error &) { ++rejected; }
         });
         outsider.join();
-        check(rejected == 4 && first->value() == 81, "off-owner copy/move/deref and empty Member access reject");
+        check(rejected == 5 && first->value() == 81, "off-owner current access, copy/move/deref and empty Member access reject");
         escaped_access.reset(new PlanningOwnerAccess(CurrentAccess::get()));
         escaped = std::make_unique<PlanningBorrow<Node>>(first);
         root.reset();
     });
     rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
-    escaped_access.reset();
     dispatcher = {};
     host.collect();
     check(facts->destroyed == 1, "frame exit releases pins even while escaped copies exist");
@@ -847,11 +900,17 @@ void copyable_frame_protocol() {
     auto fresh = host.make_root<Node>(facts, 83);
     host.invoke([&](PlanningOwnerAccess &access) {
         auto current = access.borrow(fresh);
+        const auto member = access.member(current);
+        check(access.local(member) == current, "fresh Member resolves in the new frame");
+        rejects([&] { (void)access.cast<PreparedNode>(*escaped); });
+        rejects([&] { (void)escaped_access->local(member); });
+        rejects([&] { (void)escaped_access->local(cppgc::Member<Node>{}); });
         rejects([&] { current = *escaped; });
         rejects([&] { *escaped = current; });
         rejects([&] { current = std::move(*escaped); });
         check(current->value() == 83, "a new frame cannot renew an expired lease by assignment");
     });
+    escaped_access.reset();
     fresh.reset();
     host.close(); // An invalid native cell has no lease and cannot block close.
     check(facts->destroyed == 2, "close finalizes new-frame objects without expired-cell retention");
@@ -899,18 +958,33 @@ void frame_exception_invalidates_escapes() {
     auto facts = std::make_shared<Facts>();
     auto root = host.make_root<Node>(facts, 93);
     std::unique_ptr<PlanningBorrow<Node>> escaped;
+    auto retained = host.make_root<Node>(facts, 94);
+    PlanningFrameStamp failed_frame;
     bool failed = false;
     try {
         host.invoke([&](PlanningOwnerAccess &access) {
+            failed_frame = CurrentAccess::get().frame_stamp();
             auto local = access.borrow(root);
             escaped = std::make_unique<PlanningBorrow<Node>>(local);
+            check(access.borrow(retained)->value() == 94, "pin both objects in the failed frame");
             root.reset();
             throw std::runtime_error("frame body failed");
         });
     } catch (const std::runtime_error &error) { failed = std::string(error.what()) == "frame body failed"; }
     check(failed, "original callback exception is preserved");
+    host.collect();
+    check(facts->destroyed == 1, "exceptional pin cleanup preserves only the external root");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = CurrentAccess::get();
+        current.check_frame(access.frame_stamp());
+        rejects([&] { current.check_frame(failed_frame); });
+        auto fresh = access.borrow(retained);
+        retained.reset();
+        check(fresh->value() == 94, "a surviving object binds a fresh pin after exceptional cleanup");
+        rejects([&] { (void)(*escaped)->value(); });
+    });
     host.collect(); host.close();
-    check(facts->destroyed == 1, "exceptional frame exit retires all real pins");
+    check(facts->destroyed == 2, "exceptional and replacement frames retire all real pins");
     rejects([&] { (void)(*escaped)->value(); });
     escaped.reset();
 }
@@ -988,6 +1062,18 @@ void dispatcher_lease_lifetimes() {
         auto borrowed = access.borrow(root);
         check(borrowed->value() == 81, "host and dispatcher borrow on one owner");
         check(copy.invoke([](PlanningOwnerAccess &) { return 82; }) == 82, "same-owner dispatcher inline reentry");
+        // The frame and its pins stay live across inline native cleanup, but
+        // neither may be used until the heap admits mutator work again.
+        const auto stamp = access.frame_stamp();
+        bool denied_current = false, denied_borrow = false, denied_member = false;
+        copy.release_native([&] {
+            try { (void)CurrentAccess::get(); } catch (const std::logic_error &) { denied_current = true; }
+            try { (void)borrowed->value(); } catch (const std::logic_error &) { denied_borrow = true; }
+            try { (void)access.member(borrowed); } catch (const std::logic_error &) { denied_member = true; }
+        });
+        check(denied_current && denied_borrow && denied_member, "native cleanup forbids access through an active frame");
+        CurrentAccess::get().check_frame(stamp);
+        check(borrowed->value() == 81, "inline cleanup returns to the original live frame");
     });
     rejects([&] { dispatcher.assert_owner_thread(); });
     root.reset();

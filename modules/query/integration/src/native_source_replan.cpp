@@ -80,7 +80,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         e::QueryExecutionSession::Ptr session,NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,
         physical::PlanIdentity identity,physical::SessionId session_id,const std::optional<Schema> &storage_schema,
-        a::AdaptiveExecutionContext::Ptr source_context) {
+        a::AdaptiveExecutionContext::Ptr source_context, native_rdd_execution_detail::RangeCompilationReuse *reuse) {
     require(session && registry && base && candidate,"source replan compilation requires actual query owners");
     auto active = session->activate_query();
     require(bool(active),"source replan Session activation unavailable");
@@ -238,9 +238,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     // This compiler does not perform global planning or choose new read specs.
     // Recheck normalized native capability; the source PP and exact specs stay
     // rooted separately for subsequent graph assembly and source receipts.
+    // Native output validation already checks the entire Task tree. Only a
+    // distinct execution tree can have additional physical requirements here.
     e::validate_native_batch_preparation_output(task_plan,*options);
-    if (!e::exchange::ValidateRequirements::validate(*task_plan) ||
-            !e::exchange::ValidateRequirements::validate(*execution_plan))
+    if (execution_plan != task_plan && !e::exchange::ValidateRequirements::validate(*execution_plan))
         throw e::UnsupportedQueryExecutionPath("selected source read layout needs native input-domain lowering");
     const auto normalized_output=task_plan->output();
     const auto expected_output=candidate->output();
@@ -252,7 +253,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,execution_plan->execute(),*conf);
     auto lowered = [&] {
         StartupTrace timing("master", "spark_read.lower_source_replan");
-        return lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
+        return lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths,nullptr,reuse);
     }();
     require(bool(lowered.query.native_job),"source candidate lost its actual Job compilation");
     const auto output=candidate->output();

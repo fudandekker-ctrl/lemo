@@ -8,6 +8,7 @@ import socket
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 import os
 import re
@@ -23,10 +24,9 @@ import time
 from threading import Barrier, Event
 
 import grpc
-import pyarrow as pa
-import pyarrow.parquet as pq
-from pyiceberg.table import StaticTable
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
+from iceberg_ddl_admission_cases import LOCAL_DDL_INDEPENDENT_CASES
+from iceberg_shared_cases import RANGE_READ_CASES
 from test_fixture_cleanup import cleanup_frontend
 from e2e_shared_environment import FixtureTimings, rejection_session, announce_fixture_root
 from test_pg_custom_scan import packet
@@ -152,11 +152,7 @@ ADD_COLUMN_DDL_CASES = (
     'add_column_if_exists_missing_table',
     'add_column_reject_transaction',
 )
-SQL_DDL_CASES = (
-    'optional_column_schema_change',
-    *ADD_COLUMN_DDL_CASES,
-    *DROP_TABLE_DDL_CASES,
-    *CREATE_TABLE_DDL_CASES,
+IDENTITY_DDL_CASES = (
     'identity_date',
     'identity_interleaved_append',
     'identity_integer',
@@ -164,6 +160,13 @@ SQL_DDL_CASES = (
     'identity_boolean_decimal',
     'identity_temporal_binary_float',
     'identity_time_uuid_smallint',
+)
+SQL_DDL_CASES = (
+    'optional_column_schema_change',
+    *ADD_COLUMN_DDL_CASES,
+    *DROP_TABLE_DDL_CASES,
+    *CREATE_TABLE_DDL_CASES,
+    *IDENTITY_DDL_CASES,
 )
 
 
@@ -195,10 +198,7 @@ READ_WRITE_CASES = (
     'hdfs_metadata_publish_exists',
     'hdfs_metadata_publish_lost',
     'hdfs_immutable_metadata_validation',
-    'read_range_preparation_holds',
-    'read_range_end_response_loss',
-    'read_range_preparation_cancel',
-    'read_range_version_mismatch',
+    *RANGE_READ_CASES,
     'read_range_close_journal_restart',
     'read_execution_abort',
     'read_begin_response_loss',
@@ -325,6 +325,20 @@ OVERWRITE_CASES = (
     'cow_update_publication_and_restart',
 )
 
+def configure_hdfs_oracle(fixture):
+    from pyiceberg.io.pyarrow import PyArrowFileIO
+    original_parse = PyArrowFileIO.parse_location
+
+    def parse_location(uri, properties={}):
+        if uri.startswith('hdfs://'):
+            return 'file', '', str(fixture.path(uri))
+        return original_parse(uri, properties)
+
+    # Only the test transport mapping changes; PyIceberg parses the actual
+    # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
+    PyArrowFileIO.parse_location = staticmethod(parse_location)
+
+
 def main():
     shared_rejections = '--shared-ddl-admission' in sys.argv
     shared_reads = '--shared-read-cases' in sys.argv
@@ -342,8 +356,11 @@ def main():
         if '--sql-ddl-only' not in sys.argv or '--case' in sys.argv or shared_family not in ('create', 'add-column'):
             raise ValueError('Shared DDL fixture requires a reviewed SQL DDL environment')
     if shared_reads:
-        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
-        if shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
+        from iceberg_shared_cases import FULL_PARTITION_CASES, SHARED_ICEBERG_READ_GROUPS
+        if shared_family in FULL_PARTITION_CASES:
+            if any(flag in sys.argv for flag in ('--hdfs', '--real-hdfs', '--webhdfs-read')):
+                raise ValueError('Combined partition seeds require local storage')
+        elif shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
             raise ValueError('Unknown shared Iceberg read group')
     join_cases = None
     if '--shared-join-cases' in sys.argv:
@@ -456,6 +473,25 @@ def main():
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery)
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
+    # Named identity cases write only dates.* from business.input. Keep
+    # the full schema for unfiltered DDL, recovery and real Hadoop runs.
+    identity_only = ddl_case in IDENTITY_DDL_CASES and not (schema_recovery_only or real_hdfs)
+    # The same independent DDL cases on local storage and simulated HDFS
+    # need neither partition nor search_path fixtures. Keep orders for DROP.
+    independent_ddl = ddl_case in LOCAL_DDL_INDEPENDENT_CASES and not (real_hdfs or schema_recovery_only)
+    independent_create = independent_ddl and ddl_case in CREATE_TABLE_DDL_CASES
+    full_ddl_setup = sql_only and not (identity_only or independent_ddl)
+    bind_input_only = identity_only or local_auto_rewrite or independent_create
+    local_reads = not hdfs_mode and (
+        read_write_case is not None or
+        (shared_reads and shared_family in ('cow', 'basic:seeded', 'basic:range')))
+    simulated_hdfs_workflow = hdfs_mode and not (real_hdfs or schema_recovery_only) and (
+        ddl_case is not None or read_write_case is not None or
+        (shared_reads and shared_family in ('basic:empty', 'basic:seeded')))
+    overlap_startup = not (master_scan or tpcds_partition) and (
+        identity_only or local_reads or independent_ddl or simulated_hdfs_workflow)
+    if not overlap_startup:
+        from pyiceberg.table import StaticTable
     webhdfs_read = '--webhdfs-read' in sys.argv
     if webhdfs_read:
         assert hdfs_mode
@@ -502,7 +538,6 @@ def main():
             from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
         else:
             from hdfs_fixture import HdfsFixture
-        from pyiceberg.io.pyarrow import PyArrowFileIO
         fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
         child_env.update(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
                          LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_AUTHORITY='warehouse',
@@ -515,14 +550,6 @@ def main():
             child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
             scan_backend = 'webhdfs'
         print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
-        original_parse = PyArrowFileIO.parse_location
-        def parse_location(uri, properties={}):
-            if uri.startswith('hdfs://'):
-                return 'file', '', str(fixture.path(uri))
-            return original_parse(uri, properties)
-        # Only the test transport mapping changes; PyIceberg parses the actual
-        # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
-        PyArrowFileIO.parse_location = staticmethod(parse_location)
 
     def object_path(uri):
         return fixture.path(uri) if fixture else Path(uri)
@@ -594,7 +621,11 @@ def main():
         allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
         if shared_family == 'join':
             allowed = frozenset(join_cases)
-        representative = min(allowed)
+        if shared_family in FULL_PARTITION_CASES:
+            allowed = FULL_PARTITION_CASES[shared_family]
+            representative = None  # Both preparation helpers select all their tables.
+        else:
+            representative = min(allowed)
         local_head = None
         retired_join_processes = set()
         join_enabled = True
@@ -728,9 +759,11 @@ def main():
                 def table(name):
                     return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
                 check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
-            elif shared_family == 'basic:seeded' and case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch', 'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+            elif shared_family == 'basic:range' or (shared_family == 'basic:seeded' and case in (
+                    'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss')):
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
-                                      store=store, faults=faults, expected=bag, master_log=current_master_log(), workers=workers)
+                                      store=store, faults=faults, expected=bag, master_log=current_master_log(),
+                                      workers=workers, master_endpoint=master_ep)
             elif shared_family == 'join':
                 join_partition_cases(root, join_log, query, reads_drained,
                     join_heads['events'], enabled=join_enabled, case=case)
@@ -814,15 +847,31 @@ def main():
         from iceberg_ddl_admission_fixture import serve_admission
         serve_admission(int(os.environ["LEMO_DDL_ADMISSION_FD"]), check)
 
+    @lru_cache(maxsize=1)
+    def independent_source():
+        # The managed input is seeded through SQL. Only the file-based
+        # checks need this independent Arrow input, once per fixture.
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        source = root / 'source.parquet'
+        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
+                                 'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
+                                                     None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
+        return source
+
     def schema_case(enable_sql, *, case=None):
         nonlocal service
         from metadata_schema_cases import exercise as exercise_schema
+        if case is None:
+            independent_source()
         service = exercise_schema(binary, metadata, endpoint, store, root, schema, child_env, service,
                                   start, run, object_path, query, client, frontend, reads_drained,
                                   new_ddl_client, faults, restart_ddl_frontend, enable_sql, case=case,
                                   admission_runner=shared_admission_runner if os.environ.get("LEMO_DDL_ADMISSION_FD") else None)
 
     try:
+        if hdfs_mode and not overlap_startup:
+            configure_hdfs_oracle(fixture)
         if tpcds_nightly:
             from tpcds_managed_nightly import execute_nightly, execute_pruning_suite, prepare_nightly, prepare_pruning_suite
             if pruning_suite:
@@ -852,15 +901,10 @@ def main():
         timings.switch('data_preparation')
         schema = root / 'schema.txt'
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
-        if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
-            run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
-        first = location()
-        source = root / 'source.parquet'
-        # Retain the independent Arrow input consumed by GC/format fixtures;
-        # This file is never registered as the input table with Master.
-        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
-                                'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
-                                                    None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
+        if not bind_input_only:
+            if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
+                run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
+            first = location()
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
@@ -882,6 +926,7 @@ def main():
         rewrite_receipt = None
         rewrite_gate = None
         auto_entered, auto_release = Event(), Event()
+        missing_namespace_seen = Event()
         resume_published, resume_release = Event(), Event()
         auto_commit = None
         begin_entered, begin_release = Event(), Event()
@@ -895,7 +940,13 @@ def main():
             # Bootstrap and immutable fixture reads use the real service without
             # consuming faults aimed at the table under test.
             table = getattr(request.message, 'table', None)
-            if input_initializing or (table is not None and table.ns == 'fixture'):
+            # A slow bootstrap can overlap the selector's first namespace sweep.
+            discovery = ((local_auto_rewrite or local_rewrite_recovery)
+                         and request.service == 'Metadata' and request.method == 'ListTables')
+            if input_initializing and not discovery:
+                return forward(connection, request, timeout=30)
+            if table is not None and (table.ns == 'fixture' or
+                                      (local_auto_rewrite and table.ns == 'dates' and table.name == 'input')):
                 return forward(connection, request, timeout=30)
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite') or request.message.HasField('cow_delete'))):
@@ -965,6 +1016,11 @@ def main():
                 request.message.ClearField('snapshot_only')
             try:
                 reply = forward(connection, request, timeout=30)
+            except grpc.RpcError as error:
+                if (local_rewrite_recovery and discovery and request.message.catalog == 'local'
+                        and request.message.ns == 'missing_namespace' and error.code() == grpc.StatusCode.NOT_FOUND):
+                    missing_namespace_seen.set()
+                raise
             finally:
                 metadata_calls.append({'service': request.service, 'method': request.method,
                                        'elapsed_seconds': time.monotonic() - started, 'started_ns': started_ns,
@@ -1066,12 +1122,15 @@ def main():
         coordinator_args = [binary, 'master', '127.0.0.1:0', root / 'master',
                             '--master-metadata-endpoint', proxy.endpoint,
                             '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
-        # Automatic-rewrite layouts create orders and managed dates tables, not
-        # the GC/cancellation/schema fixtures used by other scenario families.
-        registered_tables = ['orders'] if local_auto_rewrite else [
-            'orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders']
-        for name in registered_tables:
-            coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
+        # The selector polls one catalog namespace per turn. Local layout
+        # checks use only dates, including their single-file input.
+        if local_rewrite_recovery:
+            # The recovery target is discovered through auto=local.default.
+            # Uncreated tables from other cases would consume selector retries.
+            coordinator_args += ['--master-internal-table', 'orders=local.default.orders']
+        elif not bind_input_only:
+            for name in ('orders', 'gc_orders', 'cancel_orders', 'concurrent_orders', 'schema_orders'):
+                coordinator_args += ['--master-internal-table', f'{name}=local.default.{name}']
         use_default_auto_budget = (auto_rewrite_case and not
                                    (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
         if use_default_auto_budget:
@@ -1085,17 +1144,19 @@ def main():
                 rewrite_source = 'native_crash,1' if worker_restart_proof else 'native_crash'
                 coordinator_args += ['--master-auto-rewrite-target', f'{rewrite_source},{getpass.getuser()}',
                                      '--master-auto-rewrite-resource-percent', '100']
-        run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'fixture', 'fixture-namespace'])
-        coordinator_args += ['--master-managed-namespace', 'fixture=local.fixture']
+        if not local_auto_rewrite:
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'fixture', 'fixture-namespace'])
+            coordinator_args += ['--master-managed-namespace', 'fixture=local.fixture']
         if worker_restart_proof:
             coordinator_args += ['--master-worker-lease-ms', '2000']
         if overwrite_case:
             coordinator_args += ['--master-frontend-role', 'overwrite_insert_only']
         if not hdfs_mode and not sql_only:
             coordinator_args += ['--master-frontend-role', 'basic_cow_writer']
-        if sql_only:
+        if full_ddl_setup or independent_create:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--master-managed-namespace', 'created=local.sql_created']
+        if full_ddl_setup:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created_peer',
                  'sql-created-peer-namespace'])
             coordinator_args += ['--master-managed-namespace', 'created_peer=local.sql_created_peer']
@@ -1110,7 +1171,8 @@ def main():
         if pruning_suite:
             coordinator_args += ['--query-iceberg-partition-pruning-enabled', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
-        if sql_only or master_scan_contract or typed_overwrite_case or typed_rewrite_case or local_auto_rewrite:
+        if (full_ddl_setup or identity_only or master_scan_contract or typed_overwrite_case
+                or typed_rewrite_case or local_auto_rewrite):
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
             coordinator_args += ['--master-managed-namespace', 'dates=local.dates']
         if local_auto_rewrite:
@@ -1123,9 +1185,14 @@ def main():
         if timestamptz_hash_join_only:
             # Verify native hash bucket routing before adaptive reducer coalescing.
             coordinator_args += ['--query-aqe-rule', 'coalesce=off']
-        if master_scan_contract:
-            # Isolate static pruning from broadcast file pruning in the on/off comparison.
+        # Automatic broadcast can make the small self-join a single partition,
+        # bypassing the distributed sort preparation these cases exercise.
+        range_read = (shared_reads and shared_family == 'basic:range') or read_write_case in (
+            *RANGE_READ_CASES, 'read_range_close_journal_restart')
+        # Master scan comparisons also isolate static pruning from broadcast pruning.
+        if range_read or master_scan_contract:
             coordinator_args += ['--query-join-strategy', 'shuffle']
+        if master_scan_contract:
             if not real_hdfs:
                 # Keep the matching row and grow only the two eliminated partitions.
                 probe_schema = root / 'probe-schema.txt'
@@ -1164,7 +1231,7 @@ def main():
         coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
         timings.switch('master_start')
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
-        timings.switch('worker_start')
+        timings.switch('worker_start_frontend_init_oracle' if overlap_startup else 'worker_start')
         workers, worker_endpoints = [], []
         worker_env = dict(child_env, LEMO_WORKER_SLOTS='10' if use_default_auto_budget else '1',
                           LEMO_STORAGE_HDFS_USER='worker-reader')
@@ -1178,32 +1245,56 @@ def main():
             worker_env.update(LEMO_WORKER_SLOTS='2', LEMO_WORKER_ENGINE_MEMORY_BYTES=str(3 * 1024**3))
         if benchmark_source or pruning_suite or master_scan_contract:
             worker_env['LEMO_QUERY_TRACE_ENABLED'] = '1'
-        for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
-            worker, worker_endpoint = start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
-                  'worker', worker_env)
-            workers.append(worker)
-            worker_endpoints.append(worker_endpoint)
-        if import_sources and not reuse_seed:
-            from managed_table_fixture import initialize_parquet_table,parquet_columns
-            for name,paths in import_sources.items():
-                initialize_parquet_table(binary,endpoint,master_ep,getpass.getuser(),name,
-                    'local.seed.'+name,'seed-'+name,paths,parquet_columns(paths[0]),root,
-                    partitions=max(1,len(paths)),timeout=1800)
-        timings.switch('frontend_init')
-        password = root / 'password'
-        password.write_text('iceberg-test\n')
-        password.chmod(0o600)
-        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', deps,
-             '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', master_ep, '--frontend-pg-port', '55442', '--frontend-pg-socket-directory', sockets,
-             '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
+
+        def start_workers():
+            for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
+                worker, worker_endpoint = start(
+                    [binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'], 'worker', worker_env)
+                workers.append(worker)
+                worker_endpoints.append(worker_endpoint)
+            if import_sources and not reuse_seed:
+                from managed_table_fixture import initialize_parquet_table, parquet_columns
+                for name, paths in import_sources.items():
+                    initialize_parquet_table(
+                        binary, endpoint, master_ep, getpass.getuser(), name,
+                        'local.seed.' + name, 'seed-' + name, paths, parquet_columns(paths[0]), root,
+                        partitions=max(1, len(paths)), timeout=1800)
+
+        def initialize_frontend():
+            password = root / 'password'
+            password.write_text('iceberg-test\n')
+            password.chmod(0o600)
+            init = [sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend,
+                    '--frontend-pg-dependency-directory', deps, '--frontend-pg-module-path', module,
+                    '--frontend-pg-master-endpoint', master_ep, '--frontend-pg-port', '55442',
+                    '--frontend-pg-socket-directory', sockets, '--frontend-pg-listen-address', '',
+                    '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust']
+            run(init)
+
+        if overlap_startup:
+            # init provisions only the private PG directory. Keep worker
+            # registration on the main thread and join init before PG start
+            # or cleanup, even if a worker or the oracle import fails.
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                initialized = executor.submit(initialize_frontend)
+                start_workers()
+                from pyiceberg.table import StaticTable
+                if hdfs_mode:
+                    configure_hdfs_oracle(fixture)
+                initialized.result()
+        else:
+            start_workers()
+            timings.switch('frontend_init')
+            initialize_frontend()
         timings.switch('frontend_start_bootstrap')
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
         timings.switch('source_binding')
         from test_pg_resident import bind_test_source
         client = new_ddl_client()
-        query('CREATE SCHEMA fixture')
-        query('CREATE TABLE fixture.input (user_id BIGINT, amount NUMERIC(38,6))')
+        input_schema = 'dates' if local_auto_rewrite else 'fixture'
+        query(f'CREATE SCHEMA {input_schema}')
+        query(f'CREATE TABLE {input_schema}.input (user_id BIGINT, amount NUMERIC(38,6))')
         first_row = 'SELECT 1::BIGINT,12345678901234567890123456789012.123456::NUMERIC(38,6)'
         remaining_rows = ('SELECT 2::BIGINT,NULL::NUMERIC(38,6) '
                           'UNION ALL SELECT NULL::BIGINT,(-0.000001)::NUMERIC(38,6)')
@@ -1217,7 +1308,7 @@ def main():
             # scenarios; empty and incremental seed writes belong to DDL.
             query('SET lemo.query_partitions=1')
             try:
-                query('INSERT INTO fixture.input SELECT '
+                query(f'INSERT INTO {input_schema}.input SELECT '
                       'CASE WHEN i = 3 THEN NULL ELSE i END::BIGINT,'
                       'CASE i WHEN 1 THEN 12345678901234567890123456789012.123456::NUMERIC(38,6) '
                       'WHEN 3 THEN (-0.000001)::NUMERIC(38,6) END::NUMERIC(38,6) '
@@ -1226,10 +1317,11 @@ def main():
                 query('RESET lemo.query_partitions')
         initialized_rows = Counter((None if key is None else int(key),
                                     None if value is None else Decimal(value))
-                                   for key, value in query('SELECT user_id,amount FROM fixture.input'))
+                                   for key, value in query(f'SELECT user_id,amount FROM {input_schema}.input'))
         assert initialized_rows == bag, (initialized_rows, bag)
         if not sql_only:
-            assert len(list(StaticTable.from_metadata(location('input', 'fixture')).scan().plan_files())) == 1
+            input_head = location('input', input_schema)
+            assert len(list(StaticTable.from_metadata(input_head).scan().plan_files())) == 1
         if master_scan_contract and not real_hdfs:
             bind_test_source(sockets / '.s.PGSQL.55442', 'dpp_probe',
                              'managed:fixture:dpp_probe', schema='fixture',
@@ -1247,15 +1339,23 @@ def main():
                                    for row in query('SELECT part_key,v FROM fixture.dpp_probe'))
             assert actual_probe == Counter(probe_rows), (actual_probe, Counter(probe_rows))
         input_initializing = False
-        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
-            bound_source = ('managed:fixture:input' if name == 'input' else
+        if bind_input_only:
+            source_names = ['input']
+        elif overwrite_case:
+            source_names = ['input', 'native_crash', 'orders']
+        elif native_crash or partition_rewrite or auto_rewrite_case:
+            source_names = ['input', 'native_crash']
+        else:
+            source_names = ['orders', 'input']
+        for name in source_names:
+            bound_source = (f'managed:{input_schema}:input' if name == 'input' else
                             'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name)
             bind_test_source(sockets / '.s.PGSQL.55442', name, bound_source,
                              retry_metadata_busy=True, timeout=45)
         if client is None:
             client = new_ddl_client()
         timings.switch('scenario_execution')
-        if shared_reads and shared_family not in ('cow', 'basic:seeded', 'ddl:all'):
+        if shared_reads and shared_family not in ('cow', 'basic:seeded', 'basic:range', 'ddl:all'):
             run_shared_reads()
             return
         if shared_rejections:
@@ -1278,7 +1378,7 @@ def main():
             else:
                 rejection_session(root, store, new_ddl_client, reads_drained, check_shared_health)
             return
-        if sql_only and not schema_recovery_only and not (shared_reads and shared_family == 'ddl:all') and (ddl_case is None or ddl_case.startswith('identity_')):
+        if sql_only and not schema_recovery_only and not (shared_reads and shared_family == 'ddl:all') and (ddl_case is None or ddl_case in IDENTITY_DDL_CASES):
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
                                                       exercise_text, exercise_time_uuid_smallint)
@@ -1500,6 +1600,8 @@ def main():
             return
         if auto_rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
+            worker, = workers
+            worker_endpoint, = worker_endpoints
             table = dict(catalog='local', ns='default', name='native_crash')
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
             other_partition_insert = insert + 'user_id = 2'
@@ -1799,11 +1901,23 @@ def main():
             query(other_partition_insert)
             unrelated = files_at(current()) - files_at(below)
             assert len(unrelated) == 1
+            commit_budget = 35
+            if local_rewrite_recovery:
+                # Observe the intentional missing mapping before the third
+                # matching append can trigger a rewrite and stop the selector.
+                started = time.monotonic()
+                assert missing_namespace_seen.wait(commit_budget), 'missing namespace was not probed'
+                commit_budget -= time.monotonic() - started
             query(insert)
             base = current()
             try:
-                assert auto_entered.wait(35), 'automatic rewrite did not reach commit'
+                assert auto_entered.wait(commit_budget), 'automatic rewrite did not reach commit'
                 assert journal.exists() and auto_commit.base_metadata == base
+                if local_rewrite_recovery:
+                    header, digest, payload = journal.read_bytes().split(b'\n', 2)
+                    assert header == b'LEMO_RESULT_METADATA 1' and digest == hashlib.sha256(payload).hexdigest().encode()
+                    source, _, operation = shlex.split(payload.split(b'\n', 1)[0].decode())
+                    assert source == 'managed:auto:native_crash' and operation == auto_commit.operation
                 assert set(auto_commit.rewrite_files) == files_at(base) - unrelated and len(auto_commit.rewrite_files) == 3
                 with channel(endpoint) as peer:
                     assert state(peer).state == 'ready'
@@ -2120,6 +2234,7 @@ def main():
                 query, location, root / 'master' / 'auto-rewrite-checked', rewrite_checks,
                 restart_selector if restart_expected else None, case=auto_layout_case,
             )
+            assert location('input', input_schema) == input_head, 'automatic rewrite changed the seed table'
             expected_processes = int(not embedded_auto_rewrite) + int(restart_expected)
             assert len(selector_pids()) == expected_processes, 'unexpected compaction process lifecycle'
             # Queue-driven rewrites can finish before the selector reaches its
@@ -2671,7 +2786,13 @@ def main():
             if not create_recovery_only and ddl_case in (None, 'optional_column_schema_change'):
                 query('ALTER TABLE business.orders ADD COLUMN empty_note text')
                 assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
-                schema_case(True)
+                # Local recovery has its own registered workflow. HDFS and the
+                # unfiltered workflow still exercise the entire fault sequence.
+                if ddl_case == 'optional_column_schema_change' and not hdfs_mode and not schema_recovery_only:
+                    from metadata_schema_cases import check_optional_column_values
+                    check_optional_column_values(query, client, location, reads_drained, root)
+                else:
+                    schema_case(True)
             if ddl_case in ADD_COLUMN_DDL_CASES:
                 schema_case(True, case=ddl_case)
             if not schema_recovery_only and ddl_case in (None, *DROP_TABLE_DDL_CASES):
@@ -2687,13 +2808,15 @@ def main():
             partition = None
             if real_hdfs and ddl_case in (None, 'real_partition_recovery'):
                 from metadata_partition_sql_cases import exercise as exercise_partition
+                independent_source()
                 partition = exercise_partition(binary, endpoint, store, root, fixture, run, query, client,
                                                new_ddl_client, faults, restart_metadata,
                                                dict(zip(worker_endpoints, workers)), replace_worker)
             (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True, 'case': ddl_case,
                 'schema_recovery_only': schema_recovery_only, 'create_recovery_only': create_recovery_only,
                 'real_hadoop': real_hdfs, 'identity_partition': partition}, indent=2) + '\n')
-            print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')
+            print('PASS SQL DDL', ddl_case or ('CREATE recovery' if create_recovery_only else
+                                             'Schema recovery' if schema_recovery_only else 'full workflow'))
             return
         insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
         assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
@@ -2758,7 +2881,7 @@ def main():
         reads_drained()
         after_first = location()
         if shared_reads:
-            assert shared_family in ('cow', 'basic:seeded')
+            assert shared_family in ('cow', 'basic:seeded', 'basic:range')
             run_shared_reads()
             return
         if read_write_case in (None, 'initial_append_and_snapshot'):
@@ -3282,10 +3405,11 @@ def main():
             if read_write_case is not None:
                 return
 
-        if read_write_case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
+        if read_write_case in RANGE_READ_CASES:
             from iceberg_read_cases import check_read_fault_case
             check_read_fault_case(read_write_case, client=client, query=query, reads_drained=reads_drained,
-                                  store=store, faults=faults, expected=expected, master_log=current_master_log(), workers=workers)
+                                  store=store, faults=faults, expected=expected, master_log=current_master_log(),
+                                  workers=workers, master_endpoint=master_ep)
             return
 
         if read_write_case in (None, 'read_execution_abort'):
@@ -3403,7 +3527,7 @@ def main():
                 query("ALTER FOREIGN TABLE business.gc_orders OPTIONS (SET table_id '" + new_id + "')")
                 assert query('SELECT COUNT(*) FROM business.gc_orders') == [['0']]
                 reads_drained(('drop-held', 'drop-new-reader'))
-            service = exercise(binary, metadata, endpoint, store, root, source, schema, fixture, child_env,
+            service = exercise(binary, metadata, endpoint, store, root, independent_source(), schema, fixture, child_env,
                                service, start, run, object_path, bag, before_drop, after_recreate,
                                read_recovery=read_recovery if read_gc_restart else None, case=read_write_case)
             if read_write_case is not None:
@@ -3417,7 +3541,7 @@ def main():
         if real_hdfs and (read_write_case is None or read_write_case.startswith('manifest_rewrite_')):
             from metadata_manifest_rewrite_cases import exercise as exercise_rewrite
             rewrite = exercise_rewrite(
-                binary, metadata, root, schema, source, fixture, child_env, start, run, case=read_write_case,
+                binary, metadata, root, schema, independent_source(), fixture, child_env, start, run, case=read_write_case,
             )
             if read_write_case is not None:
                 return

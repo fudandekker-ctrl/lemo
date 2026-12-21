@@ -62,11 +62,16 @@ class Fixture:
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
         source_schema=pa.schema([pa.field(name,pa.int64(),metadata={b'PARQUET:field_id':str(index).encode()})
                                  for index,name in enumerate(('user_id','amount'),1)])
-        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]},schema=source_schema),data)
-        # Prepare Catalog fixture data directly; query execution starts only at the resident master.
-        self.run([Path(a.binary).parent/'metadata_seed_fixture',self.catalog,data,'3000'])
+        # Keep two independent scan tasks so SUM exercises the Console's stage dependencies.
+        table = pa.table({'user_id': list(range(3000)),
+                          'amount': [None if i % 17 == 0 else i for i in range(3000)]}, schema=source_schema)
+        files = [self.root / f'input-{i}.parquet' for i in range(2)]
+        for i, path in enumerate(files):
+            pq.write_table(table.slice(i * 1500, 1500), path)
+        self.run([Path(a.binary).parent/'metadata_seed_fixture', self.catalog, '1500', *files])
         self.seed_reads=self.read_transactions()
         self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
+                                '--query-source-small-file-packing-enabled','off',
                                 '--master-metadata-endpoint',self.catalog,'--master-catalog-table','orders=local.default.orders',
                                 '--master-managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
                                 '--master-frontend-role',getpass.getuser()],'coordinator')
@@ -251,12 +256,22 @@ def compile_only_preview(fixture):
 
 
 def query_execution_details(fixture):
+    before = dict(fixture.read_transactions())
     expected=str(sum(i for i in range(3000) if i%17))
     query=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
     assert query['status']=='succeeded',query
     assert query['result']['rows']==[[expected]] and query['execution_id'],query
-    reads=fixture.read_transactions()
-    assert len(reads)>len(fixture.seed_reads) and any(row[1]=='active' for row in reads),'execution lost conservative snapshot protection'
+    # The Worker close proof may already have arrived before the HTTP response.
+    # Track this query's new snapshot transaction through its successful commit.
+    reads = dict(fixture.read_transactions())
+    created = reads.keys() - before.keys()
+    assert len(created) == 1, (before, reads)
+    transaction = next(iter(created))
+    deadline = time.monotonic() + 10
+    while reads[transaction] != 'committed':
+        assert reads[transaction] == 'active' and time.monotonic() < deadline, reads
+        time.sleep(.02)
+        reads = dict(fixture.read_transactions())
     execution=fixture.api('/api/executions/'+query['execution_id'])
     assert execution['sql_query_id']==query['id'] and execution['attempts']
     assert sum(s['tasks'] for s in execution['stages'])>0 and any(s['parents'] for s in execution['stages'])

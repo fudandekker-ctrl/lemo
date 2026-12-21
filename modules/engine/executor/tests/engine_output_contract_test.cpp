@@ -54,6 +54,30 @@ TEST_F(EngineOutput, LayoutRejectionsDoNotCreateFiles) {
     ParquetOutputWriter healthy(*db,schema,files(1));append(healthy,3);
     EXPECT_EQ(healthy.finish()[0].rows,3u);
 }
+TEST_F(EngineOutput, LoadedParquetSkipsRepeatedLoadAndBindsEachWriterIndependently) {
+    db->query("CALL enable_logging('QueryLog')");
+    db->query("LOAD parquet");
+    const auto loads = "SELECT count(*) FROM duckdb_logs WHERE type='QueryLog' "
+                       "AND starts_with(lower(message), 'load parquet')";
+    const auto initial_loads = scalar(loads);
+    ASSERT_GT(initial_loads, 0u);
+
+    DuckDBExecutor sibling(instance);
+    const auto paths = files(2);
+    const Schema single{{1, "value", {TypeKind::BigInt}, false}};
+    ParquetOutputWriter first(*db, schema, {paths[0]});
+    ParquetOutputWriter second(sibling, single, {paths[1]});
+    append(first, 3);
+    sibling.query("SELECT 42::BIGINT AS value", [&](duckdb_data_chunk chunk) {
+        second.append(chunk);
+        return true;
+    });
+    ASSERT_EQ(second.finish().at(0).rows, 1u);
+    ASSERT_EQ(first.finish().at(0).rows, 3u);
+    EXPECT_EQ(scalar(loads), initial_loads);
+    EXPECT_EQ(scalar("SELECT count(s) FROM read_parquet(" + sql_string(paths[0].string()) + ")"), 2u);
+    EXPECT_EQ(scalar("SELECT value FROM read_parquet(" + sql_string(paths[1].string()) + ")"), 42u);
+}
 TEST_F(EngineOutput, FinalOutputContainsExactValuesAndClosedReceipt) {
     ParquetOutputWriter writer(*db,schema,files(1));append(writer);
     const auto result=writer.finish();

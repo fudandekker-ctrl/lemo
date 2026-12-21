@@ -188,7 +188,7 @@ int main(int argc, char **argv) {
                       << "  lemo worker MASTER HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo frontend spark-sql -e SQL | -f FILE\n"
                       << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]\n"
-                      << "  lemo cluster-submit MASTER --native-query FILE --principal ROLE\n"
+                      << "  lemo cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE\n"
                       << "  lemo metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION\n"
                       << "  lemo metadata-preview-rewrite ENDPOINT TABLE BIGINT|--automatic\n"
                       << "  lemo cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview FILE | [--partition BIGINT] FILE FILE [FILE ...]\n";

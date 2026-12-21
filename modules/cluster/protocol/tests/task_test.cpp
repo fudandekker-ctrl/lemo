@@ -2118,8 +2118,14 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(start != std::string::npos, "Region payload absent from encoded fragment");
         auto escaped = encoded;
         escaped.insert(start + 1, 1, '\\');
+        escaped.insert(start + payload.str().size() - 1, 1, '\\');
         require(encode_native_task_fragment(decode_native_task_fragment(escaped)) == encoded,
             "escaped hex digit changed the canonical fragment");
+        auto missing_quote = encoded.substr(0, start + payload.str().size() - 1);
+        rejects([&] { (void)decode_native_task_fragment(missing_quote); });
+        auto escaped_nul = explicit_region;
+        escaped_nul.payload.insert(escaped_nul.payload.find('"') + 1, "\\\0", 2);
+        rejects([&] { (void)decode_native_region(escaped_nul); });
         for (const char invalid : {'A', 'g', '\0'}) {
             auto bad = encoded;
             bad[start + 1] = invalid;

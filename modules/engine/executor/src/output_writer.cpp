@@ -16,6 +16,8 @@
 #include <duckdb/execution/execution_context.hpp>
 #include <duckdb/execution/operator/persistent/copy_batch_slicer.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/database.hpp>
+#include <duckdb/main/extension/extension_loader.hpp>
 #include <duckdb/parallel/thread_context.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 
@@ -85,7 +87,7 @@ struct ParquetOutputWriter::Impl {
             std::any_of(hash_columns.begin(), hash_columns.end(), [&](size_t column) { return column >= schema.size(); }))
             throw std::invalid_argument("invalid output writer layout");
         check_stopped();
-        sink.query("LOAD parquet");
+        ensure_parquet_loaded();
         connection.BeginTransaction();
         auto &entry = d::Catalog::GetEntry<d::CopyFunctionCatalogEntry>(*connection.context, "system", "main", "parquet");
         function = entry.function;
@@ -150,6 +152,14 @@ struct ParquetOutputWriter::Impl {
             owner.instance_->output_fingerprints_,files,[this]{check_stopped();},container,std::move(output_store));
         buckets.resize(files.size());
         if (keyed) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
+    }
+    void ensure_parquet_loaded() {
+        if (!connection.context->db->ExtensionIsLoaded("parquet")) {
+            sink.query("LOAD parquet");
+            return;
+        }
+        // PhysicalLoad also refreshes the calling connection's search path.
+        d::ExtensionLoader::RefreshSearchPath(*connection.context);
     }
     ~Impl() {
         // Wake out-of-order admissions before DuckDB drains/aborts async IO

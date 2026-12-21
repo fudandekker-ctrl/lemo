@@ -210,6 +210,11 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             can_broadcast_by_size(*right, options) && within_row_cap(right) && !hint_to_not_broadcast_and_replicate_right(hint);
         if (!build_left && !build_right) return {};
         const auto side = build_left && build_right ? desired : (build_left ? c::BuildLeft : c::BuildRight);
+        // Size alone must not introduce a global matched-build-row dependency.
+        // Keep explicit hints and the existing required-side fallback intact.
+        if (!hint_only && !provider->supports_outer_build_tracking() &&
+                (access.cast<const c::LeftOuter>(type) || access.cast<const c::RightOuter>(type)) &&
+                !joins::NativeBroadcastJoinSides(side).supports(type)) return {};
         return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
     };
     auto cartesian = [&]() -> PhysicalPtr {

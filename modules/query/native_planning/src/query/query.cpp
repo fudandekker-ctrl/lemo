@@ -742,9 +742,6 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
 }
 }
 namespace native_query_detail {
-bool public_integer_sum_projection(const Expression &value, const NativeQueryBlock &block) {
-    return is_public_integer_sum_projection(value, block);
-}
 d::unique_ptr<d::ParsedExpression> scalar_expression(const Expression &value) {
     return expression(value);
 }

@@ -408,6 +408,17 @@ void fixed_statistics_and_cbo() {
         else check(value.row_count == std::optional<c::BigInt>(c::BigInt(source.statistics->rows)),
             "zero and maximum representable rows must retain exact values");
     }
+    // Compare with the LP's physical widths, including variable-width heap metadata.
+    const auto width = c::EstimationUtils::get_size_per_row(scan->output());
+    auto pinned = synthetic_table();
+    for (const uint64_t rows : {uint64_t(0), uint64_t(41), uint64_t(INT64_MAX), UINT64_MAX}) {
+        pinned.selected_file_rows = rows;
+        const auto estimated = statistics_scan(pinned, splits)->compute_stats(options);
+        check(estimated.size_in_bytes == (rows <= 41 ? c::BigInt(width * rows) : c::BigInt(321)),
+            "manifest estimates must use read widths and fall back on overflow");
+        check(rows <= uint64_t(INT64_MAX) ? estimated.row_count == c::BigInt(rows) : !estimated.row_count,
+            "file counts must stay in the signed statistics domain");
+    }
     auto left_source = synthetic_table(); left_source.statistics = facts;
     auto middle_source = left_source; middle_source.statistics->rows = 3;
     auto right_source = left_source; right_source.statistics->rows = 7;
@@ -556,6 +567,7 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     auto access = c::CurrentAccess::get();
     auto actual = synthetic_table();
     actual.files = {"/fixed/one.parquet", "/fixed/two.parquet", "/fixed/unknown.parquet"};
+    actual.selected_file_rows = 100;
     actual.schema.front().type = {key_kind};
     actual.schema.push_back({72, "business_id", {key_kind}, false});
     const auto *field = &actual.schema.front();
@@ -579,6 +591,9 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     auto key = make<c::connector::LiteralValue>(supported, c::AnnotatedType(supported.type()));
     auto predicate = make<c::connector::filter::PredicateValue>("IN", c::connector::Expression::Children{refs[0], key});
     scan->filter({predicate});
+    const auto *report = dynamic_cast<const c::SupportsReportStatistics *>(&*scan);
+    check(report && !report->estimate_statistics().num_rows && !report->estimate_statistics().size_in_bytes,
+        "runtime filtering cannot retain statistics for excluded files");
     const auto locations = [](const auto &partitions) {
         std::vector<std::string> result;
         for(const auto &partition:partitions) {

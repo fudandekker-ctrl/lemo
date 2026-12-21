@@ -97,13 +97,8 @@ catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const Nati
 // its immutable native collection alive beyond the translating stack frame.
 // Reuses constant evaluation only, with PG-selected schema and no name/type inference.
 catalyst::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
-// Native-semantics adaptation for GROUPING SETS ((key), ()) or single-key
-// ROLLUP/CUBE COUNT. Raw domains are bounded before any Cube expansion.
-// Uses existing ordinary aggregates and Union; never executes input rows.
-catalyst::LogicalPlan::Ptr lower_native_count_grouping_sets(const catalyst::LogicalPlan::Ptr &);
-// General native-semantic grouping-set preparation. Uses the source grouping
-// description/masks and expression rewrite, ordinary native aggregates and
-// positional UNION ALL. The connection only binds expressions, never rows.
+// Resolve grouping sets through the source Expand and Aggregate, preserving
+// grouping masks and seeding empty sets when needed. No input rows run here.
 catalyst::LogicalPlan::Ptr lower_native_grouping_sets(duckdb::Connection &, const catalyst::LogicalPlan::Ptr &);
 // Prepare already-bound Window value keys with ordinary Project/Window nodes.
 // Keeps original public output identities and never evaluates input rows.

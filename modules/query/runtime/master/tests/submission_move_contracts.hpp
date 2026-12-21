@@ -50,7 +50,7 @@ void submission_move_cases() {
     struct Credit {std::atomic<unsigned> &held;explicit Credit(std::atomic<unsigned> &value):held(value){++held;}~Credit(){--held;}};
     const auto acquire=[&]()->std::shared_ptr<void>{return std::make_shared<Credit>(held);};
     const auto done=[&]{check(held==0,"submit completion preceded dispatch credit release");++completed;};
-    {MoveSubmitPeer peer;auto sender=backend(peer,true,1,1);
+    {MoveSubmitPeer peer;auto sender=backend(peer.endpoint, true);
         for(unsigned i=0;i<2;++i) {
             task.spec.identity.task_id=i;
             auto result=sender->submit_async(0,task,acquire,done);
@@ -61,7 +61,7 @@ void submission_move_cases() {
             "retry changed full/reference envelope, scope or wire contents");
     }
     task.spec.identity.task_id=3;
-    {MoveSubmitPeer peer;auto sender=backend(peer,false);
+    {MoveSubmitPeer peer;auto sender=backend(peer.endpoint, false);
         check(sender->submit_async(0,task,acquire,done).get()==0,
             "moved complete request failed successful retry");
         await([&]{return completed==3;});

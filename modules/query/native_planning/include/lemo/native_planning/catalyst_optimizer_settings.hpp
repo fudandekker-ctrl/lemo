@@ -23,18 +23,6 @@
 #include <duckdb.hpp>
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 namespace lemo {
-// Local computation collaborators created for the current planning call.
-// Each callback retains the supplied controlled connection; no SQLConf snapshot,
-// ordinary OptimizerServices graph, or retained factory result is created here.
-struct NativeOptimizerLocalServices {
-    catalyst::PlanningBorrow<const catalyst::LocalRelationEvaluator> local_relations;
-    catalyst::CastSupport::CastFactory cast;
-    catalyst::EliminateLimitsOptions limits;
-    catalyst::ExprUtils::GroupingTypeCheck grouping_type_check;
-};
-NativeOptimizerLocalServices make_native_optimizer_local_services(
-    catalyst::PlanningOwnerAccess &, NativePlanningConnection);
-
 // Capture estimation inputs at this call boundary. Requires a usable controlled
 // connection; result callbacks retain it and recheck it on computation. This is
 // not a reader of saved/materialized cache statistics.

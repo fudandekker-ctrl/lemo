@@ -91,6 +91,8 @@ public:
     BatchRDDPtr sort_merge_join(execution::PlanningBorrow<const execution::joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
+    BatchRDDPtr finish_broadcast_join(const execution::SparkPlan::Ptr &, NativeBatchPlanningRDD::Ptr,
+        execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec>, const std::any &) const;
     BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, NativeSortBinding::Ptr = {}, NativeLimitBinding::Ptr = {}) const;
     const NativePlanningServicesAttachment &services_attachment() const { return fields_.get<0>().get(); }
     const std::shared_ptr<const NativeRDDPlanningServices> &services() const { return fields_.get<0>().get().get(); }

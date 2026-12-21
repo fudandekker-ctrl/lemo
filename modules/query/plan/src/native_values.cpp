@@ -293,7 +293,8 @@ void validate_native_composition(const NativeQuery &p) {
     std::set<uint32_t> base_ids;
     for(const auto &source:p.relational->relations) {
         require(source.id && source.id<=128 && base_ids.insert(source.id).second && !source.table.empty(),"native global source identity");
-        require(source.definition.files.empty() && source.definition.object_uris.empty() && !source.definition.empty_source && !source.definition.statistics && source.definition.file_statistics.empty() && source.definition.file_row_groups.empty(),"physical source on composition");
+        require(source.definition.files.empty() && source.definition.object_uris.empty() && !source.definition.empty_source && !source.definition.statistics &&
+            !source.definition.selected_file_rows && source.definition.file_statistics.empty() && source.definition.file_row_groups.empty(),"physical source on composition");
         bound_validation_detail::validate_source_descriptor(source.table, source.definition.schema, source.definition.snapshot);
     }
     size_t entries=0;

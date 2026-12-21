@@ -1396,6 +1396,17 @@ void cache_statistics_boundaries(const Directory &directory) {
     auto seven=make<c::Literal>(d::Value::INTEGER(7));
     auto evaluated=after.constant_evaluator(seven);
     check(evaluated.value() && *evaluated.value()==d::Value::INTEGER(7),"narrow estimation retains native constant evaluation");
+    const auto preparation = session->native_batch_preparation_options();
+    check(preparation && preparation->requirements.statistics.constant_evaluator &&
+        preparation->requirements.statistics.distinct_keys.default_literal,
+        "physical preparation receives the native statistics collaborators");
+    const auto &physical_statistics = preparation->requirements.statistics;
+    auto physical_value = physical_statistics.constant_evaluator(seven);
+    check(physical_value.value() && *physical_value.value() == d::Value::INTEGER(7),
+        "physical statistics retain native constant evaluation");
+    auto physical_default = physical_statistics.distinct_keys.default_literal(seven);
+    check(physical_default && physical_default->value() == d::Value::INTEGER(0),
+        "physical statistics retain typed NULL-safe join-key defaults");
     auto sentinel=after.distinct_keys.default_literal(seven);
     check(sentinel && sentinel->value()==d::Value::INTEGER(0),"narrow distinct-key input retains the typed default literal");
     const auto attr=make<c::AttributeReference>("cached",d::LogicalType::INTEGER);

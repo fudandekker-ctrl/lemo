@@ -31,9 +31,17 @@ inline std::ostream &operator<<(std::ostream &out, WireQuoted value) {
 }
 inline std::ostream &operator<<(std::ostream &out, WireQuotedHex value) {
     constexpr char digits[] = "0123456789abcdef";
-    std::string encoded; encoded.reserve(value.value.size() * 2 + 2); encoded += '"';
-    for (unsigned char byte : value.value) { encoded += digits[byte >> 4]; encoded += digits[byte & 15]; }
-    encoded += '"';
+    std::string encoded;
+    if (value.value.size() > (encoded.max_size() - 2) / 2)
+        throw std::length_error("quoted hex exceeds string capacity");
+    encoded.resize(value.value.size() * 2 + 2);
+    auto *dest = encoded.data();
+    *dest++ = '"';
+    for (unsigned char byte : value.value) {
+        *dest++ = digits[byte >> 4];
+        *dest++ = digits[byte & 15];
+    }
+    *dest = '"';
     return out.write(encoded.data(), encoded.size());
 }
 class WireSizeCounter {

@@ -654,6 +654,10 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
                     definition ? c::OptimizerReadPhase::Before : phase);
             });
     }
+    // Physical preparation reads logical-link statistics before execution too.
+    // Reuse the query-owned evaluators and NULL-safe key defaults installed
+    // for optimization instead of estimating with empty native collaborators.
+    preparations.requirements.statistics = optimizer_settings.services->statistics();
     // Share existing collaborators, not a second Settings snapshot or result cache.
     const auto optimizer_services = access.member(optimizer_settings.services);
     auto grouping = c::FieldCodec<c::ExprUtils::GroupingTypeCheck>::store(access, optimizer_settings.grouping_type_check);

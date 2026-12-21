@@ -8,10 +8,11 @@ struct IcebergIOState {
     std::map<std::string, std::string> files;
     std::vector<std::string> events;
     std::set<std::string> failures;
+    std::set<std::string> fail_once;
     std::optional<int64_t> declared_size;
     iceberg::Status step(const std::string &stage) {
         events.push_back(stage);
-        if (failures.contains(stage)) return iceberg::IOError(stage);
+        if (fail_once.erase(stage) || failures.contains(stage)) return iceberg::IOError(stage);
         return {};
     }
 };

@@ -9154,21 +9154,5 @@ void register_ingress_cases() {
 int main(int argc, char **argv) {
     register_ingress_cases();
     lemo::test::initialize_googletest(argc, argv);
-    if (argc == 2) {
-        const std::string mode = argv[1];
-        if (mode == "--type-coercion") {
-            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.type_*";
-        } else if (mode == "--grouping") {
-            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.grouping_lp_ingress";
-        } else if (mode == "--window-controls") {
-            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.controlled_value_window_lp_ingress";
-        } else if (mode == "--ordinal-series") {
-            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.ordinal_series_lp_ingress";
-        } else {
-            return 1;
-        }
-    } else if (argc != 1) {
-        return 1;
-    }
     return RUN_ALL_TESTS();
 }

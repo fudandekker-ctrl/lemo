@@ -571,3 +571,35 @@
  		return rel;
  	}
  	else if (IsA(n, JoinExpr))
+--- a/src/backend/tcop/postgres.c
++++ b/src/backend/tcop/postgres.c
+@@ -1192,9 +1192,24 @@
+ 			oldcontext = MemoryContextSwitchTo(MessageContext);
+ 
+-		querytree_list = pg_analyze_and_rewrite_fixedparams(parsetree, query_string,
+-															NULL, 0, NULL);
+-
+-		plantree_list = pg_plan_queries(querytree_list, query_string,
+-										CURSOR_OPT_PARALLEL_OK, NULL);
++		/* Optional backend-private simple-query planning hook.  A declined
++		 * statement always takes the regular analysis and planning path. */
++		plantree_list = NIL;
++		if (!use_implicit_block && snapshot_set && IsA(parsetree->stmt, SelectStmt))
++		{
++			typedef List *(*SimplePlanHook) (RawStmt *, const char *);
++			SimplePlanHook *hook = (SimplePlanHook *)
++				*find_rendezvous_variable("lemo.simple_plan_v1");
++
++			if (hook)
++				plantree_list = (*hook)(parsetree, query_string);
++		}
++		if (plantree_list == NIL)
++		{
++			querytree_list = pg_analyze_and_rewrite_fixedparams(parsetree, query_string,
++																NULL, 0, NULL);
++
++			plantree_list = pg_plan_queries(querytree_list, query_string,
++											CURSOR_OPT_PARALLEL_OK, NULL);
++		}
+ 
+ 		/*

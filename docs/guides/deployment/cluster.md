@@ -134,7 +134,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--master-frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --query-native-plan-file query.native --query-principal reader
 # 将输出 accepted query_id= 后面的值设为 QUERY_ID
 ./build/test-runner/lemo cluster-status 127.0.0.1:19090 "$QUERY_ID"
 ./build/test-runner/lemo cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
@@ -153,8 +153,18 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。原生 Spark source 规划使用同一开关。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭时为计算或继承的多分区 Hash 属性恢复显式 Shuffle；已有直接 ShuffleExchange 边界和单分区输入保持合法，不重复叠加 Exchange。必要分布及排序校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
 - `--query-auto-broadcast-enabled on|off`：控制初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 按 Spark 统计字节判断自动广播资格，并要求已知的非负输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行，即使上限为 18446744073709551615 也要求行数已知）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
-- `--query-optimizer-rule runtime-filter=on|off` 控制合格跨阶段扫描的广播键域行过滤，默认开启，不能用它关闭动态分区裁剪或启用 Catalyst Bloom 过滤。见[控制范围 O12](../../reference/query-parameters.md#logical)和[可选扫描准备合同](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
-- `--query-optimizer-rule NAME=on|off` 仅控制三个分布式候选，默认均开启。未知名称或非法值在启动前拒绝。`distributed-topn=off` 关闭 TakeOrdered 候选，使用完整排序和原 LIMIT / OFFSET，计划边界见[TopN 设计](../../design/planning/operators.md#topn-的局部候选与最终选择)。`window-group-limit=off` 关闭安全排名上界推导，保留原完整域 Window 和过滤。默认启用时，原生 BIGINT 上界仅适用于单分区键、单个 ROW_NUMBER、直接排序列及 1–1000 的正整数；准入和边界见[窗口合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)。从启动脚本中删除[已退役的 O01–O09](../../reference/query-parameters.md#logical)，不提供旧名别名。分组展开、子查询完整性和基数检查始终执行。
+- `--query-optimizer-rule NAME=on|off` 可重复，同名以末次为准。例如 `--query-optimizer-rule filter-pushdown=off --query-optimizer-rule unused-columns=off`。下表列出[各层实际决策位置](../../reference/optimizer-framework.md#可选优化的独立开关)。开启只允许候选参与，仍受适用条件和统计约束。
+
+  | 名称 | 默认 | 关闭效果 |
+  |---|---|---|
+  | `filter-pushdown` | on | 排除 Catalyst `PushDownPredicates`，不禁止所有扫描过滤 |
+  | `unused-columns` | on | 排除 Catalyst `ColumnPruning`，保留必要输出绑定 |
+  | `join-order` | on | 排除 `ReorderJoin` 与 `CostBasedJoinReorder`，不强制物理构建侧或开启 CBO |
+  | `window-group-limit` | on | 排除 `InferWindowGroupLimit`，保留完整 Window 求值 |
+  | `distributed-topn` | on | Spark Planner 跳过 `TakeOrderedAndProjectExec`，走排序及分页路径 |
+  | `runtime-filter` | on | 关闭合格跨阶段扫描的广播键域行过滤，动态分区裁剪与 Catalyst Bloom 过滤独立 |
+
+  见[控制范围 O12](../../reference/query-parameters.md#logical)和[可选扫描准备合同](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。从启动脚本中删除[已退役的 O04–O09](../../reference/query-parameters.md#logical)。分组展开、子查询完整性和基数检查始终执行。未知名称或非法值拒绝。
 - `--query-join-strategy auto|shuffle|broadcast-right` 指定初始 Join 策略请求。显式策略优先于自动选择和 Join hint：`shuffle` 使用合格 SHJ／SMJ，非等值 InnerLike 使用分区配对；`broadcast-right` 固定右侧构建并跳过自动字节及行数门槛。无合法实现的组合明确拒绝。查询统一经过 C++ Spark 规划与能力校验；策略适用条件及历史证据边界见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - Master 固定使用 C++ Spark 规划。超出当前支持范围的查询会返回明确错误。读写入口及迁移范围见[总体架构](../../design/README.md)。
@@ -264,7 +274,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 本地业务表也由 metastore 管理；先通过[标准创建与导入](../tables/internal.md#批量-parquet-初始化)初始化内表，Master 只配置表或 namespace 定位。Worker 直接读取表拥有的文件，本地 warehouse 要求各候选 Worker 可访问同一路径；跨主机采用 HDFS 或受限 S3 warehouse。原始导入清单只属于该次导入作业。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+调试固定计划也可使用 `cluster-submit ENDPOINT --query-native-plan-file FILE --query-principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --query-native-plan-file FILE --query-principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
 HDFS/S3 原始文件通过同一标准导入作业初始化内表，不注册给 Master。来源固定读取和格式解析见[扫描参考](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试数据仍使用专属目录。
 

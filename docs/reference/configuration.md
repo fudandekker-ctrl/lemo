@@ -127,7 +127,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--auto-broadcast` | `query_auto_broadcast_enabled` | on/off；默认 on | 初始自动广播候选 |
 | `--auto-broadcast-threshold-bytes` | `query_broadcast_threshold_bytes` | 10485760；有符号 64 位整数，负值关闭候选 | 初始自动广播允许非负估算值等于阈值，AQE 独立设置 |
 | `--non-equi-broadcast-max-rows` | `query_non_equi_broadcast_max_rows` | 10000；0 至 18446744073709551615 | 非等值 Inner/Cross 自动广播要求行数已知且不超过上限，0 只允许已知零行 |
-| `--native-optimizer-rule` | `query_optimizer_rule` | NAME=on/off，可重复；未指定沿当前规则默认策略 | 逐规则覆盖，当前三项默认开启 |
+| `--native-optimizer-rule` | `query_optimizer_rule` | NAME=on/off，可重复；未指定沿当前规则默认策略 | 逐规则覆盖，当前六项默认开启 |
 | `--aqe` | `query_aqe_enabled` | on/off；默认 on | AQE 总开关 |
 | `--aqe-rule` | `query_aqe_rule` | NAME=on/off，可重复；三项均默认 on | AQE 子规则 |
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | Master 扫描总开关，关闭会跳过静态值域和动态文件选择器 |
@@ -144,9 +144,10 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 
 Master 直启参数 `--query-dpp-reuse-broadcast-only on|off` 对应 Spark 的 `spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`，默认 `on`。使用 `off` 并关闭 Exchange 复用时，启用 AQE 和 Master 管理的 Iceberg 分区裁剪的查询可进入独立 DPP 的规划门禁。独立准备还需要两个 Iceberg 裁剪开关均开启、固定快照与分区字段匹配且预计节省量大于准备开销。启用跟踪后，`iceberg_pruning_policy` 记录两个开关和提取值域的来源数量，`dynamic_pruning_policy` 记录广播复用限制、交换复用、统计策略及可用文件选择器数量。是否实际发布键由 `independent_dpp_keys_published` 确认。见[裁剪对照](query-parameters.md#prune-check)。见 [DPP 生产消费者](spark-aqe.md#dpp-与缓存-querystage-的生产消费者)。
 
-`--query-optimizer-rule` 当前接受以下 3 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
+`--query-optimizer-rule` 当前接受以下 6 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
 
 ```text
+filter-pushdown  unused-columns  join-order
 runtime-filter  distributed-topn  window-group-limit
 ```
 
@@ -197,6 +198,7 @@ runtime-filter  distributed-topn  window-group-limit
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
+| 无旧名 | `worker_task_activity_enabled` | 默认关闭，布尔 | Worker 首次执行片段时读取进程设置。未开启会话追踪时单独记录 [DuckDB 任务活动](../testing/benchmarking.md)，不启用 RPC 追踪 |
 | `LEMO_WORKER_RESOURCE_MODE` | `worker_resource_mode` | shared；其他模式拒绝 | 一个共享常驻实例 |
 | `LEMO_WORKER_SLOTS` | `worker_slots` | 2；1..64 | Task 接纳槽位 |
 | `LEMO_WORKER_THREADS` | `worker_engine_threads` | 4；1..INT32_MAX | DuckDB 实例线程预算 |
@@ -242,6 +244,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
+| 无旧名 | `master_read_plan_reuse_enabled` | 默认开启，布尔 | Master 创建 scoped compiler 时读取 `LEMO_MASTER_READ_PLAN_REUSE_ENABLED`，控制[单阶段只读定义复用](spark-aqe.md#bound-native-result)。与 PG 会话的 `lemo.query_plan_reuse` 独立 |
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES` | `master_broadcast_description_bytes` | 67108864；0..17179869184 | Master 广播输入描述总预算 |
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES` | `master_broadcast_description_per_query_bytes` | 33554432；0..17179869184 | 单 Query 广播描述预算 |
 | `LEMO_RESULT_RETENTION_MS` | `query_result_archive_retention_ms` | 28800000；100..604800000 | HDFS 成功结果归档期限；适用的结果交付方式见[结果存储合同](../design/master.md#result-storage-modes) |
@@ -306,12 +309,13 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/common/include/lemo/common/query_partitions.h)。迁移时将原先超过 4096 的值调整至有效范围。该限制不改变表分区数和导入文件数量上限。
 
-当前注册 11 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
+当前注册 12 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
 
 | 旧名称（已移除） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `lemo.master_endpoint` | `frontend_pg_master_endpoint` | 空；PGC_SUSET | 可信 Master 地址，由管理角色设置 |
 | `lemo.partitions` | `query_partitions` | 2；1..4096；PGC_USERSET | 业务查询分区数 |
+| 无 | `query_plan_reuse` | 布尔，默认 on，PGC_USERSET | 当前会话后续单条 SELECT 可使用[会话计划复用](../design/frontend.md#简单查询的会话计划复用)。SET 为 off 时停止查找和新增，已有 Portal 不受影响。无别名。 |
 | `lemo.batch_rows` | `query_result_batch_rows` | 256；1..1024；PGC_USERSET | 结果 wire 批次最大行数，非 DuckDB chunk 大小 |
 | `lemo.batch_bytes` | `query_result_batch_bytes` | 262144；256..1048576；PGC_USERSET | 结果 wire 批次最大编码字节数 |
 | `lemo.write_operation` | `query_write_operation_id` | NULL；PGC_USERSET；32 位小写十六进制 | 客户端管理写操作 ID |

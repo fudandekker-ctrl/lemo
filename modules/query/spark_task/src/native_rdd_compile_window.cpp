@@ -40,8 +40,9 @@ namespace c = catalyst;
 namespace d = duckdb;
 using namespace native_rdd_compile_detail;
 namespace native_rdd_compile_detail {
+namespace {
 void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
-        bool allow_equivalent_attributes) {
+        bool allow_equivalent_attributes = false) {
     const c::AttributeSeq attributes(input);
     for (const auto &order : orders) {
         require(bool(order) && (allow_equivalent_attributes || order->same_order_expressions().empty()),
@@ -65,10 +66,9 @@ void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Att
         }
     }
 }
-} // namespace native_rdd_compile_detail
+} // namespace
 
-namespace native_rdd_compile_detail {
-void metadata(const e::window::WindowExec &node) {
+void validate_window_metadata(const e::window::WindowExec &node) {
     require(!node.window_expressions().empty(),"native Window requires actual window expressions");
     validate_native_basic_window_frames(node.window_expressions());
     require(node.child() && node.child()->output_partitioning()->num_partitions()>0 &&
@@ -138,7 +138,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
         const e::window::WindowExec &node, d::unique_ptr<d::LogicalOperator> child, d::TableIndex index,
         std::optional<d::TableIndex> zero_input_projection,std::optional<d::TableIndex> value_input_projection) {
     require(!node.uses_global_ntile_phases(),"Global NTILE must compile through its complete GlobalRank phase graph");
-    metadata(node);
+    validate_window_metadata(node);
     require(bool(child),"native Window requires its actual native child");
     child->ResolveOperatorTypes();
     const auto input=node.child()->output();

@@ -767,6 +767,12 @@ void view_lifetime_contracts() {
     host.invoke([&](PlanningOwnerAccess &access) {
         auto current = access.borrow(external);
         check(current->children().size() == 2, "external root can be freshly borrowed in another frame");
+        // Populate this frame's typed view index with the same parent and child.
+        auto children = current->children();
+        check(value(children[0]) == 10 && children[0] == *children.begin(),
+              "new frame reads the same ordered children by index and iterator");
+        rejects([&] { (void)(*escaped)[0]; }, "live owner callback scope");
+        rejects([&] { (void)**escaped_iterator; }, "live owner callback scope");
         rejects([&] { (void)escaped->begin(); }, "live owner callback scope");
         rejects([&] { (void)(*escaped_iterator == current->children().end()); }, "live owner callback scope");
     });

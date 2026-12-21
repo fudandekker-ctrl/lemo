@@ -84,12 +84,16 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 | 编译交接 | `CompiledQuery` 携带不编码的生命周期附件；`PreparedClusterWrite` 保留完整编译结果，避免 INSERT…SELECT 丢失读取作用域。EXPLAIN/规划失败没有派发参与者，仍记录结束意图。 |
 | 派发前 | 先绑定实际 execution query ID，再在统一 Worker 校验回调中持久登记精确 endpoint/incarnation，之后才允许发送远端请求；重试和 AQE 沿同一作用域。日志失败则拒绝派发。 |
 | 正常结束与取消 | Coordinator 停止派发并关闭本地执行器后报告本地退出。Registry 按精确身份通过现有 close-query 接口确认远端关闭；draining、RPC 失败、成员 lease 到期和 Worker 身份替换都不算确认。该观察独立于成员记录保留。 |
-| 结束读取 | 先持久记录希望的 committed/aborted 终态，只有本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
+| 结束读取 | 本地先退出时，在内存中记录退出，等 committed/aborted 意图到达后一起持久化；后台轮询不提前写入，再次开始执行会清除上次退出标记。结束意图先到时立即持久化，本地退出后再补记。只有已持久记录终态和本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
 | Master 重启 | 独占原 root 后加载日志，保留已有结束意图；尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
 
 `CancelReadAcquisition(table, transaction_id)` 解决获取响应丢失及迟到 Begin 的顺序问题：对尚不存在的获取持久写入 aborted 身份围栏，对已登记获取原子结束；同取消幂等，表不匹配或与 committed 冲突则拒绝。原 `AbortReadTransaction` 对未知身份仍返回 NotFound。适配层仅在没有派发读取或所有读取退出后调用取消，迟到 Begin 由 TM 终态围栏拒绝。
 
 日志损坏、身份或元信息 endpoint 不匹配时拒绝恢复，不猜测释放。停服时尚未完成的收尾可留待下次启动；没有 TTL 或租约到期释放。未保存交接证据的旧 `resident-tx-*` 活跃事务不自动迁移或解除。新作用域不提供跨表一致快照；历史版本过期和文件回收遵守下述持久维护合同。
+
+[读取作用域管理器](../../modules/query/integration/src/read/metadata_read_scope.cpp)在结束意图与本地退出均已落盘时通知后台线程，若有 Worker，首次观察的通知将下次检查提前到最多 20 毫秒后，给并行的 Worker 清理留出时间，不推迟已有检查。最后一个 Worker 的关闭证明落盘后立即通知检查。无 Worker 的作用域立即通知。未写过日志的空作用域结束时也通知回收。通知在释放作用域锁后发出，只提前该作用域的[下一次检查](../../modules/query/integration/src/read/read_poll_schedule.hpp)，不授予释放权。同一作用域在检查期间收到的通知合并到下一次检查，未收到通知时仍按 250 毫秒间隔轮询，后台检查失败后保留 250 毫秒退避。Registry 继续独立重试未确认的 Worker 关闭及回调落盘失败。
+
+唤醒方式参考 Spark 4.0.1 的 [CoarseGrainedSchedulerBackend.DriverEndpoint](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala#L149-L178) 在完成事件后主动调度并保留定时触发的做法。对照 [EventLoop](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 及 [EventLoopSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的事件交接、异常处理与停止顺序，Lemo 在现有管理器锁下标记需要检查的作用域，直接复用条件变量和轮转顺序。读取证明、日志及 TM 重放仍遵守上表合同。
 
 读取作用域管理器使用两个固定执行线程轮转处理作用域，每个作用域至多一个在途收尾；待处理工作留在原持久日志和作用域集合中，不为每个查询创建线程或额外无界作业队列。只有本地退出及全部参与者关闭证明齐备后，才按原 transaction ID 和原终态调用 TM；失败后保留日志并延后重试。一个慢 RPC 不独占全部执行资源，但两个执行线程均阻塞时仍会等待，不承诺任意饱和负载下的完成期限。停服停止接纳新轮询，使用独立于用户查询取消的上下文取消本地 RPC 等待，并等待两个执行线程退出；取消不证明远端回滚或未执行，未知结果保留日志供重启后按原终态重放。底层持久文件 I/O 仍不保证可中断。
 
@@ -104,7 +108,7 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 取消关联与提交围栏参考固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [SparkContext.runJob](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/SparkContext.scala#L2469)、[DAGScheduler.handleJobSubmitted](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1320) 及 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala#L189) 的继承取消组/取消后续 Job 断言；`ShuffleExchangeExec.cancelShuffleJob` 的标记与提交前检查不构成任意准备 IO 即时退出保证。这里把相同原则适配到 Lemo 已有 RPC 取消和独立元信息读取协议，不引入 Spark JobGroup 全局登记或 JVM 中断；未运行上游测试。
 
-`metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，另核对准备读取的正常/旁路委派、接纳前取消、在途获取取消后不申请下一表/不提交 Job、获取已执行但回复未知的持久身份恢复；并覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
+`metadata_read_poll_schedule` 用固定时间点核对提前检查、在途通知合并和失败退避。`metadata_read_scope` 核对同一地址的两代 Worker 分别确认及迟到回调不重建日志。`metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，另核对准备读取的正常/旁路委派、接纳前取消、在途获取取消后不申请下一表/不提交 Job、获取已执行但回复未知的持久身份恢复；并覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
 
 <a id="metadata-read-close-integration-validation"></a>
 **读取收尾及准备获取取消的组合验证**：`query_preparation` 核对真实 `FixedQuerySources` 的取消先于授权、回调复制隔离和 `ScopedQueryCompiler` 保留来源异常；`native_range_read_lifecycle` 复用 `native_range_rdd_execution` 的夹具，核对无父作用域时准备 Job 独立获取固定版本、远端退出确认前保留读取持有、取消后的原意图收尾及版本不匹配时拒绝派发，完整 `native_range_rdd_execution` 另含本机 Worker 执行场景；`plan_service` 通过真实 QueryService 和元信息 RPC peer 核对读取获取的正常回复、显式取消、停服、回复未知日志及按原身份重启恢复。准备入口显式包含所检查的 Generator/Sample 完整定义，避免依赖其它头文件偶然传入声明。

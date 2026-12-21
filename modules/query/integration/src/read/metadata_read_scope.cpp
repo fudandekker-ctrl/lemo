@@ -8,6 +8,7 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/durable_metadata.hpp"
+#include "read_poll_schedule.hpp"
 #include <condition_variable>
 #include <array>
 #include <algorithm>
@@ -123,13 +124,30 @@ public:
     int requested_end=-1;
     bool local_exit_seen=false;
     // Protected by the manager mutex, independently of the durable scope state.
-    bool polling=false;
-    std::chrono::steady_clock::time_point poll_after{};
+    read_detail::ReadPollSchedule schedule;
+    // Never enter the manager while holding the scope lock (query_drained
+    // and poll completion acquire these locks in the opposite order).
+    std::function<void(Scope &, bool)> notify;
+    bool workers_closed() const {
+        return std::all_of(state.workers.begin(), state.workers.end(),
+            [](const auto &item) { return item.second.closed; });
+    }
     Scope(ReadState value,fs::path file):state(std::move(value)),path(std::move(file)) {}
     void save(ReadState next) {
         durable_metadata::write(path, encode(next));
         journaled = true;
         state = std::move(next);
+    }
+    // A restart already proves local exit. Until finish chooses an outcome,
+    // keep the durable state conservative, even across a background poll.
+    bool end_update_pending() const {
+        return requested_end >= 0 && (state.desired < 0 || (local_exit_seen && !state.local_drained));
+    }
+    ReadState end_state() const {
+        auto next = state;
+        next.desired = requested_end;
+        if (local_exit_seen) next.local_drained = true;
+        return next;
     }
     MetadataRead acquire(const MetadataTable &table,int64_t revision,const std::string &expected_id,
                          std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
@@ -194,17 +212,21 @@ public:
         try {
             // Emit after unlocking, and only for an attempted journal update.
             std::optional<StartupTrace> timing;
-            std::lock_guard<std::mutex> guard(mutex);local_exit_seen=true;
-            if (state.local_drained) return;
-            auto next=state;next.local_drained=true;
+            std::unique_lock<std::mutex> guard(mutex);local_exit_seen=true;
+            if (!end_update_pending()) return;
+            auto next = end_state();
             timing.emplace("master", "read_scope.save_local_drained");
             save(std::move(next));
+            const bool awaiting_workers = !state.workers.empty();
+            guard.unlock();
+            timing.reset();
+            notify(*this, awaiting_workers);
         } catch(const std::exception &e) {deferred(e);}
     }
     void finish(bool success) noexcept override {
         try {
             std::optional<StartupTrace> timing;
-            std::lock_guard<std::mutex> guard(mutex);
+            std::unique_lock<std::mutex> guard(mutex);
             if(state.desired!=-1 || requested_end!=-1)return;
             requested_end=success?1:0;
             // No successful save means no acquisition RPC or execution handoff.
@@ -213,23 +235,23 @@ public:
             if (!journaled) {
                 state.desired = requested_end;
                 done = true;
-                return;
+            } else {
+                auto next = end_state();
+                timing.emplace("master", "read_scope.save_finish");
+                save(std::move(next));
+                if (!state.local_drained) return;
             }
-            auto next=state;next.desired=requested_end;
-            timing.emplace("master", "read_scope.save_finish");
-            save(std::move(next));
+            const bool awaiting_workers = !state.workers.empty();
+            guard.unlock();
+            timing.reset();
+            notify(*this, awaiting_workers);
         } catch(const std::exception &e) {deferred(e);}
     }
     void poll(const MetadataReadManager::DrainObserver &observe, const CancellationContext &stopped) {
         stopped();
         std::vector<std::pair<std::string,SchedulingWorker>> targets;ReadState snapshot;
         {std::lock_guard<std::mutex> guard(mutex);if(done)return;
-            if((state.desired<0 && requested_end>=0) || (!state.local_drained && local_exit_seen)) {
-                auto next=state;
-                if(next.desired<0 && requested_end>=0)next.desired=requested_end;
-                if(local_exit_seen)next.local_drained=true;
-                save(std::move(next));
-            }
+            if (end_update_pending()) save(end_state());
             if(state.desired<0 || !state.local_drained)return;
             snapshot=state;
             for(const auto &p:state.workers)if(!p.second.closed && !watching.count(p.first))targets.emplace_back(p.first,p.second.worker);}
@@ -237,13 +259,21 @@ public:
             stopped();
             std::weak_ptr<Scope> weak=shared_from_this();
             observe(p.second,snapshot.query,[weak,key=p.first] {
-                if(auto scope=weak.lock()) {std::lock_guard<std::mutex> guard(scope->mutex);
-                    auto next=scope->state;next.workers.at(key).closed=true;scope->save(std::move(next));}
+                if (auto scope = weak.lock()) {
+                    std::unique_lock<std::mutex> guard(scope->mutex);
+                    if (scope->done || scope->state.workers.at(key).closed) return;
+                    auto next = scope->state;
+                    next.workers.at(key).closed = true;
+                    scope->save(std::move(next));
+                    if (!scope->workers_closed()) return;
+                    guard.unlock();
+                    scope->notify(*scope, false);
+                }
             });
             std::lock_guard<std::mutex> guard(mutex);watching.insert(p.first);
         }
         {std::lock_guard<std::mutex> guard(mutex);
-            for(const auto &p:state.workers)if(!p.second.closed)return;
+            if (!workers_closed()) return;
             snapshot=state;}
         MetadataClient client(Endpoint::parse(snapshot.endpoint));
         for(const auto &r:snapshot.reads) {
@@ -256,7 +286,7 @@ public:
     }
 };
 }
-struct MetadataReadManager::Impl {
+struct MetadataReadManager::Impl : std::enable_shared_from_this<MetadataReadManager::Impl> {
     Endpoint endpoint;fs::path root;
     std::mutex mutex,stop_mutex;std::condition_variable wake;
     bool stopping=false,active=false;int lock=-1;
@@ -266,6 +296,17 @@ struct MetadataReadManager::Impl {
     std::map<std::string,std::shared_ptr<Scope>> scopes;
     Impl(Endpoint e,fs::path p):endpoint(std::move(e)),root(fs::absolute(p).lexically_normal()) {}
     ~Impl() {stop();if(lock>=0)::close(lock);}
+    void track(const std::shared_ptr<Scope> &scope) {
+        scope->notify = [weak = weak_from_this()](Scope &changed, bool awaiting_workers) {
+            if (auto owner = weak.lock()) {
+                std::lock_guard<std::mutex> guard(owner->mutex);
+                if (owner->stopping) return;
+                changed.schedule.notify(std::chrono::steady_clock::now(), awaiting_workers);
+                owner->wake.notify_one();
+            }
+        };
+        scopes.emplace(scope->state.id, scope);
+    }
     void stop() {
         std::lock_guard<std::mutex> stopping_guard(stop_mutex);
         {std::lock_guard<std::mutex> guard(mutex);stopping=true;wake.notify_all();}
@@ -285,23 +326,22 @@ struct MetadataReadManager::Impl {
             auto it=scopes.upper_bound(last_polled);
             for(size_t remaining=scopes.size();remaining;--remaining) {
                 if(it==scopes.end())it=scopes.begin();
-                if(!it->second->polling) {
-                    if(it->second->poll_after<=now) {selected=it;break;}
-                    next_poll=std::min(next_poll,it->second->poll_after);
-                }
+                const auto due = it->second->schedule.due();
+                if (due <= now) {selected=it;break;}
+                next_poll = std::min(next_poll, due);
                 ++it;
             }
             if(selected==scopes.end()) {wake.wait_until(guard,next_poll);continue;}
             const auto id=selected->first;
             const auto scope=selected->second;
-            last_polled=id;scope->polling=true;
+            last_polled=id;scope->schedule.begin();
             const auto observer=observe;guard.unlock();
+            bool failed = false;
             try {scope->poll(observer,stopped);}
-            catch(const Cancelled &) { /* Stop retains pending state, not a remote rollback. */ }
-            catch(const std::exception &e) {deferred(e);}
+            catch(const Cancelled &) { failed = true; /* Stop retains pending state, not a remote rollback. */ }
+            catch(const std::exception &e) {failed = true; deferred(e);}
             guard.lock();
-            scope->polling=false;
-            scope->poll_after=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);
+            scope->schedule.complete(std::chrono::steady_clock::now(), failed);
             {
                 std::lock_guard<std::mutex> state_guard(scope->mutex);
                 if(scope->done)scopes.erase(id);
@@ -325,7 +365,7 @@ void MetadataReadManager::activate(DrainObserver observe) {
         auto scope=std::make_shared<Scope>(std::move(state),entry.path());
         auto next=scope->state;if(next.desired<0)next.desired=0;
         next.local_drained=true; // Previous owner process exited; remote proofs remain mandatory.
-        scope->save(std::move(next));p.scopes.emplace(scope->state.id,std::move(scope));
+        scope->save(std::move(next));p.track(scope);
     }
     p.observe=std::move(observe);p.active=true;
     try {for(auto &thread:p.threads)thread=std::thread([owner=impl_] {owner->run();});}
@@ -339,7 +379,7 @@ std::shared_ptr<MetadataReadScope> MetadataReadManager::create() {
     do { state.id = token(); } while (p.scopes.count(state.id) || fs::exists(p.root/(state.id+".read")));
     state.endpoint = p.endpoint.str();
     auto scope = std::make_shared<Scope>(state, p.root/(state.id+".read"));
-    p.scopes.emplace(state.id, scope);
+    p.track(scope);
     p.wake.notify_one();
     return scope;
 }

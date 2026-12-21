@@ -68,9 +68,12 @@ enum class LiteralMode { Missing, Normal, Count };
 enum class Eligibility { Missing, Yes, No, Throw };
 auto defaults=LiteralMode::Normal;auto support=Eligibility::Yes;auto orderable=Eligibility::Yes;
 class Backend final:public e::SparkPlannerBackend {
-    struct GCArgs{std::tuple<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool> fields;};
+    struct GCArgs{std::tuple<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool,bool> fields;};
     friend struct c::NodeFactory<Backend>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,LiteralMode literal,Eligibility hash,Eligibility order,e::PlanningBorrow<const c::HintErrorHandler> hint,bool allow_hash_existence=true){return {{literal,hash,order,access.member(hint),0,allow_hash_existence}};}
+    static GCArgs prepare(e::PlanningOwnerAccess &access,LiteralMode literal,Eligibility hash,Eligibility order,e::PlanningBorrow<const c::HintErrorHandler> hint,bool allow_hash_existence=true,
+            bool outer_build_tracking=true) {
+        return {{literal,hash,order,access.member(hint),0,allow_hash_existence,outer_build_tracking}};
+    }
 public:
     Backend(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlannerBackend(access),fields_(std::move(args.fields)){}
     e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest)const override{throw std::logic_error("AggUtils requires an explicit native aggregate node factory");}
@@ -83,6 +86,7 @@ public:
     bool hash_key_supported(const c::Expression::Ptr &)const override{
         switch(fields_.get<1>()){case Eligibility::Missing:throw std::logic_error("hash/equality support provider");case Eligibility::Throw:throw std::runtime_error("native type facts unavailable");case Eligibility::Yes:return true;case Eligibility::No:return false;}throw std::logic_error("unknown hash mode");
     }
+    bool supports_outer_build_tracking() const override { return fields_.get<6>(); }
     bool supports_hash_existence_join() const override { return fields_.get<5>(); }
     bool orderable_keys(const c::Expression::Children &)const override{
         switch(fields_.get<2>()){case Eligibility::Missing:throw std::logic_error("native orderability");case Eligibility::Throw:throw std::runtime_error("native ordering failure");case Eligibility::Yes:return true;case Eligibility::No:return false;}throw std::logic_error("unknown order mode");
@@ -90,7 +94,7 @@ public:
     e::PlanningBorrow<const c::HintErrorHandler> hint_error_handler()const override{return c::CurrentAccess::get().local(fields_.get<3>());}
     int literal_calls()const{return fields_.get<4>();}
     void Trace(cppgc::Visitor *visitor)const override{SparkPlannerBackend::Trace(visitor);fields_.Trace(visitor);}
-private:mutable c::PlanningFields<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool> fields_;
+private:mutable c::PlanningFields<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool,bool> fields_;
 };
 auto make_backend(LiteralMode literal={},Eligibility hash={},Eligibility order={},e::PlanningBorrow<const c::HintErrorHandler> hint={}){return make<Backend>(literal,hash,order,hint);}
 auto make_selection(e::JoinSelectionConfig config,LiteralMode literal={},Eligibility hash={},Eligibility order={},e::PlanningBorrow<const c::HintErrorHandler> hint={}){return make<e::JoinSelection>(config,make_backend(literal,hash,order,hint));}
@@ -351,6 +355,30 @@ void null_aware_and_errors(){
     rejects([&] { select(order_failure,f.join()); });
 
 }
+void outer_loop_build_eligibility() {
+    Fixture f;
+    auto handler = make<Handler>();
+    e::JoinSelectionConfig config;
+    config.join_selection.auto_broadcast_join_threshold = 1000;
+    const auto spark = make_selection(config, defaults, support, orderable, handler);
+    const auto native = make<e::JoinSelection>(config, make<Backend>(defaults, support, orderable, handler, true, false));
+    for (const bool left : {false, true}) {
+        const c::JoinType::Ptr type = left ? c::JoinType::Ptr(make<c::LeftOuter>()) : make<c::RightOuter>();
+        const auto input = [&](const c::JoinHint &hint) {
+            return make<c::Join>(left ? f.right : f.left, left ? f.left : f.right, type, f.residual, hint);
+        };
+        const auto join = input(c::JoinHint::NONE);
+        const auto preserved = left ? c::BuildLeft : c::BuildRight;
+        check(as<j::BroadcastNestedLoopJoinExec>(select(spark, join))->build_side() == preserved,
+            "only the preserved side fits the size threshold");
+        const auto loop = as<j::BroadcastNestedLoopJoinExec>(select(native, join));
+        check(loop->build_side() == (left ? c::BuildRight : c::BuildLeft) && *loop->condition() == f.residual,
+            "without global tracking the preserved side must stream with the original ON");
+        const auto hinted = input(left ? lh(c::BROADCAST) : rh(c::BROADCAST));
+        check(as<j::BroadcastNestedLoopJoinExec>(select(native, hinted))->build_side() == preserved,
+            "an explicit broadcast hint must not be silently reversed");
+    }
+}
 void internal_join_hint_diagnostic_laziness(){
     Fixture f;auto h=make<Handler>();e::JoinSelectionConfig config;config.join_selection.auto_broadcast_join_threshold=-1;
     auto strategy=make_selection(config,defaults,support,orderable,h);
@@ -390,6 +418,7 @@ static int run_contract() {
             diagnostic_and_non_equi();
             recursive_planner_preparation();
             null_aware_and_errors();
+            outer_loop_build_eligibility();
             internal_join_hint_diagnostic_laziness();
         });
         std::cout << "JoinSelection fixed-source contracts passed\n";

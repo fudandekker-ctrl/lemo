@@ -24,6 +24,13 @@
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+
 #include <algorithm>
 #include <map>
 
@@ -58,6 +65,94 @@ void collect_subquery_scopes(const LogicalPlan::Ptr &plan, LogicalPlan::Children
         });
     }
 }
+
+// Only the native read profile validates fixed input tables on both sides
+// of recursive optimization. Reject CTEs, nested plans, hints and ordering
+// sensitive operations. A single global aggregate bounds the result.
+bool reusable_input(const LogicalPlan::Ptr &node) {
+    const auto *op = &*node;
+    if (dynamic_cast<const DataSourceRelation *>(op)) return true;
+    if (const auto *join = dynamic_cast<const Join *>(op)) {
+        if (!join->hint().is_empty() || !dynamic_cast<const Inner *>(&*join->join_type())) return false;
+    } else if (const auto *aggregate = dynamic_cast<const Aggregate *>(op)) {
+        if (aggregate->hint() || !aggregate->grouping_expressions().empty()) return false;
+    } else if (!dynamic_cast<const Project *>(op) && !dynamic_cast<const Union *>(op) &&
+               !dynamic_cast<const Filter *>(op)) return false;
+    for (const auto &expr : node->expressions()) {
+        if (expr->exists([op](const Expression::Ptr &part) {
+            const auto *item = &*part;
+            if (dynamic_cast<const OuterReference *>(item)) return true;
+            if (const auto *call = dynamic_cast<const AggregateExpression *>(item)) {
+                const auto function = CurrentAccess::get().cast<const NativeAggregateFunction>(call->aggregate_function());
+                return !function || function->order_dependent();
+            }
+            if (const auto *literal = dynamic_cast<const Literal *>(item)) {
+                const auto type = literal->data_type();
+                using Id = duckdb::LogicalTypeId;
+                return !type.IsIntegral() && type.id() != Id::BOOLEAN && type.id() != Id::DECIMAL && type.id() != Id::DATE;
+            }
+            if (dynamic_cast<const Filter *>(op)) return false;
+            if (dynamic_cast<const And *>(item) || dynamic_cast<const Or *>(item) ||
+                    dynamic_cast<const In *>(item) || dynamic_cast<const BinaryComparison *>(item)) {
+                for (const auto &child : item->children()) if (child->throwable()) return true;
+            }
+            return false;
+        })) return false;
+    }
+    for (const auto &child : node->children()) if (!reusable_input(child)) return false;
+    return true;
+}
+
+bool reusable_scalar(const ScalarSubquery &scalar) {
+    if (scalar.is_correlated() || scalar.hint() || !scalar.join_cond().empty() ||
+            scalar.may_have_count_bug().value_or(false) || !scalar.deterministic()) return false;
+    const auto plan = scalar.plan();
+    if (!plan->resolved() || plan->is_streaming() || plan->output().size() != 1 ||
+            plan->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) return false;
+    auto root = plan;
+    while (const auto project = CurrentAccess::get().cast<const Project>(root)) root = project->child();
+    return CurrentAccess::get().cast<const Aggregate>(root) && reusable_input(plan);
+}
+
+// Canonicalization can reorder a conjunction, even when a nested cast
+// or arithmetic operation can fail. Preserve the original evaluation order
+// by comparing the filter after changing only its input ExprIds.
+bool same_filters(const LogicalPlan::Ptr &previous, const LogicalPlan::Ptr &input) {
+    if (const auto *filter = dynamic_cast<const Filter *>(&*input)) {
+        const auto *cached = dynamic_cast<const Filter *>(&*previous);
+        if (!cached) return false;
+        const auto before = cached->child()->output(), after = filter->child()->output();
+        if (before.size() != after.size()) return false;
+        AttributeMap<AttributePtr>::Entries mapping;
+        for (size_t i = 0; i < before.size(); ++i) mapping.emplace_back(after[i], before[i]);
+        const auto mapped = CurrentAccess::get().cast<const Filter>(
+            input->rewrite_attrs(AttributeMap<AttributePtr>(std::move(mapping))));
+        if (!mapped || !cached->condition()->fast_equals(*mapped->condition())) return false;
+    }
+    const auto left = previous->children(), right = input->children();
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) if (!same_filters(left[i], right[i])) return false;
+    return true;
+}
+
+LogicalPlan::Ptr bind_scalar_output(const LogicalPlan::Ptr &optimized, const AttributePtr &expected) {
+    auto access = CurrentAccess::get();
+    const auto output = optimized->output();
+    if (output.size() != 1 || !output.front()->data_type().EqualsIncludingCollation(expected->data_type()) ||
+            output.front()->nullable() != expected->nullable() ||
+            !same_type_annotations(output.front()->type_annotations(), expected->type_annotations())) return {};
+    const auto copy = optimized->clone();
+    if (output.front()->fast_equals(*expected)) return copy;
+    if (!access.cast<const Aggregate>(copy) && !access.cast<const Project>(copy)) return {};
+    const auto rebound = copy->transform_expressions([&](const Expression::Ptr &expr) -> std::optional<Expression::Ptr> {
+        const auto alias = access.cast<const Alias>(expr);
+        if (!alias || alias->expr_id() != output.front()->expr_id()) return {};
+        return NodeFactory<Alias>::make(access, alias->child(), expected->name(), expected->expr_id(),
+            expected->qualifier(), alias->explicit_metadata(), alias->non_inheritable_metadata_keys());
+    });
+    if (!rebound->output().front()->fast_equals(*expected)) return {};
+    return rebound;
+}
 } // namespace
 
 Optimizer::OptimizeSubqueries::GCArgs Optimizer::OptimizeSubqueries::prepare(PlanningOwnerAccess &access, const Optimizer &owner) {
@@ -87,6 +182,9 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::optimize_subquery(
 }
 LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null OptimizeSubqueries plan");
+    // Keep the memo inside one rule invocation. No plan or scope may
+    // escape into another execution, recursive optimizer or retry.
+    std::map<size_t, std::vector<std::pair<Ptr, Ptr>>> scalars;
     SubqueryScopes scopes;
     auto visible = plan->get_tag_value(recursive_cte_scope).value_or(LogicalPlan::Children{});
     collect_subquery_scopes(plan, visible, scopes);
@@ -137,6 +235,27 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
                 for (size_t i = 0; i < std::min(output.size(), agg_output.size()); ++i) if (output[i]->expr_id() != agg_output[i]->expr_id()) needs_top = true;
                 return scalar->with_new_plan(needs_top ? LogicalPlan::Ptr(top) : top->child());
             }
+        }
+        if (scalar && visible.empty() && visible_ctes.empty() &&
+                !plan->tree_pattern_bits().contains_pattern(TreePattern::CTE) && owner()->has_read_profile() &&
+                sql::internal::SQLConf::get()->subquery_reuse_enabled() && reusable_scalar(*scalar)) {
+            const auto input = scalar->plan();
+            auto &bucket = scalars[input->semantic_hash()];
+            for (const auto &[previous, optimized] : bucket) {
+                if (!input->same_result(*previous) || !same_filters(previous, input)) continue;
+                const auto rebound = bind_scalar_output(optimized, input->output().front());
+                if (!rebound) break;
+                // Mirror Optimizer::execute on every occurrence, including
+                // its own input, output and exceptions. Only rule work is reused.
+                const auto validate = owner()->read_plan_validator();
+                const auto boundary = Subquery::from_expression(*scalar);
+                validate(boundary, OptimizerReadPhase::Before);
+                validate(boundary->with_new_children({rebound}), OptimizerReadPhase::After);
+                return scalar->with_new_plan(rebound);
+            }
+            const auto optimized = optimize_subquery(*scalar, visible_ctes);
+            bucket.emplace_back(input, optimized);
+            return scalar->with_new_plan(remove_top_level_sort(optimized));
         }
         return sub->with_new_plan(remove_top_level_sort(optimize_subquery(*sub, visible_ctes)));
     });

@@ -112,9 +112,9 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"AdaptiveBroadcastOff", "--query-aqe-rule", "broadcast=off", "missing registered sources"},
     MasterCase{"SkewOff", "--query-aqe-rule", "skew=off", "missing registered sources"},
     MasterCase{"MalformedRule", "--query-optimizer-rule", "window-group-limit=auto", "--query-optimizer-rule requires NAME=on|off"},
-    MasterCase{"RetiredFilterPushdown", "--query-optimizer-rule", "filter-pushdown=off", "unknown native optimizer rule"},
-    MasterCase{"RetiredUnusedColumns", "--query-optimizer-rule", "unused-columns=off", "unknown native optimizer rule"},
-    MasterCase{"RetiredJoinOrder", "--query-optimizer-rule", "join-order=off", "unknown native optimizer rule"},
+    MasterCase{"FilterPushdown", "--query-optimizer-rule", "filter-pushdown=off", "missing registered sources"},
+    MasterCase{"UnusedColumns", "--query-optimizer-rule", "unused-columns=off", "missing registered sources"},
+    MasterCase{"JoinOrder", "--query-optimizer-rule", "join-order=off", "missing registered sources"},
     MasterCase{"RetiredBuildSideProbeSide", "--query-optimizer-rule", "build-side-probe-side=off", "unknown native optimizer rule"},
     MasterCase{"RetiredTopN", "--query-optimizer-rule", "top-n=off", "unknown native optimizer rule"},
     MasterCase{"RetiredInClause", "--query-optimizer-rule", "in-clause=off", "unknown native optimizer rule"},
@@ -143,7 +143,8 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"ThresholdUnderflow", "--query-broadcast-threshold-bytes", "-9223372036854775809", "--query-broadcast-threshold-bytes requires"},
     MasterCase{"ThresholdOverflow", "--query-broadcast-threshold-bytes", "9223372036854775808", "--query-broadcast-threshold-bytes requires"},
     MasterCase{"ThresholdMalformed", "--query-broadcast-threshold-bytes", "abc", "--query-broadcast-threshold-bytes requires"},
-    MasterCase{"Join", "--query-join-strategy", "hash", "auto|shuffle|broadcast-right"},
+    MasterCase{"Join", "--query-join-strategy", "hash", "--query-join-strategy requires auto|shuffle|broadcast-right"},
+    MasterCase{"NoEndpoint", "--master-catalog-table", "orders=sales.orders", "--master-metadata-endpoint or --master-legacy-catalog-endpoint"},
     MasterCase{"Source", "--master-internal-table", "orders=", "NAME=SOURCE"},
     MasterCase{"ReservedSource", "--master-internal-table", "managed:orders=/unused", "reserved managed source"},
     MasterCase{"RemovedObject", "--master-object-table", "orders=s3://unused/data", "registration is retired"},
@@ -164,6 +165,10 @@ TEST(ApplicationCli, MetadataLocalActionsValidateBeforeRpc) {
     rejects(lemo::run_metadata_cli, {"lemo", "metadata-rpc", "127.0.0.1:1", "begin-read \"cat\" \"ns\" \"table\" \"operation\" not-a-revision"}, "missing revision");
 }
 TEST(ApplicationCli, SubmitOptionsRejectBeforeOpeningPlanFilesOrMakingRpc) {
+    rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--native-query", "/does-not-exist", "--query-principal", "reader"},
+        "retired parameter --native-query; use --query-native-plan-file");
+    rejects(run_cluster_cli, {"lemo", "cluster-sql", "127.0.0.1:1", "new-job", "--query-native-plan-file", "/does-not-exist", "--principal", "reader"},
+        "retired parameter --principal; use --query-principal");
     for (const auto *count : {"0", "4097", "10000", "10001", "4x"}) {
         rejects(run_cluster_cli, {"lemo", "cluster-submit", "127.0.0.1:1", "--query-native-plan-file", "/does-not-exist",
             "--query-principal", "reader", "--query_partitions", count}, "query_partitions must be in 1..4096");

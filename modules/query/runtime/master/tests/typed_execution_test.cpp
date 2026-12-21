@@ -44,10 +44,6 @@ namespace {
 using namespace lemo;
 namespace fs = std::filesystem;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-Expression column(uint32_t input, const ColumnField &field) {
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,input,field.id,{},field.name,0,{}});
-}
-
 
 // Bind each computation independently; keep the original four-Stage 3/5-bucket
 // work definition instead of letting the distributed compiler choose a topology.
