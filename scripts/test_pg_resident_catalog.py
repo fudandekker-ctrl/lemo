@@ -77,7 +77,8 @@ RESULT_DEADLINES = {
 }
 
 PARTITION_CASES = {f'{shape}_{aqe}': (shape, aqe)
-                   for shape in ('uniform', 'skew', 'small_files') for aqe in ('off', 'on')}
+                   for shape in ('uniform', 'skew', 'small_files', 'low_cardinality', 'high_cardinality')
+                   for aqe in ('off', 'on')}
 
 GROUP_CASES = {f'{shape}_{name}': (shape, target)
                for shape in ('single', 'even', 'uneven')
@@ -229,7 +230,7 @@ def main():
         elif case in PARTITION_CASES:
             from initial_shuffle_partitions import prepare_input, measure
             shape, aqe = PARTITION_CASES[case]
-            expected, files = prepare_input(table, arrow, shape)
+            dataset = prepare_input(table, arrow, shape)
         else:
             table.append(pa.Table.from_pylist([{'amount':10,'key':1,'label':'你好'},{'amount':20,'key':2,'label':'two'},{'amount':None,'key':None,'label':'null'}],schema=arrow))
         if case in SCAN_POLICIES:
@@ -330,7 +331,7 @@ def main():
             measure_coalescing(root, query, records, case, mode, dataset)
             return
         if case in PARTITION_CASES:
-            measure(root, query, records, case, expected, files)
+            measure(root, query, records, case, dataset, worker_pids)
             return
         if case in RESULT_DEADLINES:
             query('SET trace = on')

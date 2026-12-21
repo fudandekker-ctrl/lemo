@@ -1,6 +1,6 @@
 # 查询自适应决策与验收
 
-**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split)、[D13 本地 Shuffle 读取](#local-read)、[D14 小块批量拉取](#batch-fetch) 与 [D15 Worker 并发准入](#worker-admission) 在本地小数据范围内保留现状。首轮已评估全部 15 项决策，均保留现状。评估中、待验收和已完成各 0 项。B01 属于正确性修复，不计入决策总数。尚无证据支持更改查询分区数或 AQE 的默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已修复并复验。[D01 初始 Shuffle 分区数](#first)、[D02 扫描行组切分](#row-groups)、[D03 小文件合并](#packing)、[D04 Join 顺序搜索](#join-budget)、[D05 初始广播选择](#initial-broadcast)、[D06 聚合阶段](#aggregate-stages)、[D07 动态分区裁剪](#dpp-cost)、[D08 扫描运行时过滤](#scan-runtime-filter)、[D09 Shuffle 读分区合并](#shuffle-coalescing)、[D10 物化后 Join 修订](#adaptive-broadcast)、[D11 Join 倾斜拆分](#skew-join)、[D12 Rebalance 拆分](#rebalance-split)、[D13 本地 Shuffle 读取](#local-read)、[D14 小块批量拉取](#batch-fetch) 与 [D15 Worker 并发准入](#worker-admission) 在本地小数据范围内保留现状。首轮已评估全部 15 项决策，均保留现状。[D01 百万行复测](#first-release)仍支持默认 2。评估中、待验收和已完成各 0 项。B01 属于正确性修复，不计入决策总数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
@@ -66,7 +66,7 @@
 
 **现状。** [PG 入口](../../modules/frontend/postgres/src/pg/resident.c)把未指定值和显式 2 都落为同一个整数，[调用方](../../modules/frontend/postgres/src/pg/runtime.c)按值提交，[简单计划缓存](../../modules/frontend/postgres/src/pg/simple_plan.c)也比较这个数。[规划入口](../../modules/query/integration/src/native_read_planning.cpp)将其用于叶子默认并行度、小文件装箱、Join 选择和分布要求。实际 Exchange 可能因单分区要求或复用而与 H01 不同。[调度器](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)统计可调度的存活 Worker 总槽位，不能当作当前空闲槽位。[读分区合并](../../modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp)发生在取得物化统计之后，不能靠合并恢复写出时缺失的并行度。
 
-**取舍。** 这批小聚合维持默认 2，保留现有显式设置和 AQE。没有一档更大的桶数达到预先设定的筛选条件。同一场景四轮至少三轮快于 2 桶且请求耗时中位数下降至少 10%，其他场景中位耗时回退不超过 5%，才值得进一步验证。最接近的均匀输入关 AQE、4 桶中位耗时降了 8.6%，仅一轮更快。未测试 1 桶或大规模输入，不能推断 2 是全局最优值。
+**首轮取舍。** 这批小聚合维持默认 2，保留现有显式设置和 AQE。没有一档更大的桶数达到预先设定的筛选条件。同一场景四轮至少三轮快于 2 桶且请求耗时中位数下降至少 10%，其他场景中位耗时回退不超过 5%，才值得进一步验证。最接近的均匀输入关 AQE、4 桶中位耗时降了 8.6%，仅一轮更快。首轮未测试 1 桶或大规模输入，不能推断 2 是全局最优值。
 
 **实验条件。** [正式入口](../testing/runner.md#初始-shuffle-分区数对照)报告 `20261221T050751Z-db07bb78` 的 `pg_initial_shuffle_partitions` 六项通过。该轮 runner 自测另有 PG 覆盖率清单计数失败。基于 `3cfe358a4` 的 Debug 主程序 `161180934801`、PG 模块 `94d7a49e086a`，本机 macOS arm64、10 逻辑 CPU、16 GiB，双 Worker 各 2 槽、4 引擎线程、512,000,000 字节共享引擎预算。未独占主机，未控制页缓存。各场景分开生成确定性输入，比较仅限同行。每行固定同一 Iceberg 快照，关闭 S02，执行 [65,536 行按键计数与求和](../../scripts/initial_shuffle_partitions.py)，只改变 H01。均匀和约九成输入为同一键的热点场景各 4 个文件，小文件场景 16 个文件。每次结果与独立 Python 计数、求和预期相符。
 
@@ -83,7 +83,27 @@
 
 **机制证据。** 每档诊断均见一个真实 Hash Exchange，4 或 16 个扫描任务与文件数一致，四档均读到全部桶的块。关闭 AQE 时最终读取任务数等于桶数，开启时均为 1。均匀输入和热点输入都先聚合成 1,028 行，小文件为 4,112 行。热点在局部聚合后已被压缩，不支持对倾斜 Shuffle 的结论。2 桶增至 16 桶，均匀输入写出 18,428 → 79,819 字节，小文件写出 73,449 → 319,275 字节。AQE 合并读取不能撤销已发生的写入。小文件开启 AQE 的单次诊断中最长 Task 从 11.6 增至 124.2 毫秒，缺少关键路径、峰值与 DuckDB spill 证据，不能将全部耗时变化归因于写出。
 
-**重开条件。** 出现局部聚合后依然很大的中间结果、持续空闲的执行槽位或可复现的内存压力时，在相同扫描域用 Release 重新测量，补足每个读取任务的输入、峰值、spill 与并发代价。优先核对 Exchange 前的中间结果估算，不能直接用扫描输入字节或执行后统计代替。若收益可重复，先解决默认 2 与显式 2 的来源区分，未知估算沿用现有配置。不得复用数值 2 表示自动或新增第二个分区数名称。
+<a id="first-release"></a>
+### 百万行 Release 复测
+
+**决策。** 保留默认 2 和显式设置。按首轮门槛逐行比较，10 个场景中没有一个更大档位达到四轮三胜且中位耗时下降至少 10%。高基数开启 AQE 时，4 桶从 227.25 ms 降至 219.13 ms，降幅 3.57%，四轮只赢两轮。同一档在均匀输入关闭 AQE 时回退 5.77%。未调整默认值或新增算法。
+
+**实验条件。** [正式入口](../testing/runner.md#初始-shuffle-分区数对照)报告 `20261221T115202Z-442c0707`，基于 `8fca78c56` 的本机 Release（-O3），主程序、PG 模块和[实验脚本](../../scripts/initial_shuffle_partitions.py)的 SHA-256 前缀依次为 `48866b151d95`、`a9109fdeb0a3`、`9ffcb5178126`。硬件、双 Worker 预算、禁用 S02、单会话、预热和四轮交替顺序同首轮。只在同行比较，不与 Debug 比速度。每行独立建表，同形状开关 AQE 的 Parquet 摘要一致。10 个用例各执行 4 次预热、16 次计时和 4 次独立诊断，全部通过结果检查。
+
+新增两组各 1,048,576 行、4 个文件。金额序列相同，每个文件的前 257 个键各出现一次，其余键在低基数组重复使用另 257 个值，在高基数组全局唯一。对首轮 SQL 加 `HAVING count(*) = 4`，两组都返回相同的 257 行。每次按键核对计数与金额求和。高低基数会改变文件编码和扫描成本，不能把两组耗时差都归因于 Shuffle。
+
+| 输入 · AQE | 2 桶 ms | 4 桶 ms | 8 桶 ms | 16 桶 ms | 诊断读取任务数（依次） | 目录后缀 |
+|---|---:|---:|---:|---:|---|---|
+| 低基数 · 关 | 181.85 | 186.79 | 204.10 | 232.66 | 2 / 4 / 8 / 16 | `h6fj9em_` |
+| 低基数 · 开 | 187.68 | 190.29 | 199.31 | 201.71 | 1 / 1 / 1 / 1 | `aflckpi6` |
+| 高基数 · 关 | 244.34 | 243.78 | 254.36 | 292.19 | 2 / 4 / 8 / 16 | `whh7pl8j` |
+| 高基数 · 开 | 227.25 | 219.13 | 229.37 | 233.99 | 2 / 4 / 6 / 5 | `oq4lj0ln` |
+
+表中耗时为关闭 trace 的客户端请求中位数。逐轮样本、计划、读取任务耗时和按块关联的读取字节见同一目录规则下的 `initial-shuffle.json` 和 `plan-*.txt`。本地报告目录的 `d01.html` 展开全部十组对照和诊断时间线。高基数开启 AQE 的 4 桶预热曾合并为 3 个读取任务，四次计时和诊断均为 4 个，不能把初始桶数当成实际并行度。
+
+**诊断。** 低基数局部输出 2,056 行，高基数仍有 1,048,576 行。2 桶增至 16 桶，两组写出分别从 29,492 增至 92,196 B、从 9,542,866 增至 10,133,919 B。高基数关闭 AQE 时最长读取任务从 27.44 降至 9.70 ms，但请求中位耗时回退 19.59%。局部任务变短未带来端到端收益。双 Worker 合计 RSS 的采样峰值在低基数组为 187.7–196.8 MiB，高基数组为 345.7–363.8 MiB。每档诊断只有 2–3 次完整采样，均未观察到非零溢写文件，不能排除瞬时溢写。未测多查询竞争、跨机传输和 1 桶。
+
+**重开条件。** [逻辑聚合估算](../../modules/query/catalyst/src/plans/logical/stats_estimation/aggregate_estimation.cpp)要求子计划行数和分组列计数统计，计算全局组数。同一个键可在多个扫描任务中各写一份局部结果。不能直接用全局组数、扫描输入行数或事后统计决定写出桶数。若有持续读取拖尾、空闲槽位或可复现的内存压力，先核对规划时可用的局部输出行数和状态宽度估算，在相同预算下补测并发代价。若收益可重复，先区分默认 2 与显式 2，未知估算沿用现有配置。不得复用数值 2 表示自动或新增第二个分区数名称。
 
 **上游对照。** Spark 4.0.1 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L1339-L1362) 区分初始数与合并后分区。DuckDB 2.0.0 [RadixHTConfig](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/radix_partitioned_hashtable.cpp) 按线程选初始位数，外存分区考虑内存和页成本，核对了 `external_repartition_radix_grow.test_slow` 的低内存用例说明。这是算子内部机制。Doris 3.0.3-rc01 [Coordinator](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/qe/Coordinator.java#L1740-L1758) 区分并行配置与扫描实例，[CoordinatorTest](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/qe/CoordinatorTest.java#L91-L163) 在共置 Join 场景检查实例数受可用桶限制。只借鉴容量与工作量分开观察的做法，没有将实例数或引擎内部位数映射成 H01。
 
