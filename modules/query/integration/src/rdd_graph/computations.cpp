@@ -1645,11 +1645,10 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 }
                 p::FragmentRequest sort_request;sort_request.identity=identity;sort_request.session=session;
                 sort_request.kind=p::PhysicalNodeKind::Sort;sort_request.node=sorted;
-                // Match the output codec's actual Final Hash domain for every
-                // tuple width, including the existing single-key path.
-                sort_request.hash_lineage = (ordered_shj && request.hash_lineage) ||
-                    (sort_aggregate && (request.hash_lineage ||
-                        aggregate->phase_binding()->inherits_group_hash() ||
+                // The per-partition Sort must carry the same requested Hash
+                // proof as its core, including a broadcast Join's streamed side.
+                sort_request.hash_lineage = request.hash_lineage ||
+                    (sort_aggregate && (aggregate->phase_binding()->inherits_group_hash() ||
                         (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding())));
                 sort_request.synthetic_order=order;sort_request.output_schema=output_schema;
                 sort_request.require_inline_inputs = ordered_shj;

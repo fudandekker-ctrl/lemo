@@ -1183,6 +1183,7 @@ void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableD
     std::cout<<"CBO three-source off/on/unknown plus on replay: 4 executions, "<<total_selected<<" selected Tasks\n";
 }
 
+enum class BroadcastGrouping { None, Stream, Build };
 struct ComputedMergeCase {
     bool aggregate = false;
     bool different_key = false;
@@ -1190,6 +1191,7 @@ struct ComputedMergeCase {
     bool grouped_final = false;
     bool cleanup_off = false;
     bool left_outer = false;
+    BroadcastGrouping broadcast = BroadcastGrouping::None;
 };
 // Reuse the ordinary MERGE-hint planner and the real fixed-source/Worker path.
 Built compile_computed_merge(const TableDefinition &left, const TableDefinition &right,
@@ -1206,7 +1208,8 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         result->owner_closed = true;
         return std::move(*result);
     }
-    const auto [aggregate, different_key, empty, grouped_final, cleanup_off, left_outer] = scenario;
+    const auto [aggregate, different_key, empty, grouped_final, cleanup_off, left_outer, broadcast] = scenario;
+    const bool with_broadcast = broadcast != BroadcastGrouping::None;
     auto access = e::CurrentAccess::get();
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
@@ -1264,7 +1267,16 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     if (grouped_final) {
         check(!aggregate, "grouped Final fixture requires the actual Join as its input");
         auto &child = query.native_blocks[0];
-        const auto group = different_key ? bind_column(2, "r", right.schema, "value") : key;
+        if (with_broadcast) {
+            query.relational->relations.push_back({3, "computed_build", "b", bound});
+            child.inputs.push_back({3, 0, "b", right.schema});
+            child.joins.push_back({3, 0, 0, NativeJoinKind::Inner, {}});
+            child.joins.push_back({0, 3, 4, NativeJoinKind::Inner, comparison_expression("=",
+                key, bind_column(3, "b", right.schema, "key"))});
+            child.join_root = 5;
+        }
+        const auto group = broadcast == BroadcastGrouping::Build ? bind_column(3, "b", right.schema, "key") :
+            different_key ? bind_column(2, "r", right.schema, "value") : key;
         child.aggregation = true;
         child.groups = {group};
         child.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
@@ -1290,12 +1302,13 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         query.native_root = 2;
     }
     auto logical = build_catalyst_query(*connection, query,
-        make_native_fixed_read_builder(access, {{"computed_left", left}, {"computed_right", right}}));
+        make_native_fixed_read_builder(access, {{"computed_left", left}, {"computed_right", right}, {"computed_build", right}}));
     const auto public_output = logical->output();
-    logical = logical->transform_up([](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
+    logical = logical->transform_up([with_broadcast](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
         if (const auto join = cast<c::Join>(node))
             return make<c::Join>(join->left(), join->right(), join->join_type(), join->condition(),
-                c::JoinHint{{}, c::HintInfo{c::SHUFFLE_MERGE}});
+                c::JoinHint{{}, c::HintInfo{with_broadcast && cast<c::Join>(join->left()) ?
+                    c::BROADCAST : c::SHUFFLE_MERGE}});
         return node;
     });
     auto qe = session->execute_plan(logical);
@@ -1310,7 +1323,7 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         check(bool(final), "Join grouping must retain its actual aggregate consumer");
         const auto phase = final->phase_binding();
         const bool complete = phase->phase() == c::AggregateMode::Complete;
-        const bool local = !different_key && !left_outer;
+        const bool local = !different_key && !left_outer && broadcast != BroadcastGrouping::Build;
         check(complete ? local && !cleanup_off : phase->phase() == c::AggregateMode::Final,
             "only the existing optional sorted rewrite may replace local Partial/Final with Complete");
         if (!complete)
@@ -1321,6 +1334,13 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
                 "local aggregation must preserve its complete grouped Hash certificate");
             auto input = complete ? final->parent() : phase->local_partial_producer()->parent();
             while (const auto narrow = cast<NativeNarrowPlanningRDD>(input)) input = narrow->parent();
+            if (with_broadcast) {
+                const auto bhj = cast<NativeBroadcastJoinPlanningRDD>(input);
+                check(bhj && !bhj->region()->output_ordering().empty() && bhj->get_num_partitions() == 4,
+                    "stream grouping must consume an ordered, four-partition broadcast Join");
+                input = bhj->stream();
+                while (const auto narrow = cast<NativeNarrowPlanningRDD>(input)) input = narrow->parent();
+            }
             const auto producer = cast<NativeJoinPlanningRDD>(input);
             check(producer && cast<e::joins::SortMergeJoinExec>(producer->region()) &&
                 input->get_num_partitions() == final->get_num_partitions(),
@@ -1430,28 +1450,52 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
             }
         }
     }
-    for (unsigned mode : {0U, 1U, 2U, 3U, 4U}) {
+    for (unsigned mode : {0U, 1U, 2U, 3U, 4U, 5U, 6U}) {
         ComputedMergeCase scenario;
         scenario.grouped_final = true;
         scenario.cleanup_off = mode != 0;
         scenario.empty = mode == 2;
         scenario.different_key = mode == 3;
         scenario.left_outer = mode == 4;
+        if (mode == 5) scenario.broadcast = BroadcastGrouping::Stream;
+        if (mode == 6) scenario.broadcast = BroadcastGrouping::Build;
         const auto built = compile_computed_merge(left, right, scenario);
         check(built.owner_closed && built.runtime.expired(),
             "SMJ grouped Final artifact retained its planning owner");
-        size_t exchanges = 0;
+        size_t exchanges = 0, broadcasts = 0;
         for (const auto &stage : built.execution.query.stages)
             for (const auto &exchange : stage.exchanges) {
+                if (exchange.kind == ExchangeKind::Broadcast) {
+                    ++broadcasts;
+                    continue;
+                }
                 check(exchange.kind == ExchangeKind::Hash,
                     "SMJ grouped Final inserted an unrelated Exchange");
                 ++exchanges;
             }
-        check(exchanges == (scenario.different_key || scenario.left_outer ? 3U : 2U),
-            "Inner SMJ must retain two input Shuffles; incompatible grouping and outer Join retain Final materialization");
-        const std::string group = scenario.different_key ? "r.value" : "l.key";
+        const bool with_broadcast = scenario.broadcast != BroadcastGrouping::None;
+        const bool build_key = scenario.broadcast == BroadcastGrouping::Build;
+        check(broadcasts == (with_broadcast ? 1U : 0U), "grouped Join lost its actual broadcast build");
+        check(exchanges == (scenario.different_key || scenario.left_outer || build_key ? 3U : 2U),
+            "only a certified stream grouping may reuse the SMJ input distribution");
+        if (scenario.broadcast == BroadcastGrouping::Stream) {
+            // The local Sort must not make a contradictory Hash layout valid.
+            auto invalid = static_cast<const ExecutionPlan &>(built.execution.query);
+            for (auto &stage : invalid.stages)
+                for (auto &exchange : stage.exchanges)
+                    if (exchange.kind == ExchangeKind::Hash) ++exchange.buckets;
+            bool rejected = false;
+            try {
+                (void)validate_plan(invalid);
+            } catch (const std::invalid_argument &error) {
+                rejected = std::string(error.what()).find("exchange/task layout mismatch") != std::string::npos;
+            }
+            check(rejected, "stream grouping accepted an Exchange inconsistent with its actual writer");
+        }
+        const std::string group = build_key ? "b.key" : scenario.different_key ? "r.value" : "l.key";
         const auto expected = "SELECT " + group + ",count(*) FROM " + left_sql + " l " +
             (scenario.left_outer ? "LEFT JOIN " : "JOIN ") + right_sql + " r ON l.key=r.key" +
+            (with_broadcast ? " JOIN " + right_sql + " b ON l.key=b.key" : "") +
             (scenario.empty ? " WHERE l.key=-999" : "") + " GROUP BY " + group;
         const auto expected_rows = oracle.query(expected);
         check(scenario.empty ? expected_rows.rows == 0 : expected_rows.rows > 0,

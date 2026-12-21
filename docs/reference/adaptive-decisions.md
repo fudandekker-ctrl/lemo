@@ -1,13 +1,13 @@
 # 查询自适应决策与验收
 
-**当前结论**　先解决 [B01 关闭 AQE 时 Q64 规划失败](#b01)，再评估 [D01 初始 Shuffle 分区数](#first)。候选 15 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 0 项。参数表已重新打开 A01 的验收。尚无证据支持更改默认值。
+**当前结论**　[B01 关闭 AQE 时 Q64 规划失败](#b01) 已在本地修复并复验。下一项建议评估 [D01 初始 Shuffle 分区数](#first)。候选 15 项，评估中 0 项，待验收 0 项，已完成 0 项，保留现状 0 项。B01 属于正确性修复，不计入候选数。尚无证据支持更改查询分区数或 AQE 的默认值。
 
 本页由查询规划、执行与资源模块共同维护，回答哪些选择值得随输入变化、依据是什么、何时可以交付。维护单位是决策，一个决策可以关联多个[查询参数](query-parameters.md)。先判断现有规则能否满足需求，再决定是否增加能力。
 
-[本地基线](#baseline) · [阻塞项](#b01) · [候选清单](#decisions) · [首项实验](#first) · [上游依据](#sources) · [单项验收](#acceptance)
+[本地基线](#baseline) · [B01 复验](#b01) · [候选清单](#decisions) · [首项实验](#first) · [上游依据](#sources) · [单项验收](#acceptance)
 
 <a id="baseline"></a>
-## 本地正确性基线
+## 修复前的本地正确性基线
 
 `cbc87c334249b7af1cb15d67665900c1555fb3a5`，macOS arm64，单机 10 个逻辑 CPU、16 GiB 内存，PG 常驻入口、双 Worker，默认查询分区数 2。沿用[本地 TPC-DS 入口](../testing/runner.md#本地-tpc-ds-功能观测)，SF 0.01，24 张表共 278,020 行，源 Parquet 共 7,256,010 字节。两次独立启动，按 Q01–Q99 顺序各一轮，先开后关，无单独预热，未开启 trace，SQL、任务和准入各 60 秒。背景负载与缓存未隔离。
 
@@ -23,11 +23,18 @@
 <a id="b01"></a>
 ## B01　关闭 AQE 时 Q64 规划失败
 
-**L2 专项分析，待分配，待同步总览。** A01 的既有测试仍成立，关闭路径的合法计划验收因本次反例重开。全组与新服务单跑（`LEMO_TPCDS_QUERY_IDS=64`、`LEMO_TPCDS_AQE=off`，报告 `20261221T040523Z-07d27912`）均编译通过，Master 在规划阶段以 `0A000` 拒绝。两次均指向生产者 Stage 94，format 39，scope 1，输出来源记录为 0。DuckDB 参考查询成功且为空，关闭组没有可比较的执行结果。已排除对前 63 条查询历史的必要依赖。
+**修复范围。** 基线与主干 `20dba0710` 均在关闭 AQE 时复现。PG 编译成功，Master 在规划阶段报 `0A000`。[分组布局校验](../../modules/query/plan/src/typed_execution.cpp)要求实际分组键能回溯至完整的 Hash 分布。原版 Q64 在本数据上返回空集，另用非空输入验证分组结果。
 
-[分组布局检查](../../modules/query/plan/src/typed_execution.cpp)沿生产者输出列查找输入来源，无法证明完整 Hash 分组时抛出 `NativePartitionProofUnavailable`。错误位置不能证明生产者一定遗漏了映射，也可能是规划器使用了不成立的分布保证。[历史单键对照](../work-items/hash-distribution-satisfaction.md)对应不同制品。
+| 暴露位置 | 问题与处理 |
+|---|---|
+| Stage 94，局部 Sort，没有列来源记录 | 有序广播 Join 的核心请求了分区证明，后接的局部 Sort 没有同步请求。现在沿用既有按绑定列核验的排序编码，未要求证明时不额外生成 |
+| 补齐 Sort 后的 Stage 51，广播 Join | 规划时可用构建侧等值键代替探测侧路由键，原生片段却只认证探测侧来源。原生读取规划器停用该扩展，保留探测侧分布，构建侧分组可能增加一次 Shuffle。详见[原生读取的分区证明](spark-plan.md#broadcasthashjoinexec-与-hashedrelationbroadcastmode) |
 
-**下一步只查这一项。** 由规划与执行计划模块对照开关两侧的最终物理分布、Exchange 及[编译交接](../design/planning/compilation.md)中的输出列映射。找到第一处证据不一致、明确合法的保守路径和最小非空反例后，再评审修复范围。不得跳过校验或强开 AQE。关闭条件为原版 Q64 两侧均匹配、非空多桶含重复和 NULL 的聚合结果正确、错误分布仍被拒绝，并复验受影响查询。
+**依据。** Spark 4.0.1 的 [SortExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala#L49-L56) 保留子分区，[BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala#L72-L81) 允许关闭等值分区扩展，[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L65-L82) 为未满足的分布补 Exchange。核对了 BroadcastJoinSuite 的探测侧 Hash 展开、PlannerSuite 的不兼容分布及 SortSuite 的排序用例入口，未运行上游测试。原生执行不新增等值证明能力，不跳过实际桶域检查。
+
+**本地验收。** 基于 `20dba0710` 的修复制品（lemo `161180934801`、PG 模块 `94d7a49e086a`）沿用上述 SF 0.01 输入和严格比较，先关后开各一轮。关闭组 `20261221T044028Z-55793d04`、开启组 `20261221T044246Z-c000b6bb` 均为 99/99，90 条按序、9 条按袋匹配，两组输出文件逐一相同。原始记录分别为 `runs/tpcds-local-hwcqndnx/observation/report.json` 和 `runs/tpcds-local-1qr70mxu/observation/report.json`。只用于正确性判断。
+
+[双 Worker 对照](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)（`native_sort_merge_join_rdd_execution`，`20261221T044606Z-53a20b0b`）用含 NULL 和重复键的输入执行四分区 Sort Merge Join、广播 Join、分组计数。按探测侧键分组保留两个 Hash Exchange，按构建侧键分组需要三个。各执行两次，以 DuckDB 双向 EXCEPT ALL 检查结果，并要求篡改桶数后拒绝计划。
 
 <a id="decisions"></a>
 ## 哪些决策值得自适应

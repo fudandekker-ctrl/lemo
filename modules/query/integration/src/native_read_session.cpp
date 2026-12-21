@@ -613,6 +613,9 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     if (sql_conf->contains("spark.sql.requireAllClusterKeysForCoPartition"))
         preparations.requirements.shuffle_spec.require_all_cluster_keys_for_co_partition = sql_conf->require_all_cluster_keys_for_co_partition();
     options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
+    // Native broadcast lineage authenticates only direct streamed fields.
+    // A build-side equivalent is not a route witness for a later aggregate.
+    options.planner.join_selection.broadcast_hash_join.output_partitioning_expand_limit = 0;
     auto &join_selection = options.planner.join_selection.join_selection;
     if (conf.get()->contains("spark.sql.autoBroadcastJoinThreshold"))
         join_selection.auto_broadcast_join_threshold = conf.get()->auto_broadcast_join_threshold();
