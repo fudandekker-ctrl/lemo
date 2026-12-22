@@ -871,6 +871,13 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
                 candidate->actual()->mode()==e::window::WindowGroupLimitMode::Final &&
                 candidate->get_num_partitions()==4 && local->get_num_partitions()==3,
                 "WindowGroupLimit lost its actual Partial/Hash/Final RDD domains");local->validate();
+            const auto partial_inputs = local->task_inputs();
+            const auto final_inputs = candidate->task_inputs();
+            check(partial_inputs.size() == 1 && partial_inputs.front().owner == local->parent() &&
+                partial_inputs.front().boundary == local->actual()->child() &&
+                final_inputs.size() == 1 && final_inputs.front().owner == reader &&
+                final_inputs.front().boundary == candidate->actual()->child()->children()[0],
+                "WindowGroupLimit confused the local parent with the final Hash reader");
             const auto inputs=ordinary->task_inputs();
             check(inputs.size()==1 && inputs[0].owner==candidate,
                 "ordinary Window Task cutoff bypassed Final candidate filtering");

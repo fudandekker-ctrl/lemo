@@ -176,6 +176,13 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool limit_body=limit && region.root==region.boundary;
         const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary);
         const bool candidate_body=candidate && region.root==candidate;
+        NativeRDDTaskInput candidate_input;
+        if (candidate_body) {
+            // task_inputs validates both the candidate and its actual Partial/Final lineage.
+            const auto inputs = candidate->task_inputs();
+            require(inputs.size() == 1, "WindowGroupLimit lost its exact Task cutoff");
+            candidate_input = inputs.front();
+        }
         const auto candidate_reader=candidate_body?candidate->hash_reader():e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary);
         const bool window_body=window && region.root==window;
@@ -282,7 +289,6 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             for(size_t i=0;i<layout->business_attributes().size();++i)
                 value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
         } else if(candidate_body) {
-            candidate->validate();
             value_references=pass_through(candidate->region()->output(),input_columns);
         } else if(window_body) {
             const auto &binding=*window->window_binding();
@@ -885,7 +891,6 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.kind = p::PhysicalNodeKind::Generator;
                 request.selected_node = std::make_shared<p::GeneratorNode>(description, std::move(spec));
             } else if(candidate_body) {
-                candidate->validate();
                 const auto &actual=*candidate->actual();
                 const auto &input=description.inputs.front();
                 const auto &parent=outputs.at(region.parents.at(0));
@@ -1479,9 +1484,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         } else if(local_after_cutoff)
             selection=NativeRDDRegionSelection{region.root,{{region.boundary_node,region.boundary,outputs.at(region.parents[0]).schema}}};
         else if(candidate_body) {
-            const auto inputs=candidate->task_inputs();
-            require(inputs.size()==1,"WindowGroupLimit lost its exact Task cutoff");
-            selection=NativeRDDRegionSelection{region.root,{{inputs[0].boundary,inputs[0].owner,
+            selection=NativeRDDRegionSelection{region.root,{{candidate_input.boundary,candidate_input.owner,
                 outputs.at(region.parents[0]).schema}}};
         } else if(window_body) {
             require(window->window_binding()->input_layout()->storage_schema()==outputs.at(region.parents[0]).schema,
