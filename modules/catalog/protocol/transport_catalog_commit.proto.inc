@@ -118,6 +118,41 @@ message MetadataRead {
   // Optional sum of record counts for exactly the returned file occurrences.
   optional uint64 selected_file_rows = 13;
 }
+// Trusted whole-table BIGINT approx_count_distinct on a pinned managed read.
+message MetadataNdvPlan {
+  MetadataRead input = 1;
+  string version = 2;
+  bool enabled = 3;
+  uint64 max_rows = 4;
+  uint64 max_files = 5;
+  repeated uint32 key_fields = 6;
+  repeated uint32 other_fields = 7;
+}
+message MetadataNdvDecision {
+  enum Reason {
+    UNSPECIFIED = 0;
+    DISABLED = 1;
+    CANCELLED = 2;
+    INVALID_INPUT = 3;
+    EMPTY = 4;
+    ROW_BUDGET = 5;
+    FILE_BUDGET = 6;
+    NO_ELIGIBLE_FIELD = 7;
+    CACHED = 8;
+    UNUSABLE_CACHE = 9;
+    COLLECT = 10;
+  }
+  Reason reason = 1;
+  uint32 field_id = 2;
+}
+message MetadataNdvPublication {
+  MetadataRead input = 1;
+  string version = 2;
+  uint32 field_id = 3;
+  optional uint64 rows = 4;
+  optional uint64 non_null = 5;
+  optional uint64 estimate = 6;
+}
 message MetadataFile {
   string query = 1;
   uint32 stage = 2;
@@ -379,6 +414,8 @@ service Metadata {
   rpc LoadView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
   rpc LoadCurrentView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
   rpc CommitViewDefinition(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
+  rpc PlanNdv(.lemo.wire.MetadataNdvPlan) returns (.lemo.wire.MetadataNdvDecision);
+  rpc PublishNdv(.lemo.wire.MetadataNdvPublication) returns (.lemo.wire.Empty);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);
   rpc CommitReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);
   rpc AbortReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);

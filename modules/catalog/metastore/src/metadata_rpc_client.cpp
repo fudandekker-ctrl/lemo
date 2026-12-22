@@ -73,6 +73,44 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
     metadata_client_detail::NativeRpc rpc;
     return metadata_client_detail::Operations<metadata_client_detail::NativeRpc>(endpoint_,rpc).create(t,op,schema);
 }
+metadata::NdvDecision MetadataClient::plan_ndv(const MetadataRead &read, const std::string &version,
+                                                const metadata::NdvPolicy &policy, const CancellationContext &cancel) {
+    wire::MetadataNdvPlan q;
+    *q.mutable_input() = protobuf::to_wire(read);
+    q.set_version(version);
+    q.set_enabled(policy.enabled);
+    q.set_max_rows(policy.max_rows);
+    q.set_max_files(policy.max_files);
+    for (auto field : policy.key_fields) q.add_key_fields(field);
+    for (auto field : policy.other_fields) q.add_other_fields(field);
+    metadata_client_detail::NativeRpc rpc;
+    const auto result = metadata_client_detail::exchange<wire::MetadataNdvDecision>(
+        rpc, endpoint_, q, &wire::Metadata::Stub::PlanNdv, 300000, cancel);
+    const auto requested = [&](const auto &fields) {
+        return std::find(fields.begin(), fields.end(), result.field_id()) != fields.end();
+    };
+    if (result.reason() < wire::MetadataNdvDecision::DISABLED || result.reason() > wire::MetadataNdvDecision::COLLECT ||
+        (result.reason() == wire::MetadataNdvDecision::COLLECT ?
+            (!policy.enabled || !result.field_id() || (!requested(policy.key_fields) && !requested(policy.other_fields))) :
+            result.field_id() != 0))
+        throw MetadataError(MetadataErrorCode::IO, "invalid NDV decision");
+    return {static_cast<metadata::NdvReason>(result.reason()), result.field_id()};
+}
+
+void MetadataClient::publish_ndv(const MetadataRead &read, const std::string &version, uint32_t field_id,
+                                 const metadata::NdvSample &sample, const CancellationContext &cancel) {
+    wire::MetadataNdvPublication q;
+    *q.mutable_input() = protobuf::to_wire(read);
+    q.set_version(version);
+    q.set_field_id(field_id);
+    q.set_rows(sample.rows);
+    q.set_non_null(sample.non_null);
+    q.set_estimate(sample.estimate);
+    metadata_client_detail::NativeRpc rpc;
+    (void)metadata_client_detail::exchange<wire::Empty>(
+        rpc, endpoint_, q, &wire::Metadata::Stub::PublishNdv, 300000, cancel);
+}
+
 MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision,const std::string &expected_id,
                                                     std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
                                                     const CancellationContext &cancelled) {

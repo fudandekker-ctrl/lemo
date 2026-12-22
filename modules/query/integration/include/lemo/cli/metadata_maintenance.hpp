@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <functional>
 #include <memory>
 
@@ -9,6 +10,13 @@ struct Endpoint;
 class ClusterQueryService;
 class MetadataReadManager;
 struct StatementPlan;
+struct TableDefinition;
+// The read owner keeps the dedicated pin until participating workers drain.
+// Execute must run the full unfiltered scan and return only its selected final row.
+using NdvExecution = std::function<metadata::NdvSample(const TableDefinition &, size_t, const CancellationContext &)>;
+metadata::NdvDecision collect_managed_ndv(MetadataClient &, const MetadataRead &, const std::string &version,
+                                         const metadata::NdvPolicy &, const NdvExecution &,
+                                         const CancellationContext & = {});
 struct MetadataMaintenanceOptions {
     std::string source, principal;
     std::optional<int64_t> partition;

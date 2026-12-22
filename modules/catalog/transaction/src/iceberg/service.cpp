@@ -2653,6 +2653,61 @@ struct Service::Impl : wire::Metadata::CallbackService {
             take(lemo::metadata::CommitViewDefinition(*warehouse, *catalog_store, view.ns, view.name, file, new_definition, expected));
         }); }, RpcDispatch::Control);
     }
+    NdvDecision plan_ndv(const MetadataRead &read, const std::string &version, const NdvPolicy &policy,
+                                  const std::function<bool()> &cancelled) {
+        std::optional<NdvScope> scope;
+        return choose_ndv(read, policy, cancelled, [&](uint32_t id) -> SqliteStore::NdvProbe {
+            // Validate the entire schema and file bag once. Each probe independently
+            // fences the pin and head, even if a concurrent commit followed describe.
+            if (!scope) scope = ndv_scope(read, id, version);
+            if (!scope) return {};
+            auto key = scope->key;
+            key.field_id = static_cast<int32_t>(id);
+            return take(scope->store->probe_ndv(key));
+        });
+    }
+
+    void publish_ndv(const MetadataRead &read, const NdvEstimate &candidate, uint64_t rows, uint64_t nulls,
+                     const std::function<void()> &cancel = {}) {
+        const auto scope = ndv_scope(read, candidate.identity.field_id, candidate.identity.version);
+        if (!scope) throw MetadataError(MetadataErrorCode::Conflict, "NDV requires a complete current BIGINT input");
+        if (rows != static_cast<uint64_t>(scope->key.rows) ||
+            Ndv::estimate(candidate, scope->identity, rows, nulls).kind() != NdvKind::Approximate)
+            throw MetadataError(MetadataErrorCode::Validation, "NDV evidence does not match the complete input");
+        if (cancel) cancel();
+        take(scope->store->publish_ndv(scope->key, {static_cast<int64_t>(nulls), static_cast<int64_t>(candidate.value)}));
+    }
+
+    grpc::ServerUnaryReactor *PlanNdv(grpc::CallbackServerContext *context,
+            const wire::MetadataNdvPlan *request, wire::MetadataNdvDecision *response) override {
+        return rpc_server->dispatch(context, [this, context, request, response] { checked([&] {
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->has_input(), "invalid NDV plan request");
+            NdvPolicy policy{request->enabled(), request->max_rows(), request->max_files(),
+                             {request->key_fields().begin(), request->key_fields().end()},
+                             {request->other_fields().begin(), request->other_fields().end()}};
+            const auto decision = plan_ndv(protobuf::from_wire(request->input()), request->version(), policy,
+                                           [context] { return context->IsCancelled(); });
+            response->set_reason(static_cast<wire::MetadataNdvDecision::Reason>(decision.reason));
+            response->set_field_id(decision.field_id);
+        }); }, RpcDispatch::Control);
+    }
+
+    grpc::ServerUnaryReactor *PublishNdv(grpc::CallbackServerContext *context,
+            const wire::MetadataNdvPublication *request, wire::Empty *) override {
+        return rpc_server->dispatch(context, [this, context, request] { checked([&] {
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->has_input() && request->has_rows() &&
+                    request->has_non_null() && request->has_estimate() && request->non_null() <= request->rows(),
+                    "invalid NDV publication");
+            const auto read = protobuf::from_wire(request->input());
+            NdvEstimate candidate{{read.table_id, read.metadata, "whole-table", request->field_id(),
+                                   {TypeKind::BigInt}, "approx_count_distinct", request->version()}, request->estimate()};
+            publish_ndv(read, candidate, request->rows(), request->rows() - request->non_null(), [context] {
+                if (context->IsCancelled())
+                    throw RpcStatusError({grpc::StatusCode::CANCELLED, "NDV publication cancelled"});
+            });
+        }); }, RpcDispatch::Control);
+    }
+
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();call.expected_id=request->expected_table_id();
@@ -2847,25 +2902,10 @@ Service::Service(fs::path root, std::function<void(bool)> observer,
 Service::~Service() = default;
 NdvDecision Service::plan_ndv(const MetadataRead &read, const std::string &version, const NdvPolicy &policy,
                               const std::function<bool()> &cancelled) {
-    std::optional<Impl::NdvScope> scope;
-    return choose_ndv(read, policy, cancelled, [&](uint32_t id) -> SqliteStore::NdvProbe {
-        // Validate the entire schema and file bag once. Each probe independently
-        // fences the pin and head, even if a concurrent commit followed describe.
-        if (!scope) scope = impl_->ndv_scope(read, id, version);
-        if (!scope) return {};
-        auto key = scope->key;
-        key.field_id = static_cast<int32_t>(id);
-        return take(scope->store->probe_ndv(key));
-    });
+    return impl_->plan_ndv(read, version, policy, cancelled);
 }
-
 void Service::publish_ndv(const MetadataRead &read, const NdvEstimate &candidate, uint64_t rows, uint64_t nulls) {
-    const auto scope = impl_->ndv_scope(read, candidate.identity.field_id, candidate.identity.version);
-    if (!scope) throw MetadataError(MetadataErrorCode::Conflict, "NDV requires a complete current BIGINT input");
-    if (rows != static_cast<uint64_t>(scope->key.rows) ||
-        Ndv::estimate(candidate, scope->identity, rows, nulls).kind() != NdvKind::Approximate)
-        throw MetadataError(MetadataErrorCode::Validation, "NDV evidence does not match the complete input");
-    take(scope->store->publish_ndv(scope->key, {static_cast<int64_t>(nulls), static_cast<int64_t>(candidate.value)}));
+    impl_->publish_ndv(read, candidate, rows, nulls);
 }
 
 std::optional<Ndv> Service::lookup_ndv(const MetadataRead &read, uint32_t field_id, const std::string &version) {

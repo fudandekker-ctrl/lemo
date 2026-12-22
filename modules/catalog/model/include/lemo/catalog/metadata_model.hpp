@@ -126,6 +126,27 @@ struct MetadataRead {
     // Only for an enumerated read. Counts file occurrences before residual predicates.
     std::optional<uint64_t> selected_file_rows = {};
 };
+namespace metadata {
+// Per attempt, at most one full column. The caller supplies observed demand.
+struct NdvPolicy {
+    bool enabled = false;
+    uint64_t max_rows = 0;
+    uint64_t max_files = 0;
+    std::vector<uint32_t> key_fields;
+    std::vector<uint32_t> other_fields;
+};
+enum class NdvReason {
+    Disabled = 1, Cancelled = 2, InvalidInput = 3, Empty = 4, RowBudget = 5, FileBudget = 6,
+    NoEligibleField = 7, Cached = 8, UnusableCache = 9, Collect = 10
+};
+struct NdvDecision {
+    NdvReason reason;
+    uint32_t field_id = 0;
+};
+struct NdvSample {
+    uint64_t rows, non_null, estimate;
+};
+} // namespace metadata
 struct MetadataDataRewriteCheck {
     MetadataTable table;
     std::string table_id;

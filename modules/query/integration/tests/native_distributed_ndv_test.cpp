@@ -1,5 +1,16 @@
 #include "gtest_runner.hpp"
 #include "lemo/common/ndv.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/cli/metadata_maintenance.hpp"
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <fstream>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <thread>
 #include <duckdb/common/types/data_chunk.hpp>
 #include "../../../../tests/support/semantic_call_site.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
@@ -40,8 +51,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+extern char **environ;
 namespace {
 using namespace lemo;
+std::string metadata_binary;
 namespace c = catalyst;
 namespace e = execution;
 namespace p = physical;
@@ -82,7 +95,7 @@ private:
 };
 enum class Layout { Whole, Pack, Slice };
 
-NativeRDDExecution compile(const TableDefinition &fixed, Layout layout) {
+NativeRDDExecution compile(const TableDefinition &fixed, Layout layout, size_t ordinal = 0) {
     e::PlanningHeapHost host;
     std::optional<NativeRDDExecution> out;
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -110,13 +123,7 @@ NativeRDDExecution compile(const TableDefinition &fixed, Layout layout) {
                 }));
         auto &connection = *owner.get();
         auto input = build_catalyst_query(connection, test::scan_query_fixture("data", fixed), provider);
-        auto key = input->output().at(0);
-        auto ndv = bind_native_catalyst_aggregate(connection, "approx_count_distinct", {key});
-        auto count = bind_native_catalyst_aggregate(connection, "count", {key});
-        auto logical = make<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
-            make<c::Alias>(ndv->to_aggregate_expression(), "ndv"),
-            make<c::Alias>(count->to_aggregate_expression(), "non_null"),
-            make<c::Alias>(bind_native_count_star(connection)->to_aggregate_expression(), "n")}, input);
+        auto logical = build_native_ndv_aggregate(connection, input, ordinal);
         auto query = session->execute_plan(logical);
         out.emplace(lower_native_rdd_execution(query->to_rdd(), {p::PlanId(120), 0}, p::SessionId(121)));
     });
@@ -236,6 +243,137 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     directory.success = !testing::Test::HasFailure();
 }
 
+// Keep the C++23 service out of the query binary and exercise both wire codecs.
+struct MetadataProcess {
+    pid_t pid = -1;
+    Endpoint start(const fs::path &root) {
+        auto warehouse = (root / "warehouse").string();
+        const auto log = root / "metadata.log";
+        std::string bind = "127.0.0.1:0";
+        char *args[] = {metadata_binary.data(), bind.data(), warehouse.data(), nullptr};
+        posix_spawn_file_actions_t actions;
+        if (posix_spawn_file_actions_init(&actions)) throw std::runtime_error("NDV spawn initialization");
+        const auto failed = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
+                                                             O_CREAT | O_WRONLY | O_TRUNC, 0600) ||
+                            posix_spawn(&pid, args[0], &actions, nullptr, args, environ);
+        posix_spawn_file_actions_destroy(&actions);
+        if (failed) {
+            pid = -1;
+            throw std::runtime_error("NDV metadata spawn failed");
+        }
+        for (int i = 0; i < 500; ++i) {
+            std::ifstream lines(log);
+            for (std::string line; std::getline(lines, line);)
+                if (!lines.eof() && line.rfind("metadata=", 0) == 0) return Endpoint::parse(line.substr(9));
+            if (waitpid(pid, nullptr, WNOHANG) == pid) {
+                pid = -1;
+                throw std::runtime_error("NDV metadata exited during startup");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        throw std::runtime_error("NDV metadata startup timeout");
+    }
+    ~MetadataProcess() {
+        if (pid <= 0) return;
+        kill(pid, SIGTERM);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+};
+
+TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
+    Directory directory;
+    MetadataProcess process;
+    MetadataClient client(process.start(directory.path));
+    const MetadataTable table{"local", "default", "ndv"};
+    const auto base = client.create(table, "create-ndv", {{1, "other", {TypeKind::BigInt}, true},
+                                                         {2, "k", {TypeKind::BigInt}, true}});
+    const MetadataWrite write{table, "append-ndv", "append-ndv", base.table_id, base.metadata,
+                              false, base.schema_id, base.schema};
+    client.begin(write);
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto folder = fs::path(client.describe_table_v2(table).table.location) / "data" / write.operation;
+    std::vector<MetadataFile> files;
+    for (uint32_t task = 0; task < 2; ++task) {
+        auto path = folder / ("stage-0-task-" + std::to_string(task) + "-attempt-0-file-0.parquet");
+        MetadataFile attempt{write.query, 0, task, 0, path.string()};
+        client.record_partition_attempt(write, attempt, "fixture-worker", {}, {}, 5000, {});
+        fs::create_directories(folder);
+        oracle.query("COPY (SELECT 1::BIGINT AS other, CASE WHEN i%4<>0 THEN i+" +
+                     std::to_string(task * 4) + " END AS k FROM range(8) t(i)) TO " + sql_string(path.string()) +
+                     " (FORMAT PARQUET, FIELD_IDS {other:1,k:2})");
+        auto file = attempt;
+        const auto fingerprint = fingerprint_local_file(path);
+        file.rows = 8;
+        file.bytes = fingerprint.bytes;
+        file.sha256 = fingerprint.sha256;
+        client.record_partition_attempt(write, attempt, "fixture-worker", {}, {file}, 5000, {});
+        files.push_back(file);
+    }
+    client.seal(write, files);
+    const auto head = client.commit(write);
+    const auto read = client.begin_read_transaction(table, "ndv-collect", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 2u);
+    const std::string version = d::DuckDB::LibraryVersion();
+    using metadata::NdvReason;
+    const metadata::NdvPolicy policy{true, 16, 2, {2}, {}};
+    auto collect = [&](const NdvExecution &run, const CancellationContext &cancel = {}) {
+        return collect_managed_ndv(client, read, version, policy, run, cancel);
+    };
+    EXPECT_EQ(collect_managed_ndv(client, read, version, {}, {}).reason, NdvReason::Disabled);
+    EXPECT_THROW(collect([](const auto &, size_t, const auto &) {
+        return metadata::NdvSample{8, 6, 6};
+    }), std::invalid_argument);
+    bool cancelled = false;
+    EXPECT_THROW(collect([&](const auto &, size_t, const auto &) {
+        cancelled = true;
+        return metadata::NdvSample{16, 12, 9};
+    }, [&] { if (cancelled) throw Cancelled(); }), Cancelled);
+    EXPECT_THROW(collect([](const auto &, size_t, const auto &) -> metadata::NdvSample {
+        throw std::runtime_error("injected NDV execution failure");
+    }), std::runtime_error);
+    ASSERT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::Collect);
+    const auto decision = collect([&](const TableDefinition &fixed, size_t ordinal, const CancellationContext &cancel) {
+        EXPECT_EQ(ordinal, 1u);
+        EXPECT_EQ(fixed.schema, read.schema);
+        EXPECT_EQ(fixed.selected_file_rows, read.selected_file_rows);
+        if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.files.size() != 2)
+            throw std::runtime_error("lost NDV input identity");
+        auto built = compile(fixed, Layout::Whole, ordinal);
+        test::FixtureWorkers workers(directory.path);
+        test::RegisteredCoordinator coordinator(directory.path / "job", workers.endpoints());
+        cancel();
+        const auto result = coordinator.execute(built.query);
+        std::set<std::string> selected;
+        for (const auto &attempt : coordinator.attempts())
+            if (attempt.identity.stage_id != built.query.result_stage && attempt.state == "selected")
+                selected.insert(attempt.worker.str());
+        EXPECT_EQ(selected.size(), 2u);
+        workers.check_drained();
+        metadata::NdvSample sample{};
+        const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
+        const auto expected = "SELECT approx_count_distinct(k), count(k), count(*) FROM read_parquet([" +
+            sql_string(read.files[0]) + "," + sql_string(read.files[1]) + "])";
+        EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
+        const auto stats = oracle.query(actual, [&](duckdb_data_chunk raw) {
+            auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);
+            sample = {chunk.GetValue(2, 0).GetValue<uint64_t>(), chunk.GetValue(1, 0).GetValue<uint64_t>(),
+                      chunk.GetValue(0, 0).GetValue<uint64_t>()};
+            return true;
+        });
+        if (stats.rows != 1 || sample.non_null != 12 || testing::Test::HasFailure())
+            throw std::runtime_error("unexpected managed NDV result");
+        return sample;
+    });
+    ASSERT_EQ(decision.reason, NdvReason::Collect);
+    EXPECT_EQ(collect({}).reason, NdvReason::Cached);
+    client.commit_read_transaction(table, read.transaction_id);
+    EXPECT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::InvalidInput);
+    const auto next = client.begin_read_transaction(table, "ndv-reuse", 0, head.table_id);
+    EXPECT_EQ(client.plan_ndv(next, version, policy).reason, NdvReason::Cached);
+    client.commit_read_transaction(table, next.transaction_id);
+    directory.success = !testing::Test::HasFailure();
+}
+
 TEST(DistributedNdv, OverlapAndRepeatedFile) { verify(Layout::Whole); }
 TEST(DistributedNdv, AllNull) { verify(Layout::Whole, false, true); }
 TEST(DistributedNdv, PackedOccurrences) { verify(Layout::Pack); }
@@ -272,6 +410,8 @@ TEST(DistributedNdv, RejectMissingOccurrence) {
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
+    if (argc != 2) throw std::invalid_argument("expected metadata binary");
+    metadata_binary = argv[1];
     install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
         return internal::config::EnvProvider{}.get(key);
     }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);

@@ -1424,7 +1424,10 @@ void partition_overwrite_contract(const fs::path &root) {
         };
         check(plan(filtered).reason == NdvReason::InvalidInput &&
               plan(original).reason == NdvReason::InvalidInput, "NDV selected a filtered or old input");
-        const auto decision = plan(current);
+        check(c.plan_ndv(current, "v2.0.0", {}).reason == NdvReason::Disabled &&
+              c.plan_ndv(filtered, "v2.0.0", policy).reason == NdvReason::InvalidInput,
+              "NDV RPC ignored policy or coverage");
+        const auto decision = c.plan_ndv(current, "v2.0.0", policy);
         check(decision.reason == NdvReason::Collect && decision.field_id == candidate.identity.field_id,
               "NDV missed an eligible column at the budget boundary");
         auto incomplete = candidate;
@@ -1433,12 +1436,15 @@ void partition_overwrite_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, candidate, 3, 0); });
         rejects(MetadataErrorCode::Validation, [&] { service.publish_ndv(current, candidate, 2, 1); });
         rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(filtered, ndv_candidate(filtered, 1), 1, 0); });
+        rejects(MetadataErrorCode::Validation, [&] { c.publish_ndv(current, "v2.0.0", 1, {2, 3, 1}); });
+        rejects(MetadataErrorCode::Validation, [&] { c.publish_ndv(current, "v2.0.0", 1, {1, 1, 1}); });
+        rejects(MetadataErrorCode::Conflict, [&] { c.publish_ndv(filtered, "v2.0.0", 1, {1, 1, 1}); });
         check_ndv(service, current, {});
-        service.publish_ndv(current, candidate, 2, 0);
+        c.publish_ndv(current, "v2.0.0", decision.field_id, {2, 2, 2});
         service.publish_ndv(current, candidate, 2, 0);
         rejects(MetadataErrorCode::Conflict, [&] { service.publish_ndv(current, ndv_candidate(current, 1), 2, 0); });
         check_ndv(service, current, 2);
-        check(plan(current).reason == NdvReason::Cached &&
+        check(c.plan_ndv(current, "v2.0.0", policy).reason == NdvReason::Cached &&
               service.plan_ndv(current, "next", policy).reason == NdvReason::Collect,
               "NDV decision ignored the published algorithm version");
         check_ndv(service, original, {});
@@ -1469,6 +1475,7 @@ void partition_overwrite_contract(const fs::path &root) {
               "empty output failed to publish a clear");
         const auto after_clear = c.begin_read_transaction(table,"after-clear",0,base.table_id);
         check_ndv(service, after_clear, {});
+        rejects(MetadataErrorCode::Conflict, [&] { c.publish_ndv(current, "v2.0.0", 1, {2, 2, 2}); });
         check(plan(after_clear).reason == NdvReason::Collect, "new head retained old NDV decision");
         service.publish_ndv(after_clear, ndv_candidate(after_clear, 1), 1, 0);
         check(after_clear.selected_file_rows == 1 &&

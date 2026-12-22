@@ -10,6 +10,7 @@
 
 namespace lemo {
 class MetadataReadScope;
+TableDefinition fixed_metadata_source(const MetadataRead &);
 enum class SourceAccess { Describe, Read };
 
 class FixedSourceResolver {

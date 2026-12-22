@@ -58,6 +58,10 @@ class MetadataClient {
     MetadataTableInfo describe_table(const MetadataTable &, const CancellationContext & = {});
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
+    metadata::NdvDecision plan_ndv(const MetadataRead &, const std::string &version,
+                                   const metadata::NdvPolicy &, const CancellationContext & = {});
+    void publish_ndv(const MetadataRead &, const std::string &version, uint32_t field_id,
+                     const metadata::NdvSample &, const CancellationContext & = {});
     MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
                                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
                                          const CancellationContext & = {});

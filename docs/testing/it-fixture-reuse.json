@@ -16848,7 +16848,7 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c5006be77a4bae5ac1c95fb6f462afa1a3931b8e1d3343d43e24ee0e3b568da2"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "758e00936322c372ffd698a64b1a8279ab19f537307c39fa9f5a758402b0542d"
       },
       "admission_sha256": null,
       "correctness_review": {
@@ -20228,20 +20228,20 @@
     {
       "name": "native_distributed_ndv",
       "namespace": "main",
-      "command": "native_distributed_ndv_test",
+      "command": "native_distributed_ndv_test \"${LEMO_METADATA_BINARY}\"",
       "sources": [
         "modules/query/integration/tests/native_distributed_ndv_test.cpp"
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "18671b6778f1453045d0b67365f2a74440a228f41f70c50d926b45827659f035"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "49c5f473269824c558d16e655ac313d73b6f4ea8fe23a6d3942400c6fb1b4976"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261221T153302Z-5c883c0f, 7 cases passed",
+      "validation": "Release 20261221T164047Z-61e5b4d0, 8 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []

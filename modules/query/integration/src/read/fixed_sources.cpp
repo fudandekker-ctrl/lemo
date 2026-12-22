@@ -473,6 +473,20 @@ FixedSourceResolver::FixedSourceResolver(TableCatalog tables, std::map<std::stri
       iceberg_metadata_(iceberg_metadata),
       managed_target_(std::move(managed_target)) {}
 
+TableDefinition fixed_metadata_source(const MetadataRead &read) {
+    TableDefinition result;
+    result.schema = read.schema;
+    result.parquet_read_schema = read.storage_schema.empty() ? managed_storage_schema(read.schema) : read.storage_schema;
+    result.empty_source = read.files.empty();
+    for (const auto &file : read.files) {
+        if (file.rfind("hdfs://", 0) == 0 || file.rfind("s3://", 0) == 0) result.object_uris.push_back(file);
+        else result.files.emplace_back(file);
+    }
+    result.selected_file_rows = read.selected_file_rows;
+    result.snapshot = SourceSnapshot{read.table_id, read.revision, read.metadata, read.snapshot};
+    return result;
+}
+
 TableDefinition FixedSourceResolver::operator()(const std::string &name,
     const std::optional<SourceSnapshot> &snapshot, SourceAccess access,
     const std::shared_ptr<MetadataReadScope> &scope, std::optional<MetadataIntegerEquality> equality,
@@ -551,13 +565,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                 read = std::move(fallback);
             }
         }
-        TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.storage_schema.empty()?managed_storage_schema(read.schema):read.storage_schema;result.empty_source=read.files.empty();
-        for(const auto &file:read.files) {
-            if (file.rfind("hdfs://",0)==0 || file.rfind("s3://",0)==0) result.object_uris.push_back(file);
-            else result.files.emplace_back(file);
-        }
-        result.selected_file_rows = read.selected_file_rows;
-        result.snapshot=fixed;return result;
+        return fixed_metadata_source(read);
     }
     CatalogClient catalog(*catalog_endpoint_);LocalFileIO io;IcebergTableFormat format(extensions_);
     return ScanPlanner(catalog,format,io).plan(remote->second,revision).table;

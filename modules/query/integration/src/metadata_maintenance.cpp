@@ -1,11 +1,13 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
+#include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_execution.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/common/log_record.hpp"
+#include <algorithm>
 #include <condition_variable>
 #include <iomanip>
 #include <iostream>
@@ -38,6 +40,29 @@ private:
     int fd_;
 };
 } // namespace
+metadata::NdvDecision collect_managed_ndv(MetadataClient &client, const MetadataRead &read,
+                                         const std::string &version, const metadata::NdvPolicy &policy,
+                                         const NdvExecution &execute, const CancellationContext &cancel) {
+    using metadata::NdvReason;
+    if (!policy.enabled) return {NdvReason::Disabled};
+    cancel();
+    const auto decision = client.plan_ndv(read, version, policy, cancel);
+    if (decision.reason != NdvReason::Collect) return decision;
+    const auto field = std::find_if(read.schema.begin(), read.schema.end(),
+        [&](const auto &column) { return column.id == decision.field_id; });
+    require(field != read.schema.end() && field->type == DataType{TypeKind::BigInt} &&
+            read.selected_file_rows && *read.selected_file_rows && *read.selected_file_rows <= policy.max_rows &&
+            !read.files.empty() && read.files.size() <= policy.max_files, "invalid NDV scan decision");
+    cancel();
+    const auto result = execute(fixed_metadata_source(read), static_cast<size_t>(field - read.schema.begin()), cancel);
+    cancel();
+    require(result.rows == *read.selected_file_rows && result.non_null <= result.rows &&
+            result.estimate <= result.non_null && (result.estimate == 0) == (result.non_null == 0),
+            "incomplete or inconsistent NDV aggregate");
+    client.publish_ndv(read, version, field->id, result, cancel);
+    return decision;
+}
+
 StatementPlan make_metadata_rewrite_statement(const std::string &source, const lemo::MetadataRewritePreview &preview) {
     const auto &base = preview.base;
     lemo::SourceBinding target{source,base.schema,

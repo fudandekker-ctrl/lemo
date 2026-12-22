@@ -839,6 +839,18 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
         c::NodeFactory<c::Literal>::make(access, d::Value(d::LogicalType::BOOLEAN)));
     return bind_native_count(connection, std::move(counted));
 }
+catalyst::LogicalPlan::Ptr build_native_ndv_aggregate(duckdb::Connection &connection,
+                                                       catalyst::LogicalPlan::Ptr input, size_t ordinal) {
+    auto access = c::CurrentAccess::get();
+    auto key = input->output().at(ordinal);
+    auto ndv = bind_native_catalyst_aggregate(connection, "approx_count_distinct", {key});
+    auto count = bind_native_catalyst_aggregate(connection, "count", {key});
+    return c::NodeFactory<c::Aggregate>::make(access, c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
+        c::NodeFactory<c::Alias>::make(access, ndv->to_aggregate_expression(), "ndv"),
+        c::NodeFactory<c::Alias>::make(access, count->to_aggregate_expression(), "non_null"),
+        c::NodeFactory<c::Alias>::make(access, bind_native_count_star(connection)->to_aggregate_expression(), "n")}, input);
+}
+
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &connection) {
     return bind_function(connection, {}, "count_star", ResultPolicy::Count);
 }

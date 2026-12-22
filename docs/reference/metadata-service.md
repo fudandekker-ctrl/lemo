@@ -34,7 +34,12 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 内部 `Service::plan_ndv` 接收同一份读取、算法版本、列需求和单次预算。默认关闭。只有 `Collect` 携带待采集的字段 ID。SQLite 按发布唯一键探测，同时校验活动读取和缓存内容。已结束的读取不能触发采集。占键但内容不可用时跳过该列，避免重新计算后无法插入。未自动修复损坏记录。决策只读，不预留任务，也不替代发布时的事务校验。
 
-尚未新增 RPC、自动采集和查询消费入口。跨引擎文件共享、维护预算及规划消费见 [NDV 进度台账](optimizer-statistics.md#ndv)。
+[Metadata 协议](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)在内部控制通道增加两个调用。两者传递原 `MetadataRead`，包含完整有序文件列表，请求上限 8 MiB。超限失败，不截断文件，不能拆成多次局部发布。调用方负责维护独立读事务和退出时的参与者排空，两个调用都不创建或结束 pin。
+
+- `PlanNdv` 接收读取、版本、启用标记、行数和文件数预算、两组字段 ID，返回原因枚举和单一字段 ID。客户端拒绝未知原因和未请求的选列。
+- `PublishNdv` 仅供受信任的整表采集器提交单列 BIGINT 的 `approx_count_distinct`。请求携带同一读取、版本和字段 ID。总数、非空数和估计值均要求显式出现，包括零。服务用前两项求 NULL 数，恢复固定算法与覆盖身份，再执行 N05 校验。读取证据来自目录，统计值来自受信任的执行方。服务不重跑聚合，也不根据之前的决策授权写入。取消在进入存储事务前复核，已进入提交的完整结果可能与取消或响应丢失并发，按原版本重新探测或重放。
+
+尚未新增后台自动采集和查询消费入口。跨引擎文件共享、维护预算及规划消费见 [NDV 进度台账](optimizer-statistics.md#ndv)。
 
 ## 类型化服务接口
 

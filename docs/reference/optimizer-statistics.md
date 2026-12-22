@@ -73,7 +73,7 @@
 | N03 本地采集 | 已完成（本地原型） | 固定整数列，对比 DuckDB 直接估计、状态往返和精确去重。覆盖稀疏、倾斜、空输入、NULL、损坏状态。记录误差、耗时和内存 |
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
 | N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
-| N06 自动维护 | 进行中（[N06a 已完成](#ndv-maintenance)） | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
+| N06 自动维护 | 进行中（[N06a、N06b 已完成](#ndv-maintenance)） | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
 | N07 规划消费 | 待实施 | 先用 E04 观测独立样本的覆盖率、误差与成本，核对关闭后计划和结果。是否改变 D01、Join、AQE 等决策逐项验收 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
@@ -121,27 +121,35 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 源码对照固定 iceberg-cpp `62c5c2f81b1d` 的 [SqlCatalog::UpdateTable](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc)、[SQL Store](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/catalog_store_sqlpp23_internal.h) 和[旧表头冲突测试](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc)。沿用对预期 metadata 位置的条件检查。另核对 [UpdateStatistics](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/update/update_statistics.cc) 和[按快照替换与重试测试](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/update_statistics_test.cc)。本地缓存不会创建统计文件、推进表头或将过期结果重试到新版本。未运行上游测试。
 
-本地 C++23 Release `20261221T155525Z-8dcd4fe2` 的 5 个入口共 54 个用例通过，制品摘要在同目录 `n05.sha256`。[存储单测](../../modules/catalog/metastore/tests/iceberg_store_unit_test.cpp)覆盖旧目录升级、并发冲突、未提交及损坏记录、故障回滚和旧读取围栏。[运行时集成](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp)复用 Schema 与分区覆盖流程，以真实受管表、固定读取和人工构造的候选统计验证发布、版本变化、同名重建、分区过滤和服务重启。两个流程共用 `metadata_runtime` 的一个报告用例。N04 与 N05 分别验证，尚未串接跨进程采集和发布。
+本地 C++23 Release `20261221T155525Z-8dcd4fe2` 的 5 个入口共 54 个用例通过，制品摘要在同目录 `n05.sha256`。[存储单测](../../modules/catalog/metastore/tests/iceberg_store_unit_test.cpp)覆盖旧目录升级、并发冲突、未提交及损坏记录、故障回滚和旧读取围栏。[运行时集成](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp)复用 Schema 与分区覆盖流程，以真实受管表、固定读取和人工构造的候选统计验证发布、版本变化、同名重建、分区过滤和服务重启。两个流程共用 `metadata_runtime` 的一个报告用例。此处单独验证 N05，跨进程采集和发布见 N06b。
 
 <a id="ndv-maintenance"></a>
 ### N06 自动维护
 
-目标是给有需求的列补齐缺失统计。普通查询可以在任何时刻沿统计未知的路径继续。当前仅完成服务内决策，查询不会自动触发采集。
+目标是给有需求的列补齐缺失统计。普通查询可以在任何时刻沿统计未知的路径继续。已实现服务端决策和单次采集发布，查询不会自动触发采集。
 
 | 子项 | 状态 | 交付和验收条件 |
 |---|---|---|
 | N06a 采集决策 | 已完成（内部） | 固定读取、按字段优先级去重、单次行数和文件数预算、关闭、取消及缓存探测。验证选列、发布、再次决策和表头变化 |
-| N06b 采集执行 | 下一项，先确认跨进程接口 | 由查询侧在单独的完整读取上执行 N04，核对同一字段、算法版本、总行数、NULL 数、无残余过滤及选中输出，才允许 N05 发布。双 Worker 对照直接估计。丢失输出、取消、失败或表头变化均不得发布部分估计 |
-| N06c 自动维护 | 待实施 | 从实际 Join 和分组键提取优先需求，其他被引用列次之。按表、表头、字段和算法版本合并重复需求，调度前重查。限制并发、累计扫描量和重试间隔。验证提交冲突、资源不足、重启及取消后释放 pin，前台查询不等待维护 |
+| N06b 采集执行 | 已完成（单次调用） | 由查询侧在单独的完整读取上执行 N04，核对同一字段、算法版本、总行数、NULL 数、无残余过滤及选中输出，才允许 N05 发布。双 Worker 对照直接估计。丢失输出、取消、失败或表头变化均不得发布部分估计 |
+| N06c 自动维护 | 下一项 | 从实际 Join 和分组键提取优先需求，其他被引用列次之。按表、表头、字段和算法版本合并重复需求，调度前重查。限制并发、累计扫描量和重试间隔。验证提交冲突、资源不足、重启及取消后释放 pin，前台查询不等待维护 |
 | N06d 控制和观测 | 待实施 | 上线前接入统一开关和预算配置，暴露跳过原因、排队和执行耗时、扫描量与发布结果。验证关闭无新增读取、任务和写入，对照前台结果及开销，再讨论默认启用 |
 
 **决策合同。** [选择逻辑](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)接受调用方提供的键列与其他列，组内保持输入顺序。只考虑当前 Schema 中明确请求的 BIGINT 字段 ID。每次最多选一个缺失列，返回的决定只适用于本次输入。行数取固定文件记录总数，重复文件按出现次数计，等于预算允许。默认关闭，两个预算默认零。关闭、取消、未知行数、空表、超预算或没有合格字段均可在探测前退出。取消也在探测返回后复核，不能中断已在执行的元数据 I/O。
 
-[目录服务](metadata-service.md#managed-ndv)对一次决策最多复核一次完整文件列表，每个候选列独立检查当前表头和活动读取。跳过已有值或不可用记录后继续尝试下一列。全部占键时优先报告不可用记录。决策不读数据页，不建立后台线程。并发决策可能选到同一列，N05 仍负责最终冲突检查。单次预算无法限制全局负载。N06b 需先解决独立元数据进程与查询执行侧之间的调用和取消边界，服务内直接链接 DuckDB 会越过模块职责。
+[目录服务](metadata-service.md#managed-ndv)对一次决策最多复核一次完整文件列表，每个候选列独立检查当前表头和活动读取。跳过已有值或不可用记录后继续尝试下一列。全部占键时优先报告不可用记录。决策不读数据页，不建立后台线程。并发决策可能选到同一列，N05 仍负责最终冲突检查。单次预算无法限制全局负载。
 
 **源码依据。** 复核 N01 所列 Doris 3.0.3-rc01 的 StatisticsJobAppender、StatisticsAutoCollector 和优先级测试，采用按需分级、去重和执行前复核，暂不引入队列和抽样。Spark v4.0.1 [AnalyzeColumnCommand](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/command/AnalyzeColumnCommand.scala) 和 [StatisticsCollectionSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/StatisticsCollectionSuite.scala)核对选列、类型和空表。自动维护遇到不合格列时跳过，保留其他候选。核对 DuckDB v2.0.0 [PhysicalVacuum](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/helper/physical_vacuum.cpp) 的列类型筛选、局部状态合并与最终安装，以及[空表测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/fuzzer/afl/analyze_empty_table.test)。本地对空表免扫描，沿用 N04 的类型范围。未执行上游测试。
 
 **验证。** 本地 Release `20261221T161229Z-11d077e1` 共 6 个入口 80 个用例通过，制品摘要见同目录 `n06.sha256`。[算法单测](../../modules/catalog/metastore/tests/metadata_algorithms_unit_test.cpp)核对探测次数、优先级和预算，[存储单测](../../modules/catalog/metastore/tests/iceberg_store_unit_test.cpp)核对损坏记录仍占键，[运行时测试](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp)使用受管表和人工候选值验证决策与发布交互。未验证跨进程自动采集或性能收益。
+
+#### N06b 单次采集与发布
+
+[collect_managed_ndv](../../modules/query/integration/src/metadata_maintenance.cpp) 接受专用的整表读取、算法版本、预算和同步执行回调。关闭时不调用元数据服务。得到 `Collect` 后由字段 ID 找到逻辑列序号，复用[固定读取转换](../../modules/query/integration/src/read/fixed_sources.cpp)保留快照、存储 Schema 和文件列表。执行方须对该输入无过滤执行 [build_native_ndv_aggregate](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)，只返回已选最终结果的唯一一行。采集器复核总行数、非空数、估计界限和取消，再调用[统计发布 RPC](metadata-service.md#managed-ndv)。成功返回 `Collect` 表示提交已确认。失败沿调用栈传出，后台退避、自动读取与排空尚待 N06c。
+
+沿用 Spark v4.0.1 AnalyzeColumnCommand 先计算再更新目录的顺序，以及 N04 DuckDB 2.0.0 合并和 N05 iceberg-cpp 表头保护。只发布近似数，不推进表头。当前回调由集成夹具提供，后台执行器未接入。回调负责无残余过滤、选中尝试和实际运行版本的一致性，行数校验无法识别等行数的输入替换。
+
+本地 Release [双 Worker 用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp) `20261221T164047Z-61e5b4d0` 共 8 例通过。独立 C++23 元数据进程与两个进程内 Worker 读取两个受管 Parquet 文件，优先取第二列，16 行、12 个非空值，三个聚合结果与直接 DuckDB 一致。检查两名 Worker 的选中输出、执行异常、部分返回、执行后取消、发布后免扫描和跨读取复用。[元数据测试](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) `20261221T163050Z-c4b1328d` 覆盖过滤、计数不符及过期发布。未验证远端集群、后台任务、提交中断或性能收益。
 
 ## 固定来源到 DuckDB 的列范围交接
 
