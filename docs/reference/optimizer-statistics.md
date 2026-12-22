@@ -216,7 +216,7 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 原始观测与制品摘要在同一报告目录的 `distributions.log` 和 `ndv.sha256`。首次运行 `20261222T031216Z-6a38a08f` 的分布对照通过，原 AllNull 夹具在 Worker 拒绝接纳后仍绑定原节点而等待超时。修订夹具后以真实注册表核对同一 Attempt 释放后可改选另一节点，17 例全部通过。未调整生产调度或超时。
 
 <a id="ndv-map-placement"></a>
-**双 Worker 参与验证。** [NDV 夹具](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)按选中的 Map 统计参与节点。首次预留不能保证实际执行，忙时[调度器](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)可在同一 Attempt 内改选另一台 Worker。双节点场景按任务分配首轮目标，仅在排在最前的待预留 Map 曾被拒绝时，才将候选限制为该 Map 的原目标，保留实际容量约束。这让稍后就绪的队首任务也能取得自己的目标节点。独立检查用未过滤的注册表验证同一 Attempt 可以更换节点，并模拟乱序就绪和两台同时释放预留。保留结果对照与丢失重算，生产调度、超时和资源额度不变。本地 Release `20261222T060959Z-bdea6adf` 的 21 项通过。
+**双 Worker 参与验证。** [NDV 夹具](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)按选中的 Map 统计参与节点。首次预留不能保证实际执行，忙时[调度器](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)可在同一 Attempt 内改选另一台 Worker。双节点场景按任务分配首轮目标，仅在排在最前的待预留 Map 曾被拒绝时，才将候选限制为该 Map 的原目标，保留实际容量约束。这让稍后就绪的队首任务也能取得自己的目标节点。独立检查用未过滤的注册表验证同一 Attempt 可以更换节点，并模拟乱序就绪和两台同时释放预留。保留结果对照与丢失重算，生产调度、超时和资源额度不变。本地 Release `20261222T061612Z-7ea2c0a1` 的 22 项通过。
 
 **决策边界。** 五轮数据只描述这台机器上的热缓存观测成本，未测多表并发、冷启动分位数或计划收益。六列均为单列 NDV，不能推导联合 NDV。
 

@@ -20241,7 +20241,7 @@
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "pending NDV verification",
+      "validation": "Release 20261222T061612Z-7ea2c0a1, 22 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []
