@@ -385,6 +385,14 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         auto &region = frame.region;
         auto &path = frame.path;
         region.root = current;
+        // Sort and Limit can share one source chain. Only inspect it when
+        // needed, and keep the result local to this root occurrence.
+        std::optional<bool> source_chain;
+        const auto has_source_chain = [&] {
+            if (!source_chain)
+                source_chain = bool(find_native_partition_input(*current) || find_native_one_row_input(*current));
+            return *source_chain;
+        };
         auto boundary=current;auto physical=current->region();
         for (;;) {
             require(gray.insert({scope,(boundary ? &*boundary : nullptr)}).second,"cyclic native RDD lineage");path.push_back({scope,(boundary ? &*boundary : nullptr)});
@@ -415,37 +423,38 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=collect->parent();continue;
             }
             if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary)) {
-                one_to_one(narrow,narrow->parent());
+                const auto parent = narrow->parent();
+                one_to_one(narrow,parent);
                 require(physical->children().size()==1 &&
                     (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
                      e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
-                    physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
-                    same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
+                    physical->children()[0]->fast_equals(*parent->region()) &&
+                    same_attributes(physical->children()[0]->output(),parent->region()->output()),"native narrow physical/RDD parent differs");
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
                 if (is_merge_target_id_project(physical) || (e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
-                if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
-                        (find_native_partition_input(*current) || find_native_one_row_input(*current))) {
-                    narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical),*narrow->parent());
-                    region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
+                const auto limit = e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical);
+                const auto sort = e::CurrentAccess::get().cast<const e::SortExec>(physical);
+                if (limit || sort) {
+                    if (!has_source_chain()) break;
+                    if (limit) {
+                        narrow->limit_binding()->validate(*limit, *parent);
+                    } else {
+                        const auto binding = narrow->sort_binding();
+                        require(bool(binding), "source Sort lost its actual binding");
+                        binding->validate(*sort, parent->region()->output(), prepare_native_rdd_output_schema(*parent));
+                    }
+                    region.steps.push_back(physical);physical=physical->children()[0];boundary=parent;continue;
                 }
-                if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(physical);
-                        sort && (find_native_partition_input(*current) || find_native_one_row_input(*current))) {
-                    require(bool(narrow->sort_binding()),"source Sort lost its actual binding");
-                    narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),prepare_native_rdd_output_schema(*narrow->parent()));
-                    region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
-                }
-                if(e::CurrentAccess::get().cast<const e::SortExec>(physical) ||
-                    e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical))break;
                 // A qualified Window consumer retains its actual PP ordering,
                 // but WindowNode only publishes distribution. Compile the complete P/F
                 // chain over its real Window cut without inventing EP input order.
-                if(boundary==current && !find_native_partition_input(*current) && !find_native_one_row_input(*current) && !native_window_input(*current) &&
+                if(boundary==current && !has_source_chain() && !native_window_input(*current) &&
                     native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
-                region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
+                region.steps.push_back(physical);physical=physical->children()[0];boundary=parent;continue;
             }
             break;
         }
