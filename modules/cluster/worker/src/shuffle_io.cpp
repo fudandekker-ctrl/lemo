@@ -18,6 +18,7 @@
 #include <thread>
 #include <chrono>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <iomanip>
 #include <fstream>
@@ -454,15 +455,17 @@ void check_failed_shuffle_output(const ShuffleReadRequest &request, const Cancel
 }
 void download_shuffle_file(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
     const CancellationContext &check) {
+    if (request.expected_sha256.empty()) {
+        RpcClient(owner,3000).download(key,request.source.bytes,request.destination,check);
+        return;
+    }
     FingerprintStream fingerprint;
     RpcClient(owner,3000).download(key,request.source.bytes,request.destination,check,
-        [&](const char *data,size_t bytes){if(!request.expected_sha256.empty())fingerprint.append(data,bytes);});
-    if(!request.expected_sha256.empty()) {
-        const auto actual=fingerprint.finish();check();
-        if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256) {
-            std::error_code ignored;std::filesystem::remove(request.destination,ignored);
-            throw NetworkError("Shuffle input digest differs from selected output");
-        }
+        [&](const char *data,size_t bytes){fingerprint.append(data,bytes);});
+    const auto actual=fingerprint.finish();check();
+    if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256) {
+        std::error_code ignored;std::filesystem::remove(request.destination,ignored);
+        throw NetworkError("Shuffle input digest differs from selected output");
     }
 }
 void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
@@ -483,9 +486,13 @@ void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requ
     const std::array<std::string,2> &keys,const CancellationContext &check,
     const std::function<void(size_t,std::exception_ptr)> &finished) {
     struct Sink {
-        const ShuffleReadRequest &request;FingerprintStream hash;uint64_t position=0;
+        const ShuffleReadRequest &request;
+        std::optional<FingerprintStream> hash;
+        uint64_t position=0;
         int fd=-1;std::filesystem::path temporary;
-        explicit Sink(const ShuffleReadRequest &value):request(value) {}
+        explicit Sink(const ShuffleReadRequest &value):request(value) {
+            if (!request.expected_sha256.empty()) hash.emplace();
+        }
         void cleanup() {
             if(fd>=0){::close(fd);fd=-1;}
             if(!temporary.empty()){std::error_code ignored;std::filesystem::remove(temporary,ignored);temporary.clear();}
@@ -512,11 +519,11 @@ void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requ
                     offset+=static_cast<size_t>(count);
                 }
             }
-            hash.append(data,bytes);position+=bytes;
+            if (hash) hash->append(data,bytes);
+            position+=bytes;
         }
         void finish() {
-            const auto receipt=hash.finish();
-            if(receipt.bytes!=request.source.bytes || (!request.expected_sha256.empty() && receipt.sha256!=request.expected_sha256))
+            if (position != request.source.bytes || (hash && hash->finish().sha256 != request.expected_sha256))
                 throw NetworkError("Shuffle input digest differs from selected output");
             if(request.memory)return;
             open();const auto closing=fd;fd=-1;

@@ -27329,7 +27329,7 @@
         "modules/cluster/worker/tests/shuffle_batch_test.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/shuffle_batch_test.cpp": "23e42114af6c14adee1834d0291a08a91d482af9de05b504635be763b59f8be4"
+        "modules/cluster/worker/tests/shuffle_batch_test.cpp": "39fe44edd18af285af62115ac517a316c4bb0178994c0d823999f3dcfe39a05b"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明性能收益",

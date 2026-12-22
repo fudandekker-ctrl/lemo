@@ -182,6 +182,11 @@ void worker_cases(const fs::path &root) {
         for(uint32_t i=0;i<2;++i)requests.push_back({20+i,{peer.address,"block",payload.size(),mirror.endpoint(),"backup"},
             directory/("input-"+std::to_string(i)),fingerprint_bytes(payload).sha256});
         if(mode==Peer::Good){requests[1].memory=std::make_shared<worker_detail::ShuffleInputBlock>();requests[1].memory->bytes=payload.size();requests[1].memory->memory=std::shared_ptr<char[]>(new char[payload.size()]);}
+        // The first file has only a length. The corrupt second file must still use its own digest and mirror.
+        if (mode == Peer::Corrupt) {
+            requests[0].expected_sha256.clear();
+            requests[0].source.fallback_key.clear();
+        }
         if(mode==Peer::Exhausted)requests[0].source.fallback_key="absent";
         if(mode==Peer::Stall || mode==Peer::Deadline || mode==Peer::Malformed)for(auto &request:requests)request.source.fallback_key.clear();
         std::atomic<unsigned> success{0},failure{0},failed_tail{0};std::atomic<bool> first{false};
@@ -205,7 +210,7 @@ void worker_cases(const fs::path &root) {
             check(success==2 && failure==0,"partial batch lost success or exposed a recovered primary failure");
             for(const auto &request:requests) {
                 if(request.memory)check(std::string(request.memory->memory.get(),payload.size())==payload,"memory batch changed payload");
-                else check(fingerprint_local_file(request.destination).sha256==request.expected_sha256,"batch changed payload");
+                else check(fingerprint_local_file(request.destination).sha256==fingerprint_bytes(payload).sha256,"batch changed payload");
             }
         }
         const bool recovered=mode==Peer::Partial || mode==Peer::Deadline || mode==Peer::Busy;
@@ -229,6 +234,7 @@ void worker_cases(const fs::path &root) {
     }
     check(refused && !peer.batches && !peer.singles,"invalid batch fetch policy reached transport");
     setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","0",1);
+    requests[0].expected_sha256.clear();
     test::WorkerLogCapture logs;
     const auto previous_trace = lemo_query_trace_exchange(1);
     ShuffleReader{}.fetch_many(requests,serial,{},{});unsetenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");
@@ -236,6 +242,8 @@ void worker_cases(const fs::path &root) {
     check(logs.text().find(R"("worker_shuffle_batch_fetch_enabled":0)")!=std::string::npos,
         "disabled fetch policy was not observable");
     check(!peer.batches && peer.singles==2,"disabled batch fetch changed conservative path");
+    check(fingerprint_local_file(requests[0].destination).sha256==fingerprint_bytes(payload).sha256,
+        "single download without an expected digest changed payload");
 }
 void callback_failure(const fs::path &root) {
     Peer peer(Peer::Good);ShuffleReadBudget budget(1024*1024);unsigned calls[2]={0,0};
