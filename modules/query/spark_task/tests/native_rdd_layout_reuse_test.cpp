@@ -4,6 +4,10 @@
 #include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/native_rdd_attributes.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -111,6 +115,35 @@ TEST(NativeRDDLayoutReuse, ExpiredCompilationDoesNotRetainRequestOrCancelLaterSe
     late.cancel();
     EXPECT_FALSE(retained_session->connection().context->IsInterrupted());
     EXPECT_FALSE(next_session->connection().context->IsInterrupted());
+}
+TEST(NativeRDDLayoutReuse, RangeValueInputRequiresMultiplePartitionsAndValueProjection) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        for (int32_t partitions : {1, 3}) {
+            const auto logical = c::NodeFactory<c::Range>::make(access, 0, 10, 1, std::optional<int32_t>{partitions});
+            const auto leaf = c::NodeFactory<e::RangeExec>::make(access, logical, partitions);
+            const auto range = c::NodeFactory<lemo::NativeRangePlanningRDD>::make(access, leaf, services);
+            const auto project = [&](lemo::NativeBatchPlanningRDD::Ptr parent, c::NamedExpressionPtr column) {
+                const auto node = c::NodeFactory<e::ProjectExec>::make(access, e::ProjectExec::NamedList{column}, parent->region());
+                return c::NodeFactory<lemo::NativeNarrowPlanningRDD>::make(access, node, parent, services,
+                    lemo::NativeSortBinding::Ptr{}, lemo::NativeLimitBinding::Ptr{});
+            };
+            const auto scalar = project(range, leaf->output()[0]);
+            const auto list = c::NodeFactory<c::Literal>::make(access, d::Value::LIST(d::LogicalType::INTEGER, {}));
+            const auto nested = project(scalar, c::NodeFactory<c::Alias>::make(access, list, "items"));
+            EXPECT_FALSE(lemo::native_range_value_input(*range));
+            EXPECT_FALSE(lemo::native_range_value_input(*scalar));
+            if (partitions == 1) {
+                EXPECT_FALSE(lemo::native_range_value_input(*nested));
+            } else {
+                EXPECT_EQ(lemo::native_range_value_input(*nested), range);
+            }
+        }
+    });
 }
 TEST(NativeRDDLayoutReuse, DefaultSchemaCheckRejectsAnotherOwner) {
     e::PlanningHeapHost heap;

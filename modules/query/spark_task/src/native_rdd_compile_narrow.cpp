@@ -205,15 +205,11 @@ NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, 
 
 e::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const NativeBatchPlanningRDD &rdd) {
     auto access = e::CurrentAccess::get();
-    const auto range = access.cast<const NativeRangePlanningRDD>(find_native_partition_input(rdd));
-    if (!range || range->get_num_partitions() <= 1 || range == rdd.self()) return {};
-    auto current = rdd.self();
-    while (current != range) {
-        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current);
-        if (!narrow || (!::lemo::is_native_projection(narrow->region()) &&
-                !access.cast<const e::FilterExec>(narrow->region()))) return {};
-        current = narrow->parent();
-    }
+    // Only an uninterrupted Project/Filter chain can carry Range values.
+    const auto narrow = access.cast<const NativeNarrowPlanningRDD>(rdd.self());
+    if (!narrow) return {};
+    const auto range = access.cast<const NativeRangePlanningRDD>(narrow->projection_filter_input());
+    if (!range || range->get_num_partitions() <= 1) return {};
     for (const auto &output : rdd.region()->output()) {
         if (native_value_codec_type(output->data_type())) return range;
     }
