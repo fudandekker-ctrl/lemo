@@ -295,6 +295,11 @@ TEST_F(ResultLifecycle, MetadataReadBorrowsStablePublishedManifestUntilRelease) 
     EXPECT_EQ(reader->manifest().outputs[0].path.string(), "/objects/attempt-port-0-part-0");
     EXPECT_EQ(artifacts.output_hashes(*reader, reader->manifest(), [] {}),
         std::vector<std::string>{digest.sha256});
+    for (const auto size : {2u, 4u}) {
+        fs::resize_file(source, size);
+        EXPECT_THROW(artifacts.output_hashes(*reader, reader->manifest(), [] {}), std::runtime_error);
+    }
+    { std::ofstream out(source); out << "abc"; }
     {
         std::unique_lock<std::mutex> lock(state);
         lemo::worker_detail::CleanupClaim claim(lock, cleanup);

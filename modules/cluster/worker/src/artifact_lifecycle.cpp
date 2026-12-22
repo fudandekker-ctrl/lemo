@@ -84,10 +84,14 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
                 block.sha256.size()==64,"invalid managed output receipt");
             hashes.push_back(block.sha256);continue;
         }
-        require(fs::is_regular_file(fs::symlink_status(block.file)) &&
-            (block.segments ? validate_file_segments(*block.segments,fs::file_size(block.file))==file.bytes :
-            (fs::file_size(block.file)>=block.offset+block.bytes &&
-            (block.segmented || fs::file_size(block.file)==file.bytes))),"output size changed");
+        require(fs::is_regular_file(fs::symlink_status(block.file)), "output size changed");
+        const auto size = fs::file_size(block.file);
+        if (block.segments) {
+            require(validate_file_segments(*block.segments, size) == file.bytes, "output size changed");
+        } else {
+            require(block.offset <= size && block.bytes <= size - block.offset &&
+                (block.segmented || size == file.bytes), "output size changed");
+        }
         require(block.bytes==file.bytes && block.sha256.size()==64,"missing published output fingerprint");
         hashes.push_back(block.sha256);
     }
