@@ -103,7 +103,6 @@ struct ReadLease {
 }
 struct BroadcastInputCache::Impl {
     struct Entry {
-        std::string query, id, version;
         LogContext context;
         std::filesystem::path directory;
         std::vector<BroadcastInputLease> blocks;
@@ -158,19 +157,24 @@ struct BroadcastInputCache::Impl {
         if(error) {entry->removing=false;entry->cleanup_reported=true;return false;}
         used-=entry->disk_bytes;entries.erase(key);return true;
     }
-    bool release(const std::optional<std::string> &query) {
+    bool release(const std::string *query) {
         std::unique_lock<std::mutex> lock(mutex);
         std::vector<Key> keys;
-        for(auto &item:entries)if(query ? item.second->query==*query : item.second->evicting) {
-            item.second->evicting=true;
-            if(query)item.second->cancellation.cancel();
-            keys.push_back(item.first);
+        const Key first{query ? *query : std::string{}, {}, {}};
+        auto it = query ? entries.lower_bound(first) : entries.begin();
+        for (; it != entries.end(); ++it) {
+            if (query && std::get<0>(it->first) != *query) break;
+            if (!query && !it->second->evicting) continue;
+            it->second->evicting = true;
+            if (query) it->second->cancellation.cancel();
+            keys.push_back(it->first);
         }
         bool done=true;
         for(const auto &key:keys)if(!erase(key,lock))done=false;
         // The server has already fenced this query and drained its Attempts.
-        if(query && done)for(auto it=retired.begin();it!=retired.end();) {
-            if(std::get<0>(*it)==*query)it=retired.erase(it);else ++it;
+        if (query && done) {
+            auto mark = retired.lower_bound(first);
+            while (mark != retired.end() && std::get<0>(*mark) == *query) mark = retired.erase(mark);
         }
         return done;
     }
@@ -272,8 +276,8 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             if(std::count_if(impl_->entries.begin(),impl_->entries.end(),
                 [](const auto &item){return item.second->loading;})>=64)return {};
             if(!metadata_full) {
-                entry=std::make_shared<Impl::Entry>();entry->query=task.spec.identity.query_id;
-                entry->id=object.id;entry->version=object.version;entry->context=context;entry->context.query_id=entry->query;
+                entry=std::make_shared<Impl::Entry>();
+                entry->context=context;entry->context.query_id=task.spec.identity.query_id;
                 entry->context.stage_id.reset();entry->context.task_id.reset();entry->context.attempt_id.reset();entry->context.stage_round.reset();
                 entry->directory=impl_->root/std::to_string(impl_->next++);
                 for(size_t i=0;i<requests.size();++i) {
@@ -291,15 +295,17 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             const bool disk_full=entry && entry->disk_bytes>impl_->capacity-impl_->used;
             const bool wants_memory=entry && memory && std::any_of(entry->blocks.begin(),entry->blocks.end(),
                 [](const auto &block){return !block.local && !block.memory;});
-            const auto victim=std::find_if(impl_->entries.begin(),impl_->entries.end(),[&](const auto &item) {
+            const auto can_evict = [&](const auto &item) {
                 const auto &value=item.second;
                 if(value->loading || value->evicting || value->removing || value.use_count()!=1)return false;
                 if(metadata_full)return !impl_->retired.count(item.first);
-                if(disk_full)return value->disk_bytes>0 || (wants_memory && std::any_of(value->blocks.begin(),value->blocks.end(),
-                    [](const auto &block){return bool(block.memory);}));
+                if (disk_full && value->disk_bytes > 0) return true;
                 return wants_memory && std::any_of(value->blocks.begin(),value->blocks.end(),
                     [](const auto &block){return bool(block.memory);});
-            });
+            };
+            const auto victim = metadata_full || disk_full || wants_memory
+                ? std::find_if(impl_->entries.begin(), impl_->entries.end(), can_evict)
+                : impl_->entries.end();
             if(victim!=impl_->entries.end()) {
                 const auto old=victim->first;
                 victim->second->evicting=true;
@@ -438,8 +444,8 @@ bool BroadcastInputCache::destroy(const std::string &query, const std::string &i
     if(found!=impl_->entries.end()) {found->second->evicting=true;found->second->cancellation.cancel();}
     return impl_->erase(key,lock);
 }
-bool BroadcastInputCache::release_query(const std::string &query) {return impl_->release(query);}
-bool BroadcastInputCache::reap_failed() {return impl_->release(std::nullopt);}
+bool BroadcastInputCache::release_query(const std::string &query) {return impl_->release(&query);}
+bool BroadcastInputCache::reap_failed() {return impl_->release(nullptr);}
 
 namespace {
 void check_failed_shuffle_output(const ShuffleReadRequest &request, const CancellationContext &cancelled) {

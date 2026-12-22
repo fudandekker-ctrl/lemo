@@ -96,6 +96,39 @@ TEST_F(BroadcastOwnerUnit, DestroyFencesExactVersionAndQueryIsolation) {
     task.spec.identity.query_id = "other"; object.blocks[0].producer.query_id = "other"; object.version = lemo::broadcast_version(task, object);
     EXPECT_TRUE(cache.acquire(task, object, budget, store, {}, {}, local));
 }
+TEST_F(BroadcastOwnerUnit, QueryReleaseDrainsOnlyItsOwnObjectsAndRetirementMarks) {
+    lemo::BroadcastInputCache cache(root / "cache", 10);
+    lemo::ShuffleReadBudget budget(10);
+    auto store = std::make_shared<lemo::worker_detail::ShuffleInputStore>(3, "worker");
+    auto block = store->allocate(3);
+    ASSERT_TRUE(block);
+    unsigned lookups = 0;
+    const auto local = [&](const auto &, const auto &) { ++lookups; return block; };
+    const auto acquire = [&](const std::string &query, const std::string &id) {
+        task.spec.identity.query_id = query;
+        object.blocks[0].producer.query_id = query;
+        object.id = id;
+        object.version = lemo::broadcast_version(task, object);
+        return cache.acquire(task, object, budget, store, {}, {}, local);
+    };
+    ASSERT_TRUE(acquire("query1", "live"));
+    ASSERT_TRUE(acquire("query1", "old"));
+    ASSERT_TRUE(cache.destroy("query1", object.id, object.version));
+    ASSERT_TRUE(acquire("query", "idle"));
+    auto held = acquire("query", "old");
+    ASSERT_TRUE(held);
+    ASSERT_FALSE(cache.destroy("query", object.id, object.version));
+    EXPECT_FALSE(cache.release_query("query"));
+    EXPECT_THROW(acquire("query", "old"), std::runtime_error);
+    held.reset();
+    EXPECT_TRUE(cache.release_query("query"));
+    EXPECT_TRUE(acquire("query1", "live"));
+    EXPECT_THROW(acquire("query1", "old"), std::runtime_error);
+    EXPECT_EQ(lookups, 4u);
+    EXPECT_TRUE(acquire("query", "old"));
+    EXPECT_TRUE(acquire("query", "idle"));
+    EXPECT_EQ(lookups, 6u);
+}
 TEST_F(BroadcastOwnerUnit, InvalidVersionAndCancelledPreparationNeverCallResolver) {
     lemo::BroadcastInputCache cache(root / "cache", 10); lemo::ShuffleReadBudget budget(10);
     unsigned lookups = 0; const auto local = [&](const auto &, const auto &) { ++lookups; return std::shared_ptr<lemo::worker_detail::ShuffleInputBlock>{}; };
