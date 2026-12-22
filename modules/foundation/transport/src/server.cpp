@@ -505,14 +505,12 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     lock.unlock();
     if(verify) {
         // Hold the original reader while checking the published logical bytes.
-        // Link/unlink is allowed when content matches; scan outside the lock.
+        // The publication stamp stays fixed. Link/unlink may change ctime
+        // between reads, but all stamp fields must be stable during this scan.
         const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
             fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,
             "immutable local artifact changed after publication");
-        lock.lock();
-        // Our admitted reader keeps this exact registration alive through revoke.
-        impl_->objects.at(key).stamp=before;
     }
     return result;
 }

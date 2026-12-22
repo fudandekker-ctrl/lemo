@@ -37,6 +37,30 @@ TEST_F(FoundationArtifact, RevokeBlocksNewReadersAndNotifiesOutsideLockOnLastRel
     server.publish_buffer("block-a", std::make_shared<lemo::MemoryManagedBuffer>("new"));
     EXPECT_TRUE(server.acquire_local_artifact("block-a", 3));
 }
+TEST_F(FoundationArtifact, RevokeDuringVerificationKeepsAdmittedSegmentUntilRelease) {
+    const auto file = root / "payload";
+    write(file, "xabcx");
+    lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    const auto digest = lemo::fingerprint_bytes("abc").sha256;
+    server.publish_segments({{"segment", file, 1, 3, {}, digest}});
+    unsigned checkpoints = 0, drained = 0;
+    server.set_artifact_drained_handler([&](const std::string &key) {
+        EXPECT_EQ(key, "segment");
+        ++drained;
+    });
+    auto read = server.acquire_local_artifact("segment", 3, [&] {
+        if (++checkpoints != 2) return; // First fingerprint checkpoint, after reader admission.
+        EXPECT_FALSE(server.erase_artifacts("segment"));
+        EXPECT_FALSE(server.acquire_local_artifact("segment", 3));
+    });
+    ASSERT_GE(checkpoints, 2u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(read->sha256, digest);
+    EXPECT_EQ(drained, 0u);
+    read.reset();
+    EXPECT_EQ(drained, 1u);
+    EXPECT_TRUE(server.erase_artifacts("segment"));
+}
 TEST_F(FoundationArtifact, ImmutableReceiptRejectsMutationAndCancellationWithoutLeakingReaders) {
     write(root / "payload", "abc");
     lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
