@@ -394,7 +394,8 @@ void NativeRDDOutputLayout::validate_against_default_schema(const NativeBatchPla
 void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
     StartupTrace trace_timing("master", "native_region.layout_validate");
     validate_owner(actual_owner);
-    require(schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
+    const auto &stored = storage_schema();
+    require(&schema == &stored || schema == stored, "native output layout differs from actual RDD owner/physical schema");
 }
 void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual_owner, d::LogicalOperator &root,
         const NativeRowDomainBinding &proof) const {

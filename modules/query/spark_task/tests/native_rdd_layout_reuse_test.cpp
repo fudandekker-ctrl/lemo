@@ -228,7 +228,17 @@ TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
             EXPECT_NE(nested, lemo::prepare_native_rdd_output_layout(owner));
         }
         EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(owner));
-        auto custom = first->storage_schema(); custom[0].name = "custom";
+        const auto original = first->storage_schema();
+        EXPECT_NO_THROW(first->validate(*owner, original));
+        auto custom = original;
+        custom[0].name = "custom";
+        try {
+            first->validate(*owner, custom);
+            FAIL() << "layout accepted a renamed storage column";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_STREQ(error.what(), "native output layout differs from actual RDD owner/physical schema");
+        }
+        EXPECT_EQ(first->storage_schema(), original);
         auto override_layout = lemo::prepare_native_rdd_output_layout(owner, custom);
         EXPECT_EQ(custom, override_layout->storage_schema());
         EXPECT_FALSE(override_layout->is_default_storage());

@@ -708,10 +708,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             united->validate();
             require(region.root==united && region.parents.size()==united->parents().size() && region.steps.empty(),
                 "native Union lost its actual root/branch occurrences");
-            const auto common_layout=(prepare_native_rdd_output_layout(united));
-            common_layout->validate(*united,common_layout->storage_schema());
-            require(common_layout->business_to_storage()==layout->business_to_storage(),
-                "native Union common output differs from its actual business layout");
+            // Branches produce the default layout, even when the final output overrides storage.
+            auto common_layout = layout;
+            if (!layout->is_default_storage()) {
+                common_layout = prepare_native_rdd_output_layout(united);
+                common_layout->validate_owner(*united);
+                require(common_layout->business_to_storage() == layout->business_to_storage(),
+                    "native Union common output differs from its actual business layout");
+            }
             for(size_t side=0;side<region.parents.size();++side) {
                 const auto &parent=outputs.at(region.parents[side]);
                 require((parent.layout->owner() ? &*parent.layout->owner() : nullptr)==(united->parents()[side] ? &*united->parents()[side] : nullptr) &&
