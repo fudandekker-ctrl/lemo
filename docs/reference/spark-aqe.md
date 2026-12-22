@@ -430,7 +430,7 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 
 最外层 owner 回调由栈上 `FrameScope` 保持当前帧。守卫安装前核对当前线程与帧及堆的不变 owner 身份，安装后的线程局部指针只对该线程可见。每次访问从当前线程取守卫并检查帧仍然有效。同一宿主同步重入复用外层守卫，正常和异常退出均先失效并解除指针，再撤根。检查借用时将弱帧身份与守卫持有的强引用按控制块核对，无需每次升级弱引用。显式 Access 还核对帧地址。配对操作在一次同步检查中核对两端的身份和各自槽位。守卫只复用 cppgc 的稳定 HeapHandle，每次仍查询原生清理、GC 暂停及 owner 清扫状态。即使外帧有效，内联原生清理期间也拒绝访问。
 
-同步读取自身或子节点时，私有读取路径直接使用当前守卫持有的帧，显式 Access 仍先核对自身的帧。子节点视图先验证父借用再访问存储。帧检查与 typed view 查找之间只取对象地址或执行 `Member::Get()`，不跨回调、分配或 GC 边界复用检查结果。命中仍核对槽位和 token，未命中仍认证对象并登记根。依据为 V8 12.4.254.21（`8ab91836885699b9ef686c3a30df4778501ef7d1`）的 `include/cppgc/member.h`、`src/heap/cppgc/heap-state.cc` 及 `HeterogeneousInterface`、`TraceStrong` 用例。Spark 4.0.1 的 `TreeNode.scala` 和 `TreeNodeSuite` 提供子树遍历与顺序语义的参照，借用失效与所有者检查由 Lemo 负责。
+同步读取自身或子节点时，私有读取路径直接使用当前守卫持有的帧，显式 Access 仍先核对自身的帧。子节点视图先验证父借用再访问存储。帧检查结果只在同一次无回调、无分配的同步读取中有效，不跨 GC 边界。命中仍核对槽位和 token，未命中仍认证对象并登记根。依据为 V8 12.4.254.21（`8ab91836885699b9ef686c3a30df4778501ef7d1`）的 `include/cppgc/member.h`、`src/heap/cppgc/heap-state.cc` 及 `HeterogeneousInterface`、`TraceStrong` 用例。Spark 4.0.1 的 `TreeNode.scala` 和 `TreeNodeSuite` 提供子树遍历与顺序语义的参照，借用失效与所有者检查由 Lemo 负责。
 
 作用域参考 Spark 4.0.1 [Task.run](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/Task.scala) 对 TaskContext 的安装和 finally 清理，以及 DuckDB 2.0.0 `src/main/http/http_transport_manager.cpp` 的线程局部 `HTTPTransportCapacityGuard`。这里复用已有规划帧，禁止桥接不同宿主，未引入任务上下文或 HTTP 容量管理。
 
@@ -438,7 +438,9 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 
 同一帧的类型视图索引只追加，随帧销毁。索引按候选地址和类型匹配函数共同查找，哈希仅选择起始槽，冲突必须继续核对完整键。连续槽位和递增步长探测参考 Spark 4.0.1 的 [AppendOnlyMap](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/collection/AppendOnlyMap.scala) 与 [AppendOnlyMapSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/collection/AppendOnlyMapSuite.scala)，地址混合参考 DuckDB 2.0.0 的 `common/types/hash.hpp`。本地以空 pin 表示空槽，按需分配，装载率上限为 3/4。扩容先分配新表再迁移引用，不移动真实根。首次认证失败不发布视图，原有有效项不受影响。帧内保留峰值容量，扩容期间短暂同时持有新旧槽数组。
 
-同一回调内用 256 个非持有指针提示最近访问的槽位。参考 V8 12.4.254.21 的 `src/objects/lookup-cache-inl.h` 中 DescriptorLookupCache 的定长索引与完整键比较，以及 `test/cctest/test-descriptor-array.cc` 的哈希冲突用例。Lemo 只提示现有原生槽位的位置，命中仍比对地址与匹配函数并检查 pin 槽位和令牌。冲突回到完整索引，扩容换表前清空全部提示。提示仅在活帧内有效，每帧在 64 位平台增加 2 KiB，不保留额外根。
+同一回调内用 256 项记录最近访问的完整键和指向原槽位 pin 的非持有指针。参考 V8 12.4.254.21 的 `src/objects/lookup-cache-inl.h` 中 DescriptorLookupCache 的定长索引与完整键比较，以及 `test/cctest/test-descriptor-array.cc` 的哈希冲突用例。Lemo 在首次认证和插入成功后或在完整索引中命中时更新提示。提示命中仍比对地址与匹配函数并检查 pin 槽位和令牌。冲突回到完整索引，扩容换表前清空全部提示。提示仅在活帧内有效，常见 64 位布局下每帧占 6 KiB，不保留额外根。
+
+[不可变子节点视图](../../modules/foundation/planning_memory/heap/include/lemo/execution/planning_member_view.hpp)创建时直接保留已认证的父借用，构造迭代器时通过复制父借用检查活帧，先校验再读取长度。迭代器比较在同一次帧检查内核对双方的 pin 和存储身份。按下标或迭代器取值时，先核对当前线程的活帧、GC 状态和父 pin，再在同一次操作内检查下标、执行 `Member::Get` 并查找子节点的类型视图。该区间不经过外部回调。首次认证仍只对本堆已完成的对象执行匹配，匹配返回后在登记 pin 前再次校验帧。不同操作不共享校验结论。
 
 
 [PlanningHeap](../../modules/foundation/planning_memory/heap/include/lemo/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。

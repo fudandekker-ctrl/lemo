@@ -377,7 +377,11 @@ void shared_frame_pins_and_slot_growth() {
         check(escaped_pin == repeated, "cached view reuses the same native pin cell");
         lookup_probes = 0;
         auto *mixin = static_cast<MixinView *>(candidate);
+        rejects([&] { (void)heap_detail::canonical(alias, mixin, match_mixin); });
+        rejects([&] { (void)heap_detail::pin_view(alias, mixin, match_mixin); });
+        check(lookup_probes == 0, "foreign frame must be rejected before authenticating a new view");
         auto offset = heap_detail::pin_view(frame, mixin, match_mixin);
+        rejects([&] { (void)heap_detail::pin_view(alias, mixin, match_mixin); });
         auto offset_again = heap_detail::pin_view(frame, mixin, match_mixin);
         check(offset == escaped_pin && offset_again == offset,
               "distinct authenticated view types share one canonical frame pin");

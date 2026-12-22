@@ -231,6 +231,7 @@ public:
     template<class U> bool operator!=(const PlanningBorrow<U> &other) const { return !(*this == other); }
 private:
     friend class PlanningOwnerAccess;
+    friend class CurrentAccess;
     template<class> friend class PlanningBorrow;
     PlanningBorrow(std::shared_ptr<heap_detail::BorrowPin> pin, T *pointer)
         : pin_(std::move(pin)), pointer_(pointer) {}
@@ -436,9 +437,23 @@ private:
         const auto &frame = PlanningOwnerAccess::current_for_read();
         return PlanningOwnerAccess::local_checked(frame, std::addressof(object));
     }
-    template<class T> static PlanningBorrow<T> local_member(const cppgc::Member<T> &member) {
-        const auto &frame = PlanningOwnerAccess::current_for_read();
-        return PlanningOwnerAccess::local_checked(frame, member.Get());
+    using Parent = PlanningBorrow<const PlanningHeapObject>;
+    static Parent retain_parent(const Parent &parent) {
+        if (!parent.pin_) throw std::logic_error("empty planning children view");
+        return parent; // Borrow copy checks the live frame and slot.
+    }
+    static void check_parents(const Parent &left, const Parent &right) {
+        if (!left.pin_ || !right.pin_) throw std::logic_error("empty planning child iterator");
+        heap_detail::check_pin_pair(left.pin_, right.pin_);
+    }
+    static const std::shared_ptr<heap_detail::AccessFrame> &checked_parent_frame(const Parent &parent);
+    template<class T> static PlanningBorrow<T> local_member(const Parent &parent,
+            const std::vector<cppgc::Member<T>> *storage, size_t index) {
+        if (!storage || !parent.pin_) throw std::logic_error("empty planning child iterator");
+        const auto &frame = checked_parent_frame(parent);
+        // No allocation or callback on the successful path from checking
+        // the parent through the immutable slot read to the typed lookup.
+        return PlanningOwnerAccess::local_checked(frame, storage->at(index).Get());
     }
 };
 // Explicit local-container policies. They never turn a Borrow into a stored field.

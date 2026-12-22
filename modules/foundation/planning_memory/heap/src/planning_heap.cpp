@@ -164,10 +164,19 @@ class ViewIndex {
     // Like V8's DescriptorLookupCache, check both parts of the key even
     // for recent hits. These are hints into the append-only native table,
     // never owners of pins, managed objects, or frame lifetimes.
-    std::array<const Slot *, 256> recent_{};
+    struct Hint {
+        ViewKey key{};
+        const std::shared_ptr<BorrowPin> *pin = nullptr;
+    };
+    std::array<Hint, 256> recent_{};
     std::vector<Slot> slots_;
     size_t count_ = 0;
 
+    Hint &hint_for(const ViewKey &key) noexcept {
+        const auto index = (reinterpret_cast<uintptr_t>(key.candidate) >> 4) ^
+            (reinterpret_cast<uintptr_t>(key.matches) >> 2);
+        return recent_[index & (recent_.size() - 1)];
+    }
     static size_t hash(const ViewKey &key) noexcept {
         // Mix the aligned addresses before masking (DuckDB 2.0 MurmurHash64).
         uint64_t value = reinterpret_cast<uintptr_t>(key.candidate) ^
@@ -196,19 +205,17 @@ class ViewIndex {
         for (auto &slot : slots_) {
             if (slot.pin) locate(next, slot.key) = std::move(slot);
         }
-        recent_.fill(nullptr);
+        recent_.fill({});
         slots_.swap(next);
     }
 public:
     const std::shared_ptr<BorrowPin> *find(const ViewKey &key) {
-        const auto index = (reinterpret_cast<uintptr_t>(key.candidate) >> 4) ^
-            (reinterpret_cast<uintptr_t>(key.matches) >> 2);
-        auto &hint = recent_[index & (recent_.size() - 1)];
-        if (hint && hint->key == key) return &hint->pin;
+        auto &hint = hint_for(key);
+        if (hint.key == key) return hint.pin;
         if (slots_.empty()) return {};
         auto &slot = locate(slots_, key);
         if (!slot.pin) return nullptr;
-        hint = &slot;
+        hint = {key, &slot.pin};
         return &slot.pin;
     }
     void insert(const ViewKey &key, const std::shared_ptr<BorrowPin> &pin) {
@@ -219,6 +226,7 @@ public:
         if (slot.pin) return;
         slot.key = key;
         slot.pin = pin;
+        hint_for(key) = {key, &slot.pin};
         ++count_;
     }
 };
@@ -554,16 +562,17 @@ void check_frame(const std::shared_ptr<AccessFrame> &frame) {
         reject_borrow("planning borrow requires its live owner callback scope");
 }
 namespace {
-ObjectRecord *canonical_record(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
+// Both entry points check the frame before this lookup. No callback or
+// allocation intervenes until matches(), after which pin_record rechecks it.
+ObjectRecord *canonical_record_after_check(const AccessFrame &frame, const void *candidate,
                              bool (*matches)(PlanningHeapObject *, const void *)) {
-    check_frame(frame);
     if (!candidate) return nullptr;
     // A valid view lies inside its completed, non-overlapping allocation.
     // Its nearest preceding allocation start is therefore its canonical base.
     // Unknown/foreign addresses remain opaque: only this trusted object is cast,
     // and the matcher must still confirm the exact candidate address and type.
-    auto found = frame->state->object_index.upper_bound(candidate);
-    if (found != frame->state->object_index.begin()) {
+    auto found = frame.state->object_index.upper_bound(candidate);
+    if (found != frame.state->object_index.begin()) {
         auto *record = std::prev(found)->second;
         if (matches(record->object, candidate)) return record;
     }
@@ -595,7 +604,7 @@ std::shared_ptr<BorrowPin> pin_record(const std::shared_ptr<AccessFrame> &frame,
 namespace {
 // Keep allocation and publication off the typed-view hit path.
 [[gnu::noinline]] std::shared_ptr<BorrowPin> register_view(const std::shared_ptr<AccessFrame> &frame, ViewKey key) {
-    auto *record = canonical_record(frame, key.candidate, key.matches);
+    auto *record = canonical_record_after_check(*frame, key.candidate, key.matches);
     if (!record) throw std::logic_error("cannot pin a null planning view");
     auto pin = pin_record(frame, *record);
     frame->views.insert(key, pin);
@@ -664,7 +673,8 @@ std::shared_ptr<AccessFrame> current_access_frame() {
 }
 PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
                              bool (*matches)(PlanningHeapObject *, const void *)) {
-    auto *record = canonical_record(frame, candidate, matches);
+    check_frame(frame);
+    auto *record = canonical_record_after_check(*frame, candidate, matches);
     return record ? record->object : nullptr;
 }
 PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
@@ -801,6 +811,11 @@ void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
 } // namespace lemo::execution::heap_detail
 
 namespace lemo::execution {
+const std::shared_ptr<heap_detail::AccessFrame> &CurrentAccess::checked_parent_frame(const Parent &parent) {
+    const auto &frame = heap_detail::checked_current_frame();
+    heap_detail::check_registered_pin(frame, *parent.pin_);
+    return frame;
+}
 const std::shared_ptr<heap_detail::AccessFrame> &PlanningOwnerAccess::current_for_read() {
     return heap_detail::checked_current_frame();
 }

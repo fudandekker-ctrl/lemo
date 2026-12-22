@@ -758,6 +758,16 @@ void view_lifetime_contracts() {
         check(value(*iterator) == 11 && ++iterator == root->children().end(), "iterator remains paired with a later view end");
         auto another = pair(number(12), number(13));
         rejects([&] { (void)(root->children().begin() == another->children().end()); }, "storage mismatch");
+        auto view = root->children();
+        auto moved = std::move(view);
+        rejects([&] { (void)view.end(); }, "empty planning children view");
+        auto first = moved.begin();
+        auto live = std::move(first);
+        rejects([&] { (void)*first; }, "empty planning child iterator");
+        rejects([&] { (void)(live == first); }, "empty planning child iterator");
+        check(value(*live) == 10 && moved[1] == copied[1], "moving a view and iterator retains their parent");
+        EXPECT_THROW((void)*moved.end(), std::out_of_range);
+        EXPECT_THROW((void)moved[2], std::out_of_range);
         escaped = std::make_unique<View>(root->children());
         escaped_iterator = std::make_unique<View::const_iterator>(root->children().begin());
         return root;
@@ -775,6 +785,8 @@ void view_lifetime_contracts() {
         rejects([&] { (void)**escaped_iterator; }, "live owner callback scope");
         rejects([&] { (void)escaped->begin(); }, "live owner callback scope");
         rejects([&] { (void)(*escaped_iterator == current->children().end()); }, "live owner callback scope");
+        rejects([&] { (void)(children.begin() == *escaped_iterator); }, "live owner callback scope");
+        rejects([&] { (void)escaped->end(); }, "live owner callback scope");
     });
     external.reset();
     host.close(); // Expired native view/iterator copies must not block close.
