@@ -2,6 +2,7 @@
 #include "lemo/common/expression.hpp"
 #include "lemo/common/source_snapshot.hpp"
 #include "lemo/common/statistics.hpp"
+#include "lemo/common/ndv.hpp"
 #include "lemo/storage/format_metadata.hpp"
 #include <filesystem>
 #include <functional>
@@ -11,6 +12,11 @@
 #include <optional>
 
 namespace lemo {
+// Request-local diagnostic input. Never serialized or promoted to column facts.
+struct FileGroupObservation {
+    NdvEstimate ndv;
+    uint64_t rows, nulls;
+};
 struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
@@ -27,6 +33,7 @@ struct TableDefinition {
     std::map<std::string, TableStatistics> file_statistics;
     // Ordered footer row groups for files eligible for range planning.
     std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
+    std::map<std::string, FileGroupObservation> observed_file_groups;
     TableDefinition() = default;
     TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns)
         : files(std::move(inputs)), schema(std::move(columns)) {}

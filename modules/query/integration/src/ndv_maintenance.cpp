@@ -2,6 +2,7 @@
 #include "lemo/plan/native_block_expressions.hpp"
 #include "ndv_scan_budget.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/common/query_trace.h"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
@@ -397,7 +398,8 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
 
-void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
+std::map<std::string, FileGroupObservation> observe_ndv(
+                 const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
                  const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
                  const CancellationContext &cancel) {
     using Clock = std::chrono::steady_clock;
@@ -420,7 +422,8 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
         batch.read = &read;
     }
     const auto demands = ndv_demands(query, fixed, bindings);
-    if (demands.empty()) return;
+    if (demands.empty()) return {};
+    std::map<std::string, FileGroupObservation> observations;
     const auto group_key = observed_group_key(query, fixed, demands);
     size_t selected = 0;
     for (const auto &demand : demands) {
@@ -458,6 +461,18 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
                 // through the same exception. Report only observable facts.
                 reason = "lookup_failed";
                 failed_at_budget = Clock::now() >= deadline;
+            }
+        }
+        if (values && !files.files.empty() && lemo_query_trace_enabled()) {
+            // Key by the full location, never by task order or basename.
+            for (size_t index = 0; index < files.files.size(); ++index) {
+                const auto &sample = files.files[index].sample;
+                if (!sample) continue;
+                const auto &path = read.files[index];
+                NdvIdentity identity{read.table_id, read.metadata, path, files.field, {TypeKind::BigInt},
+                                     "approx_count_distinct", version};
+                observations.emplace(path, FileGroupObservation{{std::move(identity), sample->estimate},
+                                                                sample->rows, sample->rows - sample->non_null});
             }
         }
         for (size_t index = 0; index < files.files.size(); ++index) {
@@ -505,6 +520,7 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
             .field("requests", requests).field("hits", hits).field("lookup_ns", uint64_t(elapsed));
         emit_log(std::cerr, std::move(record));
     });
+    return observations;
 }
 
 NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &service,

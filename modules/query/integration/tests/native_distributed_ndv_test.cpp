@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/common/ndv.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
@@ -849,7 +850,8 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         {"hot_key", "CASE WHEN i < 7800 THEN 0 ELSE i END", 8192, 393},
         {"mostly_null", "CASE WHEN i % 32 = 0 THEN (i // 32) % 64 END", 256, 64},
         {"constant_key", "42::BIGINT", 8192, 1},
-        {"all_null", "NULL::BIGINT", 0, 0}};
+        {"all_null", "NULL::BIGINT", 0, 0},
+        {"sparse_repeat", "(i % 257) * 1000003", 8192, 257}};
     Schema schema;
     std::vector<uint32_t> fields;
     std::string projection;
@@ -894,6 +896,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             master_binary, "master", "127.0.0.1:0", (root / "master").string(),
             "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
             "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", "100",
+            "--query-source-small-file-packing-enabled", "off",
             "--master-ndv-observation-enabled", mode == "disabled" ? "off" : "on",
             "--master-auto-ndv-enabled", mode == "both" ? "on" : "off"});
         ClusterClient frontend(address, 5000);
@@ -907,6 +910,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             size_t columns, hits;
             uint32_t group_key = 0;
             bool warm_files = false;
+            std::string trace = {};
         };
         std::vector<Trial> trials;
         const auto run = [&](bool batch, size_t hits, const std::string &name) {
@@ -950,10 +954,13 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             block.aggregation = true;
             block.groups = {key};
             if (filtered) block.filter = comparison_expression(">", key, integer_expression(1));
-            test::query_outputs(query, {{column, key}});
+            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+            test::query_outputs(query, {{column, key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
             validate_native_query(query);
             Trial trial{"", mode + "-" + name, 1, mode == "both" ? 1u : 0u, filtered ? 0u : id, repeat};
-            const auto expected = "SELECT " + column + from + (filtered ? " WHERE low_card > 1" : "") +
+            trial.trace = std::string(30, 'a') + std::to_string(10 + trials.size());
+            RpcTraceContext trace("00-" + trial.trace + "-abababababababab-01");
+            const auto expected = "SELECT " + column + ", count(*)" + from + (filtered ? " WHERE low_card > 1" : "") +
                                   " GROUP BY " + column;
             const auto rows = filtered ? 2u : profile.distinct + (profile.non_null < 8192);
             std::string new_plan;
@@ -1005,12 +1012,53 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         if (mode == "both") warm = *cached;
         std::ifstream logs(log);
         ASSERT_TRUE(logs);
-        std::vector<std::string> events;
-        for (std::string line; std::getline(logs, line);)
+        std::vector<std::string> events, tasks;
+        for (std::string line; std::getline(logs, line);) {
+            if (line.find("\"event\":\"partial_task_estimate\"") != line.npos)
+                tasks.push_back(line);
             if (line.find("\"event\":\"ndv_file_observation\"") != line.npos ||
                 line.find("\"event\":\"ndv_lookup\"") != line.npos ||
                 line.find("\"event\":\"ndv_observation\"") != line.npos)
                 events.push_back(line);
+        }
+        for (const auto &trial : trials) {
+            if (trial.trace.empty()) continue;
+            SCOPED_TRACE(trial.name);
+            std::set<size_t> seen;
+            size_t traced = 0;
+            for (const auto &task : tasks) {
+                if (task.find("\"trace_parent\":\"00-" + trial.trace + "-") == task.npos) continue;
+                ++traced;
+                if (!trial.warm_files) {
+                    EXPECT_EQ(task.find("file-ndv"), task.npos);
+                    EXPECT_EQ(task.find("state_plain_bytes_at_point"), task.npos);
+                    continue;
+                }
+                const auto &files = samples.at(trial.group_key).files;
+                for (size_t index = 0; index < files.size(); ++index) {
+                    if (task.find("\"scan_partition\":" + std::to_string(index) + ",") == task.npos) continue;
+                    ASSERT_TRUE(seen.insert(index).second);
+                    const auto &sample = *files[index].sample;
+                    const auto groups = sample.estimate + (sample.non_null < sample.rows);
+                    EXPECT_NE(task.find("\"reason\":\"file-ndv\""), task.npos) << task;
+                    EXPECT_NE(task.find("\"upper_rows\":4096,"), task.npos);
+                    EXPECT_NE(task.find("\"estimated_rows\":" + std::to_string(groups) + ","), task.npos);
+                    EXPECT_NE(task.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * groups) + "}"), task.npos);
+                    const auto &key = profiles.at(trial.group_key - 1).name;
+                    const auto actual = oracle.query("SELECT " + key + " FROM read_parquet(" +
+                        sql_string(read.files[index]) + ") GROUP BY " + key).rows;
+                    if (key == "sparse_keys" || key == "all_null" || key == "mostly_null")
+                        EXPECT_EQ(groups, actual);
+                    if (key == "sparse_repeat") {
+                        EXPECT_EQ(actual, 257u);
+                        EXPECT_LT(std::max(groups, actual) - std::min(groups, actual), sample.rows - actual);
+                    }
+                    std::cout << "ndv_task " << key << " actual=" << actual << " " << task << std::endl;
+                }
+            }
+            if (trial.group_key) EXPECT_EQ(traced, 2u);
+            if (trial.warm_files) EXPECT_EQ(seen.size(), 2u);
+        }
         if (mode == "disabled") {
             EXPECT_TRUE(events.empty());
             continue;

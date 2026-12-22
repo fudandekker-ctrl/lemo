@@ -553,7 +553,7 @@ bool run_cluster_cli(int argc,char **argv) {
             require(iceberg_metadata, "NDV observation requires managed metadata");
             observe_stats = [endpoint = *catalog_endpoint, internal_tables](const auto &plan, const auto &fixed,
                     const auto &reads, const auto &check) {
-                lemo::observe_ndv(endpoint, plan, fixed, reads, internal_tables, check);
+                return lemo::observe_ndv(endpoint, plan, fixed, reads, internal_tables, check);
             };
         }
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,

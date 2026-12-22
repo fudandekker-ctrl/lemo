@@ -65,7 +65,7 @@ struct ScopedQueryCompilerOptions {
     } source;
     using Observe = std::function<std::function<void()>(const NativeQuery &, const TableCatalog &, const std::string &)>;
     Observe observe = {};
-    std::function<void(const NativeQuery &, const TableCatalog &,
+    std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
         const std::map<std::string, MetadataRead> &, const PlanningCheck &)> observe_stats = {};
 };
 class ScopedQueryCompiler final {

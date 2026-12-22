@@ -360,9 +360,10 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     }
                     return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
                         !table_write && source_aqe_enabled ? &selectors : nullptr, sample_stats ? &reads : nullptr); }();
+                std::map<std::string, FileGroupObservation> file_groups;
                 if (sample_stats) {
                     check_cancelled();
-                    try { observe_stats(plan, fixed, reads, check_cancelled); }
+                    try { file_groups = observe_stats(plan, fixed, reads, check_cancelled); }
                     catch (...) { check_cancelled(); }
                     reads.clear();
                     check_cancelled();
@@ -425,6 +426,9 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         if (key) recipe = read_plans->find(*key);
                         check_cancelled();
                     }
+                    // These single-source diagnostics must not enter the reusable read key.
+                    if (!file_groups.empty() && fixed.size() == 1)
+                        fixed.begin()->second.observed_file_groups = std::move(file_groups);
                     auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
                         std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
                         preparation.session, check_cancelled, plan.native_blocks.at(plan.native_root - 1).output_schema,

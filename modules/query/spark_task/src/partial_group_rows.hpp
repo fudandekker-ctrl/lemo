@@ -4,6 +4,7 @@
 #include "lemo/common/ndv.hpp"
 #include <algorithm>
 #include <limits>
+#include <duckdb.h>
 
 namespace lemo::partial_group_detail {
 // Diagnostic only. A point estimate must never be used as a cardinality cap.
@@ -50,6 +51,32 @@ inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
     return {upper, {}, false, whole ? "bound" : "slice"};
 }
 
+inline Rows observed_file_rows(const TableDefinition &table, const std::string &location,
+                               const ColumnField &key, const TableStatistics *stats) {
+    const auto baseline = stats ? file_rows(*stats, key, {}) : Rows{};
+    if (baseline.point || !table.snapshot || key.type.kind != TypeKind::BigInt) return baseline;
+    const auto found = table.observed_file_groups.find(location);
+    if (found == table.observed_file_groups.end()) return baseline;
+    const auto &file = found->second;
+    const auto &snapshot = *table.snapshot;
+    const NdvIdentity expected{snapshot.table_id, snapshot.metadata_uri, location, key.id, key.type,
+                               "approx_count_distinct", duckdb_library_version()};
+    const auto value = Ndv::estimate(file.ndv, expected, file.rows, file.nulls).for_cost();
+    if (!value || (stats && stats->rows_known && stats->rows != file.rows)) return baseline;
+    if (stats) {
+        const auto column = stats->columns.find(key.id);
+        if (column != stats->columns.end()) {
+            const auto &facts = column->second;
+            if (facts.type != key.type || (statistics_value_known(facts.null_evidence) && facts.null_count &&
+                *facts.null_count != file.nulls)) return baseline;
+        }
+    }
+    // Only the manifest count and pre-existing domain facts can cap cardinality.
+    // The estimate is bounded by non-null rows, leaving room for the NULL group.
+    const auto upper = baseline.upper.value_or(file.rows);
+    return {upper, std::min(upper, *value + uint64_t(file.nulls != 0)), false, "file-ndv"};
+}
+
 inline Rows task_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
                       const physical::PhysicalSourcePartition &partition, const ColumnField &key) {
     if (key.type.kind != TypeKind::Integer && key.type.kind != TypeKind::BigInt &&
@@ -61,6 +88,9 @@ inline Rows task_rows(const TableDefinition &table, const std::vector<physical::
         const auto &range = ranges[slice.range];
         if (range.rows) return {}; // Only task-owned offsets over whole fixed files.
         const auto it = table.file_statistics.find(range.location);
+        if (partition.slices.size() == 1 && !slice.rows && !table.observed_file_groups.empty())
+            return observed_file_rows(table, range.location, key,
+                                      it == table.file_statistics.end() ? nullptr : &it->second);
         if (it == table.file_statistics.end()) return {};
         const auto next = file_rows(it->second, key, slice.rows);
         if (!next.upper) return next;

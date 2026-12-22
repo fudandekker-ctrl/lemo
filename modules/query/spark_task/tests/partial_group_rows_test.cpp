@@ -94,6 +94,51 @@ TEST_F(PartialGroupRows, PackedOverlappingOccurrencesCannotSumNdv) {
     EXPECT_FALSE(rows().point);
 }
 
+TEST_F(PartialGroupRows, FileObservationNeedsExactlyOneCompleteMatchingInput) {
+    table.snapshot = SourceSnapshot{"table", 1, "v1", 2};
+    table.observed_file_groups["a"] = {{{"table", "v1", "a", key.id, key.type,
+                                        "approx_count_distinct", duckdb_library_version()}, 7}, 100, 0};
+    EXPECT_EQ(rows().upper, 10u);
+    EXPECT_EQ(rows().point, 7u);
+    EXPECT_FALSE(rows().exact);
+    column.distinct_count = 4;
+    EXPECT_EQ(rows().point, 4u);
+    column.distinct_count.reset();
+    auto &sample = table.observed_file_groups.at("a");
+    sample.nulls = 5;
+    EXPECT_FALSE(rows().point);
+    column.null_count = 5;
+    EXPECT_EQ(rows().point, 8u);
+    sample.ndv.value = 20;
+    EXPECT_EQ(rows().point, 11u);
+    sample.ndv.value = 7;
+    task.slices[0].rows = physical::ReadRange{0, 40};
+    EXPECT_FALSE(rows().point);
+    task.slices[0].rows.reset();
+    task.slices.push_back({0, {}});
+    EXPECT_FALSE(rows().point);
+    task.slices.pop_back();
+    ++file.rows;
+    EXPECT_FALSE(rows().point);
+    table.file_statistics.clear();
+    EXPECT_EQ(rows().point, 8u);
+    EXPECT_EQ(rows().upper, 100u);
+    sample.ndv.value = 0;
+    EXPECT_FALSE(rows().point);
+    sample.nulls = 100;
+    EXPECT_EQ(rows().point, 1u);
+    EXPECT_FALSE(rows().exact);
+    for (auto member : {&NdvIdentity::source, &NdvIdentity::revision, &NdvIdentity::coverage,
+                        &NdvIdentity::algorithm, &NdvIdentity::version}) {
+        auto &id = sample.ndv.identity;
+        (id.*member).push_back('x');
+        EXPECT_FALSE(rows().point);
+        (id.*member).pop_back();
+    }
+    ++key.id;
+    EXPECT_FALSE(rows().point);
+}
+
 TEST_F(PartialGroupRows, FullSignedRangeAndPackedOverflow) {
     column.minimum = INT64_MIN;
     column.maximum = INT64_MAX;
