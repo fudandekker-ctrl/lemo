@@ -921,6 +921,15 @@ void join_key_capability_contracts() {
     auto missing=fragment;missing.join_keys=false;fails([&]{(void)execute_fragment(missing);},"partition contract mismatch");
     const auto left_broadcast=serialize_native_broadcast_fragment(owner,graph,{fragment.partitioning->keys[0].port,fragment.partitioning->keys[1].port});
     require(execute_fragment(left_broadcast)==expected,"left broadcast changed the result bag");
+    const auto complete_build = serialize_native_partitioned_nested_loop_fragment(owner, graph,
+        *broadcast.partitioning->broadcast);
+    require(complete_build.extended_nested_loop && !complete_build.join_keys &&
+        complete_build.partitioning->scope == NativePartitionScope::PartitionedNestedLoopJoin &&
+        execute_fragment(complete_build) == expected,
+        "selected complete build must preserve direct equality without a Hash partition promise");
+    auto mixed_partition_proof = complete_build;
+    mixed_partition_proof.join_keys = true;
+    fails([&] { (void)execute_fragment(mixed_partition_proof); }, "non-equi Join mixed capabilities or missing roles");
     for(const auto roles:{*broadcast.partitioning->broadcast,*left_broadcast.partitioning->broadcast}) {
         const auto retained=serialize_native_broadcast_fragment(owner,graph,roles,true);
         require(!retained.output_lineage.empty() && execute_fragment(retained)==expected,
@@ -950,7 +959,7 @@ void join_key_capability_contracts() {
     fails([&] { (void)execute_fragment(mixed); }, "non-equi Join has equality or arbitrary condition");
     join.conditions.erase(join.conditions.begin());
     fails([&] { (void)serialize_native_partitioned_nested_loop_fragment(owner, computed, roles); },
-        "nested-loop Join residual requires an Inner equality key");
+        "nested-loop Join residual requires an Inner or Anti equality key");
 }
 void codec_topn_contracts() {
     using namespace lemo;

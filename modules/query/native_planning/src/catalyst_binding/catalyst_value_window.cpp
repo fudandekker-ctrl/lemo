@@ -98,6 +98,12 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { c::OptimizeWindowFunctionsBackend::Trace(visitor); fields_.Trace(visitor); }
     bool supports_window_group_limit(const c::Window &window, const c::Expression::Ptr &rank) const override {
         auto access=c::CurrentAccess::get();
+        // The ordered candidate fragment cannot carry the private wide
+        // integer boundary representation. Keep the complete Window instead.
+        for (const auto &attribute : window.child()->output()) {
+            const auto type = attribute->data_type().id();
+            if (type == d::LogicalTypeId::HUGEINT || type == d::LogicalTypeId::UHUGEINT) return false;
+        }
         for (const auto &named:window.window_expressions()) {
             const auto alias=access.cast<const c::Alias>(named);
             const auto value=alias?access.cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};

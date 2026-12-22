@@ -364,7 +364,7 @@ void exercise(const TableDefinition &fixed) {
             } catch (const std::exception &error) {
                 throw std::runtime_error(std::string("compile Project above Window Join: ") + error.what());
             }
-            NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,prepare_native_rdd_output_schema(*window_left)},
+            NativeRDDRegionSelection invalid{actual,{{window_left->region()->clone(),window_left,prepare_native_rdd_output_schema(*window_left)},
                 {inputs.at(1).boundary,window_right,prepare_native_rdd_output_schema(*window_right)}}};
             rejects([&]{compile_native_rdd_region(invalid);},"actual owner/physical child");
         }

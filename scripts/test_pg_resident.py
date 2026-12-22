@@ -2227,7 +2227,7 @@ print(json.dumps(result))
                     run_ordering(subcase=args.subcase, assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed, observed_native_plan=observed_native_plan)
                 elif args.case=='native-query-protocol':
                     from pg_native_query_protocol import run_protocol
-                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, expected=expected_join_rows(), query=query, root=root, sql=sql)
+                    run_protocol(subcase=args.subcase, client=client, distributed_explain=distributed_explain, endpoint=endpoint, expected=expected_join_rows(), query=query, root=root, sql=sql)
                 elif args.case=='native-query-scalars':
                     from pg_native_query_scalars import run_scalars
                     run_scalars(subcase=args.subcase, client=client, literal=literal, native_expected=native_expected, query=query)

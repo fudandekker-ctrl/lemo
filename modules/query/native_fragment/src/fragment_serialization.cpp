@@ -609,7 +609,7 @@ NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connect
 NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
     auto result = serialize_fragment(connection,plan,{},true);
     require(!result.generators && !result.subqueries && !result.values && !result.set_operations &&
-        !result.window && !result.composition && !result.join_keys && !result.topn && !result.range,
+        !result.window && !result.composition && !result.topn && !result.range,
         "non-equi Join requires clean graph");
     auto *join=plan.root.get();while(join->type==d::LogicalOperatorType::LOGICAL_PROJECTION && join->children.size()==1)join=join->children[0].get();
     result.extended_nested_loop=join->type!=d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
@@ -625,6 +625,10 @@ NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &
         (join->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
          join->Cast<d::LogicalJoin>().join_type==d::JoinType::INNER);
     result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop,result.left_build_nested_loop);
+    // The selected complete build/probe contract supersedes the generic Hash
+    // partition proof, even when native binding resolved a computed key to
+    // an actual direct slot. Restore independently proves the same roles.
+    result.join_keys = false;
     return result;
 }
 

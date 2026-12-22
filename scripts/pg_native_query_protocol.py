@@ -1,11 +1,13 @@
 """Native PG protocol scenarios, independent of other scenario sessions."""
 from collections import Counter
+import json
 import struct
 import time
 from test_pg_custom_scan import packet
 from plan_description import stage_sections,first_task_id
+from rpc_fixture import observe_queries
 
-def run_protocol(*, client, distributed_explain, expected, query, root, sql, subcase=None):
+def run_protocol(*, client, distributed_explain, endpoint, expected, query, root, sql, subcase=None):
     def check_portal_suspension_and_resume():
         query('BEGIN READ ONLY')
         parse=b'native_stmt\0'+sql.encode()+b'\0'+struct.pack('!H',0)
@@ -19,17 +21,31 @@ def run_protocol(*, client, distributed_explain, expected, query, root, sql, sub
 
     def check_cancel_hot_join_and_recover_connection():
         hot='SELECT l.amount,r.amount FROM business.native_hot l JOIN business.native_hot r ON l.user_id=r.user_id'
-        hot_physical=distributed_explain(hot)
-        native_hot_stage=int(hot_physical.split('\nresult_stage ',1)[1].splitlines()[0])
-        # Observe a real result-stage task from the current plan before cancelling.
-        result_section=next(s for s in stage_sections(hot_physical) if int(s.split()[0])==native_hot_stage)
-        native_hot_bucket=first_task_id(result_section)
+        distributed_explain(hot)
+        existing_queries=set(observe_queries(endpoint))
+        # Execution-time planning can coalesce the EXPLAIN stages. Match the
+        # new query's actual result stage and dispatch before cancelling.
         native_dispatch_offsets={path:path.stat().st_size for path in (root/'master').rglob('scheduling.log')}
         client.socket.sendall(packet(b'Q',hot.encode()+b'\0'))
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
-            fresh=''.join(path.read_text()[native_dispatch_offsets.get(path,0):] for path in (root/'master').rglob('scheduling.log'))
-            if '-stage-'+str(native_hot_stage)+'-task-'+str(native_hot_bucket)+'-' in fresh:break
+            observed=observe_queries(endpoint)
+            active=set(observed)-existing_queries
+            assert len(active)<=1,active
+            if active:
+                request_id=next(iter(active))
+                physical=observed[request_id].execution_plan
+                if '\nresult_stage ' in physical:
+                    stage=int(physical.split('\nresult_stage ',1)[1].splitlines()[0])
+                    section=next(s for s in stage_sections(physical) if int(s.split()[0])==stage)
+                    task=first_task_id(section)
+                    records=[]
+                    for path in (root/'master').rglob('scheduling.log'):
+                        fresh=path.read_text()[native_dispatch_offsets.get(path,0):].rpartition('\n')[0]
+                        records.extend(json.loads(line) for line in fresh.splitlines() if line.startswith('{'))
+                    if any(record.get('event')=='dispatch' and record.get('request_id')==request_id and
+                           record.get('stage_id')==stage and record.get('task_id')==task for record in records):
+                        break
             time.sleep(.005)
         else:raise AssertionError('native Join consumer was not dispatched before cancellation')
         client.cancel();_,errors,_,_=client.read_until(b'Z')

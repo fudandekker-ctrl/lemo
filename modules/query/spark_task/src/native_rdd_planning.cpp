@@ -235,6 +235,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
                 bool(access.cast<const execution::window::WindowExec>(region)) ||
+                bool(access.cast<const execution::window::WindowGroupLimitExec>(region)) ||
                 bool(access.cast<const execution::joins::BroadcastHashJoinExec>(region)) ||
                 bool(access.cast<const execution::joins::BroadcastNestedLoopJoinExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||

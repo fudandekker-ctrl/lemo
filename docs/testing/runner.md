@@ -898,7 +898,7 @@ Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通
 
 本地 Clang 测试使用 `--pg-coverage --build-dir build/pg-coverage`，与 `--core-coverage` 互斥。沿正式 runner 准备、构建和执行，例如选择 `--tests pg_adapter pg_adapter_null_query pg_adapter_source_count pg_adapter_missing_block pg_session_partitions pg_session_principal pg_gateway_contract pg_adapter_contract pg_gateway_runtime pg_session pg_backend_contract pg_frontend_contracts`。独立目录及执行回执保留插桩模式，不能与普通构建混用。
 
-采集清单为 `cmake/pg_coverage_sources.txt`，包含 PG adapter、gateway、四个 PG 扩展 C 实现，以及直接 UT 调用的三个私有策略/模板头。模板和 inline 策略的三个直接 UT 翻译单元同样插桩，导出仍限定为生产清单，不将测试代码计入分母。`report.json` 的 `pg_coverage` 保存逐文件函数、行、分支摘要、源码哈希和 LLVM 导出；`unlinked_sources` 明确列出所选可执行文件未链接的实现。这些文件不计为已覆盖，也不从 PG 范围中消失。当前直接 UT 不加载 PG backend，四个扩展实现仍需正式 PG 场景提供独立 IT/E2E 证据；该入口不宣称已经支持跨 backend 的扩展 profile 采集。Python 启动/目录绑定脚本及 PG 上游补丁不属于此 C/C++ 插桩分母。UT 与真实 RPC/PG 场景分别执行和报告，不能用联合覆盖率代替 UT 基线。
+采集清单为 `cmake/pg_coverage_sources.txt`，包含 PG adapter、gateway、五个 PG 扩展 C 实现，以及直接 UT 调用的三个私有策略/模板头。模板和 inline 策略的三个直接 UT 翻译单元同样插桩，导出仍限定为生产清单，不将测试代码计入分母。`report.json` 的 `pg_coverage` 保存逐文件函数、行、分支摘要、源码哈希和 LLVM 导出；`unlinked_sources` 明确列出所选可执行文件未链接的实现。这些文件不计为已覆盖，也不从 PG 范围中消失。当前直接 UT 不加载 PG backend，五个扩展实现仍需正式 PG 场景提供独立 IT/E2E 证据；该入口不宣称已经支持跨 backend 的扩展 profile 采集。Python 启动/目录绑定脚本及 PG 上游补丁不属于此 C/C++ 插桩分母。UT 与真实 RPC/PG 场景分别执行和报告，不能用联合覆盖率代替 UT 基线。
 
 ### 核心控制面覆盖率
 

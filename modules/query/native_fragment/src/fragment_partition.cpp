@@ -424,8 +424,11 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
             }
         }
         require(extended || (!equality && !residual), "non-equi Join has equality or arbitrary condition");
-        require(!residual || (type == d::JoinType::INNER && equality),
-            "nested-loop Join residual requires an Inner equality key");
+        // A correlated NOT IN is lowered to a left Anti Join with its
+        // NULL-aware match expression in the ON condition. The complete
+        // right build is retained, so the residual must remain on the pair.
+        require(!residual || (equality && (type == d::JoinType::INNER || type == d::JoinType::ANTI)),
+            "nested-loop Join residual requires an Inner or Anti equality key");
     }
     require(!left_build || type==d::JoinType::INNER,"left-build nested-loop requires Inner/Cross");
     const bool right=type==d::JoinType::RIGHT || left_build;

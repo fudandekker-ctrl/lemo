@@ -1536,29 +1536,57 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                         producers = {int(port['producer_stage_id']) for port in ports}
                         if len(producers) == 2 and producers <= sources.keys():
                             leaf_pairs.append(set.union(*(sources[producer] for producer in producers)))
-                assert leaf_pairs == [{str(dict(optimizer_tables)[key].resolve()) for key in ('cost_fact', 'cost_dim')}], plan
+                fact = str(dict(optimizer_tables)['cost_fact'].resolve())
+                dimension = str(dict(optimizer_tables)['cost_dim'].resolve())
+                if leaf_pairs:
+                    assert leaf_pairs == [{fact, dimension}], plan
+                else:
+                    # A fused region may read the fact directly and reuse the
+                    # same complete dimension build for both equality joins.
+                    fused = [stage for stage in stages if
+                             re.findall(r'(?m)^region_fragment node \d+ format (17)$', stage) == ['17', '17']]
+                    assert len(fused) == 1, plan
+                    assert 'region_fragments_omitted' not in fused[0], plan
+                    ports = list(input_summaries(fused[0]))
+                    broadcast_ports = [port for port in ports if port['kind'] == '3']
+                    assert len(ports) == 3 and len(broadcast_ports) == 2, plan
+                    assert sources.get(int(fused[0].split()[0])) == {fact}, plan
+                    assert all(sources.get(int(port['producer_stage_id'])) == {dimension}
+                               for port in broadcast_ports), plan
             else:
                 # With CBO disabled, the first connected pair in SQL order
                 # is the non-equi dimension pair. Both later equi keys survive.
                 nested = [stage for stage in stages if 'scope=12' in stage or ' scope 12' in stage]
                 assert len(nested) == 1, plan
                 nested_stage = int(nested[0].split()[0])
-                dim_inputs = list(input_summaries(nested[0]))
-                assert len(dim_inputs) == 2 and all(port['kind'] == '9' for port in dim_inputs), plan
+                nested_inputs = list(input_summaries(nested[0]))
+                dim_inputs = [port for port in nested_inputs if port['kind'] == '9']
+                assert len(dim_inputs) == 2, plan
                 dim_producers = {int(port['producer_stage_id']) for port in dim_inputs}
                 assert len(dim_producers) == 2 and all(
                     sources.get(producer) == {str(dict(optimizer_tables)['cost_wide_dim'].resolve())} for producer in dim_producers), plan
                 fact_stages = {stage for stage, paths in sources.items() if paths == {str(dict(optimizer_tables)['cost_fact'].resolve())}}
                 assert len(fact_stages) == 1, plan
-                expected_producers = {nested_stage, *fact_stages}
-                keyed_outputs = {(int(section.split()[0]), int(exchange))
-                                 for section in stages for exchange in re.findall(
-                                     r'(?m)^exchange (\d+) output_port \d+ kind 0 buckets \d+ key_field \d+ keys \d+,\d+$',section)}
-                assert any(
-                    len(ports) == 2 and {int(port['producer_stage_id']) for port in ports} == expected_producers and
-                    all(port['kind'] == '2' and (int(port['producer_stage_id']),int(port['exchange'])) in keyed_outputs
-                        for port in ports)
-                    for ports in (list(input_summaries(stage)) for stage in stages)), plan
+                if len(nested_inputs) == 2:
+                    expected_producers = {nested_stage, *fact_stages}
+                    keyed_outputs = {(int(section.split()[0]), int(exchange))
+                                     for section in stages for exchange in re.findall(
+                                         r'(?m)^exchange (\d+) output_port \d+ kind 0 buckets \d+ key_field \d+ keys \d+,\d+$',section)}
+                    assert any(
+                        len(ports) == 2 and {int(port['producer_stage_id']) for port in ports} == expected_producers and
+                        all(port['kind'] == '2' and (int(port['producer_stage_id']),int(port['exchange'])) in keyed_outputs
+                            for port in ports)
+                        for ports in (list(input_summaries(stage)) for stage in stages)), plan
+                else:
+                    # Format 51 requires a composite equality key tuple even
+                    # when the fact-side build is read inside the same region.
+                    fact_inputs = [port for port in nested_inputs if port['kind'] == '3']
+                    assert len(nested_inputs) == 3 and len(fact_inputs) == 1, plan
+                    assert int(fact_inputs[0]['producer_stage_id']) in fact_stages, plan
+                    assert 'region_fragments_omitted' not in nested[0], plan
+                    formats = re.findall(r'(?m)^region_fragment node \d+ format (\d+)$', nested[0])
+                    assert formats.count('53') == 1 and formats.count('51') == 1, plan
+                    assert formats.index('53') < formats.index('51'), plan
         else:
             bound = root / (name + '.bound')
             bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(small_sql) + ')')[0][0])

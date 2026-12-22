@@ -775,7 +775,7 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
             if (std::string(busy.what()) != "query release registry busy; retry the same query") throw;
             return false;
         }
-    }));
+    })) << "query release remained busy";
     const auto actual = "SELECT * FROM read_parquet(" + sql_string(output.string()) + ")";
     EXPECT_EQ(oracle.query(actual).rows, rows);
     EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
