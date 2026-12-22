@@ -6,6 +6,7 @@
 #include "lemo/common/query_trace.h"
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/protocol/log_context.hpp"
@@ -482,13 +483,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     // item. File cleanup and replay receipts do not hold the computation alive.
     bool remove_attempt_files(const std::string &key, const std::shared_ptr<AttemptReceipt> &entry,
         bool whole_task, worker_detail::CleanupClaim &cleanup) {
+        // Queued cancellation and execution exit release the slot in TaskRuntime.
+        if (entry->execution) return false;
         if(entry->state()!="succeeded" && !entry->error_reported) {
             entry->error_reported=true;
             AttemptSummary summary;
             summary.last_phase = "queued";
             log_error(key,entry->state(),entry->detail(),*entry->log_context,"attempt_key",entry->failure,&summary);
         }
-        attempts.release_execution_locked(*entry);
         return artifacts->remove_locked(key,entry->artifacts,whole_task,cleanup,*entry->log_context);
     }
 
@@ -510,44 +512,51 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if(broadcast_cache)cleanup.run([&] {return broadcast_cache->reap_failed();});
     }
 
-    // Caller holds state; the cleanup claim keeps identities resident while I/O
-    // runs unlocked. Registration reconciliation still fences new submissions.
+    // The transport was revoked when selecting keys. Recheck ownership after
+    // any unlocked deletion and drop the last receipt outside Worker state.
+    bool forget_revoked_attempt(const std::string &key, worker_detail::CleanupClaim &cleanup) {
+        const auto found = attempts.receipts_locked().find(key);
+        if (found == attempts.receipts_locked().end()) return true;
+        auto entry = found->second;
+        if (entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked())) return false;
+        if (!remove_attempt_files(key, entry, true, cleanup)) return false;
+        pending_status.erase(key);
+        auto retired = attempts.forget_cleaned_locked(key);
+        entry.reset();
+        cleanup.run([&] { retired.reset(); return true; });
+        return true;
+    }
+
+    // The cleanup claim serializes Broadcast destroy while registration
+    // reconciliation fences new admissions. A successful release stays valid
+    // for this pass only. A held lease or failed deletion still needs a retry.
     void reap_registration(std::unique_lock<std::mutex> &lock) {
-        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
-        if(!cleanup)return;
-        const std::vector<std::string> queries(registration_cleanup_queries.begin(),registration_cleanup_queries.end());
-        for(const auto &query:queries) {
-            const bool active=std::any_of(attempts.receipts_locked().begin(),attempts.receipts_locked().end(),[&](const auto &item) {
-                return item.second->identity.query_id==query && item.second->is_active();
-            });
-            if(!active)cleanup.run([&]{return broadcast_cache->release_query(query);});
+        if (registration_cleanup_queries.empty()) return;
+        worker_detail::CleanupClaim cleanup(lock, cleanup_mutex);
+        if (!cleanup) return;
+        const auto release_cache = [&](const std::string &query) {
+            return cleanup.run([&] { return broadcast_cache->release_query(query); });
+        };
+        std::map<std::string, bool> cache_drained;
+        for (const auto &query : registration_cleanup_queries) cache_drained.emplace(query, false);
+        for (auto &[query, drained] : cache_drained) {
+            if (!attempts.has_active_query_locked(query)) drained = release_cache(query);
         }
         std::vector<std::string> keys;
         for(const auto &item:attempts.receipts_locked())if(cluster_managed &&
             (item.second->registration_retired() || item.second->registration!=cluster_registration) &&
             !item.second->is_active() && (!item.second->artifacts || !item.second->artifacts->has_readers_locked()) && artifacts->revoke_locked(item.first))keys.push_back(item.first);
-        for(const auto &key:keys) {
-            auto it=attempts.receipts_locked().find(key);if(it==attempts.receipts_locked().end())continue;
-            auto entry=it->second;
-            if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked()))continue;
-            if(!remove_attempt_files(key,entry,true,cleanup))continue;
-            pending_status.erase(key);auto retired=attempts.forget_cleaned_locked(key);entry.reset();
-            cleanup.run([&]{retired.reset();return true;});
-        }
-        for(const auto &query:queries) {
-            const bool held=std::any_of(attempts.receipts_locked().begin(),attempts.receipts_locked().end(),[&](const auto &item) {
-                return item.second->identity.query_id==query;
-            });
-            if(!held && cleanup.run([&]{return broadcast_cache->release_query(query);}))registration_cleanup_queries.erase(query);
+        for (const auto &key : keys) forget_revoked_attempt(key, cleanup);
+        for (const auto &item : attempts.receipts_locked()) cache_drained.erase(item.second->identity.query_id);
+        for (const auto &[query, drained] : cache_drained) {
+            if (drained || release_cache(query)) registration_cleanup_queries.erase(query);
         }
     }
 
     bool reap_query(const std::string &query, std::unique_lock<std::mutex> &lock) {
         worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
         if(!cleanup)return false;
-        const bool active=std::any_of(attempts.receipts_locked().begin(),attempts.receipts_locked().end(),[&](const auto &item) {
-            return item.second->identity.query_id==query && item.second->is_active();
-        });
+        const bool active = attempts.has_active_query_locked(query);
         // Retire cache ownership before erasing producer files. Consumer-held
         // leases still prevent deletion until their native readers exit.
         const bool cache_drained=!active && cleanup.run([&]{return broadcast_cache->release_query(query);});
@@ -557,14 +566,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(item.second->is_active() || !artifacts->revoke_locked(item.first) || (item.second->artifacts && item.second->artifacts->has_readers_locked()))drained=false;
             else keys.push_back(item.first);
         }
-        for(const auto &key:keys) {
-            auto it=attempts.receipts_locked().find(key);if(it==attempts.receipts_locked().end())continue;
-            auto entry=it->second;
-            if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked())) {drained=false;continue;}
-            if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
-            pending_status.erase(key);auto retired=attempts.forget_cleaned_locked(key);entry.reset();
-            cleanup.run([&]{retired.reset();return true;});
-        }
+        for (const auto &key : keys)
+            if (!forget_revoked_attempt(key, cleanup)) drained = false;
         const bool complete=drained && cache_drained && node->remote_results_drained(query);
         if(complete)attempts.query_cleaned_locked(query);
         return complete;

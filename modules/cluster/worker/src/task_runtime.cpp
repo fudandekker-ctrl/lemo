@@ -129,4 +129,9 @@ TaskRuntime::Entry TaskRuntime::forget_cleaned_locked(const std::string &key) {
 uint32_t TaskRuntime::running_locked() const {
     uint32_t count=0;for(const auto &entry:running_attempts_)count+=entry.second->active;return count;
 }
+bool TaskRuntime::has_active_query_locked(const std::string &query) const {
+    return std::any_of(running_attempts_.begin(), running_attempts_.end(), [&](const auto &item) {
+        return item.second->active && item.second->request.spec.identity.query_id == query;
+    });
+}
 } // namespace lemo::worker_detail

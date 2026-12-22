@@ -75,18 +75,25 @@ TEST(TaskRuntimeBoundary, QueryCloseIsScopedAndPublishedExecutionKeepsSlot) {
     lemo::RemoteTask a; a.spec.identity = {"a", 0, 1, 0}; auto b = a; b.spec.identity.query_id = "b";
     auto first = runtime.admit_locked(a, "a", gate, [](auto &, const auto &) {}).entry;
     auto second = runtime.admit_locked(b, "b", gate, [](auto &, const auto &) {}).entry;
+    EXPECT_FALSE(runtime.has_active_query_locked("a"));
+    EXPECT_FALSE(runtime.has_active_query_locked("b"));
     ASSERT_EQ(runtime.start_next_locked(), first); runtime.succeed_locked(*first);
     EXPECT_FALSE(runtime.close_query_locked("a"));
     EXPECT_TRUE(first->cancelled());
     EXPECT_EQ(first->state(), "succeeded");
     EXPECT_TRUE(first->is_active());
+    EXPECT_TRUE(runtime.has_active_query_locked("a"));
+    EXPECT_FALSE(runtime.has_active_query_locked("b"));
     EXPECT_EQ(runtime.running_locked(), 1u);
     EXPECT_EQ(second->state(), "queued");
     EXPECT_EQ(runtime.queued_locked(), 1u);
     ASSERT_EQ(runtime.start_next_locked(), second);
     runtime.execution_exited_locked(*first);
+    EXPECT_FALSE(runtime.has_active_query_locked("a"));
+    EXPECT_TRUE(runtime.has_active_query_locked("b"));
     EXPECT_EQ(runtime.running_locked(), 1u);
     EXPECT_FALSE(second->cancelled()); runtime.succeed_locked(*second); runtime.execution_exited_locked(*second);
+    EXPECT_FALSE(runtime.has_active_query_locked("b"));
 }
 TEST(TaskRuntimeBoundary, RetirementKeepsCurrentRegistrationAndReplayRemainsDeduplicated) {
     Runtime runtime; Runtime::Admission gate{false, false, false, true, "", 2, 1};

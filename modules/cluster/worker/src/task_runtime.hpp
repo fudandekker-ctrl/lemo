@@ -68,7 +68,6 @@ public:
     void succeed_locked(AttemptReceipt &);
     void fail_locked(AttemptReceipt &,TaskFailure);
     void execution_exited_locked(AttemptReceipt &);
-    void release_execution_locked(AttemptReceipt &);
     // Cleanup must first revoke transport reads, drain metadata readers and
     // successfully delete files. Only then acknowledge receipt reclamation.
     Entry forget_cleaned_locked(const std::string &key);
@@ -79,12 +78,14 @@ public:
     bool has_queued_locked() const {return !queue_.empty();}
     size_t queued_locked() const {return queue_.size();}
     uint32_t running_locked() const;
+    bool has_active_query_locked(const std::string &query) const;
     uint64_t total_executions_locked() const {return total_executions_;}
     const std::map<std::string,Entry> &receipts_locked() const {return receipts_;}
     const std::map<std::string,std::shared_ptr<RunningAttempt>> &active_locked() const {return running_attempts_;}
     const std::set<std::string> &closing_queries_locked() const {return closing_queries_;}
 private:
     void cancel_entry_locked(AttemptReceipt &);
+    void release_execution_locked(AttemptReceipt &);
     std::deque<Entry> queue_;
     std::map<std::string,Entry> receipts_;
     std::map<std::string,std::shared_ptr<RunningAttempt>> running_attempts_;
