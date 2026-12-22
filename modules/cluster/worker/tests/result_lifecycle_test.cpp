@@ -13,7 +13,8 @@ public:
     bool drained = true, fail_publish = false;
     unsigned publications = 0, revocations = 0;
     std::set<std::string> exposed;
-    std::optional<LocalArtifact> acquire_local_artifact(const std::string &, uint64_t, const std::function<void()> &check) { check(); return {}; }
+    std::optional<LocalArtifact> receipt;
+    std::optional<LocalArtifact> acquire_local_artifact(const std::string &, uint64_t, const std::function<void()> &check) { check(); return receipt; }
     bool erase_artifacts(const std::string &prefix) {
         ++revocations;
         if (!drained) return false;
@@ -50,6 +51,7 @@ protected:
     unsigned acquisitions = 0, pins = 0, opened = 0, closed = 0;
     bool valid = true;
     std::function<void()> source_check;
+    std::function<void()> on_cursor_open;
     struct Source : lemo::worker_detail::ResultSource {
         ResultLifecycle &owner;
         explicit Source(ResultLifecycle &v) : owner(v) { ++owner.pins; }
@@ -76,6 +78,7 @@ protected:
     void reset(ResultStore::Storage storage = {}) {
         store = std::make_unique<ResultStore>(root / "results", state, cleanup, stopping, transport,
             [&](const std::string &, const lemo::ResultDescriptor &descriptor, uint64_t, const std::string &) {
+                if (on_cursor_open) on_cursor_open();
                 std::lock_guard<std::mutex> guard(state); ++opened;
                 return std::make_shared<lemo::ResultCursor>(descriptor,
                     [](uint64_t, const lemo::CancellationContext &) { return std::shared_ptr<const lemo::wire::ResultBatch>{}; },
@@ -169,6 +172,37 @@ TEST_F(ResultLifecycle, DuplicateHoldUsesReceiptAfterOrdinarySourceRetires) {
     EXPECT_TRUE(fs::exists(root / "results" / (key + ".parquet")));
     EXPECT_TRUE(store->release(key));
 }
+TEST_F(ResultLifecycle, HoldDuringSourceCheckReusesOnePublication) {
+    std::string published;
+    bool interleaved = false;
+    source_check = [&] {
+        if (interleaved) return;
+        interleaved = true;
+        published = hold();
+    };
+    const auto key = hold();
+    ASSERT_EQ(key, published);
+    EXPECT_EQ(acquisitions, 2u);
+    EXPECT_EQ(transport.publications, 1u);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, ManagedBlockPublishesWithoutSourceFile) {
+    fs::remove(source);
+    auto buffer = std::make_shared<lemo::MemoryManagedBuffer>("abc");
+    transport.receipt = lemo::LocalArtifact{{}, 0, 3, {}, digest.sha256, {}, buffer};
+    auto acquire = factory();
+    const auto key = store->hold(manifest, 0, digest.sha256, 60000, [&](const auto &value, uint32_t output) {
+        auto pin = acquire(value, output);
+        pin->block.file.clear();
+        pin->block.buffer = buffer;
+        return pin;
+    });
+    EXPECT_EQ(lemo::fingerprint_local_file(root / "results" / (key + ".parquet")).sha256, digest.sha256);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
 TEST_F(ResultLifecycle, TransportReaderDrainPrecedesFileDeletion) {
     const auto key = hold(); transport.drained = false;
     EXPECT_FALSE(store->release(key));
@@ -202,6 +236,16 @@ TEST_F(ResultLifecycle, CursorIdentityReplayCloseAndNoReopen) {
     EXPECT_TRUE(cursor->closed());
     EXPECT_THROW(store->reader(key, "cursor", descriptor, "canonical", 0), std::runtime_error);
     EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, ReleaseDuringCursorOpenRejectsCandidate) {
+    const auto key = hold();
+    lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::TypeKind::BigInt}, false}}, {10, 1024}};
+    on_cursor_open = [&] { EXPECT_TRUE(store->release(key)); };
+    EXPECT_THROW(store->reader(key, "cursor", descriptor, "canonical", 0),
+        lemo::worker_detail::ResultLeaseUnavailable);
+    EXPECT_EQ(opened, 1u);
+    EXPECT_EQ(closed, 1u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
 }
 TEST_F(ResultLifecycle, DispatchedUnknownUploadRetainsCleanupResponsibility) {
     unsigned uploads = 0, deletions = 0; bool allow_delete = false;

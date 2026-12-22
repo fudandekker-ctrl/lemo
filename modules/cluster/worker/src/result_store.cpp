@@ -132,10 +132,7 @@ void ResultStore::reap_locked(std::unique_lock<std::mutex> &lock) {
     for(const auto &entry:retained_results_)
         if(entry.second.archived ? durable_metadata::now_ms()>=entry.second.archive_expiry :
             (entry.second.retiring || now>=entry.second.deadline))keys.push_back(entry.first);
-    for(const auto &key:keys) {
-        const auto found=retained_results_.find(key);
-        if(found!=retained_results_.end())release_locked(key,lock,true);
-    }
+    for(const auto &key:keys)release_locked(key,lock,true);
 }
 
 void ResultStore::artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &lock) {
@@ -203,22 +200,24 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     const auto task=remote_task_key(manifest.identity);
     const auto key=task+"-result-"+std::to_string(index)+"-held";
     const auto &file=manifest.outputs[index];
+    const auto renew_locked = [&](bool concurrent) {
+        const auto held = retained_results_.find(key);
+        if (held == retained_results_.end()) return false;
+        auto &result = held->second;
+        require(result.bytes == file.bytes && result.sha256 == digest && result.manifest_sha256 == manifest_digest,
+            concurrent ? "concurrent result lease identity conflict" : "result lease identity conflict");
+        if (result.retiring || result.publishing || std::chrono::steady_clock::now() >= result.deadline)
+            throw NetworkError(concurrent ? "concurrent result lease expired or retiring" : "result lease expired or retiring");
+        result.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
+        return true;
+    };
     // Validate the ordinary output outside Worker state locking, then recheck
     // the same Attempt before transferring an independent result hold.
     std::unique_ptr<ResultSource> source_pin;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if(stopping_) {throw NetworkError("Worker stopping_");}
-        const auto held=retained_results_.find(key);
-        if(held!=retained_results_.end()) {
-            require(held->second.bytes==file.bytes && held->second.sha256==digest &&
-                held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
-            if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
-                throw NetworkError("result lease expired or retiring");
-            }
-            held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
-            return key;
-        }
+        if (renew_locked(false)) return key;
         source_pin=acquire_source(manifest,index);
     }
     const auto &block=source_pin->block;
@@ -241,16 +240,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {throw NetworkError("retained result fingerprint differs");}
     std::unique_lock<std::mutex> lock(mutex_);
     if(!source_pin->valid_locked())throw NetworkError("result attempt retired during retention");
-    const auto held=retained_results_.find(key);
-    if(held!=retained_results_.end()) {
-        require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
-            "concurrent result lease identity conflict");
-        if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
-            throw NetworkError("concurrent result lease expired or retiring");
-        }
-        held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
-        return key;
-    }
+    if (renew_locked(true)) return key;
     const auto remote_candidate=std::dynamic_pointer_cast<const HdfsResultBuffer>(block.buffer);
     const auto storage_bytes = (block.buffer || block.segmented) ? file.bytes : fs::file_size(source);
     require(retained_results_.size()<4096 && storage_bytes<=retained_limit_-retained_bytes_,"retained result capacity exhausted");
@@ -276,7 +266,8 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             linked=true; // Own a partially written file on every failure path.
             lock.unlock();
             try {
-                std::ifstream input(source,std::ios::binary);
+                std::ifstream input;
+                if (!block.buffer) input.open(source, std::ios::binary);
                 std::ofstream output(path,std::ios::binary|std::ios::trunc);
                 require((block.buffer || bool(input)) && bool(output),"cannot extract retained result segment");
                 std::array<char,65536> buffer;
@@ -348,15 +339,19 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
     const ResultDescriptor &descriptor, const std::string &canonical, uint64_t sequence) {
     std::shared_ptr<ResultCursor> cursor;
     std::string path;uint64_t bytes=0;std::string digest;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
+    // Opening a cursor releases the lock. Resolve the lease anew on each side.
+    const auto readable_locked = [&]() -> RetainedResult & {
         const auto found=retained_results_.find(key);
         if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
             (!found->second.archived && std::chrono::steady_clock::now()>=found->second.deadline) ||
             (found->second.archived && durable_metadata::now_ms()>=found->second.archive_expiry &&
                 (!found->second.cursor || std::chrono::steady_clock::now()>=found->second.deadline)))
             throw ResultLeaseUnavailable("result lease unavailable");
-        auto &held=found->second;
+        return found->second;
+    };
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto &held = readable_locked();
         if(held.archived) {
             require(!held.closed_readers.count(cursor_id),"archived result reader already closed");
         }
@@ -374,13 +369,7 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
         // on its mutex_ while owning Worker admission/cancellation state.
         auto candidate=open_cursor_(path,descriptor,bytes,digest);
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto found=retained_results_.find(key);
-        if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
-            (!found->second.archived && std::chrono::steady_clock::now()>=found->second.deadline) ||
-            (found->second.archived && durable_metadata::now_ms()>=found->second.archive_expiry &&
-                (!found->second.cursor || std::chrono::steady_clock::now()>=found->second.deadline)))
-            throw ResultLeaseUnavailable("result lease unavailable");
-        auto &held=found->second;
+        auto &held = readable_locked();
         if(!held.cursor) {
             require(!held.archived || (!held.closed_readers.count(cursor_id) && held.closed_readers.size()<4096),"archived reader closed or history full");
             require(held.cursor_id.empty(),"result cursor already closed");
