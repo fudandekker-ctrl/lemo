@@ -3,6 +3,11 @@
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
+#include "lemo/cli/ndv_maintenance.hpp"
+#include "../src/ndv_scan_budget.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/cli/fixed_sources.hpp"
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
@@ -280,10 +285,130 @@ struct MetadataProcess {
     }
 };
 
+template<class Check>
+bool eventually(Check check) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        if (check()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
+TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
+    const Schema schema{{1, "other", {TypeKind::BigInt}, true}, {2, "k", {TypeKind::BigInt}, true},
+                        {3, "text", {TypeKind::Varchar}, true}};
+    TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};
+    fixed.at("a").snapshot = SourceSnapshot{"left", 1, "left.json", 2};
+    fixed.at("b").snapshot = SourceSnapshot{"right", 1, "right.json", 3};
+    const std::map<std::string, MetadataTable> tables{{"a", {"local", "default", "a"}},
+                                                      {"b", {"local", "default", "b"}}};
+    const auto query = test::join_query_fixture(fixed, "a", "b");
+    validate_native_query(query);
+    const auto demands = ndv_demands(query, fixed, tables);
+    ASSERT_EQ(demands.size(), 3u);
+    EXPECT_EQ(demands[0].field, 2u);
+    EXPECT_EQ(demands[1].field, 2u);
+    EXPECT_NE(demands[0].snapshot.table_id, demands[1].snapshot.table_id);
+    EXPECT_TRUE(demands[0].key && demands[1].key);
+    EXPECT_FALSE(demands[2].key);
+    EXPECT_EQ(demands[2].field, 1u);
+    EXPECT_TRUE(ndv_demands(query, fixed, {}).empty());
+    auto grouped = test::scan_query_fixture("a", fixed.at("a"));
+    auto &block = grouped.native_blocks.front();
+    block.groups = {test::query_column(grouped, 1, "k")};
+    block.aggregation = true;
+    test::query_outputs(grouped, {{"k", block.groups.front()}});
+    validate_native_query(grouped);
+    const auto group = ndv_demands(grouped, fixed, tables);
+    ASSERT_EQ(group.size(), 1u);
+    EXPECT_TRUE(group[0].key);
+    EXPECT_EQ(group[0].field, 2u);
+    fixed.at("a").snapshot.reset();
+    EXPECT_TRUE(ndv_demands(grouped, fixed, tables).empty());
+}
+
+TEST(DistributedNdv, OuterAndQuantifiedReferencesUseTheirLexicalOwner) {
+    const Schema schema{{1, "k", {TypeKind::BigInt}, true}};
+    TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};
+    fixed.at("a").snapshot = SourceSnapshot{"outer", 1, "outer.json", 2};
+    fixed.at("b").snapshot = SourceSnapshot{"inner", 1, "inner.json", 3};
+    const std::map<std::string, MetadataTable> tables{{"a", {"local", "default", "a"}},
+                                                      {"b", {"local", "default", "b"}}};
+    auto query = test::scan_query_fixture("a", fixed.at("a"));
+    const auto key = test::query_column(query, 1, "k");
+    test::query_outputs(query, {{"one", integer_expression(1)}});
+    query.relational->relations.push_back({2, "b", "s", query.relational->relations.front().definition});
+    query.relational->relations.back().definition.snapshot = fixed.at("b").snapshot;
+    auto root = query.native_blocks.front();
+    auto child = root;
+    child.parent = 2;
+    child.inputs[0].source = 2;
+    BoundExpression outer{ExpressionKind::Scalar, key->type, true};
+    outer.name = "__lemo_native_outer_ref";
+    outer.integer = 1;
+    outer.children = {key};
+    child.filter = comparison_expression(">", std::make_shared<const BoundExpression>(outer), integer_expression(1));
+    BoundExpression marker{ExpressionKind::Scalar, {TypeKind::Boolean}, false};
+    marker.name = "__lemo_native_subquery";
+    marker.integer = 1;
+    root.filter = std::make_shared<const BoundExpression>(marker);
+    root.subqueries = {{NativeQuerySubqueryKind::Exists, 1, {}}};
+    query.native_root = 2;
+    const auto check_owner = [&] {
+        query.native_blocks = {child, root};
+        validate_native_query(query);
+        const auto demand = ndv_demands(query, fixed, tables);
+        ASSERT_EQ(demand.size(), 1u);
+        EXPECT_EQ(demand[0].snapshot.table_id, "outer");
+        EXPECT_EQ(demand[0].field, 1u);
+    };
+    check_owner();
+    child.filter.reset();
+    marker.nullable = true;
+    root.filter = std::make_shared<const BoundExpression>(marker);
+    BoundExpression slot{ExpressionKind::Scalar, key->type, true};
+    slot.name = "__lemo_native_subquery_column";
+    slot.integer = 1;
+    root.subqueries = {{NativeQuerySubqueryKind::Any, 1,
+        comparison_expression("=", key, std::make_shared<const BoundExpression>(slot))}};
+    check_owner();
+}
+
+TEST(DistributedNdv, GeneratorOnlyReferencesReachMaintenance) {
+    const auto check = [](const NativeQuery &query) {
+        validate_native_query(query);
+        const auto &relation = query.relational->relations.front();
+        auto source = relation.definition;
+        source.snapshot = SourceSnapshot{"generator", 1, "generator.json", 2};
+        auto demands = ndv_demands(query, {{relation.table, source}}, {{relation.table, {"local", "default", "g"}}});
+        ASSERT_EQ(demands.size(), 1u);
+        EXPECT_EQ(demands.front().field, 1u);
+    };
+    check(test::row_project_set_query_fixture());
+    auto lateral = test::ordinal_lateral_query_fixture();
+    test::query_outputs(lateral, {{"v", test::query_column(lateral, 2, "v")}});
+    check(lateral);
+}
+
+TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
+    using namespace std::chrono_literals;
+    ndv_detail::ScanBudget budget(16, 2, 500ms);
+    const auto start = ndv_detail::ScanBudget::Clock::time_point{};
+    EXPECT_TRUE(budget.charge(start, 4, 1));
+    // A metadata decision starts during the first window, then crosses its deadline.
+    EXPECT_TRUE(budget.charge(start + 600ms, 16, 2));
+    EXPECT_FALSE(budget.charge(start + 610ms, 1, 1));
+    EXPECT_EQ(budget.reset(), start + 1100ms);
+    EXPECT_TRUE(budget.charge(start + 1100ms, 8, 2));
+    EXPECT_FALSE(budget.charge(start + 1101ms, 1, 1));
+}
+
 TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
     Directory directory;
     MetadataProcess process;
-    MetadataClient client(process.start(directory.path));
+    const auto endpoint = process.start(directory.path);
+    MetadataClient client(endpoint);
     const MetadataTable table{"local", "default", "ndv"};
     const auto base = client.create(table, "create-ndv", {{1, "other", {TypeKind::BigInt}, true},
                                                          {2, "k", {TypeKind::BigInt}, true}});
@@ -332,15 +457,58 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         throw std::runtime_error("injected NDV execution failure");
     }), std::runtime_error);
     ASSERT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::Collect);
-    const auto decision = collect([&](const TableDefinition &fixed, size_t ordinal, const CancellationContext &cancel) {
+    using namespace std::chrono_literals;
+    const auto journals = directory.path / "read-journals";
+    const TableCatalog sources{{"data", fixed_metadata_source(read)}};
+    const std::map<std::string, MetadataTable> tables{{"data", table}};
+    auto query = test::scan_query_fixture("data", sources.at("data"));
+    test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
+    validate_native_query(query);
+    test::FixtureWorkers workers(directory.path);
+    std::atomic<int> proofs{0};
+    auto reads = std::make_shared<MetadataReadManager>(endpoint, journals);
+    reads->activate([&](const SchedulingWorker &worker, const std::string &id, auto closed) {
+        if (!NetworkClient(worker.endpoint, 3000).close_query(worker.incarnation, id))
+            throw std::runtime_error("NDV participant still active");
+        ++proofs;
+        closed();
+    });
+    std::atomic<bool> available{false};
+    std::atomic<unsigned> calls{0};
+    const NdvMaintenanceOptions options{version, 1, 16, 2, 500ms, 40ms};
+    const auto drained = [&] {
+        for (const auto &entry : fs::directory_iterator(journals))
+            if (entry.path().extension() == ".read") return false;
+        return true;
+    };
+    {
+        NdvMaintenance cancelling(options, endpoint, reads, [] { return true; },
+            [&](const auto &, size_t, const auto &, const CancellationContext &check) -> metadata::NdvSample {
+                ++calls;
+                while (true) { check(); std::this_thread::sleep_for(2ms); }
+            });
+        cancelling.observe(query, sources, tables);
+        ASSERT_TRUE(eventually([&] { return calls == 1; }));
+    }
+    ASSERT_TRUE(eventually(drained));
+    ASSERT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::Collect);
+    calls = 0;
+    std::chrono::steady_clock::time_point failed_at;
+    auto execute = [&](const TableDefinition &fixed, size_t ordinal,
+                       const std::shared_ptr<ExecutionLifecycle> &scope, const CancellationContext &cancel) {
+        if (++calls == 1) {
+            failed_at = std::chrono::steady_clock::now();
+            throw std::runtime_error("injected retryable NDV failure");
+        }
+        EXPECT_GE(std::chrono::steady_clock::now() - failed_at, options.retry_delay);
         EXPECT_EQ(ordinal, 1u);
         EXPECT_EQ(fixed.schema, read.schema);
         EXPECT_EQ(fixed.selected_file_rows, read.selected_file_rows);
         if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.files.size() != 2)
             throw std::runtime_error("lost NDV input identity");
         auto built = compile(fixed, Layout::Whole, ordinal);
-        test::FixtureWorkers workers(directory.path);
         test::RegisteredCoordinator coordinator(directory.path / "job", workers.endpoints());
+        coordinator.attach_lifecycle(scope);
         cancel();
         const auto result = coordinator.execute(built.query);
         std::set<std::string> selected;
@@ -363,14 +531,83 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         if (stats.rows != 1 || sample.non_null != 12 || testing::Test::HasFailure())
             throw std::runtime_error("unexpected managed NDV result");
         return sample;
-    });
-    ASSERT_EQ(decision.reason, NdvReason::Collect);
+    };
+    {
+        NdvMaintenance background(options, endpoint, reads, [&] { return available.load(); }, execute);
+        background.observe(query, sources, tables);
+        ASSERT_TRUE(eventually([&] { return background.stats().busy > 0; }));
+        background.observe(test::scan_query_fixture("data", sources.at("data")), sources, tables);
+        EXPECT_EQ(background.stats().merged, 1u);
+        EXPECT_EQ(background.stats().dropped, 1u);
+        EXPECT_EQ(calls, 0u);
+        EXPECT_TRUE(drained());
+        available = true;
+        ASSERT_TRUE(eventually([&] { return background.stats().pending == 0; }));
+        EXPECT_EQ(background.stats().published, 1u);
+        EXPECT_EQ(background.stats().failures, 1u);
+        EXPECT_GE(background.stats().deferred, 1u);
+        EXPECT_EQ(calls, 2u);
+    }
+    ASSERT_TRUE(eventually(drained));
+    EXPECT_EQ(proofs, 2);
+    {
+        NdvMaintenance restart(options, endpoint, reads, [] { return true; }, execute);
+        restart.observe(query, sources, tables);
+        ASSERT_TRUE(eventually([&] { return restart.stats().skipped == 1; }));
+        EXPECT_EQ(calls, 2u);
+    }
+    ASSERT_TRUE(eventually(drained));
     EXPECT_EQ(collect({}).reason, NdvReason::Cached);
     client.commit_read_transaction(table, read.transaction_id);
     EXPECT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::InvalidInput);
     const auto next = client.begin_read_transaction(table, "ndv-reuse", 0, head.table_id);
     EXPECT_EQ(client.plan_ndv(next, version, policy).reason, NdvReason::Cached);
     client.commit_read_transaction(table, next.transaction_id);
+
+    auto other = test::scan_query_fixture("data", sources.at("data"));
+    test::query_outputs(other, {{"other", test::query_column(other, 1, "other")}});
+    validate_native_query(other);
+    const NdvMaintenanceOptions retries{version, 2, 48, 6, 1s, 30ms};
+    std::vector<std::chrono::steady_clock::time_point> attempts;
+    {
+        NdvMaintenance failing(retries, endpoint, reads, [] { return true; },
+            [&](const auto &, size_t ordinal, const auto &, const auto &) -> metadata::NdvSample {
+                EXPECT_EQ(ordinal, 0u);
+                attempts.push_back(std::chrono::steady_clock::now());
+                throw std::runtime_error("persistent NDV failure");
+            });
+        failing.observe(other, sources, tables);
+        ASSERT_TRUE(eventually([&] { return failing.stats().pending == 0; }));
+        EXPECT_EQ(failing.stats().failures, 3u);
+        EXPECT_EQ(failing.stats().published, 0u);
+    }
+    ASSERT_EQ(attempts.size(), 3u);
+    EXPECT_GE(attempts[1] - attempts[0], retries.retry_delay);
+    EXPECT_GE(attempts[2] - attempts[1], 2 * retries.retry_delay);
+    ASSERT_TRUE(eventually(drained));
+
+    // The old pin still reads the data. A concurrent schema-only commit
+    // changes the head, so a retry must discard this exact demand.
+    {
+        NdvMaintenance conflict(options, endpoint, reads, [] { return true; },
+            [&](const auto &, size_t, const auto &, const auto &) {
+                client.add_nullable_column({table, "ndv-change", head.table_id, head.metadata,
+                                            head.schema_id, "note", {TypeKind::Varchar}});
+                return metadata::NdvSample{16, 16, 1};
+            });
+        conflict.observe(other, sources, tables);
+        ASSERT_TRUE(eventually([&] { return conflict.stats().pending == 0; }));
+        EXPECT_EQ(conflict.stats().failures, 1u);
+        EXPECT_EQ(conflict.stats().skipped, 1u);
+        EXPECT_EQ(conflict.stats().published, 0u);
+    }
+    ASSERT_TRUE(eventually(drained));
+    reads->stop();
+    const auto changed = client.begin_read_transaction(table, "ndv-new-head", 0, head.table_id);
+    EXPECT_NE(changed.metadata, head.metadata);
+    EXPECT_EQ(changed.snapshot, head.snapshot);
+    EXPECT_EQ(client.plan_ndv(changed, version, {true, 16, 2, {1}, {}}).reason, NdvReason::Collect);
+    client.commit_read_transaction(table, changed.transaction_id);
     directory.success = !testing::Test::HasFailure();
 }
 

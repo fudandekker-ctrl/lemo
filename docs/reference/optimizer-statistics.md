@@ -73,7 +73,7 @@
 | N03 本地采集 | 已完成（本地原型） | 固定整数列，对比 DuckDB 直接估计、状态往返和精确去重。覆盖稀疏、倾斜、空输入、NULL、损坏状态。记录误差、耗时和内存 |
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
 | N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
-| N06 自动维护 | 进行中（[N06a、N06b 已完成](#ndv-maintenance)） | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
+| N06 自动维护 | 进行中（[N06a、N06b 已完成，N06c 内部验证通过](#ndv-maintenance)） | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
 | N07 规划消费 | 待实施 | 先用 E04 观测独立样本的覆盖率、误差与成本，核对关闭后计划和结果。是否改变 D01、Join、AQE 等决策逐项验收 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
@@ -126,13 +126,13 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 <a id="ndv-maintenance"></a>
 ### N06 自动维护
 
-目标是给有需求的列补齐缺失统计。普通查询可以在任何时刻沿统计未知的路径继续。已实现服务端决策和单次采集发布，查询不会自动触发采集。
+目标是给有需求的列补齐缺失统计。普通查询可以在任何时刻沿统计未知的路径继续。已实现服务端决策、单次发布和内部后台队列。常驻 Master 尚未接入，普通查询不会自动触发采集。
 
 | 子项 | 状态 | 交付和验收条件 |
 |---|---|---|
 | N06a 采集决策 | 已完成（内部） | 固定读取、按字段优先级去重、单次行数和文件数预算、关闭、取消及缓存探测。验证选列、发布、再次决策和表头变化 |
 | N06b 采集执行 | 已完成（单次调用） | 由查询侧在单独的完整读取上执行 N04，核对同一字段、算法版本、总行数、NULL 数、无残余过滤及选中输出，才允许 N05 发布。双 Worker 对照直接估计。丢失输出、取消、失败或表头变化均不得发布部分估计 |
-| N06c 自动维护 | 下一项 | 从实际 Join 和分组键提取优先需求，其他被引用列次之。按表、表头、字段和算法版本合并重复需求，调度前重查。限制并发、累计扫描量和重试间隔。验证提交冲突、资源不足、重启及取消后释放 pin，前台查询不等待维护 |
+| N06c 自动维护 | 内部链路已验证，待接入 Master | 从实际 Join 和分组键提取优先需求，其他被引用列次之。按表、表头、字段和算法版本合并重复需求，调度前重查。限制并发、累计扫描量和重试间隔。验证提交冲突、资源不足、重启及取消后释放 pin，前台查询不等待维护 |
 | N06d 控制和观测 | 待实施 | 上线前接入统一开关和预算配置，暴露跳过原因、排队和执行耗时、扫描量与发布结果。验证关闭无新增读取、任务和写入，对照前台结果及开销，再讨论默认启用 |
 
 **决策合同。** [选择逻辑](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)接受调用方提供的键列与其他列，组内保持输入顺序。只考虑当前 Schema 中明确请求的 BIGINT 字段 ID。每次最多选一个缺失列，返回的决定只适用于本次输入。行数取固定文件记录总数，重复文件按出现次数计，等于预算允许。默认关闭，两个预算默认零。关闭、取消、未知行数、空表、超预算或没有合格字段均可在探测前退出。取消也在探测返回后复核，不能中断已在执行的元数据 I/O。
@@ -145,11 +145,24 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 #### N06b 单次采集与发布
 
-[collect_managed_ndv](../../modules/query/integration/src/metadata_maintenance.cpp) 接受专用的整表读取、算法版本、预算和同步执行回调。关闭时不调用元数据服务。得到 `Collect` 后由字段 ID 找到逻辑列序号，复用[固定读取转换](../../modules/query/integration/src/read/fixed_sources.cpp)保留快照、存储 Schema 和文件列表。执行方须对该输入无过滤执行 [build_native_ndv_aggregate](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)，只返回已选最终结果的唯一一行。采集器复核总行数、非空数、估计界限和取消，再调用[统计发布 RPC](metadata-service.md#managed-ndv)。成功返回 `Collect` 表示提交已确认。失败沿调用栈传出，后台退避、自动读取与排空尚待 N06c。
+[collect_managed_ndv](../../modules/query/integration/src/metadata_maintenance.cpp) 接受专用的整表读取、算法版本、预算和同步执行回调。关闭时不调用元数据服务。得到 `Collect` 后由字段 ID 找到逻辑列序号，复用[固定读取转换](../../modules/query/integration/src/read/fixed_sources.cpp)保留快照、存储 Schema 和文件列表。执行方须对该输入无过滤执行 [build_native_ndv_aggregate](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)，只返回已选最终结果的唯一一行。采集器复核总行数、非空数、估计界限和取消，再调用[统计发布 RPC](metadata-service.md#managed-ndv)。成功返回 `Collect` 表示提交已确认。失败沿调用栈传出，后台调用见 N06c。
 
-沿用 Spark v4.0.1 AnalyzeColumnCommand 先计算再更新目录的顺序，以及 N04 DuckDB 2.0.0 合并和 N05 iceberg-cpp 表头保护。只发布近似数，不推进表头。当前回调由集成夹具提供，后台执行器未接入。回调负责无残余过滤、选中尝试和实际运行版本的一致性，行数校验无法识别等行数的输入替换。
+沿用 Spark v4.0.1 AnalyzeColumnCommand 先计算再更新目录的顺序，以及 N04 DuckDB 2.0.0 合并和 N05 iceberg-cpp 表头保护。只发布近似数，不推进表头。当前下发回调由集成夹具提供。回调负责无残余过滤、选中尝试和实际运行版本的一致性，行数校验无法识别等行数的输入替换。
 
 本地 Release [双 Worker 用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp) `20261221T164047Z-61e5b4d0` 共 8 例通过。独立 C++23 元数据进程与两个进程内 Worker 读取两个受管 Parquet 文件，优先取第二列，16 行、12 个非空值，三个聚合结果与直接 DuckDB 一致。检查两名 Worker 的选中输出、执行异常、部分返回、执行后取消、发布后免扫描和跨读取复用。[元数据测试](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) `20261221T163050Z-c4b1328d` 覆盖过滤、计数不符及过期发布。未验证远端集群、后台任务、提交中断或性能收益。
+
+#### N06c 后台维护
+
+[NdvMaintenance](../../modules/query/integration/src/ndv_maintenance.cpp) 的 [内部接口](../../modules/query/integration/include/lemo/cli/ndv_maintenance.hpp) 接受已授权的受管表映射、绑定后的 NativeQuery 和当前固定来源。观察端只提取列需求和表版本，不持有前台读取、查询对象或文件列表。无对应映射、无固定快照、非常规来源和非 BIGINT 列跳过。按块内输入编号定位直接基表，以字段 ID、名称和类型核对固定 Schema。直接分组列及合取条件中跨输入的等值列优先，投影、过滤、聚合参数、窗口和排序等直接引用次之。复用[表达式遍历](../../modules/query/plan/src/native_values.cpp)，覆盖量化子查询和生成器参数。相关引用按词法父块深度定位，不跨派生列追溯血缘。
+
+- 一个实例绑定一个算法版本。目录、表 ID、metadata 路径、字段 ID 相同时合并需求，包含正在执行和等待重试的项。重复请求可提升优先级，不能重置退避。容量包含在途项，满时丢弃新需求。观察端不做 RPC、等待执行或等待队列腾空。
+- 单线程按优先级和就绪顺序取任务。资源回调拒绝时推迟整队检查，不申请读取。每次尝试重新申请独立整表读取，核对表头、修订和快照，旧需求丢弃。单次超过窗口总量时沿 N06a 跳过，累计超限时释放读取并延后至新窗口。[固定时间窗口](../../modules/query/integration/src/ndv_scan_budget.hpp)按行数和文件出现次数计费，在决策 RPC 完成、即将进入执行回调时检查窗口并扣除，失败不返还。窗口与退避由调用方显式设置，范围为 1 毫秒至 24 小时。
+- 执行异常后依次等待一个、两个退避间隔，第三次失败后移除该项。之后的新需求可以重新触发。停止时请求协作取消并等待线程退出。执行回调须接入协调器生命周期，参与 Worker 关闭得到确认后，原 MetadataReadManager 才能完成读取。队列与预算不持久化，重建实例从新观察开始，N05 缓存和既有读日志各自负责恢复。
+- 对照 Doris 3.0.3-rc01 [AnalysisManager](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/statistics/AnalysisManager.java) 的有界列队列、N01 的 StatisticsJobAppender 与 StatisticsAutoCollector，以及[列合并和容量测试](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/test/java/org/apache/doris/statistics/StatisticsJobAppenderTest.java)。Spark v4.0.1 [AsyncEventQueue](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/AsyncEventQueue.scala) 和 [SparkListenerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/SparkListenerSuite.scala)提供有界投递、丢弃计数和停止行为依据。本地停机放弃未执行的可选需求，只排空在途读取。重试次数和双预算是本地策略，未运行上游测试。
+
+**验证边界。** 本地 Release `20261221T170056Z-2a8bb306` 覆盖原读取管理、结束重试、维护合同与双 Worker。复审修订后 `20261221T170939Z-a8d4ac64` 的 6 个查询合同用例通过，[12 个 NDV 用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)覆盖同名外层引用、量化条件、生成器、跨窗口扣费、绑定 Join 和分组列、资源不足、重复及满队列、失败计费与延后、连续失败、两名 Worker 的关闭证明、取消、实例重建后复用以及仅变更 Schema 的提交冲突。资源不足由回调注入。取消在执行回调内协作完成，两名 Worker 的关闭证明覆盖成功路径。未做多机验证或前台性能测量。
+
+**剩余。** [现有 Master](../../modules/query/runtime/master/src/query/query_service.cpp) 的维护提交只接受文件重写。接入前还需为合法只读任务复用注册、调度和取消，落实权限复核、查询完成后的需求投递、真实资源准入和停机顺序，再通过 N06d 对外提供开关及观测。当前不创建常驻线程，不修改 PG 或查询协议。
 
 ## 固定来源到 DuckDB 的列范围交接
 

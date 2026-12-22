@@ -6,6 +6,7 @@
 #include <map>
 #include <tuple>
 #include "lemo/plan/native_query.hpp"
+#include "lemo/plan/native_block_expressions.hpp"
 #include "source_binding_validation.hpp"
 #include "lemo/common/wire_text.hpp"
 #include <set>
@@ -67,9 +68,10 @@ struct Reader {
     NativeQueryGenerator generator(){NativeQueryGenerator g;tag("generator");g.type=type();g.ordinality=number(1);g.start=expression();g.end=expression();g.step=expression();return g;}
     int64_t signed_bound(){return wire_text::integer(token(),INT64_MAX);}
 };
+} // namespace
 // Inspect descriptor roots without evaluating or entering another block. This
 // includes control expressions, which can themselves contain scalar subqueries.
-void block_expressions(const NativeQueryBlock &block,const std::function<void(const Expression &)> &visit) {
+void visit_native_block_expressions(const NativeQueryBlock &block,const std::function<void(const Expression &)> &visit) {
     const auto generator=[&](const NativeQueryGenerator &g){visit(g.start);visit(g.end);visit(g.step);};
     std::function<void(const CalendarOffset &)> calendar=[&](const CalendarOffset &offset){if(offset.factor)visit(*offset.factor);for(const auto &child:offset.arguments)calendar(child);};
     for(const auto &input:block.inputs){for(const auto &row:input.rows)for(const auto &cell:row)visit(cell);if(input.generator)for(size_t i=0;i<input.series_size();++i)generator(input.series_at(i));if(input.sample){visit(input.sample->percentage);visit(input.sample->repeatable);}}
@@ -82,6 +84,7 @@ void block_expressions(const NativeQueryBlock &block,const std::function<void(co
     for(const auto &window:block.windows){for(const auto &arg:window.arguments)visit(arg);for(const auto &key:window.partitions)visit(key);for(const auto &order:window.order)visit(order.expression);visit(window.filter);visit(window.start_expression);visit(window.end_expression);if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);}
     if(block.project_set)for(size_t i=0;i<block.series_size();++i)generator(block.series_at(i));
 }
+namespace {
 void validate_slice_subqueries(const NativeQuery &query) {
     std::set<uint32_t> checked;
     for(const auto &owner:query.native_blocks) {
@@ -109,7 +112,7 @@ void validate_slice_subqueries(const NativeQuery &query) {
                         }
                         for(const auto &child:value->children)inspect(child);
                     };
-                    block_expressions(query.native_blocks.at(id-1),inspect);
+                    visit_native_block_expressions(query.native_blocks.at(id-1),inspect);
                 }
             }
             for(const auto &child:expression->children)count(child);
