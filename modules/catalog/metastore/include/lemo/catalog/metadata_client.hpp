@@ -58,6 +58,11 @@ class MetadataClient {
     MetadataTableInfo describe_table(const MetadataTable &, const CancellationContext & = {});
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
+    // nullopt means the complete current input could not be established.
+    // Only hits appear in the map, including a valid all-null estimate of zero.
+    using NdvBatch = std::map<uint32_t, metadata::NdvSample>;
+    std::optional<NdvBatch> lookup_ndv(const MetadataRead &, const std::string &version,
+        const std::vector<uint32_t> &fields, int timeout_ms, const CancellationContext & = {});
     metadata::NdvDecision plan_ndv(const MetadataRead &, const std::string &version,
                                    const metadata::NdvPolicy &, const CancellationContext & = {});
     void publish_ndv(const MetadataRead &, const std::string &version, uint32_t field_id,

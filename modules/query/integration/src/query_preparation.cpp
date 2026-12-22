@@ -268,7 +268,8 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
             iceberg_partition_pruning, iceberg_join_partition_pruning]
         (const lemo::NativeQuery &plan, const std::string &principal, lemo::SourceAccess access,
          const lemo::PlanningCheck &check_cancelled, const std::shared_ptr<lemo::MetadataReadScope> &scope,
-         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors) {
+         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors,
+         std::map<std::string, MetadataRead> *observed) {
 
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
@@ -290,14 +291,15 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                     return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
                                    pruning == per_source.end() ? no_partitions : pruning->second,
                                    master_scan && iceberg_partition_pruning && iceberg_join_partition_pruning ? selectors : nullptr,
-                                   check_cancelled);
+                                   check_cancelled, observed);
                 },check_cancelled);
         }) {}
 
 TableCatalog FixedQuerySources::operator()(const NativeQuery &plan, const std::string &principal,
     SourceAccess access, const PlanningCheck &check_cancelled, const std::shared_ptr<MetadataReadScope> &scope,
-    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors) const {
-    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan, selectors);
+    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors,
+    std::map<std::string, MetadataRead> *observed) const {
+    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan, selectors, observed);
 }
 
 ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> read_manager,
@@ -318,7 +320,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             source_exchange_reuse = options.source_exchange_reuse,
             reuse_hash_partitioning = options.reuse_hash_partitioning, exchange_reuse = options.exchange_reuse,
             state_aggregates = options.state_aggregates,
-            observe = std::move(options.observe), dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
+            observe = std::move(options.observe), observe_stats = std::move(options.observe_stats),
+            dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan,
@@ -330,6 +333,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 }();
                 try {
                 PartitionFileSelectors selectors;
+                std::map<std::string, MetadataRead> reads;
+                const bool sample_stats = observe_stats && !table_write && jobs && !plan.native_analysis_only;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
                     if (!import_files.empty()) {
                         require(table_write && !delete_equality && rewrite_files.empty() &&
@@ -354,7 +359,14 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         return TableCatalog{{"__lemo_file_import", std::move(input)}};
                     }
                     return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
-                        !table_write && source_aqe_enabled ? &selectors : nullptr); }();
+                        !table_write && source_aqe_enabled ? &selectors : nullptr, sample_stats ? &reads : nullptr); }();
+                if (sample_stats) {
+                    check_cancelled();
+                    try { observe_stats(plan, fixed, reads, check_cancelled); }
+                    catch (...) { check_cancelled(); }
+                    reads.clear();
+                    check_cancelled();
+                }
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 std::function<void()> published;

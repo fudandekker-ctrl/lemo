@@ -2678,6 +2678,42 @@ struct Service::Impl : wire::Metadata::CallbackService {
         take(scope->store->publish_ndv(scope->key, {static_cast<int64_t>(nulls), static_cast<int64_t>(candidate.value)}));
     }
 
+    grpc::ServerUnaryReactor *LookupNdv(grpc::CallbackServerContext *context,
+            const wire::MetadataNdvLookup *request, wire::MetadataNdvBatch *response) override {
+        return rpc_server->dispatch(context, [this, context, request, response] { checked([&] {
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->has_input() &&
+                    request->fields_size() > 0 && request->fields_size() <= 64, "invalid NDV lookup");
+            if (context->IsCancelled()) return;
+            const auto read = protobuf::from_wire(request->input());
+            std::set<uint32_t> seen;
+            for (const auto id : request->fields()) {
+                require(id && id <= INT32_MAX && seen.insert(id).second &&
+                        std::any_of(read.schema.begin(), read.schema.end(), [id](const auto &field) {
+                            return field.id == id && field.type == DataType{TypeKind::BigInt};
+                        }), "invalid NDV lookup field");
+            }
+            // Reconstruct the complete file bag only once. Each SQLite probe
+            // independently verifies the pin, table head and schema version.
+            const auto scope = ndv_scope(read, request->fields(0), request->version());
+            if (!scope) return;
+            wire::MetadataNdvBatch batch;
+            for (const auto id : request->fields()) {
+                if (context->IsCancelled()) return;
+                auto key = scope->key;
+                key.field_id = static_cast<int32_t>(id);
+                const auto probe = take(scope->store->probe_ndv(key));
+                if (!probe.current) return;
+                if (!probe.counts) continue;
+                auto *column = batch.add_columns();
+                column->set_field_id(id);
+                column->set_non_null(key.rows - probe.counts->nulls);
+                column->set_estimate(probe.counts->value);
+            }
+            batch.set_current(true);
+            response->Swap(&batch);
+        }); }, RpcDispatch::Control);
+    }
+
     grpc::ServerUnaryReactor *PlanNdv(grpc::CallbackServerContext *context,
             const wire::MetadataNdvPlan *request, wire::MetadataNdvDecision *response) override {
         return rpc_server->dispatch(context, [this, context, request, response] { checked([&] {

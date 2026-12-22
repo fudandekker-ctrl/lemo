@@ -36,11 +36,12 @@ public:
     TableCatalog operator()(const NativeQuery &, const std::string &principal, SourceAccess,
         const PlanningCheck &check_cancelled = {}, const std::shared_ptr<MetadataReadScope> &scope = {},
         std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false,
-        PartitionFileSelectors *selectors = nullptr) const;
+        PartitionFileSelectors *selectors = nullptr,
+        std::map<std::string, MetadataRead> *observed = nullptr) const;
 private:
     using Resolve = std::function<TableCatalog(const NativeQuery &, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
-        std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *)>;
+        std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
     Resolve resolve_;
 };
 
@@ -64,6 +65,8 @@ struct ScopedQueryCompilerOptions {
     } source;
     using Observe = std::function<std::function<void()>(const NativeQuery &, const TableCatalog &, const std::string &)>;
     Observe observe = {};
+    std::function<void(const NativeQuery &, const TableCatalog &,
+        const std::map<std::string, MetadataRead> &, const PlanningCheck &)> observe_stats = {};
 };
 class ScopedQueryCompiler final {
 public:

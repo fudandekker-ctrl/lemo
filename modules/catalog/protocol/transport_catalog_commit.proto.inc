@@ -145,6 +145,22 @@ message MetadataNdvDecision {
   Reason reason = 1;
   uint32 field_id = 2;
 }
+// Read-only estimates for one complete, pinned input. Missing columns
+// are omitted. An invalidated pin invalidates the entire batch.
+message MetadataNdvLookup {
+  MetadataRead input = 1;
+  string version = 2;
+  repeated uint32 fields = 3;
+}
+message MetadataNdvBatch {
+  message Column {
+    uint32 field_id = 1;
+    optional uint64 non_null = 2;
+    optional uint64 estimate = 3;
+  }
+  bool current = 1;
+  repeated Column columns = 2;
+}
 message MetadataNdvPublication {
   MetadataRead input = 1;
   string version = 2;
@@ -414,6 +430,7 @@ service Metadata {
   rpc LoadView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
   rpc LoadCurrentView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
   rpc CommitViewDefinition(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
+  rpc LookupNdv(.lemo.wire.MetadataNdvLookup) returns (.lemo.wire.MetadataNdvBatch);
   rpc PlanNdv(.lemo.wire.MetadataNdvPlan) returns (.lemo.wire.MetadataNdvDecision);
   rpc PublishNdv(.lemo.wire.MetadataNdvPublication) returns (.lemo.wire.Empty);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);

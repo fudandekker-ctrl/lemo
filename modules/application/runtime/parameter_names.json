@@ -35,6 +35,7 @@
       "--task-result-metadata": "--task-result-metadata-enabled",
       "--broadcast-metadata-reuse": "--task-broadcast-metadata-reuse-enabled",
       "--result-retain-concurrency": "--query-result-retain-concurrency",
+      "--master-ndv-observation-enabled": "--master-ndv-observation-enabled",
       "--master-auto-ndv-enabled": "--master-auto-ndv-enabled",
       "--master-auto-ndv-max-rows": "--master-auto-ndv-max-rows",
       "--master-auto-ndv-max-files": "--master-auto-ndv-max-files",

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <set>
 
 namespace lemo {
 class MetadataReadManager;
@@ -56,4 +57,7 @@ private:
 };
 NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &, std::shared_ptr<NativeReadPlanningApplication>);
 std::string ndv_engine_version();
+void observe_ndv(const Endpoint &, const NativeQuery &, const TableCatalog &,
+                 const std::map<std::string, MetadataRead> &, const std::set<std::string> &internal_tables,
+                 const CancellationContext &);
 } // namespace lemo

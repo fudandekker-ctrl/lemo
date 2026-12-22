@@ -40,7 +40,7 @@
 <a id="ndv"></a>
 ## 列不同值数（NDV）专项
 
-**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，N05 已验证受管目录内的持久化。N06 提供默认关闭的后台采集。查询规划尚不消费近似统计。
+**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，N05 已验证受管目录内的持久化。N06 提供默认关闭的后台采集。规划可以只读观测近似统计，尚未参与决策。
 
 ### 先确定统计范围
 
@@ -74,7 +74,7 @@
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
 | N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
 | N06 自动维护 | [已完成（本地，默认关闭）](#ndv-maintenance) | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
-| N07 规划消费 | 待实施 | 先用 E04 观测独立样本的覆盖率、误差与成本，核对关闭后计划和结果。是否改变 D01、Join、AQE 等决策逐项验收 |
+| N07 规划消费 | [观测已接入，决策待验证](#ndv-observation) | 先比较整表字段的覆盖率、误差与读取成本。扩大独立样本和验证实际收益后，再逐项评估 D01、Join、AQE |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
 
@@ -170,7 +170,24 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 每次尝试记录 `ndv_decision`。消息区分 `no_maintenance_slot`、`window_exhausted`、`stale`、`cached`、`published`、失败和各项服务端决策。按表 ID 和字段 ID 定位。`age_ms` 是投递到本次尝试开始的时间，包含之前的重试。`attempt_ms` 包含读取、执行及发布。`charged_rows` 和 `charged_files` 表示进入执行时预扣的完整输入，失败也计费。`pending`、`dropped`、`merged` 和 `prior_failures` 是尝试前的队列和重试状态。
 
-本地 Release `20261222T023856Z-97d481cc` 的 14 个 NDV 用例包含规划期间取消，检查回调退出后由维护方继续持有读取。诊断能观察内部任务，客户端等待、查询状态、读取结果、取消和释放均拒绝内部 ID。[常驻进程用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)启动独立 Master 和 Metadata，注册两个本机 Worker。比较默认关闭、开启但零额度、开启且有额度和再次读取。四次前台输出均与 DuckDB 的 16 行结果一致，只有有额度的首次采集发布，后续命中缓存。Master 退出后检查关闭模式的完整日志。测试只读核对 SQLite 中唯一记录的字段 ID、16 行、4 个 NULL 及 DuckDB 直接估计值。直接调度夹具限定首轮 Map 交替使用两个 Worker，重试和常驻 Master 的放置保持原样。单次前台耗时仅供排查，未评估稳定开销、HDFS 归档、多机负载或收益。规划消费仍归 N07。
+本地 Release `20261222T023856Z-97d481cc` 的 14 个 NDV 用例包含规划期间取消，检查回调退出后由维护方继续持有读取。诊断能观察内部任务，客户端等待、查询状态、读取结果、取消和释放均拒绝内部 ID。[常驻进程用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)启动独立 Master 和 Metadata，注册两个本机 Worker。比较默认关闭、开启但零额度、开启且有额度和再次读取。四次前台输出均与 DuckDB 的 16 行结果一致，只有有额度的首次采集发布，后续命中缓存。Master 退出后检查关闭模式的完整日志。测试只读核对 SQLite 中唯一记录的字段 ID、16 行、4 个 NULL 及 DuckDB 直接估计值。直接调度夹具限定首轮 Map 交替使用两个 Worker，重试和常驻 Master 的放置保持原样。单次前台耗时仅供排查，未评估稳定开销、HDFS 归档、多机负载或收益。规划观测见下节。
+
+<a id="ndv-observation"></a>
+### N07 规划观测
+
+`--master-ndv-observation-enabled` 默认关闭，独立于 N06。关闭时不保留观测读取、不调用统计查询 RPC。开启后，[查询准备](../../modules/query/integration/src/query_preparation.cpp)只在已授权的前台读固定来源后、选择计划之前，借用本次 Metadata 枚举的文件与活动事务。排除写入、仅分析、内部任务、外部表和 Master 自行枚举的清单。无合格字段时不发请求。观察结束后释放临时读取描述，不改变 pin 的所有权。
+
+参考 Spark 4.0.1 [CatalogStatistics.toPlanStats](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/interface.scala#L766) 的按需列映射与缺失回退，以及 [StatisticsCollectionSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/StatisticsCollectionSuite.scala#L732) 的分区裁剪和写入后失效用例。Lemo 沿用字段 ID 和固定版本，只有整表输入证据适用。近似值只供观测，不写入精确统计，不外推到 Filter、局部聚合、Shuffle 或 Join。未运行上游测试。
+
+[观测器](../../modules/query/integration/src/ndv_maintenance.cpp)沿用 N06 的直接 BIGINT 列需求和优先级。每次查询最多选择 64 列，同一版本一次[批量查询](metadata-service.md#managed-ndv)。不同别名文件范围冲突时跳过。所有批次共用 100 ms 的 RPC 预算，发送前按剩余时间设置超时。它不限制本地编码和日志开销。失败或超时沿原计划继续，前台取消仍生效。
+
+- `ndv_lookup` 每次有合格需求时记录总列数 `eligible`、选取数 `selected`、查询尝试数 `requests`、命中数 `hits` 与 `lookup_ns`。覆盖率用命中数除以合格列数。计时从提取需求开始，含 RPC 和逐列日志提交，不含固定读取本身和异步日志写盘。
+- `ndv_observation` 按请求、表 ID、修订、字段 ID 和引擎版本定位。只有 `hit` 记录 `rows`、`non_null` 和 `approx_ndv`。区分 `missing`、`invalid_input`、`unknown_input`、`budget` 和 `lookup_failed`，缺失不能按零计算。`budget` 表示发起前剩余不足 1 ms。查询失败时的 `budget_exhausted` 记录捕获异常时是否已达到 100 ms 总期限（1 或 0）。传输层可能合并超时与连接失败，不能从该标记判定网络错误的具体原因。
+- 沿用 [E04](adaptive-decisions.md) 的估计和独立实测分离原则。这里比较同一完整输入的精确非空去重数，不用各 Map 的局部分组行数代替。
+
+本地 Release `20261222T025853Z-0f1170c1` 覆盖客户端、协议、元数据运行时、参数和[双 Worker 对照](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)。`20261222T030554Z-d86940ce` 补充超时、异常响应与双开关验证后 15 例通过。独立 Master 和 Metadata、同一张 16 行表、2 个文件、4 个 NULL，七组配置共八次查询，实际计划描述逐字一致，结果袋均与 DuckDB 一致。最后一轮冷缓存 0/1 命中，观测耗时 841167 ns，热缓存 1/1 命中，耗时 981375 ns。同时开启后台采集与前台观测时 1/1 命中，耗时 832667 ns，后台复用已有记录。热缓存估计值和独立 `count(distinct k)` 均为 9。显式关闭后不发观测事件。另用延迟服务验证超时取消，观测路径用时约 105 ms，含 RPC 以外的本地开销。
+
+以上只验证一个独立核对的字段，单次时延不代表稳定成本。下一步扩大数据分布和输入范围对照，暂不把近似值用于 D01、Join 或 AQE。
 
 ## 固定来源到 DuckDB 的列范围交接
 

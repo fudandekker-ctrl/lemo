@@ -2,6 +2,7 @@
 #include "lemo/plan/native_block_expressions.hpp"
 #include "ndv_scan_budget.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
@@ -311,6 +312,89 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 }
 
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
+
+void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
+                 const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
+                 const CancellationContext &cancel) {
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono;
+    const auto start = Clock::now();
+    const auto deadline = start + milliseconds(100);
+    std::map<std::string, MetadataTable> bindings;
+    using Key = std::tuple<std::string, std::string, std::string>;
+    struct Batch {
+        const MetadataRead *read = nullptr;
+        std::vector<uint32_t> fields;
+        bool ambiguous = false;
+    };
+    std::map<Key, Batch> batches;
+    for (const auto &[name, read] : reads) {
+        if (!internal.count(name) && name.rfind("managed:", 0) != 0) continue;
+        bindings.emplace(name, read.table);
+        auto &batch = batches[{read.table.catalog, read.table_id, read.metadata}];
+        if (batch.read && batch.read->files != read.files) batch.ambiguous = true;
+        batch.read = &read;
+    }
+    const auto demands = ndv_demands(query, fixed, bindings);
+    if (demands.empty()) return;
+    size_t selected = 0;
+    for (const auto &demand : demands) {
+        if (selected == 64) break;
+        auto &batch = batches.at({demand.table.catalog, demand.snapshot.table_id, demand.snapshot.metadata_uri});
+        batch.fields.push_back(demand.field);
+        ++selected;
+    }
+
+    const auto context = CompilationDiagnosticScope::capture_context();
+    const auto version = ndv_engine_version();
+    MetadataClient client(endpoint);
+    uint64_t hits = 0, requests = 0;
+    for (const auto &[key, batch] : batches) {
+        if (batch.fields.empty()) continue;
+        cancel();
+        const auto &read = *batch.read;
+        std::optional<MetadataClient::NdvBatch> values;
+        const auto remaining = duration_cast<milliseconds>(deadline - Clock::now()).count();
+        const char *reason = "missing";
+        std::optional<bool> failed_at_budget;
+        if (batch.ambiguous || !read.selected_file_rows) reason = "unknown_input";
+        else if (remaining <= 0) reason = "budget";
+        else {
+            ++requests;
+            try {
+                values = client.lookup_ndv(read, version, batch.fields, static_cast<int>(remaining), cancel);
+                if (!values) reason = "invalid_input";
+            } catch (...) {
+                cancel();
+                // The transport can report deadline and connection failures
+                // through the same exception. Report only observable facts.
+                reason = "lookup_failed";
+                failed_at_budget = Clock::now() >= deadline;
+            }
+        }
+        for (auto field : batch.fields) {
+            const auto *sample = values && values->count(field) ? &values->at(field) : nullptr;
+            if (sample) ++hits;
+            capture_log([&] {
+                LogRecord record("master", "planning", "INFO", "ndv_observation");
+                record.context(context).field("table_id", read.table_id).field("revision", uint64_t(read.revision))
+                    .field("field_id", uint64_t(field)).field("version", version)
+                    .field("reason", sample ? "hit" : reason);
+                if (failed_at_budget) record.field("budget_exhausted", uint64_t(*failed_at_budget));
+                if (sample) record.field("rows", sample->rows).field("non_null", sample->non_null)
+                    .field("approx_ndv", sample->estimate);
+                emit_log(std::cerr, std::move(record));
+            });
+        }
+    }
+    const auto elapsed = duration_cast<nanoseconds>(Clock::now() - start).count();
+    capture_log([&] {
+        LogRecord record("master", "planning", "INFO", "ndv_lookup");
+        record.context(context).field("eligible", uint64_t(demands.size())).field("selected", uint64_t(selected))
+            .field("requests", requests).field("hits", hits).field("lookup_ns", uint64_t(elapsed));
+        emit_log(std::cerr, std::move(record));
+    });
+}
 
 NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &service,
         std::shared_ptr<NativeReadPlanningApplication> application) {

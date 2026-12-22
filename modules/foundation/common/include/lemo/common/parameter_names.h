@@ -102,6 +102,7 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--task-result-metadata", "--task-result-metadata-enabled"},
     {"master", "--broadcast-metadata-reuse", "--task-broadcast-metadata-reuse-enabled"},
     {"master", "--result-retain-concurrency", "--query-result-retain-concurrency"},
+    {"master", "--master-ndv-observation-enabled", "--master-ndv-observation-enabled"},
     {"master", "--master-auto-ndv-enabled", "--master-auto-ndv-enabled"},
     {"master", "--master-auto-ndv-max-rows", "--master-auto-ndv-max-rows"},
     {"master", "--master-auto-ndv-max-files", "--master-auto-ndv-max-files"},

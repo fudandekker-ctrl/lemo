@@ -73,6 +73,36 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
     metadata_client_detail::NativeRpc rpc;
     return metadata_client_detail::Operations<metadata_client_detail::NativeRpc>(endpoint_,rpc).create(t,op,schema);
 }
+std::optional<MetadataClient::NdvBatch> MetadataClient::lookup_ndv(const MetadataRead &read,
+        const std::string &version, const std::vector<uint32_t> &fields, int timeout_ms,
+        const CancellationContext &cancel) {
+    cancel();
+    if (fields.empty() || fields.size() > 64 || !read.selected_file_rows || timeout_ms <= 0)
+        throw MetadataError(MetadataErrorCode::Validation, "invalid NDV lookup");
+    wire::MetadataNdvLookup request;
+    *request.mutable_input() = protobuf::to_wire(read);
+    request.set_version(version);
+    for (auto id : fields) request.add_fields(id);
+    if (request.ByteSizeLong() > 8 * 1024 * 1024)
+        throw MetadataError(MetadataErrorCode::Validation, "NDV lookup exceeds request limit");
+    metadata_client_detail::NativeRpc rpc;
+    const auto result = metadata_client_detail::exchange<wire::MetadataNdvBatch>(
+        rpc, endpoint_, request, &wire::Metadata::Stub::LookupNdv, timeout_ms, cancel);
+    cancel();
+    if (!result.current() && !result.columns_size()) return {};
+    NdvBatch hits;
+    for (const auto &column : result.columns()) {
+        const auto id = column.field_id();
+        if (!result.current() || !column.has_non_null() || !column.has_estimate() ||
+            std::find(fields.begin(), fields.end(), id) == fields.end() ||
+            column.non_null() > *read.selected_file_rows || column.estimate() > column.non_null() ||
+            (column.non_null() == 0) != (column.estimate() == 0) ||
+            !hits.emplace(id, metadata::NdvSample{*read.selected_file_rows, column.non_null(), column.estimate()}).second)
+            throw MetadataError(MetadataErrorCode::IO, "invalid NDV lookup result");
+    }
+    return hits;
+}
+
 metadata::NdvDecision MetadataClient::plan_ndv(const MetadataRead &read, const std::string &version,
                                                 const metadata::NdvPolicy &policy, const CancellationContext &cancel) {
     wire::MetadataNdvPlan q;

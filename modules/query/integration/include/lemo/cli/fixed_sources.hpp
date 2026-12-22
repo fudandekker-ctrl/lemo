@@ -24,7 +24,8 @@ public:
         SourceAccess, const std::shared_ptr<MetadataReadScope> &scope = {},
         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
         const IcebergPartitionDomains &partitions = {}, PartitionFileSelectors *selectors = nullptr,
-        const CancellationContext &check_cancelled = {}) const;
+        const CancellationContext &check_cancelled = {},
+        std::map<std::string, MetadataRead> *observed = nullptr) const;
 
 private:
     TableCatalog tables_;

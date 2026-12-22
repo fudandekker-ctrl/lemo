@@ -491,7 +491,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
     const std::optional<SourceSnapshot> &snapshot, SourceAccess access,
     const std::shared_ptr<MetadataReadScope> &scope, std::optional<MetadataIntegerEquality> equality,
     bool snapshot_only, const IcebergPartitionDomains &partitions, PartitionFileSelectors *selectors,
-    const PlanningCheck &check_cancelled) const {
+    const PlanningCheck &check_cancelled, std::map<std::string, MetadataRead> *observed) const {
     const auto require = [](bool ok, const char *message) {
         if (!ok) throw std::invalid_argument(message);
     };
@@ -565,7 +565,14 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                 read = std::move(fallback);
             }
         }
-        return fixed_metadata_source(read);
+        auto result = fixed_metadata_source(read);
+        // Preserve the actual transaction and enumerated occurrence bag only
+        // for the optional observer. Never reconstruct a pin from a snapshot.
+        if (observed) {
+            try { observed->emplace(name, std::move(read)); }
+            catch (...) { note_log_capture_failure(); }
+        }
+        return result;
     }
     CatalogClient catalog(*catalog_endpoint_);LocalFileIO io;IcebergTableFormat format(extensions_);
     return ScanPlanner(catalog,format,io).plan(remote->second,revision).table;

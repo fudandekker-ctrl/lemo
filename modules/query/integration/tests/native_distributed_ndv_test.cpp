@@ -502,6 +502,58 @@ TEST(DistributedNdv, MasterCancellationDrainsPlanningBeforeReturningPin) {
     directory.success = !testing::Test::HasFailure();
 }
 
+TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates) {
+    Directory directory;
+    struct LookupFixture final : wire::Metadata::CallbackService {
+        NetworkServer server;
+        std::atomic<bool> cancelled{false};
+        explicit LookupFixture(const fs::path &path)
+            : server({"127.0.0.1", 0}, "127.0.0.1", path, ServerOptions{128, 32, 2}) {
+            server.add_service(this);
+            server.start();
+        }
+        ~LookupFixture() { server.stop(); server.join(); }
+        grpc::ServerUnaryReactor *LookupNdv(grpc::CallbackServerContext *context,
+                const wire::MetadataNdvLookup *request, wire::MetadataNdvBatch *response) override {
+            return server.dispatch(context, [this, context, request, response] {
+                if (request->version() == ndv_engine_version()) {
+                    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    while (!context->IsCancelled() && std::chrono::steady_clock::now() < limit)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    cancelled = context->IsCancelled();
+                    return;
+                }
+                response->set_current(true);
+                auto *column = response->add_columns();
+                column->set_field_id(1);
+                column->set_non_null(0);
+                if (request->version() != "missing")
+                    column->set_estimate(request->version() == "zero" ? 0 : 1);
+            }, RpcDispatch::Control);
+        }
+    } fixture(directory.path / "rpc");
+    MetadataRead read;
+    read.table = {"local", "default", "ndv"};
+    read.transaction_id = "read";
+    read.table_id = "table";
+    read.revision = read.snapshot = read.schema_id = 1;
+    read.metadata = "metadata.json";
+    read.files = {"input.parquet"};
+    read.schema = {{1, "k", {TypeKind::BigInt}, true}};
+    read.selected_file_rows = 8;
+    MetadataClient client(fixture.server.endpoint());
+    EXPECT_THROW(client.lookup_ndv(read, "missing", {1}, 1000), MetadataError);
+    EXPECT_THROW(client.lookup_ndv(read, "invalid", {1}, 1000), MetadataError);
+    const auto zero = client.lookup_ndv(read, "zero", {1}, 1000);
+    ASSERT_TRUE(zero);
+    EXPECT_EQ(zero->at(1).estimate, 0u);
+    const TableCatalog fixed{{"data", fixed_metadata_source(read)}};
+    const auto query = test::scan_query_fixture("data", fixed.at("data"));
+    observe_ndv(fixture.server.endpoint(), query, fixed, {{"data", read}}, {"data"}, {});
+    EXPECT_TRUE(eventually([&] { return fixture.cancelled.load(); }));
+    directory.success = !testing::Test::HasFailure();
+}
+
 TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     Directory directory;
     ServiceProcess metadata_service;
@@ -514,14 +566,20 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     const auto decision = [&] {
         return client.plan_ndv(read, ndv_engine_version(), {true, 16, 2, {2}, {}}).reason;
     };
-    for (const std::string mode : {"default", "busy", "enabled"}) {
+    std::string baseline;
+    std::vector<std::string> observed_values;
+    for (const std::string mode : {"default", "cold", "busy", "enabled", "warm", "off", "both"}) {
+        const bool observe = mode == "cold" || mode == "warm" || mode == "both";
+        const bool cached = mode == "warm" || mode == "off" || mode == "both";
         const auto root = directory.path / mode;
         fs::create_directories(root);
         const auto log = root / "master.log";
         std::vector<std::string> command{master_binary, "master", "127.0.0.1:0", (root / "master").string(),
             "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
             "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", mode == "busy" ? "0" : "100"};
-        if (mode != "default") command.insert(command.end(), {"--master-auto-ndv-enabled", "on",
+        if (observe || mode == "off")
+            command.insert(command.end(), {"--master-ndv-observation-enabled", observe ? "on" : "off"});
+        if (mode == "enabled" || mode == "busy" || mode == "both") command.insert(command.end(), {"--master-auto-ndv-enabled", "on",
             "--master-auto-ndv-max-rows", "16", "--master-auto-ndv-max-files", "2",
             "--master-auto-ndv-window-ms", "500", "--master-auto-ndv-queue-capacity", "1",
             "--master-auto-ndv-retry-delay-ms", "100"});
@@ -552,6 +610,13 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
             ASSERT_EQ(result.state(), "succeeded") << result.detail();
             std::cout << mode << " foreground_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started).count() << std::endl;
+            const auto live = frontend.observe();
+            std::string plan;
+            for (const auto &entry : live.queries())
+                if (entry.id() == id) plan = entry.execution_plan();
+            ASSERT_FALSE(plan.empty());
+            if (baseline.empty()) baseline = plan;
+            EXPECT_EQ(plan, baseline);
             const auto output = root / name;
             NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
             frontend.release_query(id);
@@ -567,20 +632,65 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
                 if (line.find("ndv_decision") != line.npos && line.find(reason) != line.npos) return true;
             return false;
         };
-        ASSERT_EQ(decision(), metadata::NdvReason::Collect);
+        ASSERT_EQ(decision(), cached ? metadata::NdvReason::Cached : metadata::NdvReason::Collect);
         ASSERT_NO_FATAL_FAILURE(run("first.parquet"));
         if (mode == "enabled") {
             ASSERT_TRUE(eventually([&] { return decision() == metadata::NdvReason::Cached && logged("published"); }));
             ASSERT_NO_FATAL_FAILURE(run("again.parquet"));
             EXPECT_TRUE(eventually([&] { return logged("cached"); }));
-        } else {
-            if (mode == "busy") EXPECT_TRUE(eventually([&] { return logged("no_maintenance_slot"); }));
+        } else if (mode == "busy") {
+            EXPECT_TRUE(eventually([&] { return logged("no_maintenance_slot"); }));
+        } else if (mode == "both") {
+            EXPECT_TRUE(eventually([&] { return logged("cached"); }));
         }
         ASSERT_TRUE(master.stop());
-        if (mode == "default") EXPECT_FALSE(logged(""));
-        if (mode != "enabled") EXPECT_EQ(decision(), metadata::NdvReason::Collect);
+        if (mode != "enabled" && mode != "busy" && mode != "both") EXPECT_FALSE(logged(""));
+        if (mode == "both") EXPECT_FALSE(logged("published"));
+        EXPECT_EQ(decision(), cached || mode == "enabled" ? metadata::NdvReason::Cached : metadata::NdvReason::Collect);
+        unsigned summaries = 0, observations = 0;
+        std::ifstream logs(log);
+        for (std::string line; std::getline(logs, line);) {
+            if (line.find("\"event\":\"ndv_lookup\"") != line.npos) {
+                ++summaries;
+                std::cout << mode << " " << line << std::endl;
+                EXPECT_NE(line.find("\"eligible\":1,"), line.npos);
+                EXPECT_NE(line.find("\"requests\":1,"), line.npos);
+                EXPECT_NE(line.find(cached ? "\"hits\":1," : "\"hits\":0,"), line.npos);
+                EXPECT_NE(line.find("\"lookup_ns\":"), line.npos);
+            }
+            if (line.find("\"event\":\"ndv_observation\"") == line.npos) continue;
+            ++observations;
+            EXPECT_NE(line.find("\"field_id\":2,"), line.npos);
+            if (cached) {
+                EXPECT_NE(line.find("\"reason\":\"hit\""), line.npos);
+                observed_values.push_back(line);
+            } else {
+                EXPECT_NE(line.find("\"reason\":\"missing\""), line.npos);
+                EXPECT_EQ(line.find("approx_ndv"), line.npos);
+            }
+        }
+        EXPECT_EQ(summaries, observe ? 1u : 0u);
+        EXPECT_EQ(observations, observe ? 1u : 0u);
     }
+    const auto version = ndv_engine_version();
+    const auto hits = client.lookup_ndv(read, version, {1, 2}, 1000);
+    ASSERT_TRUE(hits);
+    ASSERT_EQ(hits->size(), 1u);
+    EXPECT_EQ(hits->at(2).non_null, 12u);
+    const auto other_version = client.lookup_ndv(read, "unknown", {2}, 1000);
+    ASSERT_TRUE(other_version);
+    EXPECT_TRUE(other_version->empty());
+    auto incomplete = read;
+    incomplete.files.pop_back();
+    EXPECT_FALSE(client.lookup_ndv(incomplete, version, {2}, 1000));
+    EXPECT_THROW(client.lookup_ndv(read, version, {2, 2}, 1000), MetadataError);
+    EXPECT_THROW(client.lookup_ndv(read, version, {999}, 1000), MetadataError);
+    EXPECT_THROW(client.lookup_ndv(read, version, {}, 1000), MetadataError);
+    CancellationSource stopped;
+    stopped.cancel();
+    EXPECT_THROW(client.lookup_ndv(read, version, {2}, 1000, CancellationContext{}.with(stopped.token())), Cancelled);
     client.commit_read_transaction(table, read.transaction_id);
+    EXPECT_FALSE(client.lookup_ndv(read, version, {2}, 1000));
     // Read only committed catalog state after all Master processes have drained.
     sqlite3 *raw = nullptr;
     const auto status = sqlite3_open_v2((directory.path / "warehouse" / "catalog.db").c_str(),
@@ -597,6 +707,19 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     EXPECT_EQ(sqlite3_column_int64(statement, 2), 4);
     const auto stored = sqlite3_column_int64(statement, 3);
     EXPECT_EQ(sqlite3_step(statement), SQLITE_DONE);
+    EXPECT_EQ(hits->at(2).estimate, static_cast<uint64_t>(stored));
+    ASSERT_EQ(observed_values.size(), 2u);
+    for (const auto &observed : observed_values)
+        EXPECT_NE(observed.find("\"approx_ndv\":" + std::to_string(stored) + "}"), observed.npos);
+    const auto input = "read_parquet([" + sql_string(read.files.at(0)) + "," + sql_string(read.files.at(1)) + "])";
+    const auto exact = oracle.query("SELECT count(DISTINCT k) FROM " + input, [&](duckdb_data_chunk raw) {
+        const auto value = reinterpret_cast<d::DataChunk *>(raw)->GetValue(0, 0).GetValue<int64_t>();
+        EXPECT_EQ(value, 9);
+        std::cout << "ndv_sample exact=" << value << " approximate=" << stored
+                  << " abs_error=" << std::abs(value - stored) << std::endl;
+        return true;
+    });
+    EXPECT_EQ(exact.rows, 1u);
     const auto sql = "SELECT approx_count_distinct(k) FROM read_parquet([" + sql_string(read.files.at(0)) +
                      "," + sql_string(read.files.at(1)) + "]) HAVING approx_count_distinct(k) = " + std::to_string(stored);
     EXPECT_EQ(oracle.query(sql).rows, 1u);
