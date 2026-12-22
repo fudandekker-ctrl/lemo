@@ -61,6 +61,21 @@ LEMO_ARCHITECTURE_TIMING=1 LEMO_ARCHITECTURE_TIMING_TRACE=0 LEMO_QUERY_TRACE_ENA
 
 排序 Join 的 Range 采样可按同一请求的 trace ID 核对。`spark_read.range_partitioning` 从构造 RangePartitioner 到生成分区边界，含采样 Job 和可能的重采样。`spark_read.range_sample_read` 从 Job 返回并检查交付物后开始，到该次本地读取器释放为止。其中 `preparation_reader.acquire` 覆盖[借用实例](../reference/rdd-core.md#preparation-job-artifact-lifetime)，未命中才嵌套 `preparation_reader.database`（实例构造）。`preparation_reader.connect`、`preparation_reader.parquet_query`、`preparation_reader.close` 分别测连接创建、同步 Parquet 查询和关闭连接、撤销授权及归池检查。未归池实例在成员析构时销毁，该销毁只计入外层回读。`spark_read.range_sample_consume` 覆盖类型核对、Fetch 和样本收集。配置、路径授权、查询结果对象析构及计时记录等开销未单列。子查询也使用同一读取器，统计 Range 时只取回读区间内的事件。
 
+### 本地 TPC-DS 完整请求对照
+
+按[本地 TPC-DS 功能观测](runner.md#本地-tpc-ds-功能观测)准备固定输入。用同一份 SF 0.01 数据、相同 SQL 顺序和执行配置对照两个版本。记录各轮主程序、PG 模块、脚本和数据清单的摘要，逐条核对 SQL 摘要。下例测量完整清单，运行前确认没有设置查询子集、额外优化规则或诊断超时。
+
+```bash
+LEMO_TPCDS_REQUIRE_MATCH=1 LEMO_TPCDS_TELEMETRY=0 LEMO_TPCDS_AQE=on \
+  python3 scripts/run_tests.py --build-type Release --tests pg_resident_tpcds_local
+```
+
+[观测脚本](../../scripts/tpcds_baseline.py)先执行参考查询和独立编译探测，再用同一 PG 会话发送原始 SQL。`queries[].request_seconds` 从发送前计到收齐结果，包含请求自身的规划、执行与返回。参考查询、编译探测、结果比较和环境准备均在区间外。先前的读取可能影响缓存，因此该值不代表冷启动延迟。
+
+1. **比较整组耗时。** 先验证每轮 99 条都通过严格对照，再逐轮求和，报告各轮总耗时和总耗时的中位数。逐条中位数之和回答的是另一个问题。固定对照组时，按基线预先选定慢查询并保留相同 ID。按实际命中分组的结果只用于解释机制。
+2. **检查波动。** 交替版本顺序，记录共享主机负载。前后对照若出现反转，同时检查未命中组的变化。不同轮次重复使用同一份样本时标出重叠，避免将其计为独立复测。
+3. **定位重复工作。** 另开 `LEMO_TPCDS_TELEMETRY=1` 的诊断轮。按 `request_begin_unix_ns`、`request_end_unix_ns` 和追踪上下文匹配真实请求，排除独立编译和辅助 EXPLAIN。用前端类型准备、Master 编译及 Worker 任务记录定位原因。嵌套 RPC 和并行任务不能直接求和换算为请求收益，调用数相同也不能证明输入、权限或快照相同。
+
 ## HDFS SELECT 结果写出对比
 
 显式入口与配置见[runner](runner.md#hdfs-select-结果写出性能对比)。同一 Release 制品只切换本地封存后 WebHDFS 上传与原生 HDFS 直写，两套计算实例使用相同数据、SQL、资源和读取后端；一次只运行一条查询。记录 Shuffle 输出内存配置，不能把禁用内存存储的磁盘路径结果外推为所有默认配置收益。热缓存预热和交替顺序固定，不清共享缓存；单机 NN/DN、同一数据盘及复制数1的观察不外推物理多机。
