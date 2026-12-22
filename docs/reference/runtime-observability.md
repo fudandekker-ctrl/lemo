@@ -6,7 +6,7 @@
 
 | 要确认的事实 | 查阅位置 | 关联字段 |
 |---|---|---|
-| 前台读是否命中 NDV 缓存、[单键分组估计](optimizer-statistics.md#ndv-single-group)是多少 | Master 标准错误的 [ndv_lookup、ndv_observation](optimizer-statistics.md#ndv-observation)，后台采集另见 [ndv_decision](optimizer-statistics.md#ndv-maintenance) | 前台用 `master_session`、`request_id`，列用 `table_id`、`revision`、`field_id` |
+| 前台读是否命中 NDV 缓存、[单键分组估计](optimizer-statistics.md#ndv-single-group)是多少 | Master 标准错误的 [ndv_lookup、ndv_observation](optimizer-statistics.md#ndv-observation) 和 [ndv_file_observation](optimizer-statistics.md#ndv-files)，后台采集另见 [ndv_decision](optimizer-statistics.md#ndv-maintenance) | 前台用 `master_session`、`request_id`，列用 `table_id`、`revision`、`field_id` |
 | 查询终态及释放记录 | 原 Master 仍在线时先查 `cluster-status`；历史记录见 `logs/query-history.log` 及 `.1`，失败摘要见 `logs/failures/` | `master_session`、`request_id` |
 | 已排队的任务是否取得预留 | Master 的 `logs/scheduling.log`；仍在运行时可结合 `cluster-diagnostics` | `request_id`、实际 Stage/Task/Attempt |
 | Worker 是否执行、发布或清理失败 | 对应 Worker 的 `logs/worker.log`；由该 Worker 的本地事件确认 | `query_id`、`task_id`、`attempt_id`、`incarnation` |

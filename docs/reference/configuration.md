@@ -170,7 +170,7 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 
 ## Master 自动 NDV 采集
 
-[常驻 Master](../../modules/application/src/cluster.cpp) 的启动参数。后台采集和规划观测可独立开关，均需要 Metadata 模式。采集还需要状态聚合。只处理已授权的受管表，详见 [N06](optimizer-statistics.md#ndv-maintenance) 和 [N07](optimizer-statistics.md#ndv-observation)。
+[常驻 Master](../../modules/application/src/cluster.cpp) 的启动参数。后台采集和规划观测可独立开关，均需要 Metadata 模式。采集还需要状态聚合。只处理已授权的受管表，详见 [N06](optimizer-statistics.md#ndv-maintenance) 和 [N07](optimizer-statistics.md#ndv-observation)。[N08 单键分组文件统计](optimizer-statistics.md#ndv-files)沿用相同开关和扫描预算。首次采集整表和单文件会分别扣费。
 
 | 参数 | 默认值 | 范围和行为 |
 |---|---|---|

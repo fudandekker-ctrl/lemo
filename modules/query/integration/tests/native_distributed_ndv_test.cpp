@@ -457,7 +457,7 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
 
 MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle,
                         const Schema &schema, uint64_t rows_per_file,
-                        const std::function<std::string(uint32_t)> &projection) {
+                        const std::function<std::string(uint32_t)> &projection, uint32_t file_count = 2) {
     const auto base = client.create(table, "create-ndv", schema);
     std::string ids;
     for (const auto &field : schema) {
@@ -469,7 +469,7 @@ MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, Duck
     client.begin(write);
     const auto folder = fs::path(client.describe_table_v2(table).table.location) / "data" / write.operation;
     std::vector<MetadataFile> files;
-    for (uint32_t task = 0; task < 2; ++task) {
+    for (uint32_t task = 0; task < file_count; ++task) {
         auto path = folder / ("stage-0-task-" + std::to_string(task) + "-attempt-0-file-0.parquet");
         MetadataFile attempt{write.query, 0, task, 0, path.string()};
         client.record_partition_attempt(write, attempt, "fixture-worker", {}, {}, 5000, {});
@@ -787,6 +787,49 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     directory.success = !testing::Test::HasFailure();
 }
 
+TEST(DistributedNdv, SingleSparseFileBoundsBothTableAndFileEstimates) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_files(client, table, oracle, {{1, "k", {TypeKind::BigInt}}}, 4096,
+        [](uint32_t) { return "SELECT i * 1000003 AS k FROM range(4096) t(i)"; }, 1);
+    const auto read = client.begin_read_transaction(table, "one-file", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 1u);
+    const auto from = " FROM read_parquet(" + sql_string(read.files.front()) + ")";
+    ASSERT_EQ(oracle.query("SELECT count(*)" + from +
+        " HAVING count(DISTINCT k) = 4096 AND approx_count_distinct(k) > count(*)").rows, 1u);
+    ServiceProcess master;
+    const auto address = master.launch(directory.path / "master.log", "coordinator=", {
+        master_binary, "master", "127.0.0.1:0", (directory.path / "master").string(),
+        "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+        "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", "100",
+        "--master-auto-ndv-enabled", "on"});
+    ClusterClient frontend(address, 5000);
+    RegisteredPair workers(directory.path, address);
+    ASSERT_TRUE(workers.ready(frontend));
+    auto query = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
+    auto &block = query.native_blocks.front();
+    block.aggregation = true;
+    block.groups = {test::query_column(query, 1, "k")};
+    test::query_outputs(query, {{"k", block.groups.front()}});
+    validate_native_query(query);
+    std::string plan, id;
+    ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, "single-sparse", directory.path / "out.parquet",
+        oracle, "SELECT k" + from + " GROUP BY k", 4096, plan, id));
+    MetadataClient::FileNdvBatch files{1};
+    ASSERT_TRUE(eventually([&] {
+        const auto whole = client.lookup_ndv(read, ndv_engine_version(), {1}, 1000, {}, &files);
+        return whole && whole->count(1) && whole->at(1).estimate == 4096 && files.files.size() == 1 &&
+               files.files.front().sample && files.files.front().sample->estimate == 4096;
+    }));
+    ASSERT_TRUE(master.stop());
+    client.commit_read_transaction(table, read.transaction_id);
+    directory.success = !testing::Test::HasFailure();
+}
+
 TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     Directory directory;
     ServiceProcess metadata_service;
@@ -825,6 +868,9 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
                       sql_string(read.files.back()) + "])";
     const auto lookup = [&] { return client.lookup_ndv(read, ndv_engine_version(), fields, 1000); };
+    const auto file_lookup = [&](MetadataClient::FileNdvBatch &batch) {
+        return client.lookup_ndv(read, ndv_engine_version(), {batch.field}, 1000, {}, &batch);
+    };
     std::string one_plan, all_plan;
     std::map<std::string, std::string> group_plans;
     MetadataClient::NdvBatch warm;
@@ -833,6 +879,9 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             client.add_nullable_column({table, "invalidate", head.table_id, head.metadata,
                                         head.schema_id, "note", {TypeKind::Varchar}});
             ASSERT_FALSE(lookup());
+            MetadataClient::FileNdvBatch stale{1};
+            ASSERT_FALSE(file_lookup(stale));
+            EXPECT_THROW(client.publish_file_ndv(read, ndv_engine_version(), 1, 0, {4096, 4096, 4}), MetadataError);
             client.commit_read_transaction(table, read.transaction_id);
             read = client.begin_read_transaction(table, "new-head", 0, head.table_id);
             ASSERT_FALSE(warm.empty());
@@ -857,6 +906,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             std::string id, name;
             size_t columns, hits;
             uint32_t group_key = 0;
+            bool warm_files = false;
         };
         std::vector<Trial> trials;
         const auto run = [&](bool batch, size_t hits, const std::string &name) {
@@ -889,10 +939,11 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                 }
             }
         }
-        const auto group = [&](uint32_t id, bool filtered) {
+        const auto group = [&](uint32_t id, bool filtered, bool repeat = false) {
             const auto &profile = profiles.at(id - 1);
             const auto &column = profile.name;
-            const auto name = filtered ? "filtered" : "group-" + column;
+            const auto shape = filtered ? "filtered" : "group-" + column;
+            const auto name = repeat ? "repeat-" + shape : shape;
             auto query = all;
             auto &block = query.native_blocks.front();
             const auto key = test::query_column(query, 1, column);
@@ -901,13 +952,13 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             if (filtered) block.filter = comparison_expression(">", key, integer_expression(1));
             test::query_outputs(query, {{column, key}});
             validate_native_query(query);
-            Trial trial{"", mode + "-" + name, 1, mode == "both" ? 1u : 0u, filtered ? 0u : id};
+            Trial trial{"", mode + "-" + name, 1, mode == "both" ? 1u : 0u, filtered ? 0u : id, repeat};
             const auto expected = "SELECT " + column + from + (filtered ? " WHERE low_card > 1" : "") +
                                   " GROUP BY " + column;
             const auto rows = filtered ? 2u : profile.distinct + (profile.non_null < 8192);
             std::string new_plan;
             verify_read(frontend, address, query, trial.name, root / (name + ".parquet"), oracle,
-                        expected, rows, mode == "invalidated" ? new_plan : group_plans[name], trial.id);
+                        expected, rows, mode == "invalidated" ? new_plan : group_plans[shape], trial.id);
             trials.push_back(trial);
         };
         for (auto id : fields) {
@@ -915,6 +966,38 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             if (mode == "invalidated") break;
         }
         ASSERT_NO_FATAL_FAILURE(group(1, true));
+        std::map<uint32_t, MetadataClient::FileNdvBatch> samples;
+        for (auto id : fields) {
+            MetadataClient::FileNdvBatch batch{id};
+            if (mode == "both") {
+                ASSERT_TRUE(eventually([&] {
+                    return file_lookup(batch) && batch.files.size() == 2 &&
+                           batch.files[0].sample && batch.files[1].sample;
+                })) << id;
+                ASSERT_NO_FATAL_FAILURE(group(id, false, true));
+            } else {
+                ASSERT_TRUE(file_lookup(batch));
+            }
+            ASSERT_EQ(batch.files.size(), 2u);
+            for (size_t index = 0; index < batch.files.size(); ++index) {
+                const auto &file = batch.files[index];
+                ASSERT_EQ(file.rows, 4096u);
+                ASSERT_EQ(file.sample.has_value(), mode == "both");
+                if (!file.sample) continue;
+                const auto &column = profiles.at(id - 1).name;
+                const auto sql = "SELECT count(*) FROM read_parquet(" + sql_string(read.files[index]) +
+                    ") HAVING count(" + column + ") = " + std::to_string(file.sample->non_null) +
+                    " AND least(count(" + column + "), approx_count_distinct(" + column + ")) = " +
+                    std::to_string(file.sample->estimate);
+                EXPECT_EQ(oracle.query(sql).rows, 1u);
+                if (column == "sparse_keys") {
+                    EXPECT_EQ(file.sample->estimate, file.rows);
+                    EXPECT_EQ(oracle.query("SELECT count(*) FROM read_parquet(" + sql_string(read.files[index]) +
+                        ") HAVING approx_count_distinct(sparse_keys) > count(*)").rows, 1u);
+                }
+            }
+            samples.emplace(id, std::move(batch));
+        }
         ASSERT_TRUE(master.stop());
         const auto cached = lookup();
         ASSERT_TRUE(cached);
@@ -924,7 +1007,8 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         ASSERT_TRUE(logs);
         std::vector<std::string> events;
         for (std::string line; std::getline(logs, line);)
-            if (line.find("\"event\":\"ndv_lookup\"") != line.npos ||
+            if (line.find("\"event\":\"ndv_file_observation\"") != line.npos ||
+                line.find("\"event\":\"ndv_lookup\"") != line.npos ||
                 line.find("\"event\":\"ndv_observation\"") != line.npos)
                 events.push_back(line);
         if (mode == "disabled") {
@@ -934,9 +1018,30 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         for (const auto &trial : trials) {
             SCOPED_TRACE(trial.name);
             size_t summaries = 0;
+            std::set<size_t> file_indices;
             std::set<uint32_t> observed;
             for (const auto &line : events) {
                 if (line.find("\"request_id\":\"" + trial.id + "\"") == line.npos) continue;
+                if (line.find("\"event\":\"ndv_file_observation\"") != line.npos) {
+                    ASSERT_NE(trial.group_key, 0u);
+                    EXPECT_NE(line.find("\"field_id\":" + std::to_string(trial.group_key) + ","), line.npos);
+                    const auto &files = samples.at(trial.group_key).files;
+                    for (size_t index = 0; index < files.size(); ++index) {
+                        if (line.find("\"file_index\":" + std::to_string(index) + ",") == line.npos) continue;
+                        EXPECT_TRUE(file_indices.insert(index).second);
+                        if (trial.warm_files) {
+                            const auto &sample = *files[index].sample;
+                            const auto groups = sample.estimate + (sample.non_null < sample.rows);
+                            EXPECT_NE(line.find("\"reason\":\"hit\""), line.npos);
+                            EXPECT_NE(line.find("\"estimated_groups\":" + std::to_string(groups) + "}"), line.npos);
+                            std::cout << "ndv_file " << trial.name << " " << line << std::endl;
+                        } else {
+                            EXPECT_NE(line.find("\"reason\":\"missing\""), line.npos);
+                            EXPECT_EQ(line.find("estimated_groups"), line.npos);
+                        }
+                    }
+                    continue;
+                }
                 if (line.find("\"event\":\"ndv_lookup\"") != line.npos) {
                     ++summaries;
                     EXPECT_NE(line.find("\"eligible\":" + std::to_string(trial.columns) + ","), line.npos);
@@ -973,6 +1078,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                     }
                 }
             }
+            EXPECT_EQ(file_indices.size(), trial.group_key ? 2u : 0u);
             EXPECT_EQ(summaries, 1u);
             EXPECT_EQ(observed.size(), trial.columns);
         }
@@ -1066,6 +1172,44 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
     }
     ASSERT_TRUE(eventually(drained));
     ASSERT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::Collect);
+    calls = 0;
+    {
+        auto grouped = query;
+        grouped.native_blocks.front().groups = {test::query_column(grouped, 1, "k")};
+        grouped.native_blocks.front().aggregation = true;
+        validate_native_query(grouped);
+        const NdvMaintenanceOptions limited{"file-budget", 1, 8, 1, 300ms, 40ms};
+        NdvMaintenance files(limited, endpoint, reads, [] { return true; },
+            [&](const TableDefinition &fixed, size_t ordinal, const auto &, const auto &) {
+                EXPECT_EQ(fixed.files.size(), 1u);
+                EXPECT_EQ(fixed.selected_file_rows, 8u);
+                EXPECT_EQ(ordinal, 1u);
+                ++calls;
+                return metadata::NdvSample{8, 6, 6};
+            });
+        files.observe(grouped, sources, tables);
+        ASSERT_TRUE(eventually([&] { return !files.stats().pending; }));
+        EXPECT_EQ(calls, 2u);
+        EXPECT_GT(files.stats().deferred, 0u);
+        EXPECT_EQ(files.stats().published, 2u);
+        files.observe(grouped, sources, tables);
+        ASSERT_TRUE(eventually([&] { return !files.stats().pending; }));
+        EXPECT_EQ(calls, 2u);
+        MetadataClient::FileNdvBatch batch{2};
+        auto whole = client.lookup_ndv(read, limited.version, {2}, 1000, {}, &batch);
+        ASSERT_TRUE(whole && whole->empty());
+        ASSERT_EQ(batch.files.size(), 2u);
+        EXPECT_TRUE(batch.files[0].sample && batch.files[1].sample);
+        EXPECT_THROW(client.publish_file_ndv(read, limited.version, 2, 2, {8, 6, 6}), MetadataError);
+        EXPECT_THROW(client.publish_file_ndv(read, limited.version, 2, 0, {7, 6, 6}), MetadataError);
+        EXPECT_THROW(client.publish_file_ndv(read, "bad", 2, 0, {8, 6, 7}), MetadataError);
+        auto partial = read;
+        partial.files.pop_back();
+        partial.selected_file_rows = 8;
+        EXPECT_FALSE(client.lookup_ndv(partial, limited.version, {2}, 1000, {}, &batch));
+        EXPECT_TRUE(batch.files.empty());
+        EXPECT_THROW(client.publish_file_ndv(partial, limited.version, 2, 0, {8, 6, 6}), MetadataError);
+    }
     calls = 0;
     std::chrono::steady_clock::time_point failed_at;
     auto execute = [&](const TableDefinition &fixed, size_t ordinal,

@@ -75,7 +75,8 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
 }
 std::optional<MetadataClient::NdvBatch> MetadataClient::lookup_ndv(const MetadataRead &read,
         const std::string &version, const std::vector<uint32_t> &fields, int timeout_ms,
-        const CancellationContext &cancel) {
+        const CancellationContext &cancel, FileNdvBatch *files) {
+    if (files) files->files.clear();
     cancel();
     if (fields.empty() || fields.size() > 64 || !read.selected_file_rows || timeout_ms <= 0)
         throw MetadataError(MetadataErrorCode::Validation, "invalid NDV lookup");
@@ -83,13 +84,19 @@ std::optional<MetadataClient::NdvBatch> MetadataClient::lookup_ndv(const Metadat
     *request.mutable_input() = protobuf::to_wire(read);
     request.set_version(version);
     for (auto id : fields) request.add_fields(id);
+    if (files) {
+        if (read.files.empty() || read.files.size() > 64 ||
+            std::find(fields.begin(), fields.end(), files->field) == fields.end())
+            throw MetadataError(MetadataErrorCode::Validation, "invalid file NDV lookup");
+        request.set_file_field(files->field);
+    }
     if (request.ByteSizeLong() > 8 * 1024 * 1024)
         throw MetadataError(MetadataErrorCode::Validation, "NDV lookup exceeds request limit");
     metadata_client_detail::NativeRpc rpc;
     const auto result = metadata_client_detail::exchange<wire::MetadataNdvBatch>(
         rpc, endpoint_, request, &wire::Metadata::Stub::LookupNdv, timeout_ms, cancel);
     cancel();
-    if (!result.current() && !result.columns_size()) return {};
+    if (!result.current() && !result.columns_size() && !result.files_size()) return {};
     NdvBatch hits;
     for (const auto &column : result.columns()) {
         const auto id = column.field_id();
@@ -99,6 +106,25 @@ std::optional<MetadataClient::NdvBatch> MetadataClient::lookup_ndv(const Metadat
             (column.non_null() == 0) != (column.estimate() == 0) ||
             !hits.emplace(id, metadata::NdvSample{*read.selected_file_rows, column.non_null(), column.estimate()}).second)
             throw MetadataError(MetadataErrorCode::IO, "invalid NDV lookup result");
+    }
+    if (files) {
+        std::vector<FileNdv> checked;
+        auto remaining = *read.selected_file_rows;
+        if (!result.current() || size_t(result.files_size()) != read.files.size())
+            throw MetadataError(MetadataErrorCode::IO, "incomplete file NDV response");
+        for (const auto &file : result.files()) {
+            if ((file.unusable() && file.has_estimate()) ||
+                !file.has_rows() || file.rows() > remaining || file.has_estimate() != file.has_non_null() ||
+                file.non_null() > file.rows() || file.estimate() > file.non_null() ||
+                (file.non_null() == 0) != (file.estimate() == 0))
+                throw MetadataError(MetadataErrorCode::IO, "invalid file NDV result");
+            remaining -= file.rows();
+            checked.push_back({file.rows(), {}, file.unusable()});
+            if (file.has_estimate())
+                checked.back().sample = metadata::NdvSample{file.rows(), file.non_null(), file.estimate()};
+        }
+        if (remaining) throw MetadataError(MetadataErrorCode::IO, "file NDV row total mismatch");
+        files->files = std::move(checked);
     }
     return hits;
 }
@@ -125,6 +151,23 @@ metadata::NdvDecision MetadataClient::plan_ndv(const MetadataRead &read, const s
             result.field_id() != 0))
         throw MetadataError(MetadataErrorCode::IO, "invalid NDV decision");
     return {static_cast<metadata::NdvReason>(result.reason()), result.field_id()};
+}
+
+void MetadataClient::publish_file_ndv(const MetadataRead &read, const std::string &version, uint32_t field_id,
+        uint32_t file_index, const metadata::NdvSample &sample, const CancellationContext &cancel) {
+    cancel();
+    wire::MetadataFileNdvPublication request;
+    request.set_file_index(file_index);
+    auto &q = *request.mutable_sample();
+    *q.mutable_input() = protobuf::to_wire(read);
+    q.set_version(version);
+    q.set_field_id(field_id);
+    q.set_rows(sample.rows);
+    q.set_non_null(sample.non_null);
+    q.set_estimate(sample.estimate);
+    metadata_client_detail::NativeRpc rpc;
+    (void)metadata_client_detail::exchange<wire::Empty>(
+        rpc, endpoint_, request, &wire::Metadata::Stub::PublishFileNdv, 300000, cancel);
 }
 
 void MetadataClient::publish_ndv(const MetadataRead &read, const std::string &version, uint32_t field_id,

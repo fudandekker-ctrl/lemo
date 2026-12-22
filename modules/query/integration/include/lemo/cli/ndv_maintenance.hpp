@@ -19,6 +19,7 @@ struct NdvDemand {
     SourceSnapshot snapshot;
     uint32_t field;
     bool key;
+    bool collect_files = false;
 };
 
 // Only resolved, authorized managed bindings may be supplied. No plan or

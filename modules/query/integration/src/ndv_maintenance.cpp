@@ -5,6 +5,7 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
+#include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/master/query_service.hpp"
@@ -25,6 +26,26 @@ bool same_column(const NdvDemand &a, const NdvDemand &b) {
         a.snapshot.metadata_uri == b.snapshot.metadata_uri && a.table.catalog == b.table.catalog;
 }
 } // namespace
+
+// A complete table sample describes the grouping input only for a direct scan.
+// ndv_demands has already validated the key against the fixed schema and snapshot.
+static std::optional<uint32_t> observed_group_key(const NativeQuery &query, const TableCatalog &fixed,
+                                                  const std::vector<NdvDemand> &demands) {
+    if (query.native_root != 1 || query.native_blocks.size() != 1 || !query.relational ||
+        query.relational->relations.size() != 1 || demands.empty() || !demands.front().key) return {};
+    const auto &block = query.native_blocks.front();
+    if (block.kind != NativeQueryKind::Select || !block.aggregation || block.groups.size() != 1 ||
+        block.inputs.size() != 1 || block.joins.size() != 1 || block.joins.front().condition ||
+        block.filter || block.having || !block.grouping_sets.empty() || block.distinct ||
+        !block.distinct_on.empty() || !block.windows.empty() || !block.subqueries.empty() ||
+        block.project_set_size() || block.has_slice || block.limit || block.offset ||
+        block.limit_expression || block.offset_expression || block.is_cte_definition()) return {};
+    const auto &input = block.inputs.front();
+    if (input.sample || input.lateral || input.series_size()) return {};
+    const auto source = fixed.find(query.relational->relations.front().table);
+    if (source == fixed.end() || source->second.statistics) return {};
+    return demands.front().field;
+}
 
 std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog &fixed,
                                    const std::map<std::string, MetadataTable> &bindings) {
@@ -91,6 +112,7 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
         visit_native_block_expressions(block, [&](const auto &expr) { visit(visit, expr, false, block); });
     }
     std::stable_partition(result.begin(), result.end(), [](const auto &d) { return d.key; });
+    if (observed_group_key(query, fixed, result)) result.front().collect_files = true;
     return result;
 }
 
@@ -101,6 +123,7 @@ struct NdvMaintenance::Impl {
         Clock::time_point due{};
         unsigned failures = 0;
         Clock::time_point queued = Clock::now();
+        bool file_phase = false;
     };
     struct WindowExhausted {};
     enum class Outcome { Published, Skip, Busy, Defer, Failed };
@@ -147,6 +170,7 @@ struct NdvMaintenance::Impl {
         for (auto &job : jobs) {
             if (same_column(job.demand, demand)) {
                 job.demand.key |= demand.key;
+                job.demand.collect_files |= demand.collect_files;
                 ++counters.merged;
                 return;
             }
@@ -181,7 +205,56 @@ struct NdvMaintenance::Impl {
         return "unknown";
     }
 
-    Outcome attempt(const NdvDemand &demand, const CancellationContext &cancel, Attempt &info) {
+    Outcome collect_file(const NdvDemand &demand, const MetadataRead &read,
+                         const std::shared_ptr<ExecutionLifecycle> &scope,
+                         const CancellationContext &cancel, Attempt &info) {
+        if (read.files.empty() || read.files.size() > 64 || !read.selected_file_rows) {
+            info.reason = "file_scope_unavailable";
+            return Outcome::Skip;
+        }
+        MetadataClient::FileNdvBatch batch{demand.field};
+        if (!client.lookup_ndv(read, options.version, {demand.field}, 300000, cancel, &batch)) {
+            info.reason = "stale";
+            return Outcome::Skip;
+        }
+        const auto field = std::find_if(read.schema.begin(), read.schema.end(),
+            [&](const auto &column) { return column.id == demand.field; });
+        if (field == read.schema.end() || field->type != DataType{TypeKind::BigInt})
+            throw std::runtime_error("invalid file NDV field");
+        info.reason = "files_cached";
+        for (size_t index = 0; index < batch.files.size(); ++index) {
+            const auto &file = batch.files[index];
+            if (file.unusable) {
+                info.reason = "file_unusable_cache";
+                continue;
+            }
+            if (file.sample || !file.rows) continue;
+            if (file.rows > options.rows_per_window) {
+                info.reason = "file_row_budget";
+                continue;
+            }
+            cancel();
+            if (!budget.charge(Clock::now(), file.rows, 1)) throw WindowExhausted{};
+            info.rows = file.rows;
+            info.files = 1;
+            // Restrict only the execution source. Publication still needs the full pin.
+            auto input = read;
+            input.files = {read.files[index]};
+            input.selected_file_rows = file.rows;
+            info.reason = "file_failure";
+            const auto sample = execute(fixed_metadata_source(input), size_t(field - read.schema.begin()), scope, cancel);
+            cancel();
+            if (sample.rows != file.rows || sample.non_null > sample.rows || sample.estimate > sample.non_null ||
+                (sample.non_null == 0) != (sample.estimate == 0))
+                throw std::runtime_error("incomplete file NDV scan");
+            client.publish_file_ndv(read, options.version, demand.field, uint32_t(index), sample, cancel);
+            info.reason = "file_published";
+            return Outcome::Published;
+        }
+        return Outcome::Skip;
+    }
+
+    Outcome attempt(const NdvDemand &demand, bool file_phase, const CancellationContext &cancel, Attempt &info) {
         if (!available()) return Outcome::Busy;
         cancel();
         auto scope = reads->create();
@@ -193,6 +266,11 @@ struct NdvMaintenance::Impl {
                 scope->finish(false);
                 info.reason = "stale";
                 return Outcome::Skip;
+            }
+            if (file_phase) {
+                const auto outcome = collect_file(demand, read, scope, cancel, info);
+                scope->finish(true);
+                return outcome;
             }
             metadata::NdvPolicy policy{true, options.rows_per_window, options.files_per_window, {demand.field}, {}};
             const auto decision = collect_managed_ndv(client, read, options.version, policy,
@@ -237,6 +315,7 @@ struct NdvMaintenance::Impl {
                 continue;
             }
             const auto demand = selected->demand;
+            const bool file_phase = selected->file_phase;
             const auto queued = selected->queued;
             const auto failures = selected->failures;
             const auto pending = jobs.size();
@@ -246,7 +325,7 @@ struct NdvMaintenance::Impl {
             Outcome outcome;
             Attempt info;
             try {
-                outcome = attempt(demand, cancel, info);
+                outcome = attempt(demand, file_phase, cancel, info);
             } catch (...) {
                 if (stop.cancelled()) info.reason = "cancelled";
                 outcome = Outcome::Failed;
@@ -259,7 +338,7 @@ struct NdvMaintenance::Impl {
                 };
                 log_stderr("master", "ndv_maintenance", outcome == Outcome::Failed ? "WARN" : "INFO",
                     "ndv_decision", info.reason, {{"table_id", demand.snapshot.table_id},
-                    {"field_id", std::to_string(demand.field)}, {"age_ms", ms(now - queued)},
+                    {"scope", file_phase ? "file" : "table"}, {"field_id", std::to_string(demand.field)}, {"age_ms", ms(now - queued)},
                     {"attempt_ms", ms(Clock::now() - now)}, {"charged_rows", std::to_string(info.rows)},
                     {"charged_files", std::to_string(info.files)}, {"prior_failures", std::to_string(failures)},
                     {"pending", std::to_string(pending)}, {"dropped", std::to_string(dropped)},
@@ -279,7 +358,12 @@ struct NdvMaintenance::Impl {
             } else {
                 if (outcome == Outcome::Published) ++counters.published;
                 else ++counters.skipped;
-                jobs.erase(selected);
+                // One scan per lifecycle. Reacquire and revalidate before the next file.
+                if (selected->demand.collect_files && (!file_phase || outcome == Outcome::Published)) {
+                    selected->file_phase = true;
+                    selected->failures = 0;
+                    jobs.splice(jobs.end(), jobs, selected);
+                } else jobs.erase(selected);
             }
         }
     }
@@ -312,26 +396,6 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 }
 
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
-
-// A complete table sample describes the grouping input only for a direct scan.
-// ndv_demands has already validated the key against the fixed schema and snapshot.
-static std::optional<uint32_t> observed_group_key(const NativeQuery &query, const TableCatalog &fixed,
-                                                  const std::vector<NdvDemand> &demands) {
-    if (query.native_root != 1 || query.native_blocks.size() != 1 || !query.relational ||
-        query.relational->relations.size() != 1 || demands.empty() || !demands.front().key) return {};
-    const auto &block = query.native_blocks.front();
-    if (block.kind != NativeQueryKind::Select || !block.aggregation || block.groups.size() != 1 ||
-        block.inputs.size() != 1 || block.joins.size() != 1 || block.joins.front().condition ||
-        block.filter || block.having || !block.grouping_sets.empty() || block.distinct ||
-        !block.distinct_on.empty() || !block.windows.empty() || !block.subqueries.empty() ||
-        block.project_set_size() || block.has_slice || block.limit || block.offset ||
-        block.limit_expression || block.offset_expression || block.is_cte_definition()) return {};
-    const auto &input = block.inputs.front();
-    if (input.sample || input.lateral || input.series_size()) return {};
-    const auto source = fixed.find(query.relational->relations.front().table);
-    if (source == fixed.end() || source->second.statistics) return {};
-    return demands.front().field;
-}
 
 void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
                  const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
@@ -375,6 +439,8 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
         cancel();
         const auto &read = *batch.read;
         std::optional<MetadataClient::NdvBatch> values;
+        MetadataClient::FileNdvBatch files{group_key.value_or(0)};
+        const bool per_file = group_key && !read.files.empty() && read.files.size() <= 64;
         const auto remaining = duration_cast<milliseconds>(deadline - Clock::now()).count();
         const char *reason = "missing";
         std::optional<bool> failed_at_budget;
@@ -383,7 +449,8 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
         else {
             ++requests;
             try {
-                values = client.lookup_ndv(read, version, batch.fields, static_cast<int>(remaining), cancel);
+                values = client.lookup_ndv(read, version, batch.fields, static_cast<int>(remaining), cancel,
+                                           per_file ? &files : nullptr);
                 if (!values) reason = "invalid_input";
             } catch (...) {
                 cancel();
@@ -392,6 +459,20 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
                 reason = "lookup_failed";
                 failed_at_budget = Clock::now() >= deadline;
             }
+        }
+        for (size_t index = 0; index < files.files.size(); ++index) {
+            const auto &file = files.files[index];
+            capture_log([&] {
+                LogRecord record("master", "planning", "INFO", "ndv_file_observation");
+                record.context(context).field("table_id", read.table_id).field("revision", uint64_t(read.revision))
+                    .field("field_id", uint64_t(files.field)).field("file_index", uint64_t(index))
+                    .field("version", version).field("rows", file.rows)
+                    .field("reason", file.sample ? "hit" : file.unusable ? "unusable_cache" : "missing");
+                if (file.sample) record.field("non_null", file.sample->non_null)
+                    .field("approx_ndv", file.sample->estimate)
+                    .field("estimated_groups", file.sample->estimate + uint64_t(file.sample->non_null < file.rows));
+                emit_log(std::cerr, std::move(record));
+            });
         }
         for (auto field : batch.fields) {
             const auto *sample = values && values->count(field) ? &values->at(field) : nullptr;
@@ -448,6 +529,10 @@ NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &service,
                     });
                 if (result.rows != 1) throw std::runtime_error("expected one NDV result");
             }}, cancel);
+        // Only bound freshly computed DuckDB estimates. A high-cardinality
+        // file can also be the entire table. Never repair incoming evidence.
+        if (sample->non_null > 0)
+            sample->estimate = std::min(sample->estimate, sample->non_null);
         return *sample;
     };
 }

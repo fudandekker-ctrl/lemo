@@ -26,7 +26,7 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 [Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 的内部方法 `publish_ndv` 和 `lookup_ndv` 仅供受管 Iceberg 表使用。调用方须持有活动读取事务，提供完成的、无过滤的整表 BIGINT 统计。来源用表 ID，版本用不可变 metadata 路径，覆盖标识为 `whole-table`，算法为 `approx_count_distinct`，另需提供匹配的算法版本。服务重新枚举当前表头对应的完整读取，可走已有文件计划复用。它核对快照、修订、Schema、字段 ID 与类型、文件出现顺序及记录数。只固定快照、行数未知、删减文件或历史版本均不能命中。文件与行数证据无法证明表达式未过滤数据，采集方仍负责核对有效任务和无残余过滤。
 
-[SqliteStore](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时在现有目录库创建 `ice_ndv` 和表头变更、删除触发器。只存当前版本的近似数、NULL 数及校验身份，不写入 Iceberg 元数据或数据文件。持久记录按目录、表 ID、字段 ID 和算法版本区分。新读取事务能复用相同表头的记录，已结束的事务不能读取或发布。
+[SqliteStore](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时在现有目录库创建整表缓存 `ice_ndv`、文件缓存 `ice_file_ndv` 以及各自的表头变更、删除触发器。只存当前版本的近似数、NULL 数及校验身份，不写入 Iceberg 元数据或数据文件。持久记录按目录、表 ID、字段 ID 和算法版本区分，文件缓存还包括清单内的完整路径。新读取事务能复用相同表头的记录，已结束的事务不能读取或发布。
 
 - 发布沿用 `BEGIN IMMEDIATE`，在同一事务核对活动读取、未释放的 pin 和当前表头。相同结果可以重放，同一输入的冲突结果被拒绝。只有提交成功的记录对其他连接可见。提交结果不确定时按原身份重读或重放。
 - 表头变更和删表在原事务内删除对应表的缓存。提交回滚同时恢复旧统计。仅变更 Schema 或维护元数据也会失效。空操作未变更表头时保留统计。仍可读取历史快照的数据，但不复用旧缓存。
@@ -34,13 +34,15 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 内部 `Service::plan_ndv` 接收同一份读取、算法版本、列需求和单次预算。默认关闭。只有 `Collect` 携带待采集的字段 ID。SQLite 按发布唯一键探测，同时校验活动读取和缓存内容。已结束的读取不能触发采集。占键但内容不可用时跳过该列，避免重新计算后无法插入。未自动修复损坏记录。决策只读，不预留任务，也不替代发布时的事务校验。
 
-[Metadata 协议](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)在内部控制通道提供三个 NDV 调用。各自传递原 `MetadataRead`，包含完整有序文件列表，请求上限 8 MiB。超限失败，不截断文件，不能拆成多次局部发布。调用方负责维护读事务和退出时的参与者排空，三个调用都不创建或结束 pin。
+[Metadata 协议](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)在内部控制通道提供四个 NDV 调用。各自传递原 `MetadataRead`，包含完整有序文件列表，请求上限 8 MiB。超限失败，不截断文件，不能拆成多次局部发布。调用方负责维护读事务和退出时的参与者排空，四个调用都不创建或结束 pin。
 
 - `LookupNdv` 按算法版本与 1–64 个不重复 BIGINT 字段 ID 批量读取。一次重建完整输入，逐列复查活动事务、当前表头和字段证据。读取失效时整批返回 `current=false`，不保留部分命中。有效输入仅返回命中列的非空数和估计值，显式零与缺失分开。未命中、版本不匹配或损坏不返回该列。客户端拒绝身份越界、重复列、缺失计数和不一致计数。该调用只读。
+- `LookupNdv.file_field` 可指定本批的一个字段，额外返回按清单顺序排列的逐文件行数、可选非空数与估计值，或占键不可用标记。文件模式限定 1–64 个不重复文件。服务从当前 Iceberg 快照重建完整列表，绕过只保留总行数的文件计划缓存。客户端核对文件数量、行数总和和各项计数。旧服务缺少明细时本次观测回退。
+- `PublishFileNdv` 使用独立方法，避免旧服务忽略文件标识而误写整表缓存。携带完整读取、单列统计及从零起算的文件下标。服务只按重新验证的清单取路径、按该文件的记录数验收。空路径、重复路径、越界下标、删减清单或过期读取均拒绝。每个文件独立提交，已完成的其他文件在同一版本下可继续复用。
 - `PlanNdv` 接收读取、版本、启用标记、行数和文件数预算、两组字段 ID，返回原因枚举和单一字段 ID。客户端拒绝未知原因和未请求的选列。
 - `PublishNdv` 仅供受信任的整表采集器提交单列 BIGINT 的 `approx_count_distinct`。请求携带同一读取、版本和字段 ID。总数、非空数和估计值均要求显式出现，包括零。服务用前两项求 NULL 数，恢复固定算法与覆盖身份，再执行 N05 校验。读取证据来自目录，统计值来自受信任的执行方。服务不重跑聚合，也不根据之前的决策授权写入。取消在进入存储事务前复核，已进入提交的完整结果可能与取消或响应丢失并发，按原版本重新探测或重放。
 
-后台维护使用 `PlanNdv` 和 `PublishNdv`。规划观测只用 `LookupNdv`，默认关闭。跨引擎文件共享、维护预算及规划消费见 [NDV 进度台账](optimizer-statistics.md#ndv)。
+后台整表维护使用 `PlanNdv` 和 `PublishNdv`，文件维护使用 `LookupNdv` 和 `PublishFileNdv`。规划观测只用 `LookupNdv`，默认关闭。跨引擎文件共享、维护预算及规划消费见 [NDV 进度台账](optimizer-statistics.md#ndv)。
 
 ## 类型化服务接口
 

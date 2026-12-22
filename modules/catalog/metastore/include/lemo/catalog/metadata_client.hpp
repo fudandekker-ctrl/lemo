@@ -60,9 +60,21 @@ class MetadataClient {
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
     // nullopt means the complete current input could not be established.
     // Only hits appear in the map, including a valid all-null estimate of zero.
+    struct FileNdv {
+        uint64_t rows;
+        std::optional<metadata::NdvSample> sample;
+        bool unusable = false;
+    };
+    struct FileNdvBatch {
+        uint32_t field;
+        std::vector<FileNdv> files = {};
+    };
     using NdvBatch = std::map<uint32_t, metadata::NdvSample>;
     std::optional<NdvBatch> lookup_ndv(const MetadataRead &, const std::string &version,
-        const std::vector<uint32_t> &fields, int timeout_ms, const CancellationContext & = {});
+        const std::vector<uint32_t> &fields, int timeout_ms, const CancellationContext & = {},
+        FileNdvBatch *files = nullptr);
+    void publish_file_ndv(const MetadataRead &, const std::string &version, uint32_t field_id,
+                          uint32_t file_index, const metadata::NdvSample &, const CancellationContext & = {});
     metadata::NdvDecision plan_ndv(const MetadataRead &, const std::string &version,
                                    const metadata::NdvPolicy &, const CancellationContext & = {});
     void publish_ndv(const MetadataRead &, const std::string &version, uint32_t field_id,

@@ -79,10 +79,10 @@ Status SqliteStore::Initialize() {
         if (!mode.next() || mode.text(0) != "wal")
             return ValidationFailed("metadata database requires startup schema initialization");
         Statement schema(db_, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
-                              "('ice_tables','ice_read_identity','ice_schema_updates','ice_views','ice_ndv')");
+                              "('ice_tables','ice_read_identity','ice_schema_updates','ice_views','ice_ndv','ice_file_ndv')");
         size_t tables = 0;
         while (schema.next()) ++tables;
-        if (tables != 5)
+        if (tables != 6)
             return ValidationFailed("metadata database requires startup schema initialization");
     } catch (const SqlError &e) { return error(e); }
     // synchronous is a connection setting, unlike persistent journal_mode.
@@ -113,6 +113,21 @@ Status SqliteStore::InitializeSchema() {
             "PRIMARY KEY(catalog,table_id,field_id,version),"
             "CHECK(rows>=0 AND nulls BETWEEN 0 AND rows AND ndv BETWEEN 0 AND rows-nulls "
             "AND (ndv=0)=(rows=nulls))) WITHOUT ROWID"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_file_ndv("
+            "catalog TEXT NOT NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,"
+            "snapshot INTEGER NOT NULL,schema_id INTEGER NOT NULL,field_id INTEGER NOT NULL,"
+            "version TEXT NOT NULL,rows INTEGER NOT NULL,nulls INTEGER NOT NULL,ndv INTEGER NOT NULL,"
+            "file TEXT NOT NULL CHECK(length(file)>0),PRIMARY KEY(catalog,table_id,field_id,version,file),"
+            "CHECK(rows>=0 AND nulls BETWEEN 0 AND rows AND ndv BETWEEN 0 AND rows-nulls "
+            "AND (ndv=0)=(rows=nulls))) WITHOUT ROWID"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_file_ndv_advance AFTER UPDATE OF metadata ON ice_tables "
+            "WHEN OLD.metadata<>NEW.metadata BEGIN DELETE FROM ice_file_ndv "
+            "WHERE catalog=OLD.catalog AND table_id=OLD.table_id; END"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_file_ndv_drop AFTER DELETE ON ice_tables BEGIN "
+            "DELETE FROM ice_file_ndv WHERE catalog=OLD.catalog AND table_id=OLD.table_id; END"));
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TRIGGER IF NOT EXISTS ice_ndv_advance AFTER UPDATE OF metadata ON ice_tables "
             "WHEN OLD.metadata<>NEW.metadata BEGIN DELETE FROM ice_ndv "
@@ -1846,7 +1861,7 @@ Result<int64_t> SqliteStore::revision_by_id(std::string_view id,std::string_view
 }
 namespace {
 bool valid_ndv_key(const SqliteStore::NdvKey &key) {
-    return valid(key.transaction_id) && valid(key.table_id) && valid(key.metadata) &&
+    return (key.file.empty() || valid(key.file)) && valid(key.transaction_id) && valid(key.table_id) && valid(key.metadata) &&
         valid(key.version) && key.version.size() <= 128 && key.snapshot >= 0 && key.rows >= 0 &&
         (key.snapshot || !key.rows) && key.schema_id >= 0 && key.field_id > 0;
 }
@@ -1858,15 +1873,19 @@ bool valid_counts(int64_t rows, SqliteStore::NdvCounts counts) {
 // A stale publication cannot recreate the previous version after invalidation.
 // Join by the publication key so an unusable row is not scheduled forever.
 SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStore::NdvKey &key) {
-    Statement q(db,
+    const std::string sql =
         "SELECT n.nulls,n.ndv,n.field_id,n.metadata=h.metadata AND n.snapshot=? AND n.schema_id=? AND n.rows=? "
         "FROM ice_tables h "
         "JOIN ice_read_identity i ON i.catalog=h.catalog AND i.table_id=h.table_id AND i.metadata=h.metadata "
         "JOIN ice_read_transactions t ON t.catalog=i.catalog AND t.transaction_id=i.transaction_id "
         "AND t.ns=h.ns AND t.name=h.name AND t.state='active' "
         "JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id AND r.released=0 AND r.metadata=h.metadata "
-        "LEFT JOIN ice_ndv n ON n.catalog=h.catalog AND n.table_id=h.table_id AND n.field_id=? AND n.version=? "
-        "WHERE h.catalog=? AND h.table_id=? AND h.metadata=? AND i.transaction_id=?");
+        "LEFT JOIN " + std::string(key.file.empty() ? "ice_ndv" : "ice_file_ndv") +
+        " n ON n.catalog=h.catalog AND n.table_id=h.table_id AND n.field_id=? AND n.version=? "
+        "AND " + (key.file.empty() ? "1 " : "n.file=?10 ") +
+        "WHERE h.catalog=?6 AND h.table_id=?7 AND h.metadata=?8 AND i.transaction_id=?9";
+    // File identity belongs in the LEFT JOIN so a miss still validates the pin.
+    Statement q(db, sql.c_str());
     q.bind_number(1, key.snapshot);
     q.bind_number(2, key.schema_id);
     q.bind_number(3, key.rows);
@@ -1876,6 +1895,7 @@ SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, cons
     q.bind(7, key.table_id);
     q.bind(8, key.metadata);
     q.bind(9, key.transaction_id);
+    if (!key.file.empty()) q.bind(10, key.file);
     if (!q.next()) return {};
     SqliteStore::NdvProbe result{true, sqlite3_column_type(q.stmt, 2) != SQLITE_NULL, {}};
     if (!result.occupied || !q.integer(3)) return result;
@@ -1912,7 +1932,10 @@ Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {
                     return CommitFailed("conflicting NDV for the same input");
                 return {};
             }
-            Statement insert(db_, "INSERT INTO ice_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
+            Statement insert(db_, !key.file.empty() ?
+                "INSERT INTO ice_file_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
+                "version,rows,nulls,ndv,file) VALUES(?,?,?,?,?,?,?,?,?,?,?)" :
+                "INSERT INTO ice_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
                 "version,rows,nulls,ndv) VALUES(?,?,?,?,?,?,?,?,?,?)");
             insert.bind(1, catalog_);
             insert.bind(2, key.table_id);
@@ -1924,6 +1947,7 @@ Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {
             insert.bind_number(8, key.rows);
             insert.bind_number(9, counts.nulls);
             insert.bind_number(10, counts.value);
+            if (!key.file.empty()) insert.bind(11, key.file);
             insert.next();
             if (sqlite3_changes64(db_) != 1) return CommitFailed("NDV insert did not publish one row");
             return {};

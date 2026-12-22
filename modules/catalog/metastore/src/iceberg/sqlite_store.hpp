@@ -134,6 +134,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
         std::string transaction_id, table_id, metadata, version;
         int64_t snapshot, rows;
         int32_t schema_id, field_id;
+        std::string file = {}; // Empty only for whole-table evidence.
     };
     struct NdvCounts { int64_t nulls, value; };
     struct NdvProbe {

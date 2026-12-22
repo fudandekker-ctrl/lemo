@@ -283,12 +283,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
     MetadataRead describe(const MetadataTable &t, const std::string &location, const std::string &transaction_id,
                           std::shared_ptr<SqliteStore> s, std::shared_ptr<ice::Table> table = {},
                           std::shared_ptr<Warehouse> storage = {},
-                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false) {
+                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
+                          std::vector<int64_t> *file_rows = nullptr) {
         std::shared_ptr<PlanInputs> inputs;
         if(table)require(table->metadata_file_location()==location,"commit result differs from receipt");
         else {
             const auto reuse = lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
-            const bool track = !transaction_id.empty() && !snapshot_only && (!reuse || std::string_view(reuse) != "0");
+            const bool track = !file_rows && !transaction_id.empty() && !snapshot_only && (!reuse || std::string_view(reuse) != "0");
             table = fixed(t, location, s, std::move(storage), track ? &inputs : nullptr);
         }
         auto md = table->metadata();
@@ -344,6 +345,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         "only Parquet data supported");
                 r.files.push_back(task->data_file()->file_path);
                 add_file_rows(r.selected_file_rows, task->data_file()->record_count);
+                if (file_rows) file_rows->push_back(task->data_file()->record_count);
             }
             if (inputs) file_plans.remember(*inputs, r, equality);
         }
@@ -354,7 +356,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         SqliteStore::NdvKey key;
         NdvIdentity identity;
     };
-    std::optional<NdvScope> ndv_scope(const MetadataRead &read, uint32_t field_id, const std::string &version) {
+    std::optional<NdvScope> ndv_scope(const MetadataRead &read, uint32_t field_id, const std::string &version,
+                                      std::vector<int64_t> *file_rows = nullptr) {
+        if (file_rows && (read.files.empty() || read.files.size() > 64)) return {};
         if (!read.selected_file_rows || *read.selected_file_rows > INT64_MAX || read.transaction_id.empty() ||
             !field_id || field_id > INT32_MAX || version.empty() || version.size() > 128 ||
             version.find('\0') != std::string::npos) return {};
@@ -370,7 +374,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
             return {};
         // Never trust the caller's paths as authority. A predicate may prune
         // files without changing either the pinned snapshot or the Schema.
-        const auto full = describe(table, *head, read.transaction_id, s, {}, warehouse->independent_reader());
+        const auto full = describe(table, *head, read.transaction_id, s, {}, warehouse->independent_reader(),
+                                   {}, false, file_rows);
+        if (file_rows) {
+            std::set<std::string> unique;
+            for (const auto &file : full.files)
+                if (file.empty() || !unique.insert(file).second) return {};
+        }
         if (full.table_id != read.table_id || full.snapshot != read.snapshot || full.revision != read.revision ||
             full.schema_id != read.schema_id || full.schema != read.schema || full.storage_schema != read.storage_schema ||
             full.selected_file_rows != read.selected_file_rows || full.files != read.files) return {};
@@ -2694,7 +2704,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
             // Reconstruct the complete file bag only once. Each SQLite probe
             // independently verifies the pin, table head and schema version.
-            const auto scope = ndv_scope(read, request->fields(0), request->version());
+            std::vector<int64_t> rows;
+            require(!request->has_file_field() || seen.count(request->file_field()), "invalid NDV file field");
+            const auto scope = ndv_scope(read, request->fields(0), request->version(),
+                                         request->has_file_field() ? &rows : nullptr);
             if (!scope) return;
             wire::MetadataNdvBatch batch;
             for (const auto id : request->fields()) {
@@ -2708,6 +2721,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 column->set_field_id(id);
                 column->set_non_null(key.rows - probe.counts->nulls);
                 column->set_estimate(probe.counts->value);
+            }
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (context->IsCancelled()) return;
+                auto key = scope->key;
+                key.field_id = static_cast<int32_t>(request->file_field());
+                key.file = read.files[i];
+                key.rows = rows[i];
+                const auto probe = take(scope->store->probe_ndv(key));
+                if (!probe.current) return;
+                auto *file = batch.add_files();
+                file->set_rows(key.rows);
+                file->set_unusable(probe.occupied && !probe.counts);
+                if (probe.counts) {
+                    file->set_non_null(key.rows - probe.counts->nulls);
+                    file->set_estimate(probe.counts->value);
+                }
             }
             batch.set_current(true);
             response->Swap(&batch);
@@ -2725,6 +2754,30 @@ struct Service::Impl : wire::Metadata::CallbackService {
                                            [context] { return context->IsCancelled(); });
             response->set_reason(static_cast<wire::MetadataNdvDecision::Reason>(decision.reason));
             response->set_field_id(decision.field_id);
+        }); }, RpcDispatch::Control);
+    }
+
+    // Separate method so an older service cannot mistake a single-file sample for a table.
+    grpc::ServerUnaryReactor *PublishFileNdv(grpc::CallbackServerContext *context,
+            const wire::MetadataFileNdvPublication *request, wire::Empty *) override {
+        return rpc_server->dispatch(context, [this, context, request] { checked([&] {
+            const auto &sample = request->sample();
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->has_file_index() && sample.has_input() &&
+                    sample.has_rows() && sample.has_non_null() && sample.has_estimate() &&
+                    sample.non_null() <= sample.rows() && sample.estimate() <= sample.non_null() &&
+                    (sample.estimate() == 0) == (sample.non_null() == 0), "invalid file NDV publication");
+            const auto read = protobuf::from_wire(sample.input());
+            std::vector<int64_t> rows;
+            auto scope = ndv_scope(read, sample.field_id(), sample.version(), &rows);
+            const auto index = request->file_index();
+            if (!scope || index >= rows.size() || uint64_t(rows[index]) != sample.rows())
+                throw MetadataError(MetadataErrorCode::Conflict, "file NDV requires a complete current file");
+            scope->key.file = read.files[index];
+            scope->key.rows = rows[index];
+            if (context->IsCancelled())
+                throw RpcStatusError({grpc::StatusCode::CANCELLED, "file NDV publication cancelled"});
+            take(scope->store->publish_ndv(scope->key, {int64_t(sample.rows() - sample.non_null()),
+                                                        int64_t(sample.estimate())}));
         }); }, RpcDispatch::Control);
     }
 

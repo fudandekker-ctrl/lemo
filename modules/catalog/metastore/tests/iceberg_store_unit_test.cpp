@@ -102,6 +102,11 @@ TEST_F(IcebergStoreUnit, NdvUncommittedRowsAndInvalidValuesRemainInvisible) {
 TEST_F(IcebergStoreUnit, NdvReopensUnderNewPinButNeverCrossesIdentityOrVersion) {
     create();
     auto first = pin("first");
+    auto file = first;
+    file.file = "/input/a.parquet";
+    require_ok(store->publish_ndv(file, {0, 7}));
+    EXPECT_FALSE(store->publish_ndv(file, {0, 8}));
+    EXPECT_FALSE(take(store->lookup_ndv(first)));
     require_ok(store->publish_ndv(first, {10, 42}));
     require_ok(store->finish_read_transaction("first", "analytics", "orders", true));
     EXPECT_FALSE(take(store->lookup_ndv(first)));
@@ -110,6 +115,13 @@ TEST_F(IcebergStoreUnit, NdvReopensUnderNewPinButNeverCrossesIdentityOrVersion) 
     store = std::make_unique<SqliteStore>(database, "catalog");
     require_ok(store->Initialize());
     auto key = pin("second");
+    EXPECT_FALSE(take(store->lookup_ndv(file)));
+    file.transaction_id = key.transaction_id;
+    auto reopened = take(store->lookup_ndv(file));
+    ASSERT_TRUE(reopened);
+    EXPECT_EQ(reopened->value, 7);
+    file.file = "/input/b.parquet";
+    EXPECT_FALSE(take(store->lookup_ndv(file)));
     auto saved = take(store->lookup_ndv(key));
     ASSERT_TRUE(saved);
     EXPECT_EQ(saved->value, 42);
@@ -163,6 +175,9 @@ TEST_F(IcebergStoreUnit, NdvConflictAndFailedInsertPreserveCommittedValues) {
 TEST_F(IcebergStoreUnit, NdvRetirementRollsBackWithReceiptAndFencesLatePublish) {
     create();
     auto old = pin("before");
+    auto file = old;
+    file.file = "/input/a.parquet";
+    require_ok(store->publish_ndv(file, {0, 7}));
     require_ok(store->publish_ndv(old, {10, 42}));
     auto next = update();
     committing(next);
@@ -173,11 +188,17 @@ TEST_F(IcebergStoreUnit, NdvRetirementRollsBackWithReceiptAndFencesLatePublish) 
     sql("CREATE TRIGGER fail_receipt BEFORE INSERT ON ice_commits BEGIN SELECT RAISE(ABORT,'receipt fault'); END");
     EXPECT_FALSE(advance());
     EXPECT_TRUE(take(store->lookup_ndv(old)));
+    EXPECT_TRUE(take(store->lookup_ndv(file)));
     sql("DROP TRIGGER fail_receipt");
     EXPECT_EQ(take(advance()), 1);
     EXPECT_FALSE(take(store->lookup_ndv(old)));
     EXPECT_FALSE(store->publish_ndv(old, {10, 42}));
+    EXPECT_FALSE(store->publish_ndv(file, {0, 7}));
     auto fresh = pin("after");
+    auto next_file = fresh;
+    next_file.file = file.file;
+    EXPECT_FALSE(take(store->lookup_ndv(next_file)));
+    require_ok(store->publish_ndv(next_file, {0, 8}));
     EXPECT_FALSE(take(store->lookup_ndv(fresh)));
     require_ok(store->publish_ndv(fresh, {10, 51}));
     EXPECT_FALSE(store->publish_ndv(old, {10, 42}));
@@ -188,6 +209,9 @@ TEST_F(IcebergStoreUnit, NdvRetirementRollsBackWithReceiptAndFencesLatePublish) 
 TEST_F(IcebergStoreUnit, NdvDropRetiresEvenWithLiveHistoricalReader) {
     create();
     auto key = pin("reader");
+    auto file = key;
+    file.file = "/input/a.parquet";
+    require_ok(store->publish_ndv(file, {0, 7}));
     require_ok(store->publish_ndv(key, {10, 42}));
     store->drop_context = SqliteStore::Drop{"drop", "catalog", "analytics", "orders", "table-id",
                                            key.metadata, "drop-payload", "purge", "", ""};
@@ -195,7 +219,9 @@ TEST_F(IcebergStoreUnit, NdvDropRetiresEvenWithLiveHistoricalReader) {
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     EXPECT_FALSE(store->publish_ndv(key, {10, 42}));
     EXPECT_TRUE(take(store->is_pinned(key.metadata)));
-    sql("CREATE TEMP TABLE empty_cache(n INTEGER CHECK(n=0)); INSERT INTO empty_cache SELECT count(*) FROM ice_ndv");
+    sql("CREATE TEMP TABLE empty_cache(n INTEGER CHECK(n=0));"
+        "INSERT INTO empty_cache SELECT count(*) FROM ice_ndv;"
+        "INSERT INTO empty_cache SELECT count(*) FROM ice_file_ndv");
 }
 TEST_F(IcebergStoreUnit, NamespacePropertiesKeepNullAndEmptyDistinctAndCatalogsIsolated) {
     require_ok(store->InsertNamespaceProperty("z", "null", {})); require_ok(store->InsertNamespaceProperty("a", "empty", std::string_view{""}));

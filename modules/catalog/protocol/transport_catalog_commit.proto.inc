@@ -151,6 +151,7 @@ message MetadataNdvLookup {
   MetadataRead input = 1;
   string version = 2;
   repeated uint32 fields = 3;
+  optional uint32 file_field = 4; // One of fields, for the complete pinned file list.
 }
 message MetadataNdvBatch {
   message Column {
@@ -160,6 +161,13 @@ message MetadataNdvBatch {
   }
   bool current = 1;
   repeated Column columns = 2;
+  message File {
+    optional uint64 rows = 1;
+    optional uint64 non_null = 2;
+    optional uint64 estimate = 3;
+    bool unusable = 4;
+  }
+  repeated File files = 3; // Same order as input.files, all or none.
 }
 message MetadataNdvPublication {
   MetadataRead input = 1;
@@ -168,6 +176,10 @@ message MetadataNdvPublication {
   optional uint64 rows = 4;
   optional uint64 non_null = 5;
   optional uint64 estimate = 6;
+}
+message MetadataFileNdvPublication {
+  MetadataNdvPublication sample = 1;
+  optional uint32 file_index = 2;
 }
 message MetadataFile {
   string query = 1;
@@ -432,6 +444,7 @@ service Metadata {
   rpc CommitViewDefinition(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
   rpc LookupNdv(.lemo.wire.MetadataNdvLookup) returns (.lemo.wire.MetadataNdvBatch);
   rpc PlanNdv(.lemo.wire.MetadataNdvPlan) returns (.lemo.wire.MetadataNdvDecision);
+  rpc PublishFileNdv(.lemo.wire.MetadataFileNdvPublication) returns (.lemo.wire.Empty);
   rpc PublishNdv(.lemo.wire.MetadataNdvPublication) returns (.lemo.wire.Empty);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);
   rpc CommitReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);
