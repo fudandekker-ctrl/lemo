@@ -215,6 +215,9 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 原始观测与制品摘要在同一报告目录的 `distributions.log` 和 `ndv.sha256`。首次运行 `20261222T031216Z-6a38a08f` 的分布对照通过，原 AllNull 夹具在 Worker 拒绝接纳后仍绑定原节点而等待超时。修订夹具后以真实注册表核对同一 Attempt 释放后可改选另一节点，17 例全部通过。未调整生产调度或超时。
 
+<a id="ndv-map-placement"></a>
+**NDV-IT-01 双 Worker 参与断言偶发失败**（Bug，测试夹具，L1，待处理、待同步）。本地 `695a42817` 的 `20261222T052257Z-ec700e2c` 中，[AllNull 与 PackedOccurrences](../../modules/query/integration/tests/native_distributed_ndv_test.cpp) 均先向两台 Worker 预留 Map，随后[调度器](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)因忙时拒绝将相应 Attempt 记为 `waiting_capacity`。同一 Attempt 在另一台完成，最终仅一台参与，未满足双 Worker 覆盖要求。`spread_maps` 只约束首次预留。同源码复测 `20261222T053257Z-66b877b8` 全部 20 项通过，尚未确定首次接纳被拒的原因。下一步在夹具中分别验证同一 Attempt 的忙时重选和两个 Worker 实际执行 Map，保留双节点断言、结果及丢失重试检查，不改变生产调度。
+
 **决策边界。** 五轮数据只描述这台机器上的热缓存观测成本，未测多表并发、冷启动分位数或计划收益。六列均为单列 NDV，不能推导联合 NDV。
 
 <a id="ndv-single-group"></a>
