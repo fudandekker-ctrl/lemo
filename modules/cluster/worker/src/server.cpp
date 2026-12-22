@@ -409,14 +409,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         transport.set_artifact_drained_handler([this](const std::string &key) {
             std::unique_lock<std::mutex> lock(mutex);
             results->artifact_drained_locked(key,lock);
-            std::string query;
-            for (const auto &item : attempts.receipts_locked()) {
-                const auto prefix = item.first + "-port-";
-                if (key.compare(0, prefix.size(), prefix) != 0) continue;
-                query = item.second->identity.query_id;
-                break;
-            }
-            if (!query.empty() && attempts.closing_queries_locked().count(query)) retained_changed.notify_all();
+            if (attempts.closing_output_locked(key)) retained_changed.notify_all();
         });
     }
 
@@ -562,10 +555,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const bool cache_drained=!active && cleanup.run([&]{return broadcast_cache->release_query(query);});
         bool drained=true;
         std::vector<std::string> keys;
-        for(const auto &item:attempts.receipts_locked())if(item.second->identity.query_id==query) {
-            if(item.second->is_active() || !artifacts->revoke_locked(item.first) || (item.second->artifacts && item.second->artifacts->has_readers_locked()))drained=false;
-            else keys.push_back(item.first);
-        }
+        attempts.for_each_query_receipt_locked(worker_detail::TaskRuntime::QueryLookup(query),
+            [&](const std::string &key, const AttemptReceipt &entry) {
+                if (entry.is_active() || !artifacts->revoke_locked(key) ||
+                    (entry.artifacts && entry.artifacts->has_readers_locked())) drained = false;
+                else keys.push_back(key);
+            });
         for (const auto &key : keys)
             if (!forget_revoked_attempt(key, cleanup)) drained = false;
         const bool complete=drained && cache_drained && node->remote_results_drained(query);
@@ -670,8 +665,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reply(0,done?"closed":"draining");return response;
         }
         if (command == Operation::CloseQuery) {
-            const auto query = call.query;
-            remote_task_key({query, 0, 0, 0});
+            const auto &query = call.query;
             std::unique_lock<std::mutex> lock(mutex);
             const bool closed=attempts.close_query_locked(query);
 

@@ -95,6 +95,50 @@ TEST(TaskRuntimeBoundary, QueryCloseIsScopedAndPublishedExecutionKeepsSlot) {
     EXPECT_FALSE(second->cancelled()); runtime.succeed_locked(*second); runtime.execution_exited_locked(*second);
     EXPECT_FALSE(runtime.has_active_query_locked("b"));
 }
+TEST(TaskRuntimeBoundary, CloseAndDrainMatchOnlyTheExactQueryAndAttempt) {
+    Runtime runtime;
+    Runtime::Admission gate{false, false, false, true, "", 4, 1};
+    const auto admit = [&](lemo::TaskIdentity identity) {
+        lemo::RemoteTask task;
+        task.spec.identity = identity;
+        return runtime.admit_locked(task, "proof", gate, [](auto &, const auto &) {}).entry;
+    };
+    const std::string query = "q-port-";
+    const auto shorter = admit({"q", 0, 0, 0});
+    const auto longer = admit({query + "1", 0, 0, 0});
+    const auto high = admit({query, UINT32_MAX, UINT32_MAX, UINT32_MAX});
+    const auto zero = admit({query, 0, 0, 0});
+    const auto key = lemo::remote_task_key(zero->identity);
+    const auto suffix = lemo::output_suffix(1, 3);
+    EXPECT_FALSE(runtime.closing_output_locked(key + suffix));
+    EXPECT_FALSE(runtime.close_query_locked(query));
+    EXPECT_FALSE(runtime.close_query_locked(query));
+    EXPECT_TRUE(zero->cancelled());
+    EXPECT_TRUE(high->cancelled());
+    EXPECT_FALSE(shorter->cancelled());
+    EXPECT_FALSE(longer->cancelled());
+    EXPECT_EQ(runtime.queued_locked(), 2u);
+    EXPECT_TRUE(runtime.closing_output_locked(key + suffix));
+    EXPECT_TRUE(runtime.closing_output_locked(lemo::remote_task_key(high->identity) + suffix));
+    EXPECT_FALSE(runtime.closing_output_locked(lemo::remote_task_key(longer->identity) + suffix));
+    EXPECT_FALSE(runtime.closing_output_locked(key + "1" + suffix));
+    EXPECT_FALSE(runtime.closing_output_locked(key));
+    zero->artifacts.reset();
+    ASSERT_EQ(runtime.forget_cleaned_locked(key), zero);
+    EXPECT_FALSE(runtime.closing_output_locked(key + suffix));
+    std::vector<std::string> remaining;
+    runtime.for_each_query_receipt_locked(Runtime::QueryLookup(query),
+        [&](const auto &receipt_key, const auto &) { remaining.push_back(receipt_key); });
+    EXPECT_EQ(remaining, std::vector<std::string>{lemo::remote_task_key(high->identity)});
+}
+TEST(TaskRuntimeBoundary, InvalidCloseDoesNotInstallACancellationMark) {
+    Runtime runtime;
+    for (const auto &query : {std::string(), std::string(81, 'q')}) {
+        EXPECT_THROW(runtime.close_query_locked(query), std::runtime_error);
+        EXPECT_FALSE(runtime.query_closed_locked(query));
+    }
+    EXPECT_TRUE(runtime.closing_queries_locked().empty());
+}
 TEST(TaskRuntimeBoundary, RetirementKeepsCurrentRegistrationAndReplayRemainsDeduplicated) {
     Runtime runtime; Runtime::Admission gate{false, false, false, true, "", 2, 1};
     lemo::RemoteTask a; a.spec.identity = {"a", 0, 1, 0}; a.registration = "old";

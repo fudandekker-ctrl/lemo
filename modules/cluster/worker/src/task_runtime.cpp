@@ -74,15 +74,26 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     return {"accepted",queued};
 }
 bool TaskRuntime::close_query_locked(const std::string &query) {
+    const QueryLookup lookup(query); // Validate before changing cancellation marks.
     const bool cleaned=closed_queries_.contains(query) && !closing_queries_.count(query);
     closed_queries_.remember(query);
     if(cleaned)return true;
     closing_queries_.insert(query);
-    for(auto &item:receipts_)if(item.second->identity.query_id==query)cancel_entry_locked(*item.second);
+    for_each_query_receipt_locked(lookup, [&](const auto &, AttemptReceipt &entry) {
+        cancel_entry_locked(entry);
+    });
     queue_.erase(std::remove_if(queue_.begin(),queue_.end(),[&](const auto &entry) {
         return entry->identity.query_id==query;
     }),queue_.end());
     return false;
+}
+bool TaskRuntime::closing_output_locked(const std::string &key) const {
+    if (closing_queries_.empty()) return false;
+    // The output_suffix delimiter cannot occur in a remote_task_key.
+    const auto port = key.find("-port-");
+    if (port == std::string::npos) return false;
+    const auto found = receipts_.find(key.substr(0, port));
+    return found != receipts_.end() && closing_queries_.count(found->second->identity.query_id);
 }
 void TaskRuntime::retire_registration_locked(const std::string &registration,
     const std::function<void(const std::string &)> &retire_query) {

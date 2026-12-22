@@ -79,6 +79,20 @@ public:
     size_t queued_locked() const {return queue_.size();}
     uint32_t running_locked() const;
     bool has_active_query_locked(const std::string &query) const;
+    // remote_task_key groups hex-encoded query IDs with a delimiter. With
+    // unsigned stage/task/attempt IDs, the all-zero key sorts first.
+    struct QueryLookup {
+        explicit QueryLookup(const std::string &query) : id(query), first(remote_task_key({query, 0, 0, 0})) {}
+        const std::string id, first;
+    };
+    // Visit under the state lock. Collect deletion keys before unlocking or erasing.
+    template<class Visit>
+    void for_each_query_receipt_locked(const QueryLookup &query, Visit visit) const {
+        auto it = receipts_.lower_bound(query.first);
+        for (; it != receipts_.end() && it->second->identity.query_id == query.id; ++it)
+            visit(it->first, *it->second);
+    }
+    bool closing_output_locked(const std::string &key) const;
     uint64_t total_executions_locked() const {return total_executions_;}
     const std::map<std::string,Entry> &receipts_locked() const {return receipts_;}
     const std::map<std::string,std::shared_ptr<RunningAttempt>> &active_locked() const {return running_attempts_;}
