@@ -35,7 +35,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 <a id="selected-hash-exchange"></a>
 开启 trace 时，单 Hash Exchange 的原生结果作业在准备结果时记录 `selected_hash_exchange`。用当前 NativeJobCompilation 将源 `shuffle_id` 对应到执行阶段、Exchange 和输出端口，再读取 StageOutputTracker 当前物化快照的 `generation`、选中 map 数和该端口全部桶的行数、存储字节。缺失映射、无有效代际、桶不完整或累加溢出只记原因，不能推为零。该事件先于查询终态，必须核对同一 query_id 的成功记录。它不提供结果发布或恢复凭据。多 Exchange 作业不生成此事件。
 
-[局部聚合与写出估算](optimizer-statistics.md#partial-shuffle-bytes)分别在 `partial_group_rows` 和 `partial_shuffle_bytes` 中记录 `estimate_ns`。各自使用单调时钟包围一次统计回溯及其字段构造，后者含布局计算和重复回溯。两段串行时间不含日志发送、物化、客户端耗时或整个规划流程。写出事件的 `shuffle_id` 来自实际 ShuffleDependency，允许为零。
+[局部聚合与写出估算](optimizer-statistics.md#partial-shuffle-bytes)分别在 `partial_group_rows` 和 `partial_shuffle_bytes` 中记录 `estimate_ns`。各自使用单调时钟包围一次统计回溯及其字段构造，后者含布局计算和重复回溯。两段串行时间不含日志发送、物化、客户端耗时或整个规划流程。写出事件的 `shuffle_id` 来自实际 ShuffleDependency，允许为零。结合 `trace_parent` 可查[任务分组数和状态列字节](optimizer-statistics.md#partial-task-estimate)。写出估算计时含明细暂存，不含 `partial_task_estimate` 日志组装和发送。
 
 `stage_state` 在离开 running 时带本轮任务数及单调时钟耗时。已收到对应 TaskSet 终态时再记本轮选中任务数、失败 Attempt 数（含失联、读取失败及候选无效）、重新派发的新 Attempt 数及本轮选中输出的行数和字节数。重新绑定明确未被接纳的同一 Attempt 不计作重试，补算轮次各自计数。取消或围栏先于 TaskSet 终态时，事件保留已经确认的阶段和耗时。Worker 在原 `logs/worker.log` 记录本地 Attempt 终态、最后进入的执行边界、已开始执行的耗时和输入绑定数，成功时附加 manifest 输出条目、行数和字节数。输出条目包含空 Shuffle 块。HDFS 请求和实读字节仍在同一 Attempt 的 `hdfs_request_summary`。
 

@@ -126,6 +126,10 @@ TEST(PartialShuffleBytes, PlainSlotsUsePhysicalCarriers) {
     EXPECT_EQ(layout->states, 24u);
     EXPECT_EQ(layout->values(0), 0u);
     EXPECT_EQ(layout->values(10), 280u);
+    EXPECT_EQ(layout->state_values(0), 0u);
+    EXPECT_EQ(layout->state_values(10), 240u);
+    EXPECT_EQ(layout->state_values(UINT64_MAX / 28 + 1), (UINT64_MAX / 28 + 1) * 24);
+    EXPECT_FALSE(layout->state_values(UINT64_MAX / 24 + 1));
     EXPECT_FALSE(layout->values(UINT64_MAX / 28 + 1));
     EXPECT_EQ(plain_width({TypeKind::Decimal, 9, 2}), 4u);
     EXPECT_EQ(plain_width({TypeKind::Decimal, 10, 2}), 8u);

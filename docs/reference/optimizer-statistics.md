@@ -230,7 +230,7 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 | 常数 | 0 | 1 | 1 | 0% |
 | 全 NULL | 1 | 1 | 1 | 0% |
 
-同一表版本下，关闭、冷缓存和热缓存三组的六条分组查询及一条过滤对照，执行计划描述逐条一致。关闭无事件，冷缓存无估计，过滤对照热缓存仍无分组估计。新增可空列后旧读取失效，新版本低基数分组查询未命中，仍正确返回四组。不同表版本之间未比较计划。以上结果仅支持观测，未测计划收益。按 [D06 重开条件](adaptive-decisions.md#aggregate-stages)，下一步先核对任务内分组数和聚合状态字节数。全局分组数无法单独预测局部聚合收益。
+同一表版本下，关闭、冷缓存和热缓存三组的六条分组查询及一条过滤对照，执行计划描述逐条一致。关闭无事件，冷缓存无估计，过滤对照热缓存仍无分组估计。新增可空列后旧读取失效，新版本低基数分组查询未命中，仍正确返回四组。不同表版本之间未比较计划。以上结果仅支持观测，未测计划收益。[任务级对照](#partial-task-estimate)沿用固定扫描统计，仍保留 [D06](adaptive-decisions.md#aggregate-stages) 的开关行为。全局分组数无法单独预测局部聚合收益。
 
 ## 固定来源到 DuckDB 的列范围交接
 
@@ -277,6 +277,24 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 - `plain_bytes_at_row_cap` 假设行数达到上界且每列值均存在，`plain_bytes_at_point` 仅在行数有精确值或点估计时提供。二者都不含定义层级、页、字典、压缩或文件元数据，不能当作实际写出字节的上界。
 - 每个任务每桶最多一个逻辑 Parquet 块，空桶不写文件。`nonempty_blocks_upper` 按任务取桶数和局部行数上界的较小值再累加。同桶碰撞会进一步减少非空块。该值与 AQE 后续合并出的读取任务数无关。
 - [本地实验](adaptive-decisions.md#exchange-estimation)用独立的历史样本标定编码和分块成本，系数只在测试脚本中使用。运行时字节仍由有效物化输出提供。
+
+<a id="partial-task-estimate"></a>
+### D06 任务级分组数与状态列大小 · 已完成观测
+
+[规划绑定](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)复用同一次分区遍历。以 `trace_parent`、`shuffle_id` 关联 `partial_shuffle_bytes` 和 `partial_task_estimate`。明细按扫描顺序最多留前 16 个分区，用 `scan_partition` 标识，`task_details` 与 `scan_tasks` 可判断覆盖范围。每条按上述规则给出 `reason`、可用的 `upper_rows` 和可选的 `exact_rows` 或 `estimated_rows`。缺失或溢出会使汇总不可用，仍保留范围内各任务的独立证据。没有把整表 N07 估计分摊到各任务。
+
+汇总和任务明细都以 `state_plain_bytes_at_row_cap`、`state_plain_bytes_at_point` 分别记录行数上界、点值乘以所有状态列的固定宽度。乘法独立检查，溢出省略该值并记录 `state_cap_reason` 或 `state_point_reason`。沿用 DuckDB 2.0.0 的 `extension/parquet/parquet_writer.cpp` 类型映射，核对了 `parquet_write_uuid.test` 和 `parquet_test_all_types.test`，未运行上游测试。使用已绑定的载体，假设状态均非空，排除分组键。该值不能代表内存中哈希表大小或编码后文件字节。
+
+本地 Release [PG 双 Worker 对照](../testing/runner.md#初始-shuffle-分区数对照)，每例 65,536 行、4 档桶数、24 次查询。每个任务处理一个文件，依据造数规则独立计算组数，再核对完整查询结果与生产阶段输出总行数。下表字节均为单任务状态列按上述宽度换算的值。
+
+| 场景 | 任务数 | 组数上界 / 实际 | 按上界 / 实际组数换算的字节 | 报告 |
+|---|---:|---:|---:|---|
+| 单值键，AQE 关 | 4 | 1 / 1 | 24 / 24 | 20261222T033924Z-4aba4d6d |
+| 稀疏键，AQE 开 | 4 | 16,384 / 257 | 393,216 / 6,168 | 20261222T033945Z-82ce7f2f |
+| 仅 COUNT，AQE 关 | 4 | 257 / 257 | 2,056 / 2,056 | 20261222T033957Z-09066fdf |
+| 小文件，AQE 开 | 16 | 257 / 257 | 6,168 / 6,168 | 20261222T034010Z-9342f8f6 |
+
+仅单值键能给出精确点值。其余文件没有 NDV，即使上界碰巧等于实测也只报上界。稀疏键的上界约为真实组数的 63.75 倍。下一步优先评估文件级 NDV 对稀疏键的改善，再考虑合并任务内重复键。未启用自动阶段选择。
 
 ## PhysicalEstimate 的字节口径
 

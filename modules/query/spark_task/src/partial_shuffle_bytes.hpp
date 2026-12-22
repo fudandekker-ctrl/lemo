@@ -37,6 +37,10 @@ inline std::optional<uint64_t> plain_width(const DataType &type) {
 struct PlainLayout {
     uint64_t key;
     uint64_t states;
+    std::optional<uint64_t> state_values(uint64_t rows) const {
+        if (!states || rows > UINT64_MAX / states) return {};
+        return states * rows;
+    }
     std::optional<uint64_t> values(uint64_t rows) const {
         if (states > UINT64_MAX - key) return {};
         const auto width = key + states;

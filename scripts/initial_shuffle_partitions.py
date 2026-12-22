@@ -193,7 +193,31 @@ def measure(root, query, records, case, dataset, worker_pids):
     assert Counter(e['buckets'] for e in layouts) == Counter({n: 2 for n in COUNTS}), layouts
     assert Counter(e['trace_parent'] for e in layouts) == Counter(e['trace_parent'] for e in estimates)
     state_width = 8 if count_only else 24
+    details = [e for e in master if e['event'] == 'partial_task_estimate']
+    assert len(details) == files * len(layouts), (case, len(details))
+    # One equal-sized file per task. The generator fixes the group count
+    # independently of footer ranges and the observed stage totals.
+    groups_per_task = (rows // files if case.startswith('high_cardinality_') else
+                       514 if scaled else 1 if single else 257)
     for event in layouts:
+        tasks = [t for t in details if t['trace_parent'] == event['trace_parent']
+                 and t['shuffle_id'] == event['shuffle_id']]
+        assert event['task_details'] == len(tasks) == files, tasks
+        assert sorted(t['scan_partition'] for t in tasks) == list(range(files)), tasks
+        assert event['state_plain_bytes_at_row_cap'] == upper * state_width, event
+        assert ('state_plain_bytes_at_point' in event) == single, event
+        if single:
+            assert event['state_plain_bytes_at_point'] == files * state_width, event
+        for task in tasks:
+            assert task['upper_rows'] == upper // files >= groups_per_task, task
+            assert task['state_plain_bytes_at_row_cap'] == upper // files * state_width, task
+            assert 'estimated_rows' not in task, task
+            if single:
+                assert task['exact_rows'] == groups_per_task, task
+                assert task['state_plain_bytes_at_point'] == state_width, task
+            else:
+                assert task['reason'] == 'bound' and 'exact_rows' not in task, task
+                assert 'state_plain_bytes_at_point' not in task, task
         assert event['key_plain_width'] == 4 and event['state_plain_width'] == state_width, event
         assert event['plain_bytes_at_row_cap'] == upper * (4 + state_width), event
         assert event['nonempty_blocks_upper'] == (files if single else files * event['buckets']), event
@@ -202,6 +226,9 @@ def measure(root, query, records, case, dataset, worker_pids):
         else:
             assert 'plain_bytes_at_point' not in event, event
 
+    result['partial_task_check'] = dict(groups_per_task=groups_per_task, row_cap=upper // files,
+                                        state_plain_bytes_at_row_cap=upper // files * state_width,
+                                        state_plain_bytes_at_observed_rows=groups_per_task * state_width)
     io = Counter()
     for event in workers:
         if event['event'] == 'shuffle_input_io':
@@ -215,11 +242,7 @@ def measure(root, query, records, case, dataset, worker_pids):
         source, final = stages
         assert source['round_selected_tasks'] == files and final['round_output_rows'] == len(expected), stages
         assert source['round_output_rows'] <= upper, source
-        if scaled:
-            partial_rows = SCALED_ROWS if case.startswith('high_cardinality_') else files * 514
-        else:
-            partial_rows = files if single else files * 257
-        assert source['round_output_rows'] == partial_rows, source
+        assert source['round_output_rows'] == files * groups_per_task, source
         sample = samples[index] if index < len(samples) else {'partitions': COUNTS[index - len(samples)]}
         count = sample['partitions']
         readers = final['round_selected_tasks']

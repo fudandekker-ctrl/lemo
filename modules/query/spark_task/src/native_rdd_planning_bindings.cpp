@@ -1031,8 +1031,24 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 
 // Trace only after binding has verified the actual grouping occurrence. Follow
 // attribute projections, never filters, limits, computed keys or cached input.
+struct PartialTaskTrace {
+    static constexpr size_t limit = 16;
+    std::optional<partial_group_detail::PlainLayout> layout;
+    std::vector<std::pair<uint32_t, partial_group_detail::Rows>> tasks;
+};
+
+void describe_state_bytes(LogRecord &record, const partial_group_detail::PlainLayout &layout,
+                          uint64_t upper, std::optional<uint64_t> point) {
+    if (const auto bytes = layout.state_values(upper)) record.field("state_plain_bytes_at_row_cap", *bytes);
+    else record.field("state_cap_reason", "overflow");
+    if (point) {
+        if (const auto bytes = layout.state_values(*point)) record.field("state_plain_bytes_at_point", *bytes);
+        else record.field("state_point_reason", "overflow");
+    }
+}
+
 void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanningRDD::Ptr parent,
-                             uint32_t ordinal, LogRecord &record, const Schema *exchange = nullptr,
+                             uint32_t ordinal, LogRecord &record, PartialTaskTrace *exchange = nullptr,
                              uint32_t buckets = 0) {
     while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(parent)) {
         const auto project = ::lemo::native_project_view(narrow->region());
@@ -1063,11 +1079,17 @@ void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanning
     record.field("column_id", uint64_t(key.id)).field("scan_tasks", uint64_t(parts.size()));
     uint64_t upper = 0, point = 0, exact = 0, estimated = 0, blocks = 0;
     const char *reason = "empty";
+    const char *missing = nullptr;
     for (const auto &part : parts) {
         const auto rows = partial_group_detail::task_rows(input->definition(), input->ranges(), part->partition(), key);
-        if (!rows.upper || *rows.upper > UINT64_MAX - upper) {
-            record.field("reason", rows.upper ? "overflow" : rows.reason);
-            return;
+        if (exchange && exchange->tasks.size() < PartialTaskTrace::limit)
+            exchange->tasks.emplace_back(part->partition().id, rows);
+        if (!missing && (!rows.upper || *rows.upper > UINT64_MAX - upper))
+            missing = rows.upper ? "overflow" : rows.reason;
+        if (missing) {
+            // Retain independent task evidence even when the total is unknown.
+            if (!exchange || exchange->tasks.size() == PartialTaskTrace::limit) break;
+            continue;
         }
         upper += *rows.upper;
         // No empty Parquet files. This sum is bounded by the checked row total.
@@ -1080,14 +1102,21 @@ void describe_partial_groups(e::PlanningOwnerAccess &access, NativeBatchPlanning
             reason = rows.reason;
         }
     }
+    if (exchange) record.field("task_details", uint64_t(exchange->tasks.size()));
+    if (missing) {
+        record.field("reason", missing);
+        return;
+    }
     record.field("upper_rows", upper).field("exact_tasks", exact).field("estimated_tasks", estimated);
     if (exchange) {
         record.field("buckets", uint64_t(buckets)).field("nonempty_blocks_upper", blocks);
-        const auto layout = partial_group_detail::plain_layout(*exchange);
+        const auto &layout = exchange->layout;
         if (!layout) {
             record.field("layout_reason", "unsupported-carrier");
         } else {
             record.field("key_plain_width", layout->key).field("state_plain_width", layout->states);
+            describe_state_bytes(record, *layout, upper,
+                                 exact + estimated == parts.size() ? std::optional<uint64_t>(point) : std::nullopt);
             if (const auto bytes = layout->values(upper))
                 record.field("plain_bytes_at_row_cap", *bytes);
             else record.field("layout_reason", "overflow");
@@ -1117,9 +1146,22 @@ void native_rdd_compile_detail::trace_partial_shuffle(e::PlanningOwnerAccess &ac
     log_planning_decision("planning", "partial_shuffle_bytes", [&](LogRecord &record) {
         record.field("shuffle_id", int64_t(shuffle_id));
         const auto begin = std::chrono::steady_clock::now();
-        describe_partial_groups(access, input, ordinal, record, &schema, buckets);
+        PartialTaskTrace detail;
+        detail.layout = partial_group_detail::plain_layout(schema);
+        describe_partial_groups(access, input, ordinal, record, &detail, buckets);
         record.field("estimate_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - begin).count()));
+        for (const auto &[id, rows] : detail.tasks) {
+            log_planning_decision("planning", "partial_task_estimate", [&](LogRecord &task) {
+                task.field("shuffle_id", int64_t(shuffle_id)).field("scan_partition", uint64_t(id))
+                    .field("reason", rows.reason);
+                if (!rows.upper) return;
+                task.field("upper_rows", *rows.upper);
+                if (rows.point) task.field(rows.exact ? "exact_rows" : "estimated_rows", *rows.point);
+                if (detail.layout) describe_state_bytes(task, *detail.layout, *rows.upper, rows.point);
+                else task.field("layout_reason", "unsupported-carrier");
+            });
+        }
     });
 }
 
