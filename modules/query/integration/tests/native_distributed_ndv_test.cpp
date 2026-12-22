@@ -1057,26 +1057,49 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
     directory.success = !testing::Test::HasFailure();
 }
 
-TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
+void verify_group_decisions(bool packed) {
     Directory directory;
     ServiceProcess metadata_service;
     const auto endpoint = metadata_service.start(directory.path);
     MetadataClient client(endpoint);
     const MetadataTable table{"local", "default", "ndv"};
     DuckDBExecutor oracle((directory.path / "oracle").string());
-    // Same two files and group memberships for both spacings. Each task owns one file.
-    const std::vector<std::string> columns{"dense_repeat", "sparse_repeat", "dense_unique", "sparse_unique"};
+    struct Profile {
+        std::string name;
+        uint64_t task_groups, result_groups;
+    };
+    // Every pair shares the same prefix and has disjoint private tails.
+    const std::vector<Profile> profiles = packed ?
+        std::vector<Profile>{{"identical", 1536, 1536}, {"overlap_keys", 2304, 3840}, {"disjoint_keys", 3072, 6144}} :
+        std::vector<Profile>{{"dense_repeat", 257, 257}, {"sparse_repeat", 257, 257},
+                             {"dense_unique", 4096, 4096}, {"sparse_unique", 4096, 4096}};
     Schema schema;
-    for (uint32_t i = 0; i < columns.size(); ++i)
-        schema.push_back({i + 1, columns[i], {TypeKind::BigInt}});
-    const auto head = seed_files(client, table, oracle, schema, 4096, [](uint32_t) {
-        return "SELECT i%257 AS dense_repeat, (i%257)*1000003 AS sparse_repeat, "
-               "i AS dense_unique, i*1000003 AS sparse_unique FROM range(4096) t(i)";
-    });
+    for (uint32_t i = 0; i < profiles.size(); ++i)
+        schema.push_back({i + 1, profiles[i].name, {TypeKind::BigInt}});
+    const auto file_count = packed ? 4u : 2u;
+    const auto head = seed_files(client, table, oracle, schema, 8192 / file_count, [packed](uint32_t file) {
+        if (packed) {
+            const auto offset = std::to_string(file * 1536);
+            return "SELECT k AS identical, CASE WHEN k<768 THEN k ELSE k+" + offset +
+                   " END AS overlap_keys, k+" + offset + " AS disjoint_keys FROM (SELECT i%1536 AS k FROM range(2048) t(i))";
+        }
+        return std::string("SELECT i%257 AS dense_repeat, (i%257)*1000003 AS sparse_repeat, "
+                           "i AS dense_unique, i*1000003 AS sparse_unique FROM range(4096) t(i)");
+    }, file_count);
     const auto read = client.begin_read_transaction(table, "decision", 0, head.table_id);
-    ASSERT_EQ(read.files.size(), 2u);
-    const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
-                      sql_string(read.files.back()) + "])";
+    ASSERT_EQ(read.files.size(), file_count);
+    auto files = read.files;
+    // Independent DuckDB reference for each stable size-ordered pack.
+    if (packed) std::stable_sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+        return fs::file_size(a) > fs::file_size(b);
+    });
+    const auto source = [&](size_t start, size_t count) {
+        std::string paths;
+        for (size_t i = start; i < start + count; ++i)
+            paths += (paths.empty() ? "" : ",") + sql_string(files.at(i));
+        return " FROM read_parquet([" + paths + "])";
+    };
+    const auto from = source(0, file_count);
     std::map<std::string, std::string> plans;
     std::map<std::string, uint64_t> estimates;
     // Collect once, then reverse the P07 order with maintenance disabled.
@@ -1090,16 +1113,16 @@ TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
             master_binary, "master", "127.0.0.1:0", (root / "master").string(),
             "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
             "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", "100",
-            "--query-source-small-file-packing-enabled", "off", "--query-aqe-enabled", "off",
+            "--query-source-small-file-packing-enabled", packed ? "on" : "off", "--query-aqe-enabled", "off",
             "--query-state-aggregates-enabled", mode, "--master-ndv-observation-enabled", "on",
             "--master-auto-ndv-enabled", pass ? "off" : "on"});
         ClusterClient frontend(address, 5000);
         RegisteredPair workers(root, address);
         ASSERT_TRUE(workers.ready(frontend));
         const auto all = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
-        std::map<std::string, std::string> requests;
-        for (size_t i = 0; i < columns.size(); ++i) {
-            const auto &name = columns[i];
+        std::map<std::string, uint64_t> requests;
+        for (size_t i = 0; i < profiles.size(); ++i) {
+            const auto &name = profiles[i].name;
             SCOPED_TRACE(name + mode);
             auto query = all;
             auto &block = query.native_blocks.front();
@@ -1110,32 +1133,43 @@ TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
             test::query_outputs(query, {{name, key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
             validate_native_query(query);
             const auto expected = "SELECT " + name + ", count(*)" + from + " GROUP BY " + name;
-            const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+            const auto trace_id = std::string(30, packed ? 'b' : 'a') + std::to_string(pass * 10 + i);
             for (unsigned round = 0; round <= (pass ? 5u : 0u); ++round) {
                 std::unique_ptr<RpcTraceContext> trace;
                 if (round == 5) trace = std::make_unique<RpcTraceContext>("00-" + trace_id + "-abababababababab-01");
                 const auto label = std::to_string(pass) + "-" + mode + "-" + name + "-" + std::to_string(round);
                 std::string id;
                 ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, label, root / (label + ".parquet"),
-                    oracle, expected, i < 2 ? 257 : 4096, plans[mode + name], id, pass != 0));
-                ASSERT_TRUE(requests.emplace(id, name).second);
+                    oracle, expected, profiles[i].result_groups, plans[mode + name], id, pass != 0));
+                ASSERT_TRUE(requests.emplace(id, profiles[i].task_groups).second);
             }
         }
         if (!pass) {
-            for (uint32_t field = 1; field <= columns.size(); ++field) {
+            for (uint32_t field = 1; field <= profiles.size(); ++field) {
                 MetadataClient::FileNdvBatch batch{field};
                 ASSERT_TRUE(eventually([&] {
                     return client.lookup_ndv(read, ndv_engine_version(), {field}, 1000, {}, &batch) &&
-                        batch.files.size() == 2 && batch.files[0].sample && batch.files[1].sample;
+                        batch.files.size() == file_count && std::all_of(batch.files.begin(), batch.files.end(),
+                               [](const auto &file) { return file.sample && file.sample->hll_p10.size() == 1024; });
                 }));
-                const auto &name = columns[field - 1];
-                const auto point = batch.files[0].sample->estimate;
-                ASSERT_EQ(point, batch.files[1].sample->estimate);
-                ASSERT_EQ(oracle.query("SELECT count(*)" + from + " HAVING least(4096, approx_count_distinct(" +
-                    name + "))=" + std::to_string(point)).rows, 1u);
-                if (field <= 2) EXPECT_LT(point, 2048u);
-                else EXPECT_GT(point, 2048u);
-                estimates[name] = point;
+                const auto &name = profiles[field - 1].name;
+                for (unsigned task : {0u, 1u}) {
+                    const auto count = file_count / 2;
+                    const auto sql = "SELECT count(DISTINCT " + name + "), least(4096, approx_count_distinct(" +
+                                     name + "))" + source(task * count, count);
+                    uint64_t point = 0;
+                    const auto result = oracle.query(sql, [&](duckdb_data_chunk raw) {
+                        auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);
+                        EXPECT_EQ(chunk.GetValue(0, 0).GetValue<int64_t>(), profiles[field - 1].task_groups);
+                        point = chunk.GetValue(1, 0).GetValue<int64_t>();
+                        return true;
+                    });
+                    ASSERT_EQ(result.rows, 1u);
+                    if (!packed) EXPECT_EQ(point, batch.files[task].sample->estimate);
+                    if (profiles[field - 1].task_groups < 2048) EXPECT_LT(point, 2048u);
+                    else EXPECT_GT(point, 2048u);
+                    estimates[name + std::to_string(task)] = point;
+                }
             }
             ASSERT_TRUE(master.stop());
             continue;
@@ -1147,28 +1181,30 @@ TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
         for (std::string line; std::getline(logs, line);) {
             if (line.find("\"event\":\"partial_task_estimate\"") != line.npos) {
                 ASSERT_EQ(mode, "on");
-                for (size_t i = 0; i < columns.size(); ++i) {
-                    const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+                for (size_t i = 0; i < profiles.size(); ++i) {
+                    const auto trace_id = std::string(30, packed ? 'b' : 'a') + std::to_string(pass * 10 + i);
                     if (line.find("\"trace_parent\":\"00-" + trace_id + "-") == line.npos) continue;
-                    const auto point = estimates.at(columns[i]);
-                    EXPECT_NE(line.find("\"reason\":\"file-ndv\""), line.npos);
+                    EXPECT_NE(line.find(packed ? "\"reason\":\"packed-file-ndv\"" : "\"reason\":\"file-ndv\""), line.npos);
                     EXPECT_NE(line.find("\"upper_rows\":4096,"), line.npos);
-                    EXPECT_NE(line.find("\"estimated_rows\":" + std::to_string(point) + ","), line.npos);
-                    EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * point) + "}"), line.npos);
-                    for (unsigned task : {0u, 1u})
-                        if (line.find("\"scan_partition\":" + std::to_string(task) + ",") != line.npos)
-                            EXPECT_TRUE(details.insert(columns[i] + std::to_string(task)).second);
+                    for (unsigned task : {0u, 1u}) {
+                        if (line.find("\"scan_partition\":" + std::to_string(task) + ",") == line.npos) continue;
+                        const auto key = profiles[i].name + std::to_string(task);
+                        EXPECT_TRUE(details.insert(key).second);
+                        const auto point = estimates.at(key);
+                        EXPECT_NE(line.find("\"estimated_rows\":" + std::to_string(point) + ","), line.npos);
+                        EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * point) + "}"), line.npos);
+                    }
                 }
                 std::cout << "d06_task " << line << std::endl;
             }
             if (line.find("\"event\":\"selected_hash_exchange\"") != line.npos) {
                 EXPECT_NE(line.find("\"reason\":\"selected\""), line.npos);
                 EXPECT_NE(line.find("\"selected_maps\":2,"), line.npos);
-                for (size_t i = 0; i < columns.size(); ++i) {
-                    const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+                for (size_t i = 0; i < profiles.size(); ++i) {
+                    const auto trace_id = std::string(30, packed ? 'b' : 'a') + std::to_string(pass * 10 + i);
                     if (line.find("\"trace_parent\":\"00-" + trace_id + "-") == line.npos) continue;
-                    EXPECT_TRUE(selections.insert(columns[i]).second);
-                    const auto rows = mode == "on" && i < 2 ? 514 : 8192;
+                    EXPECT_TRUE(selections.insert(profiles[i].name).second);
+                    const auto rows = mode == "on" ? 2 * profiles[i].task_groups : 8192;
                     EXPECT_NE(line.find("\"rows\":" + std::to_string(rows) + ","), line.npos);
                 }
                 std::cout << "d06_event " << line << std::endl;
@@ -1183,21 +1219,24 @@ TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
             EXPECT_NE(line.find("\"retried_attempts\":0"), line.npos);
             if (line.find("\"stage_id\":1,") == line.npos) continue;
             // submit_plan returns the request ID. Execution gets a separate query ID.
-            for (const auto &[id, name] : requests) {
+            for (const auto &[id, task_groups] : requests) {
                 if (line.find("\"request_id\":\"" + id + "\"") == line.npos) continue;
                 EXPECT_TRUE(producers.insert(id).second);
-                const auto rows = mode == "on" && name.find("repeat") != name.npos ? 514 : 8192;
+                const auto rows = mode == "on" ? 2 * task_groups : 8192;
                 EXPECT_NE(line.find("\"round_selected_tasks\":2,"), line.npos);
                 EXPECT_NE(line.find("\"round_output_rows\":" + std::to_string(rows) + ","), line.npos);
             }
         }
-        EXPECT_EQ(selections.size(), columns.size());
+        EXPECT_EQ(selections.size(), profiles.size());
         EXPECT_EQ(producers.size(), requests.size());
-        EXPECT_EQ(details.size(), mode == "on" ? 8u : 0u);
+        EXPECT_EQ(details.size(), mode == "on" ? 2 * profiles.size() : 0u);
     }
     client.commit_read_transaction(table, read.transaction_id);
     directory.success = !testing::Test::HasFailure();
 }
+
+TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) { verify_group_decisions(false); }
+TEST(DistributedNdv, ManagedPackedTaskGroupDecisions) { verify_group_decisions(true); }
 
 TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     Directory directory;

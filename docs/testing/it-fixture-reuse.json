@@ -20234,14 +20234,14 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "b82d0d387381e10645286aae4f6848697fe8465c7a5ae37317866611070b11d6"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "5520dce9e46a2826cfbe8ca233eef64003b525ccf71fd336288b7c4eb97d27df"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261222T054734Z-00c19f25, 21 cases passed",
+      "validation": "Release 20261222T055822Z-887c0e99, 22 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []
