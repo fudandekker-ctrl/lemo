@@ -143,20 +143,49 @@ NativeRDDExecution compile(const TableDefinition &fixed, Layout layout, size_t o
     return std::move(out.value());
 }
 
-// Spread only the first successful reservation for each map. A busy
-// Worker can reject admission *after* reservation. The scheduler then
-// releases it and may require another endpoint for the same attempt ID.
+const PlanStage &ndv_map_stage(const ExecutionPlan &plan) {
+    if (plan.stages.size() != 2) throw std::runtime_error("unexpected NDV stages");
+    return plan.stages[0].id == plan.result_stage ? plan.stages[1] : plan.stages[0];
+}
+
+// Require both Workers to execute maps even if one rejects a reservation.
+// With another eligible offer the scheduler must avoid the rejected Worker.
+// A failed reservation stops the scheduling round. Only narrow the offers
+// for a rejected map when no earlier map still needs a first reservation.
 SchedulingHooks spread_maps(test::RegisteredWorkers &cluster, const std::vector<Endpoint> &endpoints,
-                            uint32_t result_stage) {
+                            const PlanStage &maps) {
     auto hooks = cluster.scheduling();
-    auto placed = std::make_shared<std::set<uint32_t>>();
-    hooks.reserve = [reserve = hooks.reserve, placed, endpoints, result_stage](
+    enum class Pending { Initial, Rejected };
+    auto pending = std::make_shared<std::map<uint32_t, Pending>>();
+    std::vector<uint32_t> order;
+    for (const auto &task : maps.tasks) {
+        order.push_back(task.id);
+        pending->emplace(task.id, Pending::Initial);
+    }
+    auto target = [endpoints](uint32_t task) { return endpoints.at(task % endpoints.size()).str(); };
+    hooks.offers = [offers = hooks.offers, pending, order, target] {
+        auto candidates = offers();
+        for (auto id : order) {
+            const auto it = pending->find(id);
+            if (it == pending->end()) continue;
+            if (it->second == Pending::Initial) break;
+            const auto endpoint = target(id);
+            for (auto &candidate : candidates)
+                if (candidate.worker.endpoint.str() != endpoint) candidate.available = false;
+            break;
+        }
+        return candidates;
+    };
+    hooks.release = [release = hooks.release, pending, stage = maps.id](
             const SchedulingWorker &worker, const TaskIdentity &id) {
-        if (id.stage_id == result_stage || id.attempt_id || placed->count(id.task_id))
-            return reserve(worker, id);
-        if (worker.endpoint.str() != endpoints.at(id.task_id % endpoints.size()).str() || !reserve(worker, id))
-            return false;
-        placed->insert(id.task_id);
+        release(worker, id);
+        if (id.stage_id == stage && !id.attempt_id) (*pending)[id.task_id] = Pending::Rejected;
+    };
+    hooks.reserve = [reserve = hooks.reserve, pending, target, stage = maps.id](
+            const SchedulingWorker &worker, const TaskIdentity &id) {
+        if (id.stage_id != stage || id.attempt_id) return reserve(worker, id);
+        if (worker.endpoint.str() != target(id.task_id) || !reserve(worker, id)) return false;
+        pending->erase(id.task_id);
         return true;
     };
     return hooks;
@@ -167,16 +196,47 @@ TEST(DistributedNdv, MapPlacementAllowsBusyReselectionWithSameAttempt) {
     test::FixtureWorkers workers(directory.path);
     const auto endpoints = workers.endpoints();
     test::RegisteredWorkers cluster(endpoints);
-    auto hooks = spread_maps(cluster, endpoints, 1);
+    auto hooks = cluster.scheduling();
     auto nodes = hooks.discover();
     ASSERT_EQ(nodes.size(), 2u);
     if (nodes.front().endpoint.str() != endpoints.front().str()) std::swap(nodes[0], nodes[1]);
     const TaskIdentity map{"ndv-placement", 0, 0, 0};
-    EXPECT_FALSE(hooks.reserve(nodes[1], map));
+    // The unfiltered Registry permits a different target for the same attempt.
     ASSERT_TRUE(hooks.reserve(nodes[0], map));
     hooks.release(nodes[0], map);
     ASSERT_TRUE(hooks.reserve(nodes[1], map));
     hooks.release(nodes[1], map);
+
+    // Exercise both busy releases deterministically, including the packed
+    // two-map case where losing either target would lose Worker coverage.
+    PlanStage maps;
+    maps.tasks.resize(2);
+    maps.tasks[1].id = 1;
+    auto spread = spread_maps(cluster, endpoints, maps);
+    const TaskIdentity other{"ndv-placement", 0, 1, 0};
+    const auto available = [&] {
+        std::set<std::string> result;
+        for (const auto &candidate : spread.offers())
+            if (candidate.available) result.insert(candidate.worker.endpoint.str());
+        return result;
+    };
+    // Map 1 can finish preparation and be rejected before Map 0 is ready.
+    // The next round must still offer A to Map 0 at the head of the queue.
+    ASSERT_TRUE(spread.reserve(nodes[1], other));
+    spread.release(nodes[1], other);
+    EXPECT_EQ(available().size(), 2u);
+    EXPECT_FALSE(spread.reserve(nodes[1], map));
+    ASSERT_TRUE(spread.reserve(nodes[0], map));
+    EXPECT_EQ(available(), std::set<std::string>{endpoints[1].str()});
+    spread.release(nodes[0], map);
+    EXPECT_EQ(available(), std::set<std::string>{endpoints[0].str()});
+    EXPECT_FALSE(spread.reserve(nodes[1], map));
+    ASSERT_TRUE(spread.reserve(nodes[0], map));
+    EXPECT_EQ(available(), std::set<std::string>{endpoints[1].str()});
+    ASSERT_TRUE(spread.reserve(nodes[1], other));
+    EXPECT_EQ(available().size(), 2u);
+    spread.release(nodes[0], map);
+    spread.release(nodes[1], other);
     directory.success = !testing::Test::HasFailure();
 }
 
@@ -198,8 +258,7 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     write(b, 4096, 8);
     auto built = compile(discover_parquet_table({a, b, a}), layout);
     const auto &plan = built.query;
-    ASSERT_EQ(plan.stages.size(), 2u);
-    const auto &maps = plan.stages[0].id == plan.result_stage ? plan.stages[1] : plan.stages[0];
+    const auto &maps = ndv_map_stage(plan);
     ASSERT_EQ(maps.tasks.size(), layout == Layout::Whole ? 3u : layout == Layout::Pack ? 2u : 12u);
     ASSERT_EQ(maps.exchanges.size(), 1u);
     ASSERT_EQ(maps.exchanges.front().kind, ExchangeKind::Gather);
@@ -210,7 +269,7 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     test::FixtureWorkers workers(directory.path);
     const auto endpoints = workers.endpoints();
     test::RegisteredWorkers cluster(endpoints);
-    auto hooks = spread_maps(cluster, endpoints, plan.result_stage);
+    auto hooks = spread_maps(cluster, endpoints, maps);
     fs::path victim_root;
     bool removed = false;
     const auto victim = maps.tasks.front().id;
@@ -249,8 +308,8 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
             }
             continue;
         }
-        participants.insert(attempt.worker.str());
         if (attempt.state == "selected") {
+            participants.insert(attempt.worker.str());
             ASSERT_TRUE(selected.emplace(attempt.identity.task_id, attempt.identity.attempt_id).second);
         }
     }
@@ -1684,7 +1743,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         auto built = compile(fixed, Layout::Whole, ordinal);
         const auto endpoints = workers.endpoints();
         test::RegisteredWorkers cluster(endpoints);
-        auto hooks = spread_maps(cluster, endpoints, built.query.result_stage);
+        auto hooks = spread_maps(cluster, endpoints, ndv_map_stage(built.query));
         test::MetadataCoordinator coordinator(directory.path / "job", {}, std::move(hooks), cluster.scheduler());
         coordinator.attach_lifecycle(scope);
         cancel();

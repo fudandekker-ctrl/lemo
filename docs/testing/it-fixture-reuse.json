@@ -20234,14 +20234,14 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "5520dce9e46a2826cfbe8ca233eef64003b525ccf71fd336288b7c4eb97d27df"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "4f6dd9a3a461b812acb8e3d2ef99d741167b3beca5482c39c4998ca12a493be1"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261222T055822Z-887c0e99, 22 cases passed",
+      "validation": "pending NDV verification",
       "correctness_review": {
         "state": "pending",
         "scenarios": []
