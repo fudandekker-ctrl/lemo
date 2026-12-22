@@ -206,6 +206,23 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     const auto original_wire=encode_plan(plan,"multi-cache");
     auto expanded=expand_native_execution_regions_for_validation(plan);
     (void)validate_typed_execution_plan(expanded);
+    const auto projected = std::find_if(expanded.stages.begin(), expanded.stages.end(),
+        [&](const auto &stage) { return stage.id == consumer.id; });
+    check(projected != expanded.stages.end() && projected->tasks.size() == 1,
+        "inspection lost the multi-output consumer");
+    const auto &inputs = projected->tasks.front().inputs;
+    check(inputs.size() == 2 && inputs[0].producer && inputs[1].producer &&
+        inputs[0].producer->stage_id == shared.id && inputs[0].producer->port == 0 &&
+        inputs[1].producer->stage_id != shared.id && inputs[1].producer->port == 0,
+        "inspection did not separate the two producer ports");
+    {
+        auto invalid_projection = plan;
+        invalid_projection.stages.back().tasks.front().native_variant = 1;
+        codec::fails([&] { (void)expand_native_execution_regions_for_validation(invalid_projection); }, "unknown Task variant");
+        invalid_projection = plan;
+        invalid_projection.stages.back().tasks.front().input_ports.front().inputs = {2};
+        codec::fails([&] { (void)expand_native_execution_regions_for_validation(invalid_projection); }, "input index outside domain");
+    }
     check(encode_plan(plan,"multi-cache")==original_wire,"validation expansion changed its caller");
     std::shared_ptr<const ExecutionPlanValidation> proof;
     PlanValidationReuse reuse;

@@ -443,22 +443,6 @@ TaskSpec StageTaskBase::bind_without_inputs(const PlanTask &task, const TaskIden
     spec.table_output = table_output_;
     return spec;
 }
-// Expand only for contract checking. These computation records never become
-// schedulable Stages or selected outputs. Runtime identity remains the outer
-// Stage/Task/Attempt; an internal failure retries that entire Task.
-class InspectionValidation {
-public:
-    struct Stage {
-        PlanStage original;
-        PhysicalShuffleReadAnalysis shuffle_analysis;
-        std::vector<PlanStage> expanded;
-        std::map<uint32_t,uint32_t> output_nodes;
-        std::map<uint32_t, std::shared_ptr<const NativeTaskRegion>> regions;
-        std::map<uint32_t, std::shared_ptr<const StageTaskBase>> task_bases;
-    };
-    ExecutionPlan header;
-    std::map<uint32_t,std::shared_ptr<const Stage>> stages;
-};
 // A V4 source recipe can appear as several native nodes in one Task. Its
 // original partition domain must still be consumed exactly once across the
 // enclosing Stage; validating each one-partition view alone would lose this
@@ -497,16 +481,11 @@ static void validate_region_partition_domains(const PlanStage &stage,
         require(selected_domain || entry.second.seen.size()==entry.second.partitions,
             "region source domain omits an original partition");
 }
-struct ExpandedRegionPlan {
-    ExecutionPlan plan;
-    std::map<uint32_t, std::pair<size_t, size_t>> ranges;
-    std::vector<std::pair<uint32_t, std::shared_ptr<InspectionValidation::Stage>>> pending;
-};
-static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
-    const InspectionValidation *base, InspectionValidation *result) {
-    ExpandedRegionPlan expansion;
-    auto &expanded = expansion.plan;
-    expanded = copy_plan_header(plan);
+// Expand only for contract checking. These computation records never become
+// schedulable Stages or selected outputs. Runtime identity remains the outer
+// Stage/Task/Attempt; an internal failure retries that entire Task.
+ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
+    auto expanded = copy_plan_header(plan);
     uint32_t next = 1;
     const bool has_regions = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
         return stage.native_fragment && is_native_region(*stage.native_fragment);
@@ -515,90 +494,41 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
         require(stage.id < UINT32_MAX, "Stage identity exhausted");
         next = std::max(next, stage.id + 1);
     }
-    if (base && has_regions) for (const auto &entry : base->stages) for (const auto &part : entry.second->expanded) {
-        require(part.id < UINT32_MAX, "cached Stage identity exhausted");
-        next = std::max(next, part.id + 1);
-    }
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> output_aliases;
-    const auto retain = [&](uint32_t id, size_t begin,
-                            const std::shared_ptr<InspectionValidation::Stage> &proof) {
-        expansion.ranges.emplace(id, std::make_pair(begin, expanded.stages.size()));
-        if (result) {
-            require(result->stages.emplace(id, proof).second, "duplicate Stage");
-            expansion.pending.emplace_back(id, proof);
-        }
-    };
     for (const auto &stage : plan.stages) {
         require(stage.native_fragment.has_value(), "missing Stage computation");
-        const InspectionValidation::Stage *previous = nullptr;
-        if (base) {
-            const auto found = base->stages.find(stage.id);
-            if (found != base->stages.end()) previous = found->second.get();
-        }
-        const auto begin = expanded.stages.size();
-        if (previous && plan_comparison_detail::Comparison::same(stage,previous->original)) {
-            const auto proof = base->stages.at(stage.id);
-            for (const auto &out : proof->output_nodes) output_aliases[{stage.id,out.first}]=out.second;
-            expanded.stages.insert(expanded.stages.end(),proof->expanded.begin(),proof->expanded.end());
-            expansion.ranges.emplace(stage.id, std::make_pair(begin, expanded.stages.size()));
-            if (result) result->stages.emplace(stage.id,proof);
-            continue;
-        }
-        auto proof = std::make_shared<InspectionValidation::Stage>();
-        proof->original = stage;
-        for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
-            const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
-            const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
-                (!stage.table_output || (stage.table_output->port==previous->original.table_output->port &&
-                    stage.table_output->schema==previous->original.table_output->schema &&
-                    stage.table_output->storage_schema==previous->original.table_output->storage_schema &&
-                    stage.table_output->preserve_input_file==previous->original.table_output->preserve_input_file &&
-                    stage.table_output->destination==previous->original.table_output->destination &&
-                    stage.table_output->identity_partition_source==previous->original.table_output->identity_partition_source &&
-                    stage.table_output->partition_spec==previous->original.table_output->partition_spec &&
-                    stage.table_output->upload_registry==previous->original.table_output->upload_registry &&
-                    stage.table_output->count_matched_rows==previous->original.table_output->count_matched_rows));
-            if (same_action && variant <= previous->original.native_variants.size() &&
-                same_native_task_fragment(fragment,variant ? previous->original.native_variants.at(variant-1) :
-                    *previous->original.native_fragment))
-                proof->task_bases.emplace(variant,previous->task_bases.at(variant));
-            else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));
-        }
-        proof->original.checked_computations.clear();
-        for(const auto &entry:proof->task_bases)proof->original.checked_computations.push_back(entry.second->computation());
-        proof->shuffle_analysis = analyze_physical_shuffle_reads(plan,proof->original);
         if (!is_native_region(*stage.native_fragment)) {
-            expanded.stages.push_back(proof->original);
-            retain(stage.id, begin, proof);
+            // Check references directly. Shuffle grouping belongs to plan validation,
+            // not to this one-shot projection of the computation graph.
+            for (const auto &task : stage.tasks) {
+                require(task.native_variant <= stage.native_variants.size(), "unknown Task variant");
+                for (const auto &port : task.input_ports) for (auto index : port.inputs)
+                    require(index < task.inputs.size(), "Task input index outside domain");
+            }
+            expanded.stages.push_back(stage);
+            auto &checked = expanded.stages.back().checked_computations;
+            checked.clear();
+            for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant)
+                checked.push_back(checked_stage_computation(stage, variant));
             continue;
         }
         require(stage.native_variants.size() <= 128, "invalid region variants");
         for (const auto &variant : stage.native_variants)
             require(is_native_region(variant) && variant.output_schema == stage.native_fragment->output_schema,
                 "region variant changes output or computation format");
-        validate_region_partition_domains(stage,proof->task_bases);
+        std::map<uint32_t, std::shared_ptr<const StageTaskBase>> task_bases;
+        for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant)
+            task_bases.emplace(variant, std::make_shared<const StageTaskBase>(stage, variant));
+        validate_region_partition_domains(stage, task_bases);
         std::map<uint32_t, PlanStage> computations;
         std::map<uint32_t, uint32_t> identities;
-        const auto &task_bases = proof->task_bases;
-        auto &regions = proof->regions;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown region Task variant");
             const auto &fragment = plan_native_fragment(stage, task);
             require(is_native_region(fragment), "region Stage mixes ordinary variants");
-            validate_task_spec(task_bases.at(task.native_variant)->bind(
-                task,{"region-proof",stage.id,task.id,0},"/validate"));
-            auto cached = regions.find(task.native_variant);
-            if (cached == regions.end()) {
-                std::shared_ptr<const NativeTaskRegion> decoded;
-                if (previous && task.native_variant <= previous->original.native_variants.size()) {
-                    const auto found = previous->regions.find(task.native_variant);
-                    if (found != previous->regions.end() && same_native_task_fragment(fragment,
-                            plan_native_fragment(previous->original,task))) decoded = found->second;
-                }
-                if (!decoded) decoded = task_bases.at(task.native_variant)->region();
-                cached = regions.emplace(task.native_variant,std::move(decoded)).first;
-            }
-            const auto &region = *cached->second;
+            const auto &base = *task_bases.at(task.native_variant);
+            validate_task_spec(base.bind(task, {"region-proof",stage.id,task.id,0}, "/validate"));
+            const auto &region = *base.region();
             for (size_t n = 0; n < region.nodes.size(); ++n) {
                 const auto &node = region.nodes[n];
                 const auto root_node=region.outputs.front().node;
@@ -608,10 +538,7 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                 auto identity = identities.find(node.identity);
                 if (identity == identities.end()) {
                     require(next < UINT32_MAX, "region proof identity exhausted");
-                    uint32_t selected = root ? stage.id : next++;
-                    if (!root && output_port && previous && previous->output_nodes.count(*output_port))
-                        selected=previous->output_nodes.at(*output_port);
-                    identity = identities.emplace(node.identity,selected).first;
+                    identity = identities.emplace(node.identity, root ? stage.id : next++).first;
                 }
                 auto &computation = computations[node.identity];
                 computation.id = identity->second;
@@ -625,7 +552,7 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                     } else variant = 1 + (found - computation.native_variants.begin());
                 }
                 if(computation.checked_computations.size()<=variant)computation.checked_computations.resize(variant+1);
-                computation.checked_computations[variant]=task_bases.at(task.native_variant)->computation()->children().at(n);
+                computation.checked_computations[variant]=base.computation()->children().at(n);
                 PlanTask part; part.id = task.id; part.partition_id = node.partition_id?node.partition_id:task.partition_id; part.native_variant = variant;
                 for (const auto &binding : node.inputs) {
                     PlanInputPort input; input.port = binding.port; input.read_group = binding.read_group;
@@ -659,7 +586,6 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                     part.output_ports={*out}; part.output_ports.front().port=0;
                     const auto alias=output_aliases.emplace(std::make_pair(stage.id,*output_port),computation.id);
                     require(alias.second || alias.first->second==computation.id,"region variants change output computation identity");
-                    proof->output_nodes.emplace(*output_port,computation.id);
                     computation.exchanges.clear();
                     for (auto exchange : stage.exchanges) if(exchange.port==*output_port) {
                         exchange.port=0; computation.exchanges.push_back(std::move(exchange));
@@ -670,21 +596,14 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             }
         }
         for (auto &entry : computations) expanded.stages.push_back(std::move(entry.second));
-        retain(stage.id, begin, proof);
     }
-    const auto rebind_outputs = [&](std::vector<PlanStage> &stages) {
-        for (auto &stage : stages) for (auto &task : stage.tasks) for (auto &input : task.inputs) {
-            if (!input.producer) continue;
-            auto &ref=*input.producer;
-            const auto found=output_aliases.find({ref.stage_id,ref.port});
-            if (found!=output_aliases.end()) { ref.stage_id=found->second; ref.port=0; }
-        }
-    };
-    rebind_outputs(expanded.stages);
-    return expansion;
-}
-ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
-    return expand_regions(plan,nullptr,nullptr).plan;
+    for (auto &stage : expanded.stages) for (auto &task : stage.tasks) for (auto &input : task.inputs) {
+        if (!input.producer) continue;
+        auto &ref = *input.producer;
+        const auto found = output_aliases.find({ref.stage_id, ref.port});
+        if (found != output_aliases.end()) { ref.stage_id = found->second; ref.port = 0; }
+    }
+    return expanded;
 }
 #include "validation_build.inc"
 using validation_detail::NodeView;
