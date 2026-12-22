@@ -219,6 +219,9 @@ private:
     size_t dag_access_ = 0;
     std::shared_ptr<SchedulingEvent> dag_wake_ = std::make_shared<SchedulingEvent>();
     std::shared_ptr<std::atomic<bool>> ready_ = std::make_shared<std::atomic<bool>>(true);
+    // Only execution notifications advance this generation. Resource offers
+    // and ordinary host wakes must not shorten an admission backoff.
+    std::shared_ptr<std::atomic<uint64_t>> execution_epoch_ = std::make_shared<std::atomic<uint64_t>>(0);
     std::shared_ptr<void> resource_subscription_, execution_subscription_;
     bool dag_handoff_pending_ = false;
     std::optional<OfferSample> diagnostic_offers_;

@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -668,7 +668,7 @@
 
 **如何解释。** [Registry](../../modules/cluster/membership/src/registry.cpp)按有效代次核对预留与活动任务。[TaskSetManager](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)在预留后记录派发，随后才检查[发送许可](../../modules/query/runtime/master/include/lemo/master/dispatch_fence.hpp)。[提交客户端](../../modules/cluster/worker/src/client.cpp)可能因本地未获许可、预算到期或远端 Busy 返回明确未接纳。[Worker](../../modules/cluster/worker/src/server.cpp)还会独立检查注册、资源就绪和内存准入，[任务运行时](../../modules/cluster/worker/src/task_runtime.cpp)在执行退出时释放槽位。成功可见与退出之间存在窗口，正常终态推送在释放后。既有日志没有同步的槽位快照，未证实本次存在资源视图偏差。
 
-**退避边界。** [重选](../design/master.md#busy-target-reservation)沿用原接纳截止时间。即使调度器被唤醒，未到 `next_submit` 仍会跳过该任务。仅依靠 Worker 释放通知无法覆盖本地未获许可的情况。[D10-04](#d10-reasons) 已补充分类观测。提交结果未知仍须维持原围栏，不得直接重用身份。
+**退避边界。** [重选](../design/master.md#busy-target-reservation)沿用原接纳截止时间。当时即使调度器被唤醒，未到 `next_submit` 仍会跳过该任务。仅依靠 Worker 释放通知无法覆盖本地未获许可的情况。[D10-04](#d10-reasons) 已补充分类观测。提交结果未知仍须维持原围栏，不得直接重用身份。
 
 补采 `20261222T122913Z-e1221d7c`，集成验证 `20261222T122730Z-c1e6ee45` 覆盖许可竞争、明确未接纳与重选、结果未知、成功可见但执行尚未退出。夹具验证路径存在，无法回推原 8 次的具体原因。本地 `runs/d10-03/` 保留时间轴、派发与 RPC 明细和离线复核脚本。
 
@@ -684,11 +684,28 @@
 | 3 / S3 T2 | 广播 | 27 | 80 | 80.180 | 83 | 53 | 41 |
 | 4 / S3 T4 | 保留 | 12 | 68 | 68.692 | 71 | 56 | 48 |
 
-**恢复策略评估，尚未实施。** [查询围栏](../../modules/query/runtime/master/include/lemo/master/dispatch_fence.hpp)尝试取得终态锁，失败时返回空许可。[调度锁](../../modules/cluster/membership/include/lemo/cluster/scheduling_signal.hpp)已有竞争后解锁通知，[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)和[调度器](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)已经接入。但[任务集](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)仍以 `next_submit` 限制最早重试时刻。事件本身不能指认持锁方。下一步建议只在明确未接纳且确认本地许可暂不可用时尝试有界快速重试，复用现有通知，保留定时兜底，覆盖通知先于等待、持续竞争、取消和原截止时间。远端资源不足和本地 RPC 额度不足继续受各自预算约束。过期、取消及未知提交不能套用快速路径。无依据按这两次样本拟合自适应退避，阶段拖尾也不能直接换算为请求收益。
+**恢复策略评估。** [查询围栏](../../modules/query/runtime/master/include/lemo/master/dispatch_fence.hpp)尝试取得终态锁，失败时返回空许可。[调度锁](../../modules/cluster/membership/include/lemo/cluster/scheduling_signal.hpp)已有竞争后解锁通知。原实现仍以 `next_submit` 限制最早重试时刻。事件本身不能指认持锁方。后续[本地许可重试](#d10-permit-retry)复用现有通知和定时兜底，未按两次样本拟合退避参数。
 
 对照 Spark 4.0.1 的 [CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala#L150-L178)、[TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L853-L866) 和 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala#L199-L220)。任务终态归还核心并触发资源提供，另有周期唤醒及失败后重新请求资源，测试核对核心不足时不派发。仅借鉴事件与定时兜底的组合，保留本地许可、预留和未知发送围栏，未运行上游测试。
 
 本地 `runs/d10-04/` 的 `samples.csv` 关联八份原报告，`tasks.csv`、`delays.csv` 及 `report.html` 可按任务复核。调度集成验证见 `20261222T125029Z-9e034fee`，客户端 15 项单测见 `20261222T130032Z-2107c989`。定义等待的单测按到期和撤销分别驱动回调，只核对原因和返回值。共享单机小样本，未测并发和跨机负载。
+
+<a id="d10-permit-retry"></a>
+### D10-05 本地发送许可的事件驱动重试 · 已验证
+
+**本地许可竞争的等待缩短，整条查询未证实稳定加速。** [重试合同](../design/master.md#busy-target-reservation)只允许明确未接纳且未取得查询许可的 Attempt 首次按执行通知提前重试。未收到通知或再次竞争失败，仍按 50 ms 退避。保留原截止时间、绑定校验、预留与发送预算、取消和未知提交围栏。无新增开关，A03 和 Worker 资源策略不变。沿用 [D10-04 的 Spark 依据](#d10-reasons)，本地按查询许可通知触发，不能由普通资源变化直接越过退避。
+
+按 D10-04 的本地 Release、固定 16 桶、双 Worker 和 `sparse_probe_on` 夹具，先新版、切回旧版、再恢复新版。主程序 SHA256 前缀分别为 `c7622c7febfd`、`c83a112b244f`、`c7622c7febfd`。PG 模块 `31b2f2876620`、输入摘要和资源配置一致。每组独立启动 8 次，每次预热 1 次，关 trace 计时 4 次，另开 trace 诊断 1 次，144 次完整行多重集均一致。
+
+| 组别 | 诊断派发 / 选中 | 诊断中本地许可重选间隔（ms） | 计时请求中位数（ms） | 计时转广播次数 |
+|---|---|---|---:|---:|
+| 新版首轮 | 237 / 232 | 0、5、0、0、1 | 271.8 | 9/32 |
+| 旧版复核 | 202 / 200 | 53、51 | 246.9 | 12/32 |
+| 新版复核 | 217 / 216 | 1 | 239.8 | 6/32 |
+
+诊断按同一查询、阶段、轮次、任务和 Attempt 关联两次派发，核对原目标的 `dispatch_permit`、`not_admitted`、提交 RPC 和最终选中身份。0 ms 表示同一毫秒刻度。新版 6 个重选任务至多晚于同阶段其他任务 1 ms，旧版 2 个各晚 37 ms。关 trace 时新版首轮第 7 组第 2 个计时请求仍有一次同一任务连续三次派发，间隔 0 和 60 ms，无法据此确认拒绝原因。共享主机、按批运行且实际广播次数不同，局部拖尾变化不能直接换算为查询收益。未验证跨机或并发负载。
+
+调度测试见 `20261222T131732Z-45838da0`，包含提前与延迟通知、兜底、重复竞争、准备预算已满、原截止时间、实际锁竞争与取消，以及原有远端 Busy 和未知提交回归。补测 `20261222T133134Z-fd5884a5` 覆盖执行通知与资源通知隔离、Job 重绑、未知提交后许可拒绝和超时原因。本地 `runs/d10-05/index.html` 汇总各批逐次耗时、时间轴和原始报告。D10 的 Join 策略保持现状。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

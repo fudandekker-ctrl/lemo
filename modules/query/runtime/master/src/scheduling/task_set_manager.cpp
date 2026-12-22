@@ -301,7 +301,12 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
         return;
     }
     if (!task.submitted) {
-        if (task.next_submit > now) arm(index, std::min(task.next_submit, task.deadline));
+        if (task.next_submit > now) {
+            // A full preparation budget leaves the reservation active. Unlike
+            // pending tasks it will not be revisited by the next offer pass.
+            if (task.permit_wait) local_waiters_.insert(index);
+            arm(index, std::min(task.next_submit, task.deadline));
+        }
         else { local_waiters_.insert(index); arm(index, task.deadline > now ? task.deadline : retry); }
         return;
     }
@@ -589,6 +594,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
         }
         state.reselecting=false;state.rejected_worker.reset();
+        state.permit_wait.reset();
         state.waiting_since=std::chrono::steady_clock::now();
         remove_running_attempt(i, scheduler, occupied, offers);
         record(state.history_index, "lost", detail, failure);
@@ -651,6 +657,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             continue;
         }
         auto &request = requests[i];
+        if (state.permit_wait && (*state.permit_wait != scheduler.execution_epoch_->load() ||
+                                  Clock::now() >= state.next_submit)) {
+            state.permit_wait.reset();
+            state.next_submit = {};
+        }
         if (!state.active) {
             if(state.reselecting) {
                 check(Clock::now()<state.deadline,"worker capacity wait deadline exceeded");
@@ -666,7 +677,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             check(state.reselecting || state.tries < options_.max_attempts, "attempt limit reached");
             auto &attempt = next_attempt_[{request.spec.identity.stage_id, request.spec.identity.task_id}];
             check(attempt < std::numeric_limits<uint32_t>::max(), "task attempt identity exhausted");
-            if(!state.reselecting)request.spec.identity.attempt_id = attempt;
+            if (!state.reselecting) {
+                request.spec.identity.attempt_id = attempt;
+                state.permit_retry_used = false;
+            }
             SchedulingReadiness readiness;
             {
                 readiness.ready=[&](const SchedulingWorker &worker) {
@@ -854,8 +868,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     const auto identity=request.spec.identity;const auto registration=request.registration;
                     const auto log_context=request.log_context;
                     auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;
+                    auto epoch = scheduler.execution_epoch_;
                     auto completed=completion(i,scheduler);
-                    auto work=scheduler.sender_pool_->submit([source,checked,send,validate,admit,rejected,worker,identity,registration,log_context,acquire,gate,completed]() mutable {
+                    auto work=scheduler.sender_pool_->submit([source,checked,send,validate,admit,rejected,worker,identity,registration,log_context,acquire,gate,completed,epoch,i]() mutable {
                         std::shared_ptr<const RemoteTask> snapshot;
                         if (checked) {
                             check(checked->task()->spec.identity.query_id==identity.query_id &&
@@ -872,8 +887,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             if(admit)admit(request,worker,rejected);
                             snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
                         }
-                        auto reply=send(snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed]{
-                          completed();});
+                        auto reply = send(snapshot, [gate, acquire, epoch, i, attempt=identity.attempt_id] {
+                            // Sample before try_lock: unlock can precede both
+                            // the rejection callback and the next scheduler turn.
+                            const auto seen = epoch->load();
+                            return gate->acquire(acquire(), i, attempt, seen);
+                        }, [completed] { completed(); });
                         return StartedSubmit{std::move(snapshot),std::move(reply)};
                     },completion(i,scheduler));
                     if(work){state.starting=std::move(*work);state.submission_started=true;}
@@ -886,6 +905,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 release_submission(state);
                 const auto outcome = state.submitting.get();
                 submitted = outcome == 0; busy = outcome == 1;
+                // A refused second send cannot settle an earlier lost reply.
+                if (outcome == 2) send_admission_->take_denial(i, request.spec.identity.attempt_id);
                 if (busy) state.submission_started = false;
                 if (busy) state.send_credit=std::move(credit);
             }
@@ -908,7 +929,19 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     state.reselecting=true;state.rejected_worker=rejected;
                 }
                 if (history_[state.history_index].state != "waiting_capacity") record(state.history_index, "waiting_capacity");
-                state.next_submit = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+                state.next_submit = Clock::now() + std::chrono::milliseconds(50);
+                const auto denied = send_admission_->take_denial(i, request.spec.identity.attempt_id);
+                if (denied && !state.permit_retry_used) {
+                    state.permit_retry_used = true;
+                    state.permit_wait = denied;
+                    // The notification may already have been consumed while
+                    // the submit reply was pending. Recheck on this turn.
+                    if (*denied != scheduler.execution_epoch_->load()) {
+                        state.next_submit = {};
+                        state.permit_wait.reset();
+                        if (state.active) queue_task(i);
+                    }
+                }
                 continue;
             }
             if (!submitted) {

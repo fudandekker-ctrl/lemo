@@ -2,6 +2,7 @@
 #include "lemo/common/cancellation.hpp"
 #include "lemo/cluster/registry.hpp"
 #include "lemo/master/dag_scheduler.hpp"
+#include "lemo/master/dispatch_fence.hpp"
 #include <iostream>
 #include <thread>
 
@@ -38,13 +39,15 @@ struct Fixture {
     EventBackend *remote=nullptr;
     Fixture(std::string name,NetworkOptions options={},bool no_capacity=false,
             std::function<bool(const std::function<void()> &)> select={}, StageOutputTracker *outputs=nullptr,
-            std::function<void(const RemoteAttempt &)> event={}) {
+            std::function<void(const RemoteAttempt &)> event={},
+            std::function<std::shared_ptr<void>()> acquire={}) {
         SchedulingHooks hooks;
         hooks.subscribe_changes=[source=changes](auto wake){return source->subscribe(std::move(wake));};
         NetworkSchedulingCallbacks callbacks;
         callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
         callbacks.check_cancelled=[this]{if(cancelled)throw Cancelled();};
         callbacks.subscribe_execution=hooks.subscribe_changes;
+        callbacks.acquire_dispatch=std::move(acquire);
         callbacks.submit_fenced=[](const auto &action){action();};
         callbacks.select_fenced=std::move(select);
         callbacks.event=[this,event=std::move(event)](const auto &attempt){
@@ -164,6 +167,43 @@ void selection_lock() {
     lock.unlock();auto reply=std::async(std::launch::async,[&]{return f.query->wait_events();});
     check(f.result(reply).size()==1 && f.selected==1,"selection unlock did not resume the candidate");
 }
+void dispatch_permit_unlock(bool cancel) {
+    SchedulingMutex<std::mutex> terminal;
+    BasicDispatchFence<SchedulingMutex<std::mutex>> fence(terminal);
+    std::atomic<unsigned> refused{0};
+    const std::string name = cancel ? "permit-cancel" : "permit-unlock";
+    NetworkOptions options;
+    options.max_attempts = 1;
+    Fixture f(name, options, false, {}, nullptr, {}, [&] {
+        auto permit = fence.try_acquire();
+        if (!permit) ++refused;
+        return permit;
+    });
+    terminal.set_wake([changes=f.changes] { changes->notify(); });
+    std::unique_lock<SchedulingMutex<std::mutex>> lock(terminal);
+    f.submit(name);
+    await_event([&] { return refused.load() != 0; });
+    check(!f.remote->submits, "local permit refusal reached the Worker");
+    if (cancel) {
+        f.cancelled = true;
+        fence.close_and_wait(lock);
+    }
+    lock.unlock();
+    if (cancel) {
+        auto reply = std::async(std::launch::async, [&] {
+            try { f.query->wait_events(); } catch (const Cancelled &) { return true; }
+            return false;
+        });
+        check(f.result(reply) && !f.remote->submits && !f.selected, "unlock revived cancelled admission");
+        return;
+    }
+    await_event([&] { return f.remote->submits == 1; });
+    f.complete(name);
+    auto reply = std::async(std::launch::async, [&] { return f.query->wait_events(); });
+    const auto events = f.result(reply);
+    check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed &&
+          f.selected == 1 && f.remote->submits == 1, "permit retry changed Attempt or duplicated execution");
+}
 void deadlines() {
     for(bool admission:{false,true}) {
         NetworkOptions options;options.max_attempts=1;options.admission_timeout_ms=80;options.task_timeout_ms=80;
@@ -252,6 +292,9 @@ void scheduler_event_contracts() {
     std::cerr<<"events: cancellation/stop\n";cancellation_and_stop();
     std::cerr<<"events: capacity/query-lock\n";resource_and_lock();
     std::cerr<<"events: selection-lock\n";selection_lock();
+    std::cerr<<"events: dispatch permit unlock/cancellation\n";
+    dispatch_permit_unlock(false);
+    dispatch_permit_unlock(true);
     std::cerr<<"events: deadlines\n";deadlines();
     std::cerr<<"events: lineage retry identity\n";lineage_retry_identity();
     std::cerr<<"events: optional DAG deadline\n";optional_dag_deadline();

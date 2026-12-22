@@ -529,6 +529,114 @@ struct ResultProgressProbe {
         EXPECT_FALSE(state.validating.valid());
         EXPECT_EQ(f.confirms.load(),0U);
     }
+    static void execution_subscription() {
+        Fixture f(1, 1, "combined");
+        TaskSchedulerImpl owner;
+        SchedulingSignal resources, unlock, rebound;
+        SchedulingHooks hooks;
+        hooks.subscribe_changes = [&](auto wake) { return resources.subscribe(std::move(wake)); };
+        auto callbacks = f.query->callbacks_;
+        callbacks.subscribe_execution = [&](auto wake) { return unlock.subscribe(std::move(wake)); };
+        auto query = owner.create_query("permit-subscription", {}, hooks, callbacks, std::make_unique<Backend>(1));
+        const auto first = query->execution_epoch_;
+        resources.notify();
+        EXPECT_EQ(first->load(), 0u);
+        unlock.notify();
+        EXPECT_EQ(first->load(), 1u);
+        query->detach();
+        callbacks.subscribe_execution = [&](auto wake) { return rebound.subscribe(std::move(wake)); };
+        query->rebind_job(callbacks);
+        unlock.notify();
+        EXPECT_EQ(query->execution_epoch_->load(), 0u);
+        rebound.notify();
+        EXPECT_EQ(query->execution_epoch_->load(), 1u);
+        query->detach();
+    }
+
+    enum class PermitCase { Early, Late, Timer, Repeated, RemoteBusy, Unknown, Retained, Expired };
+    static void permit_retry(PermitCase scenario) {
+        unsigned releases = 0;
+        Fixture f(1, 1, "combined");
+        auto &task = f.manager->tasks_[0];
+        task.submitted = false;
+        task.prepared_task = task.request_snapshot;
+        task.dispatch_bytes = 4096;
+        const auto deadline = task.deadline;
+        auto &epoch = *f.query->execution_epoch_;
+        auto &gate = *f.manager->send_admission_;
+        if (scenario == PermitCase::Unknown) {
+            f.query->scheduling_.discover = [] { return std::vector<SchedulingWorker>{}; };
+            f.query->scheduling_.release = [&](const auto &, const auto &) { ++releases; };
+            task.submission_started = true;
+        }
+        auto pressure = scenario == PermitCase::Retained
+            ? f.credits.prepare("result-probe", DispatchPipelineLimits{}.query_prepared_bytes) : nullptr;
+        task.send_credit = f.credits.send("result-probe", task.dispatch_bytes,
+            f.query->backend_->workers()[0].descriptor());
+        ASSERT_TRUE(task.send_credit);
+        if (scenario != PermitCase::RemoteBusy) {
+            ASSERT_FALSE(gate.acquire({}, 0, 0, epoch.load()));
+        }
+        if (scenario == PermitCase::Repeated) task.permit_retry_used = true;
+        if (scenario == PermitCase::Early || scenario == PermitCase::Repeated ||
+            scenario == PermitCase::RemoteBusy || scenario == PermitCase::Unknown) ++epoch;
+        std::promise<int> reply;
+        task.submitting = reply.get_future();
+        reply.set_value(scenario == PermitCase::Unknown ? 2 : 1);
+        const auto before = Clock::now();
+        f.step();
+        EXPECT_EQ(task.deadline, deadline);
+        EXPECT_EQ(task.tries, 1u);
+        if (scenario == PermitCase::Unknown) {
+            EXPECT_TRUE(task.active && task.submission_unknown && !task.reselecting);
+            EXPECT_FALSE(task.permit_wait || task.permit_retry_used);
+            EXPECT_FALSE(gate.take_denial(0, 0));
+            EXPECT_EQ(releases, 0u);
+            return;
+        }
+        if (scenario == PermitCase::Early) {
+            EXPECT_TRUE(task.reselecting && task.permit_retry_used);
+            EXPECT_EQ(task.next_submit, Time{});
+            return;
+        }
+        EXPECT_GE(task.next_submit, before + std::chrono::milliseconds(50));
+        if (scenario == PermitCase::Repeated || scenario == PermitCase::RemoteBusy) {
+            EXPECT_FALSE(task.permit_wait);
+            EXPECT_TRUE(task.reselecting);
+            return;
+        }
+        ASSERT_TRUE(task.permit_wait);
+        if (scenario == PermitCase::Retained) {
+            EXPECT_TRUE(task.active && task.send_credit && !task.reselecting);
+            EXPECT_EQ(f.manager->local_waiters_.count(0), 1u);
+            EXPECT_EQ(task.wake_at, task.next_submit);
+            return;
+        }
+        ASSERT_TRUE(task.reselecting && !task.active && !task.send_credit);
+        // Control the timer independently of wall time and of unrelated wakes.
+        task.next_submit = deadline;
+        f.manager->queue_task(0);
+        f.step();
+        EXPECT_EQ(task.next_submit, deadline);
+        if (scenario == PermitCase::Timer) task.next_submit = Clock::now();
+        else ++epoch;
+        if (scenario == PermitCase::Expired) task.deadline = Clock::now();
+        f.manager->queue_task(0);
+        if (scenario == PermitCase::Expired) {
+            try {
+                f.step();
+                FAIL() << "expired attempt was allowed to retry";
+            } catch (const std::runtime_error &error) {
+                EXPECT_STREQ(error.what(), "network coordinator: worker capacity wait deadline exceeded");
+            }
+            EXPECT_FALSE(task.active || task.starting.valid() || task.submitting.valid());
+            return;
+        }
+        f.step();
+        EXPECT_EQ(task.next_submit, Time{});
+        EXPECT_FALSE(task.permit_wait);
+        EXPECT_EQ(task.deadline, deadline);
+    }
     static void definition_wait_deadline() {
         Fixture f(1,1,"combined");auto &task=f.manager->tasks_[0];
         auto &backend=static_cast<Backend &>(*f.query->backend_);
@@ -568,6 +676,17 @@ TEST(ResultHandoff, SharesManifestThroughRetryAndCompletion) { ResultProgressPro
 TEST(ResultHandoff, TransfersPreparedCompactReceipt) { ResultProgressProbe::compact_handoff(); }
 TEST(ResultHandoff, FailureTransfersOnlySelectedResultsInOrder) { ResultProgressProbe::partial_failure_handoff(); }
 TEST(ResultHandoff, CancelledConfirmationRetainsCandidateUntilReturn) { ResultProgressProbe::cancelled_manifest(); }
+
+TEST(DispatchPermit, SubscriptionAcrossJobs) { ResultProgressProbe::execution_subscription(); }
+TEST(DispatchPermit, UnknownSubmission) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Unknown); }
+TEST(DispatchPermit, EarlyUnlock) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Early); }
+TEST(DispatchPermit, LateUnlock) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Late); }
+TEST(DispatchPermit, TimerFallback) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Timer); }
+TEST(DispatchPermit, RepeatedContention) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Repeated); }
+TEST(DispatchPermit, WorkerBusy) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::RemoteBusy); }
+TEST(DispatchPermit, RetainedReservation) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Retained); }
+TEST(DispatchPermit, OriginalDeadline) { ResultProgressProbe::permit_retry(ResultProgressProbe::PermitCase::Expired); }
+
 TEST(ResultProgress, MetricsRetryDeadline) { ResultProgressProbe::metrics_retry_deadline(); }
 TEST(ResultProgress, DefinitionWaitDeadline) { ResultProgressProbe::definition_wait_deadline(); }
 TEST(ResultProgress, CombinedHandoff) { ResultProgressProbe::combined_handoff(); }

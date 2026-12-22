@@ -206,7 +206,10 @@ void TaskSchedulerQuery::rebind_job(NetworkSchedulingCallbacks callbacks) {
         (callbacks.prepare_task || callbacks.prepare_snapshot) && callbacks.read_result && callbacks.confirm_result && callbacks.event,
         "SQL Job has incomplete scheduling callbacks");
     std::shared_ptr<void> subscription;
-    if(callbacks.subscribe_execution)subscription=callbacks.subscribe_execution([wake=wake_scheduler_,dag=dag_wake_]{wake();dag->notify();});
+    auto epoch = std::make_shared<std::atomic<uint64_t>>(0);
+    if (callbacks.subscribe_execution) subscription = callbacks.subscribe_execution(
+        [wake=wake_scheduler_, dag=dag_wake_, epoch] { ++*epoch; wake(); dag->notify(); });
+    execution_epoch_ = std::move(epoch);
     callbacks_=std::move(callbacks);execution_subscription_=std::move(subscription);
     delivered_.clear(); // Undelivered Worker losses belong to the SQL, not the old Job.
     failure_=nullptr;stopped_=false;initialized_=false;dag_handoff_pending_=false;
@@ -851,7 +854,11 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         context->resource_subscription_ = context->scheduling_.subscribe_changes(context->wake_scheduler_);
     if (context->callbacks_.subscribe_execution)
         context->execution_subscription_ = context->callbacks_.subscribe_execution(
-            [wake=context->wake_scheduler_, dag=context->dag_wake_] { wake(); dag->notify(); });
+            [wake=context->wake_scheduler_, dag=context->dag_wake_, epoch=context->execution_epoch_] {
+                ++*epoch;
+                wake();
+                dag->notify();
+            });
     {
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");

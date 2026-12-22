@@ -41,6 +41,8 @@ public:
         // A definite no-admission reply may rebind this still-unexecuted
         // Attempt; its original admission deadline and retry budget remain.
         bool reselecting = false;
+        bool permit_retry_used = false;
+        std::optional<uint64_t> permit_wait;
         std::optional<SchedulingWorker> rejected_worker;
         bool submission_started = false; // true until a definite no-admission reply
         bool submission_unknown = false; // retain identity until terminal reconciliation
@@ -137,10 +139,23 @@ private:
         std::mutex mutex;
         bool open = true;
         void close() { std::lock_guard<std::mutex> lock(mutex); open=false; }
-        std::shared_ptr<void> acquire(std::shared_ptr<void> query_credit) {
-            if (!query_credit) return {};
+        // The sender may resume on an RPC thread. Remember only an empty
+        // query permit, never a closed TaskSet gate or a Worker rejection.
+        std::map<std::pair<size_t, uint32_t>, uint64_t> denied;
+        std::optional<uint64_t> take_denial(size_t index, uint32_t attempt) {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto entry = denied.extract({index, attempt});
+            if (entry.empty()) return {};
+            return entry.mapped();
+        }
+        std::shared_ptr<void> acquire(std::shared_ptr<void> query_credit, size_t index,
+                                      uint32_t attempt, uint64_t epoch) {
             std::lock_guard<std::mutex> lock(mutex);
             if (!open) return {};
+            if (!query_credit) {
+                denied[{index, attempt}] = epoch;
+                return {};
+            }
             return std::make_shared<std::shared_ptr<void>>(std::move(query_credit));
         }
     };
