@@ -1269,7 +1269,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     check_cancel();
                     const auto page=shuffle_metadata_cache.get({spec.identity.query_id,read,offset,128},check_cancel);
                     for (const auto &block : page->blocks) {
-                        if (block.empty) {require(block.sha256==fingerprint_bytes("").sha256,"invalid shared empty-block proof");continue;}
+                        if (block.empty) {require(block.sha256==empty_sha256(),"invalid shared empty-block proof");continue;}
                         blocks.push_back(block);
                     }
                     offset+=page->blocks.size();

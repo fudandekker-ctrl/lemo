@@ -133,9 +133,8 @@ public:
         std::ostringstream identity;
         identity << "shared-shuffle-v1 " << std::quoted(query) << ' ' << domain.stage << ' '
             << domain.port << ' ' << domain.exchange << ' ' << domain.buckets << ' ' << unsigned(domain.kind);
-        static const auto empty_digest = fingerprint_bytes("").sha256;
         const auto write_empty = [&](auto &stream, uint32_t bucket) {
-            stream << ' ' << bucket << " 0 0 " << empty_digest;
+            stream << ' ' << bucket << " 0 0 " << empty_sha256();
         };
         std::string empty_map_digest;
         const auto append_digest = [&](const auto &selected, const std::string &digest) {
@@ -227,17 +226,16 @@ public:
             ShuffleBlockMetadata block;
             block.identity = {selected.local.identity,selected.worker.incarnation,domain.port,
                 static_cast<uint32_t>(bucket),view->token};
-            static const auto empty_digest = fingerprint_bytes("").sha256;
             if (selected.is_compact_empty(domain.port, bucket)) {
                 block.empty = true;
-                block.sha256 = empty_digest;
+                block.sha256 = empty_sha256();
             } else {
                 const auto index = selected.output_index(domain.port, bucket);
                 const auto &output = selected.local.outputs.at(index);
                 block.file = selected.sources.at(index);
                 block.sha256 = selected.sha256.at(index);
                 block.empty = !output.rows && !output.bytes;
-                if (block.empty) require(block.sha256 == empty_digest, "invalid empty output proof");
+                if (block.empty) require(block.sha256 == empty_sha256(), "invalid empty output proof");
             }
             result.blocks.push_back(std::move(block));
         }

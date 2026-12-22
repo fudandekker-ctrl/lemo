@@ -152,10 +152,9 @@ SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, Selecte
             payload.push_back(i);
             continue;
         }
-        static const auto empty_digest = fingerprint_bytes("").sha256;
         require(output.path == std::filesystem::path("/objects") / value.sources[i].key,
             "invalid empty Shuffle output location");
-        require(value.sha256[i] == empty_digest, "invalid empty Shuffle output digest");
+        require(value.sha256[i] == empty_sha256(), "invalid empty Shuffle output digest");
         const auto port = std::find_if(spec.output_ports.begin(), spec.output_ports.end(),
             [&](const auto &entry) { return entry.port == output.port; });
         auto &bitmap = empty->ports_[output.port];
@@ -265,11 +264,10 @@ std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};
     if (producer->is_compact_empty(ref.port, ref.partition)) {
-        static const auto empty_digest = fingerprint_bytes("").sha256;
         const auto object = remote_task_key(producer->local.identity) + output_suffix(ref.port, ref.partition);
         return TrackedOutputBlock{producer->local.identity,
             {ref.partition, std::filesystem::path("/objects") / object, 0, 0, ref.port},
-            {producer->worker.endpoint, object, 0, {}, {}, InputOrigin::ExchangeOutput}, empty_digest, epoch_};
+            {producer->worker.endpoint, object, 0, {}, {}, InputOrigin::ExchangeOutput}, empty_sha256(), epoch_};
     }
     const auto index=producer->output_index(ref.port,ref.partition);
     return TrackedOutputBlock{producer->local.identity,producer->local.outputs.at(index),producer->sources.at(index),producer->sha256.at(index),epoch_};

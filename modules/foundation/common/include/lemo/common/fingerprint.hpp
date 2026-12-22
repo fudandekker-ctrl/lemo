@@ -34,6 +34,11 @@ private:
 };
 // Fingerprint deterministic metadata before reserving/publishing its immutable object.
 FileFingerprint fingerprint_bytes(std::string_view bytes);
+// Empty payloads have one content digest, independent of their partition or owner.
+inline const std::string &empty_sha256() {
+    static const auto digest = fingerprint_bytes("").sha256;
+    return digest;
+}
 // Streams a stable regular file using bounded memory; rejects symlink/FIFO inputs.
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
 // Checks before opening, before each at-most-64 KiB read (including EINTR

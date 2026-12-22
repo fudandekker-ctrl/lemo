@@ -356,7 +356,7 @@ struct ParquetOutputWriter::Impl {
             auto &bucket = buckets[index];
             while (!bucket.pending.empty()) flush_batch(index);
             if(omit_empty && !bucket.global) {
-                result.push_back({0,0,fingerprint_bytes("").sha256,{}});continue;
+                result.push_back({0,0,empty_sha256(),{}});continue;
             }
             open(index); // Legacy/final outputs retain schema-bearing empty files.
             if (!buffered) {

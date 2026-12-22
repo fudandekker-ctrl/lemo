@@ -460,7 +460,7 @@ std::vector<OutputFile> finish_native_storage(DuckDBExecutor &executor, const Ta
         executor.check_stopped();
         const auto name = output_suffix(port.port, bucket).substr(1) + ".duckdb";
         OutputFile output{bucket, committed / name, counts[bucket], 0, port.port};
-        auto digest = fingerprint_bytes("").sha256;
+        std::string digest;
         if (output.rows) {
             const auto local = temporary / name;
             ShuffleDatabase file(executor, local, staging + "_out");
@@ -472,7 +472,7 @@ std::vector<OutputFile> finish_native_storage(DuckDBExecutor &executor, const Ta
             output.bytes = receipt.bytes;
             output.format = ShuffleFormat::DuckDB;
             digest = std::move(receipt.sha256);
-        }
+        } else digest = empty_sha256();
         if (hashes) hashes->push_back(digest);
         if (blocks) blocks->push_back({output.bytes ? output.path : fs::path{}, 0, output.bytes, false, digest});
         result.push_back(std::move(output));
@@ -579,7 +579,6 @@ std::vector<OutputFile> finish_native_shuffle_copy(DuckDBExecutor &executor, con
             if (parts.size()>1) output.parquet_parts.push_back(bytes);
         }
         validate_parquet_parts(output.parquet_parts,output.bytes);
-        auto digest=fingerprint_bytes("").sha256;
         if (parts.size()==1) fs::rename(parts.front(),local);
         if (parts.size()>1) {
             std::ofstream packed(local,std::ios::binary);
@@ -596,11 +595,12 @@ std::vector<OutputFile> finish_native_shuffle_copy(DuckDBExecutor &executor, con
             packed.close();
             if (!packed) throw std::runtime_error("cannot close packed Shuffle output");
         }
+        std::string digest;
         if (!parts.empty()) {
-            const auto receipt=fingerprint_local_file(local,[&] { executor.check_stopped(); });
+            auto receipt=fingerprint_local_file(local,[&] { executor.check_stopped(); });
             if (receipt.bytes!=output.bytes) throw std::runtime_error("native COPY file size changed");
-            digest=receipt.sha256;
-        }
+            digest = std::move(receipt.sha256);
+        } else digest = empty_sha256();
         if (hashes) hashes->push_back(digest);
         if (blocks) blocks->push_back({parts.empty()?fs::path{}:output.path,0,output.bytes,false,digest});
         results.push_back(std::move(output));

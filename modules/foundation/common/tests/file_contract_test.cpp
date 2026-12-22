@@ -12,6 +12,7 @@ constexpr auto abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2
 constexpr auto empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 TEST_F(FoundationFile, FixedShaVectorsAcrossStreamingAndChunkBoundary) {
     EXPECT_EQ(lemo::fingerprint_bytes("").sha256, empty);
+    EXPECT_EQ(lemo::empty_sha256(), empty);
     EXPECT_EQ(lemo::fingerprint_bytes("abc").sha256, abc);
     lemo::FingerprintStream stream; stream.append(nullptr, 0); stream.append("a", 1); stream.append("bc", 2);
     auto digest = stream.finish();

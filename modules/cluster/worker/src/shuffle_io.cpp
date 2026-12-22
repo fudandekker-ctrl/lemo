@@ -51,7 +51,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
         check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
         if(empty_shuffle_output(spec,output)) {
             if(!block.file.empty() || block.offset || block.bytes || block.segmented || block.segments ||
-                block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
+                block.sha256!=empty_sha256() || block.sha256!=written_hashes[i])
                 throw std::runtime_error("invalid empty Shuffle receipt");
             continue;
         }

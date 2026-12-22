@@ -76,7 +76,7 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
         const auto &block=reader.record_->output_blocks_.at(i);
         check_cancelled();
         if(!file.rows && !file.bytes && block.file.empty()) {
-            require(block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
+            require(block.sha256==empty_sha256(),"invalid empty Shuffle receipt");
             hashes.push_back(block.sha256);continue;
         }
         if(block.buffer) {

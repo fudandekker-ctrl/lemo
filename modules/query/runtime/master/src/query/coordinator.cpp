@@ -511,11 +511,10 @@ struct NetworkCoordinator::Impl {
                 if (empty && empty->ports().count(port)) {
                     const auto buckets = empty->ports().at(port).buckets;
                     if (buckets > 64 - domain.blocks.size()) return {};
-                    static const auto empty_digest = fingerprint_bytes("").sha256;
                     for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
                         if (empty->contains(port, bucket))
                             domain.blocks.push_back({selected->local.identity, selected->worker.incarnation, port,
-                                bucket, {}, empty_digest, true});
+                                bucket, {}, empty_sha256(), true});
                         else if (!append(selected->output_index(port, bucket))) return {};
                     }
                 } else {
@@ -753,7 +752,7 @@ struct NetworkCoordinator::Impl {
                         const auto offset = selected.output_index(ref.port,ref.partition);
                         const auto &output=selected.local.outputs.at(offset);
                         if(!output.rows && !output.bytes) {
-                            check(selected.sha256.at(offset)==fingerprint_bytes("").sha256,"empty Shuffle proof mismatch");
+                            check(selected.sha256.at(offset)==empty_sha256(),"empty Shuffle proof mismatch");
                             request.spec.inputs.push_back({{},0,{},true});request.files.push_back({});continue;
                         }
                         file = selected.sources.at(offset);
