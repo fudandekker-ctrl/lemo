@@ -385,12 +385,17 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         auto &region = frame.region;
         auto &path = frame.path;
         region.root = current;
-        // Sort and Limit can share one source chain. Only inspect it when
-        // needed, and keep the result local to this root occurrence.
+        // CollectLimit, Sort/Limit and leaf identity checks inspect the same
+        // root. Cache both hits and misses only for this occurrence.
+        std::optional<RDD> partition_source;
+        const auto partition_input = [&]() -> const RDD & {
+            if (!partition_source) partition_source = find_native_partition_input(*current);
+            return *partition_source;
+        };
         std::optional<bool> source_chain;
         const auto has_source_chain = [&] {
             if (!source_chain)
-                source_chain = bool(find_native_partition_input(*current) || find_native_one_row_input(*current));
+                source_chain = bool(partition_input() || find_native_one_row_input(*current));
             return *source_chain;
         };
         auto boundary=current;auto physical=current->region();
@@ -414,7 +419,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 physical=physical->children()[0];boundary=coalesced->parent();continue;
             }
             if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary);
-                    collect && boundary==current && find_native_partition_input(*collect)) {
+                    collect && boundary==current && partition_input()) {
                 require(boundary==current && region.steps.empty(), "source Collect must be its actual phase root");
                 const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(physical);
                 require(bool(actual), "source Collect lost its actual physical phase");
@@ -494,7 +499,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 "native empty branch must retain its actual independent core");
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
-            require(find_native_partition_input(*current)==range && frame.parents.empty() &&
+            require(partition_input()==range && frame.parents.empty() &&
                 range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
             // Each narrow RDD owns a detached copy of its physical subtree.
@@ -522,7 +527,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 frame.parents = {same_scope(range)};
             }
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
-            require((find_native_partition_input(*current)==local || local->slice_count()==0) && frame.parents.empty() &&
+            require((partition_input()==local || local->slice_count()==0) && frame.parents.empty() &&
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
                 "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
