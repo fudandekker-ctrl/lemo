@@ -623,7 +623,7 @@ struct RegisteredPair {
 
 void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQuery &query,
                  const std::string &mode, const fs::path &output, DuckDBExecutor &oracle,
-                 const std::string &expected, uint64_t rows, std::string &baseline, std::string &id) {
+                 const std::string &expected, uint64_t rows, std::string &baseline, std::string &id, bool measure = false) {
     const auto started = std::chrono::steady_clock::now();
     id = frontend.submit_plan(2, "postgres", query);
     ASSERT_TRUE(eventually([&] {
@@ -632,8 +632,9 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     }));
     const auto result = frontend.query_artifact(id);
     ASSERT_EQ(result.state(), "succeeded") << result.detail();
+    const auto ready = std::chrono::steady_clock::now();
     std::cout << mode << " foreground_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - started).count() << std::endl;
+        ready - started).count() << std::endl;
     const auto live = frontend.observe();
     std::string plan;
     for (const auto &entry : live.queries())
@@ -641,8 +642,23 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     ASSERT_FALSE(plan.empty());
     if (baseline.empty()) baseline = plan;
     EXPECT_EQ(plan, baseline);
+    const auto download = std::chrono::steady_clock::now();
     NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
-    frontend.release_query(id);
+    if (measure) {
+        const auto end = std::chrono::steady_clock::now();
+        std::cout << "d06_sample " << mode << " " << id << " "
+                  << std::chrono::duration_cast<std::chrono::nanoseconds>(ready - started).count() << " "
+                  << std::chrono::duration_cast<std::chrono::nanoseconds>(end - download).count() << std::endl;
+    }
+    ASSERT_TRUE(eventually([&] {
+        try {
+            frontend.release_query(id);
+            return true;
+        } catch (const WorkerBusy &busy) {
+            if (std::string(busy.what()) != "query release registry busy; retry the same query") throw;
+            return false;
+        }
+    }));
     const auto actual = "SELECT * FROM read_parquet(" + sql_string(output.string()) + ")";
     EXPECT_EQ(oracle.query(actual).rows, rows);
     EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
@@ -1036,6 +1052,148 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
         }
         EXPECT_EQ(scan_stages, 1u);
         EXPECT_EQ(tasks, expected_tasks);
+    }
+    client.commit_read_transaction(table, read.transaction_id);
+    directory.success = !testing::Test::HasFailure();
+}
+
+TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    // Same two files and group memberships for both spacings. Each task owns one file.
+    const std::vector<std::string> columns{"dense_repeat", "sparse_repeat", "dense_unique", "sparse_unique"};
+    Schema schema;
+    for (uint32_t i = 0; i < columns.size(); ++i)
+        schema.push_back({i + 1, columns[i], {TypeKind::BigInt}});
+    const auto head = seed_files(client, table, oracle, schema, 4096, [](uint32_t) {
+        return "SELECT i%257 AS dense_repeat, (i%257)*1000003 AS sparse_repeat, "
+               "i AS dense_unique, i*1000003 AS sparse_unique FROM range(4096) t(i)";
+    });
+    const auto read = client.begin_read_transaction(table, "decision", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 2u);
+    const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
+                      sql_string(read.files.back()) + "])";
+    std::map<std::string, std::string> plans;
+    std::map<std::string, uint64_t> estimates;
+    // Collect once, then reverse the P07 order with maintenance disabled.
+    for (unsigned pass = 0; pass <= 4; ++pass) {
+        const std::string mode = pass == 2 || pass == 3 ? "off" : "on";
+        const auto root = directory.path / std::to_string(pass);
+        fs::create_directories(root);
+        const auto log = root / "master.log";
+        ServiceProcess master;
+        const auto address = master.launch(log, "coordinator=", {
+            master_binary, "master", "127.0.0.1:0", (root / "master").string(),
+            "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+            "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", "100",
+            "--query-source-small-file-packing-enabled", "off", "--query-aqe-enabled", "off",
+            "--query-state-aggregates-enabled", mode, "--master-ndv-observation-enabled", "on",
+            "--master-auto-ndv-enabled", pass ? "off" : "on"});
+        ClusterClient frontend(address, 5000);
+        RegisteredPair workers(root, address);
+        ASSERT_TRUE(workers.ready(frontend));
+        const auto all = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
+        std::map<std::string, std::string> requests;
+        for (size_t i = 0; i < columns.size(); ++i) {
+            const auto &name = columns[i];
+            SCOPED_TRACE(name + mode);
+            auto query = all;
+            auto &block = query.native_blocks.front();
+            const auto key = test::query_column(query, 1, name);
+            block.aggregation = true;
+            block.groups = {key};
+            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+            test::query_outputs(query, {{name, key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            validate_native_query(query);
+            const auto expected = "SELECT " + name + ", count(*)" + from + " GROUP BY " + name;
+            const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+            for (unsigned round = 0; round <= (pass ? 5u : 0u); ++round) {
+                std::unique_ptr<RpcTraceContext> trace;
+                if (round == 5) trace = std::make_unique<RpcTraceContext>("00-" + trace_id + "-abababababababab-01");
+                const auto label = std::to_string(pass) + "-" + mode + "-" + name + "-" + std::to_string(round);
+                std::string id;
+                ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, label, root / (label + ".parquet"),
+                    oracle, expected, i < 2 ? 257 : 4096, plans[mode + name], id, pass != 0));
+                ASSERT_TRUE(requests.emplace(id, name).second);
+            }
+        }
+        if (!pass) {
+            for (uint32_t field = 1; field <= columns.size(); ++field) {
+                MetadataClient::FileNdvBatch batch{field};
+                ASSERT_TRUE(eventually([&] {
+                    return client.lookup_ndv(read, ndv_engine_version(), {field}, 1000, {}, &batch) &&
+                        batch.files.size() == 2 && batch.files[0].sample && batch.files[1].sample;
+                }));
+                const auto &name = columns[field - 1];
+                const auto point = batch.files[0].sample->estimate;
+                ASSERT_EQ(point, batch.files[1].sample->estimate);
+                ASSERT_EQ(oracle.query("SELECT count(*)" + from + " HAVING least(4096, approx_count_distinct(" +
+                    name + "))=" + std::to_string(point)).rows, 1u);
+                if (field <= 2) EXPECT_LT(point, 2048u);
+                else EXPECT_GT(point, 2048u);
+                estimates[name] = point;
+            }
+            ASSERT_TRUE(master.stop());
+            continue;
+        }
+        ASSERT_TRUE(master.stop());
+        std::ifstream logs(log);
+        ASSERT_TRUE(logs);
+        std::set<std::string> producers, details, selections;
+        for (std::string line; std::getline(logs, line);) {
+            if (line.find("\"event\":\"partial_task_estimate\"") != line.npos) {
+                ASSERT_EQ(mode, "on");
+                for (size_t i = 0; i < columns.size(); ++i) {
+                    const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+                    if (line.find("\"trace_parent\":\"00-" + trace_id + "-") == line.npos) continue;
+                    const auto point = estimates.at(columns[i]);
+                    EXPECT_NE(line.find("\"reason\":\"file-ndv\""), line.npos);
+                    EXPECT_NE(line.find("\"upper_rows\":4096,"), line.npos);
+                    EXPECT_NE(line.find("\"estimated_rows\":" + std::to_string(point) + ","), line.npos);
+                    EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * point) + "}"), line.npos);
+                    for (unsigned task : {0u, 1u})
+                        if (line.find("\"scan_partition\":" + std::to_string(task) + ",") != line.npos)
+                            EXPECT_TRUE(details.insert(columns[i] + std::to_string(task)).second);
+                }
+                std::cout << "d06_task " << line << std::endl;
+            }
+            if (line.find("\"event\":\"selected_hash_exchange\"") != line.npos) {
+                EXPECT_NE(line.find("\"reason\":\"selected\""), line.npos);
+                EXPECT_NE(line.find("\"selected_maps\":2,"), line.npos);
+                for (size_t i = 0; i < columns.size(); ++i) {
+                    const auto trace_id = std::string(30, 'a') + std::to_string(pass * 10 + i);
+                    if (line.find("\"trace_parent\":\"00-" + trace_id + "-") == line.npos) continue;
+                    EXPECT_TRUE(selections.insert(columns[i]).second);
+                    const auto rows = mode == "on" && i < 2 ? 514 : 8192;
+                    EXPECT_NE(line.find("\"rows\":" + std::to_string(rows) + ","), line.npos);
+                }
+                std::cout << "d06_event " << line << std::endl;
+            }
+            if (line.find("\"event\":\"query_state\"") != line.npos ||
+                line.find("\"event\":\"partial_shuffle_bytes\"") != line.npos)
+                std::cout << "d06_event " << line << std::endl;
+            if (line.find("\"event\":\"stage_state\"") == line.npos ||
+                line.find("\"state\":\"completed\"") == line.npos) continue;
+            std::cout << "d06_stage " << line << std::endl;
+            EXPECT_NE(line.find("\"failed_attempts\":0"), line.npos);
+            EXPECT_NE(line.find("\"retried_attempts\":0"), line.npos);
+            if (line.find("\"stage_id\":1,") == line.npos) continue;
+            // submit_plan returns the request ID. Execution gets a separate query ID.
+            for (const auto &[id, name] : requests) {
+                if (line.find("\"request_id\":\"" + id + "\"") == line.npos) continue;
+                EXPECT_TRUE(producers.insert(id).second);
+                const auto rows = mode == "on" && name.find("repeat") != name.npos ? 514 : 8192;
+                EXPECT_NE(line.find("\"round_selected_tasks\":2,"), line.npos);
+                EXPECT_NE(line.find("\"round_output_rows\":" + std::to_string(rows) + ","), line.npos);
+            }
+        }
+        EXPECT_EQ(selections.size(), columns.size());
+        EXPECT_EQ(producers.size(), requests.size());
+        EXPECT_EQ(details.size(), mode == "on" ? 8u : 0u);
     }
     client.commit_read_transaction(table, read.transaction_id);
     directory.success = !testing::Test::HasFailure();
