@@ -677,15 +677,18 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 return !old || worker.endpoint.str()!=old->endpoint.str() || worker.incarnation!=old->incarnation ||
                     worker.registration!=old->registration;
             };
-            const auto native_copy_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
-            const bool multipart=(native_copy_setting && std::string(native_copy_setting)=="1") ||
-                std::any_of(request.files.begin(),request.files.end(),[](const auto &file) { return !file.parquet_parts.empty(); });
+            // File formats belong to this request, independent of how many
+            // candidates we inspect during placement or busy reselection.
             const auto *native_storage = lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED");
-            const auto protocol_ok=[&](uint32_t version) {
-                if ((native_storage && std::string_view(native_storage) == "1") ||
-                    std::any_of(request.files.begin(), request.files.end(),
-                        [](const auto &file) { return file.format == ShuffleFormat::DuckDB; }))
-                    return version >= 14;
+            const bool needs_duckdb = (native_storage && std::string_view(native_storage) == "1") ||
+                std::any_of(request.files.begin(), request.files.end(),
+                    [](const auto &file) { return file.format == ShuffleFormat::DuckDB; });
+            const auto *native_copy = lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
+            const bool multipart = !needs_duckdb && ((native_copy && std::string_view(native_copy) == "1") ||
+                std::any_of(request.files.begin(), request.files.end(),
+                    [](const auto &file) { return !file.parquet_parts.empty(); }));
+            const auto protocol_ok = [&](uint32_t version) {
+                if (needs_duckdb) return version >= 14;
                 if (multipart) return version>=13;
                 return request.shuffle_reads.empty() || !version || version>=12;
             };
