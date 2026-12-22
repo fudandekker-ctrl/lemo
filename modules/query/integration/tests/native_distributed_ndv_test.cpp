@@ -820,13 +820,23 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         return "SELECT " + projection + " FROM range(" + std::to_string(task * 4096) + "," +
                std::to_string((task + 1) * 4096) + ") t(i)";
     });
-    const auto read = client.begin_read_transaction(table, "distribution-proof", 0, head.table_id);
+    auto read = client.begin_read_transaction(table, "distribution-proof", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 2u);
     const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
                       sql_string(read.files.back()) + "])";
     const auto lookup = [&] { return client.lookup_ndv(read, ndv_engine_version(), fields, 1000); };
     std::string one_plan, all_plan;
-    for (const std::string mode : {"disabled", "cold", "both"}) {
+    std::map<std::string, std::string> group_plans;
+    MetadataClient::NdvBatch warm;
+    for (const std::string mode : {"disabled", "cold", "both", "invalidated"}) {
+        if (mode == "invalidated") {
+            client.add_nullable_column({table, "invalidate", head.table_id, head.metadata,
+                                        head.schema_id, "note", {TypeKind::Varchar}});
+            ASSERT_FALSE(lookup());
+            client.commit_read_transaction(table, read.transaction_id);
+            read = client.begin_read_transaction(table, "new-head", 0, head.table_id);
+            ASSERT_FALSE(warm.empty());
+        }
         const auto root = directory.path / mode;
         fs::create_directories(root);
         const auto log = root / "master.log";
@@ -846,6 +856,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         struct Trial {
             std::string id, name;
             size_t columns, hits;
+            uint32_t group_key = 0;
         };
         std::vector<Trial> trials;
         const auto run = [&](bool batch, size_t hits, const std::string &name) {
@@ -857,14 +868,14 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         };
         const auto initial = lookup();
         ASSERT_TRUE(initial && initial->empty());
-        ASSERT_NO_FATAL_FAILURE(run(false, 0, "single"));
+        if (mode != "invalidated") ASSERT_NO_FATAL_FAILURE(run(false, 0, "single"));
         if (mode == "both") {
             ASSERT_TRUE(eventually([&] {
                 const auto first = lookup();
                 return first && first->size() == 1 && first->count(1);
             }));
         }
-        ASSERT_NO_FATAL_FAILURE(run(true, mode == "both" ? 1 : 0, "batch"));
+        if (mode != "invalidated") ASSERT_NO_FATAL_FAILURE(run(true, mode == "both" ? 1 : 0, "batch"));
         if (mode == "both") {
             ASSERT_TRUE(eventually([&] {
                 const auto full = lookup();
@@ -878,10 +889,37 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                 }
             }
         }
+        const auto group = [&](uint32_t id, bool filtered) {
+            const auto &profile = profiles.at(id - 1);
+            const auto &column = profile.name;
+            const auto name = filtered ? "filtered" : "group-" + column;
+            auto query = all;
+            auto &block = query.native_blocks.front();
+            const auto key = test::query_column(query, 1, column);
+            block.aggregation = true;
+            block.groups = {key};
+            if (filtered) block.filter = comparison_expression(">", key, integer_expression(1));
+            test::query_outputs(query, {{column, key}});
+            validate_native_query(query);
+            Trial trial{"", mode + "-" + name, 1, mode == "both" ? 1u : 0u, filtered ? 0u : id};
+            const auto expected = "SELECT " + column + from + (filtered ? " WHERE low_card > 1" : "") +
+                                  " GROUP BY " + column;
+            const auto rows = filtered ? 2u : profile.distinct + (profile.non_null < 8192);
+            std::string new_plan;
+            verify_read(frontend, address, query, trial.name, root / (name + ".parquet"), oracle,
+                        expected, rows, mode == "invalidated" ? new_plan : group_plans[name], trial.id);
+            trials.push_back(trial);
+        };
+        for (auto id : fields) {
+            ASSERT_NO_FATAL_FAILURE(group(id, false));
+            if (mode == "invalidated") break;
+        }
+        ASSERT_NO_FATAL_FAILURE(group(1, true));
         ASSERT_TRUE(master.stop());
         const auto cached = lookup();
         ASSERT_TRUE(cached);
         ASSERT_EQ(cached->size(), mode == "both" ? fields.size() : 0u);
+        if (mode == "both") warm = *cached;
         std::ifstream logs(log);
         ASSERT_TRUE(logs);
         std::vector<std::string> events;
@@ -909,10 +947,24 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                     std::cout << "ndv_trial " << trial.name << " " << line << std::endl;
                     continue;
                 }
-                for (uint32_t id = 1; id <= trial.columns; ++id) {
+                EXPECT_EQ(line.find("\"group_baseline\":\"missing_column_stats\"") != line.npos, trial.group_key != 0);
+                if (!trial.group_key || !trial.hits) {
+                    EXPECT_EQ(line.find("estimated_groups"), line.npos);
+                    EXPECT_EQ(line.find("null_group"), line.npos);
+                } else {
+                    const auto &profile = profiles.at(trial.group_key - 1);
+                    const uint64_t extra = profile.non_null < 8192;
+                    const auto estimate = cached->at(trial.group_key).estimate + extra;
+                    EXPECT_NE(line.find("\"null_group\":" + std::to_string(extra) + ","), line.npos);
+                    EXPECT_NE(line.find("\"estimated_groups\":" + std::to_string(estimate) + ","), line.npos);
+                    std::cout << "ndv_group " << profile.name << " actual=" << profile.distinct + extra
+                              << " " << line << std::endl;
+                }
+                for (auto id : fields) {
+                    if (trial.group_key ? id != trial.group_key : id > trial.columns) continue;
                     if (line.find("\"field_id\":" + std::to_string(id) + ",") == line.npos) continue;
                     EXPECT_TRUE(observed.insert(id).second);
-                    if (id <= trial.hits) {
+                    if (trial.group_key ? trial.hits != 0 : id <= trial.hits) {
                         EXPECT_NE(line.find("\"reason\":\"hit\""), line.npos);
                         EXPECT_NE(line.find("\"approx_ndv\":" + std::to_string(cached->at(id).estimate) + "}"), line.npos);
                     } else {
@@ -925,12 +977,10 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             EXPECT_EQ(observed.size(), trial.columns);
         }
     }
-    const auto cached = lookup();
-    ASSERT_TRUE(cached);
     for (const auto id : fields) {
         const auto &profile = profiles.at(id - 1);
         SCOPED_TRACE(profile.name);
-        const auto sample = cached->at(id);
+        const auto sample = warm.at(id);
         EXPECT_EQ(sample.rows, 8192u);
         EXPECT_EQ(sample.non_null, profile.non_null);
         const auto &column = profile.name;

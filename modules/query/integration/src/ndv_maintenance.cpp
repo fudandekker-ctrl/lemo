@@ -313,6 +313,26 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
 
+// A complete table sample describes the grouping input only for a direct scan.
+// ndv_demands has already validated the key against the fixed schema and snapshot.
+static std::optional<uint32_t> observed_group_key(const NativeQuery &query, const TableCatalog &fixed,
+                                                  const std::vector<NdvDemand> &demands) {
+    if (query.native_root != 1 || query.native_blocks.size() != 1 || !query.relational ||
+        query.relational->relations.size() != 1 || demands.empty() || !demands.front().key) return {};
+    const auto &block = query.native_blocks.front();
+    if (block.kind != NativeQueryKind::Select || !block.aggregation || block.groups.size() != 1 ||
+        block.inputs.size() != 1 || block.joins.size() != 1 || block.joins.front().condition ||
+        block.filter || block.having || !block.grouping_sets.empty() || block.distinct ||
+        !block.distinct_on.empty() || !block.windows.empty() || !block.subqueries.empty() ||
+        block.project_set_size() || block.has_slice || block.limit || block.offset ||
+        block.limit_expression || block.offset_expression || block.is_cte_definition()) return {};
+    const auto &input = block.inputs.front();
+    if (input.sample || input.lateral || input.series_size()) return {};
+    const auto source = fixed.find(query.relational->relations.front().table);
+    if (source == fixed.end() || source->second.statistics) return {};
+    return demands.front().field;
+}
+
 void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
                  const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
                  const CancellationContext &cancel) {
@@ -337,6 +357,7 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
     }
     const auto demands = ndv_demands(query, fixed, bindings);
     if (demands.empty()) return;
+    const auto group_key = observed_group_key(query, fixed, demands);
     size_t selected = 0;
     for (const auto &demand : demands) {
         if (selected == 64) break;
@@ -381,6 +402,15 @@ void observe_ndv(const Endpoint &endpoint, const NativeQuery &query, const Table
                     .field("field_id", uint64_t(field)).field("version", version)
                     .field("reason", sample ? "hit" : reason);
                 if (failed_at_budget) record.field("budget_exhausted", uint64_t(*failed_at_budget));
+                if (group_key == field) {
+                    record.field("group_baseline", "missing_column_stats");
+                    if (sample) {
+                        // Validated lookup guarantees estimate <= non_null <= rows.
+                        const uint64_t null_group = sample->non_null < sample->rows;
+                        record.field("null_group", null_group)
+                            .field("estimated_groups", std::min(sample->rows, sample->estimate + null_group));
+                    }
+                }
                 if (sample) record.field("rows", sample->rows).field("non_null", sample->non_null)
                     .field("approx_ndv", sample->estimate);
                 emit_log(std::cerr, std::move(record));

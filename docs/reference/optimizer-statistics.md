@@ -74,7 +74,7 @@
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
 | N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
 | N06 自动维护 | [已完成（本地，默认关闭）](#ndv-maintenance) | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
-| N07 规划消费 | [观测与六列对照已完成，决策待验证](#ndv-distributions) | 已比较整表字段的覆盖率、误差与读取成本。下一步验证单键聚合分组数估计，再逐项评估其他决策 |
+| N07 规划消费 | [单键分组观测已完成，决策待验证](#ndv-single-group) | 已对照六列的统计覆盖率、读取成本、估计与实测分组数。尚未用于计划选择 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
 
@@ -210,7 +210,27 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 原始观测与制品摘要在同一报告目录的 `distributions.log` 和 `ndv.sha256`。首次运行 `20261222T031216Z-6a38a08f` 的分布对照通过，原 AllNull 夹具在 Worker 拒绝接纳后仍绑定原节点而等待超时。修订夹具后以真实注册表核对同一 Attempt 释放后可改选另一节点，17 例全部通过。未调整生产调度或超时。
 
-**决策边界。** 五轮数据只描述这台机器上的热缓存观测成本，未测多表并发、冷启动分位数或计划收益。六列均为单列 NDV，不能推导联合 NDV。下一步建议只对完整输入、无过滤、直接单键 GROUP BY 做分组数对照，按 NULL 是否存在补一组。用实际分组数复核后再讨论是否影响计划，继续保持 D01、Join、AQE 不变。
+**决策边界。** 五轮数据只描述这台机器上的热缓存观测成本，未测多表并发、冷启动分位数或计划收益。六列均为单列 NDV，不能推导联合 NDV。
+
+<a id="ndv-single-group"></a>
+#### N07 第三阶段，单键 GROUP BY 分组数观测
+
+在原观测开关下复用同一次批量读取。仅处理单表整表扫描、单查询块、直接 BIGINT 列分组且固定来源无表统计的情形。WHERE、采样、Join、表达式键、多键、分组集、SELECT DISTINCT、窗口、子查询、HAVING 和切片均排除。聚合函数自身的 FILTER 和 DISTINCT 不改变分组键集合，聚合参数中引用的其他列只做原有列观测。
+
+- **现有估计**。受管来源有输入行数，缺少分组列的去重数和 NULL 计数。[Catalyst 回退](../../modules/query/catalyst/src/plans/logical/logical_plan_visitors.cpp)只估算字节数。观测器在编译前根据输入事实记录 `group_baseline=missing_column_stats`，没有可比较的旧分组数，也不将输入行数当作分组数。
+- **候选估计**。参考 Spark 4.0.1 [AggregateEstimation.estimate](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/AggregateEstimation.scala#L31) 和 [AggregateEstimationSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/statsEstimation/AggregateEstimationSuite.scala) 的单列规则。仅命中时在分组键的 `ndv_observation` 中记录 `null_group = (non_null < rows ? 1 : 0)` 和 `estimated_groups = min(rows, approx_ndv + null_group)`。缺失、失效或读取失败只记原因。未运行上游测试。Lemo 使用近似值，仅写日志，不回填 Catalyst 或改变 D01、Join、Shuffle 和 AQE。
+- **实测分组数**。本地 Release `20261222T032704Z-ebad4bce` 复用[六列夹具](#ndv-distributions)。以分布定义核对双 Worker 最终输出行数，并与 DuckDB 对相同文件执行 GROUP BY 的结果双向做 EXCEPT ALL。原始记录见报告目录 `ndv-groups.log`，制品校验值见 `ndv.sha256`。
+
+| 分组键 | NULL 组 | 估计组数 | 实测组数 | 相对误差 |
+|---|---:|---:|---:|---:|
+| 低基数 | 0 | 4 | 4 | 0% |
+| 稀疏 | 0 | 4290 | 4096 | +4.74% |
+| 倾斜 | 0 | 401 | 393 | +2.04% |
+| 大量 NULL | 1 | 65 | 65 | 0% |
+| 常数 | 0 | 1 | 1 | 0% |
+| 全 NULL | 1 | 1 | 1 | 0% |
+
+同一表版本下，关闭、冷缓存和热缓存三组的六条分组查询及一条过滤对照，执行计划描述逐条一致。关闭无事件，冷缓存无估计，过滤对照热缓存仍无分组估计。新增可空列后旧读取失效，新版本低基数分组查询未命中，仍正确返回四组。不同表版本之间未比较计划。以上结果仅支持观测，未测计划收益。按 [D06 重开条件](adaptive-decisions.md#aggregate-stages)，下一步先核对任务内分组数和聚合状态字节数。全局分组数无法单独预测局部聚合收益。
 
 ## 固定来源到 DuckDB 的列范围交接
 
