@@ -176,10 +176,9 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     }
     auto checked = computation_;
     std::optional<uint32_t> sample_partition;
-    if (const auto &region = checked->region())
-        for (const auto &node : region->nodes) if (is_native_sample(node.fragment)) {
-            const auto spec = decode_native_sample(node.fragment).sample;
-            require(context->partition_id() >= 0 && uint32_t(context->partition_id()) < spec.partitions,
+    if (checked->region())
+        for (const auto &child : checked->children()) if (const auto &spec = child->sample()) {
+            require(context->partition_id() >= 0 && uint32_t(context->partition_id()) < spec->partitions,
                 "Sample TaskContext has a foreign Partition");
             sample_partition = uint32_t(context->partition_id());
         }

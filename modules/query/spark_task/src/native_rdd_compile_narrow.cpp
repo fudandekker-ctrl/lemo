@@ -128,9 +128,9 @@ NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD
     const auto proof = retain_native_row_domains(plan.root, *binder); layout->validate_native(rdd, *plan.root, proof);
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     for (const auto &field : layout->storage_schema()) plan.names.emplace_back(field.name);
-    auto body = native_task_fragment(serialize_native_fragment(connection, plan), {source}, layout->storage_schema());
-    auto checked = make_task_computation_base(make_native_sample(body,
-        {sample->upper_bound(), sample->seed(), uint32_t(rdd.get_num_partitions())}));
+    auto body = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {source}, layout->storage_schema());
+    auto checked = make_native_sample_base(body,
+        {sample->upper_bound(), sample->seed(), uint32_t(rdd.get_num_partitions())});
     return {std::move(checked), 1, {{0,1}}, std::move(layout)};
 }
 
@@ -193,7 +193,7 @@ NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, 
         "Expand consumer must read its exact complete producer schema");
     const auto identity = uint32_t(region.nodes.size() + 1);
     region.nodes.push_back({identity, output, {{output.sources[0].port, input_node, 0, {}}}});
-    if (is_native_sample(output) && decode_native_sample(output).sample.partitions) {
+    if (const auto &sample = consumer.computation->sample(); sample && sample->partitions) {
         region.version = 4; region.nodes.back().partition_id = 0;
         region.nodes.back().computation_identity = identity;
     }

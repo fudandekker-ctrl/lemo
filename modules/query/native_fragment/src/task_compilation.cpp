@@ -23,12 +23,6 @@ bool wire_type_matches(const DataType &wire,const d::LogicalType &type) {
     return decode_duckdb_type(wire).EqualsIncludingCollation(native_boundary_storage_type(type));
 }
 
-std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const NativeTaskFragment &fragment) {
-    if (is_native_sample(fragment)) return task_sources(connection, decode_native_sample(fragment).input);
-    TaskFragmentReader reader(connection, fragment);
-    return reader.sources();
-}
-
 const std::vector<NativeFragmentSource> &TaskFragmentReader::sources() & {
     const auto &fragment = task_;
     const auto &layout = read_layout();

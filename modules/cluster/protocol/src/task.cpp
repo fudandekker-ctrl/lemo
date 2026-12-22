@@ -472,12 +472,12 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
     if (!fragment_ || !same_native_task_fragment(*fragment_,*spec.native_fragment))
         fragment_ = *spec.native_fragment;
 }
+static NativeSampleSpec check_sample(const NativeTaskFragment &fragment, CheckedChildren &children);
 static void check_tail(const NativeTaskFragment &fragment, CheckedChildren &children);
 static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
     if (is_native_sample(fragment)) {
-        const auto program = decode_native_sample(fragment);
-        require(same_native_task_fragment(make_native_sample(program.input, program.sample), fragment),
-            "Sample envelope changed its input schema or capabilities");
+        CheckedChildren children;
+        check_sample(fragment, children);
         return;
     }
     if (is_native_tail(fragment)) {
@@ -1077,8 +1077,16 @@ static void validate_region_child_format(uint32_t version, uint32_t format) {
     require(format>=1 && format!=26 && format!=43 && format!=44 && format!=47 && format!=48,"nested region is forbidden");
 }
 
+static NativeSampleSpec read_sample_controls(std::istream &in) {
+    field(in, "bernoulli_sample_v1");
+    NativeSampleSpec spec;
+    require(bool(in >> spec.fraction >> spec.seed), "invalid Sample controls");
+    spec.partitions = number(in, 10000);
+    return spec;
+}
+
 static void validate_region_graph(const NativeTaskRegion &region, const std::vector<NativeTaskSource> &sources,
-    const Schema &output) {
+    const Schema &output, const CheckedChildren *children) {
     require(!region.nodes.empty() && region.nodes.size()<=128, "region computation count");
     require(!region.outputs.empty(), "region requires explicit outputs");
     require(region.version == 3 || region.version == 4, "unsupported Region version");
@@ -1088,10 +1096,17 @@ static void validate_region_graph(const NativeTaskRegion &region, const std::vec
         require(!is_native_range_sample(region.nodes[i].fragment) && !is_native_range_map(region.nodes[i].fragment),
             "Range input transformations require a standalone computation");
         const auto &node=region.nodes[i];
-        validate_region_child_format(region.version, node.fragment.format_version);
-        const auto partitions = node.fragment.format_version == 101 ? 10000u :
-            is_native_sample(node.fragment) ? decode_native_sample(node.fragment).sample.partitions :
+        auto partitions = node.fragment.format_version == 101 ? 10000u :
             node.fragment.range_input ? node.fragment.range_input->partitions : node.fragment.collection_partitions;
+        if (is_native_sample(node.fragment)) {
+            if (children) partitions = children->at(i)->sample().value().partitions;
+            else {
+                // read_fragment already checked the complete canonical Sample.
+                const auto &payload = node.fragment.payload;
+                std::istringstream header(payload.substr(0, payload.find('\n')));
+                partitions = read_sample_controls(header).partitions;
+            }
+        }
         require(v4 || !partitions, "partitioned recipe requires Region V4");
         require(bool(node.partition_id) == bool(partitions) && (!node.partition_id || *node.partition_id < partitions),
             "region recipe has a missing or foreign Partition");
@@ -1180,7 +1195,7 @@ static NativeTaskRegion read_region(const NativeTaskFragment &fragment, CheckedC
         field(in,"outputs");const auto outputs=number(in,128);require(outputs,"region requires outputs");
         for(uint32_t i=0;i<outputs;++i) {const auto port=number(in,127),node=number(in,count);result.outputs.push_back({static_cast<uint32_t>(port),static_cast<uint32_t>(node)});}
     }
-    end(in);validate_region_graph(result,fragment.sources,fragment.output_schema);return result;
+    end(in);validate_region_graph(result,fragment.sources,fragment.output_schema,children);return result;
 }
 NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     return read_region(fragment, nullptr);
@@ -1294,10 +1309,9 @@ std::string encode_native_task_fragment(const NativeTaskFragment &fragment) {
 bool is_native_range_external(const NativeTaskFragment &fragment) { return fragment.format_version==86 || fragment.format_version==87; }
 bool is_native_range_general(const NativeTaskFragment &fragment) { return fragment.format_version==90 || fragment.format_version==91; }
 bool is_native_sample(const NativeTaskFragment &fragment) { return fragment.format_version == 98; }
-NativeTaskFragment make_native_sample(const NativeTaskFragment &input, const NativeSampleSpec &sample) {
+static void check_sample_input(const NativeTaskFragment &input, const NativeSampleSpec &sample) {
     require(!is_native_sample(input) && !is_native_region(input) && !is_native_tail(input) &&
         !is_native_range_sample(input) && !is_native_range_map(input), "Sample requires one ordinary native input body");
-    validate_native_task_fragment(input);
     require(input.sources.size() == 1 && input.partitioning.scope == NativePartitionScope::RowLocal &&
         !input.range_input && !input.collection_partitions && !input.offset && !input.rank &&
         !input.range && !input.topn && input.output_lineage.empty() && input.metrics.empty(), "Sample input has another partition capability");
@@ -1305,8 +1319,11 @@ NativeTaskFragment make_native_sample(const NativeTaskFragment &input, const Nat
         sample.seed >= 0 && sample.partitions <= 10000 &&
         uint64_t(sample.seed) <= uint64_t(INT64_MAX) - (sample.partitions ? sample.partitions - 1 : 0),
         "Sample requires finite probability and nonnegative nonoverflowing partition seeds");
+}
+static NativeTaskFragment build_native_sample(const NativeTaskFragment &input, const NativeSampleSpec &sample,
+        const std::string &encoded) {
     std::ostringstream out; out << "bernoulli_sample_v1 " << std::setprecision(17) << sample.fraction << ' '
-        << sample.seed << ' ' << sample.partitions << '\n' << std::quoted(encode_native_task_fragment(input));
+        << sample.seed << ' ' << sample.partitions << '\n' << std::quoted(encoded);
     NativeTaskFragment result; result.format_version = 98; result.engine_version = input.engine_version;
     result.build_id = input.build_id; result.payload = out.str(); result.sources = input.sources;
     result.output_schema = input.output_schema; result.state_codec = input.state_codec;
@@ -1314,12 +1331,29 @@ NativeTaskFragment make_native_sample(const NativeTaskFragment &input, const Nat
     require(result.payload.size() <= native_fragment_payload_limit(98), "Sample payload budget");
     return result;
 }
-NativeSampleProgram decode_native_sample(const NativeTaskFragment &fragment) {
+NativeTaskFragment make_native_sample(const NativeTaskFragment &input, const NativeSampleSpec &sample) {
+    check_sample_input(input, sample);
+    return build_native_sample(input, sample, encode_native_task_fragment(input));
+}
+static NativeSampleProgram read_sample(const NativeTaskFragment &fragment, CheckedChildren *children) {
     require(is_native_sample(fragment) && fragment.payload.size() <= native_fragment_payload_limit(98), "invalid Sample envelope");
-    FragmentInput in(fragment.payload); field(in, "bernoulli_sample_v1"); NativeSampleSpec spec;
-    require(bool(in >> spec.fraction >> spec.seed), "invalid Sample controls"); spec.partitions = number(in, 10000);
-    auto input = decode_native_task_fragment(in.quoted_fragment_bytes()); std::string extra; require(!(in >> extra), "trailing Sample payload");
+    FragmentInput in(fragment.payload);
+    const auto spec = read_sample_controls(in);
+    auto input = read_fragment(in.quoted_fragment_bytes(), children);
+    end(in);
     return {spec, std::move(input)};
+}
+NativeSampleProgram decode_native_sample(const NativeTaskFragment &fragment) {
+    return read_sample(fragment, nullptr);
+}
+static NativeSampleSpec check_sample(const NativeTaskFragment &fragment, CheckedChildren &children) {
+    const auto spec = read_sample(fragment, &children).sample;
+    require(children.size() == 1, "Sample requires one checked input");
+    const auto &child = *children.front();
+    check_sample_input(child.fragment(), spec);
+    const auto expected = build_native_sample(child.fragment(), spec, child.encoded_fragment());
+    require(same_native_task_fragment(expected, fragment), "Sample envelope changed its input schema or capabilities");
+    return spec;
 }
 bool is_native_range_sample(const NativeTaskFragment &fragment) { return fragment.format_version==84 || fragment.format_version==86 || fragment.format_version==90; }
 static void check_range_child(uint32_t validation_class, const NativeTaskRegion *region, bool general) {
@@ -1560,6 +1594,17 @@ static std::string encode_checked_base(const NativeTaskFragment &fragment) {
     return encoded;
 }
 
+std::shared_ptr<const TaskComputationBase> make_native_sample_base(
+        const std::shared_ptr<const TaskComputationBase> &child, const NativeSampleSpec &sample) {
+    require(bool(child), "Sample requires a checked computation");
+    check_sample_input(child->fragment(), sample);
+    auto fragment = build_native_sample(child->fragment(), sample, child->encoded_fragment());
+    auto encoded = encode_checked_base(fragment);
+    const auto validation = native_validation_class_impl(fragment, nullptr);
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(
+        std::move(fragment), std::move(encoded), validation, {}, {child}, {}, {}, {}, {}, sample));
+}
+
 std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
         const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general) {
     require(bool(child), "Range map requires a checked computation");
@@ -1585,7 +1630,10 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     std::shared_ptr<const NativeTaskRegion> region;
     std::optional<NativeRangeSampleSpec> sample;
     std::optional<NativeRangeMapSpec> map;
-    if (is_native_tail(fragment)) {
+    std::optional<NativeSampleSpec> bernoulli;
+    if (is_native_sample(fragment)) {
+        bernoulli = check_sample(fragment, children);
+    } else if (is_native_tail(fragment)) {
         check_tail(fragment, children);
     } else if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
         const bool general = is_native_range_general(fragment);
@@ -1606,8 +1654,6 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
         validate_native_fragment_impl(fragment, false);
         if (is_native_region(fragment))
             region = std::make_shared<const NativeTaskRegion>(read_region(fragment, &children));
-        if (is_native_sample(fragment))
-            children.push_back(make_task_computation_base(decode_native_sample(fragment).input));
     }
     auto encoded = encode_checked_base(fragment);
     const auto ordinary_class = native_validation_class_impl(fragment, region.get());
@@ -1624,7 +1670,7 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
         if (is_native_tail(fragment)) children.clear();
     } else metrics = task_metrics_bindings(fragment);
     const auto validation_class = metrics.empty() ? ordinary_class : std::max(103u, ordinary_class);
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations),bernoulli));
 }
 
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion region,
@@ -1641,14 +1687,23 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
             region.version = 4;
         for (const auto &input : node.inputs) if (!input.nodes.empty()) region.version = 4;
     }
-    validate_region_graph(region,fragment.sources,fragment.output_schema);
-    if(children.empty()) for(const auto &node:region.nodes) children.push_back(make_task_computation_base(node.fragment));
-    require(children.size()==region.nodes.size(), "region checked computation count");
+    // As in read_region, check the format before descending. Only externally
+    // supplied bases need a separate comparison with the node they describe.
+    const bool supplied = !children.empty();
+    require(!supplied || children.size() == region.nodes.size(), "region checked computation count");
+    for (size_t i = 0; i < region.nodes.size(); ++i) {
+        const auto &node = region.nodes[i];
+        validate_region_child_format(region.version, node.fragment.format_version);
+        if (supplied)
+            require(children[i] && same_native_task_fragment(children[i]->fragment(), node.fragment),
+                "region checked computation differs");
+        else children.push_back(make_task_computation_base(node.fragment));
+    }
+    validate_region_graph(region, fragment.sources, fragment.output_schema, &children);
     std::ostringstream out;out<<"LEMO_REGION "<<region.version<<' '<<region.nodes.size()<<'\n';
     uint32_t validation_class=region.version==4?99:36;
     for(size_t i=0;i<region.nodes.size();++i) {
         const auto &node=region.nodes[i];const auto &child=children[i];
-        require(child && same_native_task_fragment(child->fragment(),node.fragment), "region checked computation differs");
         validation_class=std::max(validation_class,child->validation_class());
         out<<"node "<<node.identity<<' '<<node.shared<<' ';
         if (region.version == 4) out<<bool(node.partition_id)<<' '<<node.partition_id.value_or(0)<<' '<<node.computation_identity<<' ';

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <chrono>
 #include <type_traits>
 #include <unistd.h>
@@ -846,6 +847,68 @@ TEST(TaskProtocol, RangeTransformRoundTrip) {
     range_transform_roundtrip(fixture.task);
 }
 
+
+TEST(TaskProtocol, SampleReusesCheckedInputAndRejectsForeignControls) {
+    TaskProtocolFixture fixture("sample-checked");
+    const auto definition = TableDefinition({fixture.root / "sample.parquet"}, fixture.task.native_fragment->output_schema);
+    const auto query = test::scan_query_fixture("sample_input", definition);
+    const auto input = test::fixed_task_fragment(query, {{"sample_input", definition}});
+    const auto child = make_task_computation_base(input);
+    const NativeSampleSpec spec{0.12345678901234567, INT64_MAX - 2, 3};
+    const auto sample = make_native_sample(input, spec);
+    const auto direct = make_native_sample_base(child, spec);
+    ASSERT_EQ(direct->children().size(), 1u);
+    EXPECT_EQ(direct->children().front(), child);
+    EXPECT_FALSE(child->sample());
+    EXPECT_EQ(direct->encoded_fragment(), encode_native_task_fragment(sample));
+    const auto parsed = make_task_computation_base(decode_native_task_fragment(direct->encoded_fragment()));
+    for (const auto &base : {direct, parsed}) {
+        ASSERT_TRUE(base->sample());
+        EXPECT_EQ(base->sample()->fraction, spec.fraction);
+        EXPECT_EQ(base->sample()->seed, spec.seed);
+        EXPECT_EQ(base->sample()->partitions, spec.partitions);
+        EXPECT_EQ(base->validation_class(), 109u);
+        ASSERT_EQ(base->children().size(), 1u);
+        EXPECT_EQ(base->children().front()->encoded_fragment(), child->encoded_fragment());
+        EXPECT_TRUE(same_native_task_fragment(base->fragment(), sample));
+    }
+    const auto reject_envelope = [](const NativeTaskFragment &fragment) {
+        rejects([&] { validate_native_task_fragment(fragment); });
+        rejects([&] { make_task_computation_base(fragment); });
+    };
+    auto wrong = sample;
+    wrong.sources.front().identity += "_foreign";
+    reject_envelope(wrong);
+    wrong = sample;
+    wrong.payload.insert(wrong.payload.find("native_fragment"), " ");
+    EXPECT_TRUE(same_native_task_fragment(decode_native_sample(wrong).input, input));
+    reject_envelope(wrong);
+    wrong = sample;
+    wrong.payload += " extra";
+    reject_envelope(wrong);
+    rejects([&] { make_native_sample_base(nullptr, spec); });
+    rejects([&] { make_native_sample_base(direct, spec); });
+    for (const auto &bad : {NativeSampleSpec{1.1, 1, 1}, NativeSampleSpec{-0.1, 1, 1},
+            NativeSampleSpec{std::numeric_limits<double>::quiet_NaN(), 1, 1},
+            NativeSampleSpec{0.5, -1, 1}, NativeSampleSpec{0.5, INT64_MAX, 2}, NativeSampleSpec{0.5, 1, 10001}}) {
+        rejects([&] { make_native_sample(input, bad); });
+        rejects([&] { make_native_sample_base(child, bad); });
+    }
+
+    const auto port = input.sources.front().port;
+    NativeTaskRegion region;
+    region.nodes.push_back({1, sample, {{port, 0, port, {}}}, false, 2, 7});
+    region.outputs = {{0, 1}};
+    const auto checked = make_native_region_base(region, input.sources, {direct});
+    const auto restored = make_task_computation_base(checked->fragment());
+    EXPECT_EQ(checked->children().at(0), direct);
+    EXPECT_EQ(restored->children().at(0)->sample().value().partitions, 3u);
+    EXPECT_EQ(decode_native_region(checked->fragment()).nodes.at(0).partition_id, 2u);
+    const auto foreign = make_native_sample_base(child, {spec.fraction, 42, 3});
+    rejects([&] { make_native_region_base(region, input.sources, {foreign}); });
+    region.nodes.front().partition_id = 3;
+    rejects([&] { make_native_region_base(region, input.sources, {direct}); });
+}
 
 TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     TaskProtocolFixture fixture("region-graph");

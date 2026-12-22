@@ -456,15 +456,17 @@ static void validate_region_partition_domains(const PlanStage &stage,
     };
     std::map<uint32_t,Domain> domains;
     for (const auto &task:stage.tasks) {
-        const auto &region=bases.at(task.native_variant)->region();
+        const auto &base = bases.at(task.native_variant)->computation();
+        const auto &region = base->region();
         require(bool(region),"region partition domain has no frozen program");
-        for (const auto &node:region->nodes) {
+        for (size_t i = 0; i < region->nodes.size(); ++i) {
+            const auto &node = region->nodes[i];
             if (!node.partition_id) {
                 require(!node.computation_identity,"region domain identity has no partition recipe");
                 continue;
             }
-            const auto partitions = is_native_sample(node.fragment)
-                ? decode_native_sample(node.fragment).sample.partitions
+            const auto &sample = base->children().at(i)->sample();
+            const auto partitions = sample ? sample->partitions
                 : (node.fragment.range_input ? node.fragment.range_input->partitions
                                              : node.fragment.collection_partitions);
             require(node.computation_identity && partitions && *node.partition_id<partitions,

@@ -126,6 +126,7 @@ public:
     uint32_t validation_class() const { return validation_class_; }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
     const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
+    const std::optional<NativeSampleSpec> &sample() const { return sample_; }
     const std::optional<NativeRangeSampleSpec> &range_sample() const { return range_sample_; }
     const std::optional<NativeRangeMapSpec> &range_map() const { return range_map_; }
 private:
@@ -134,10 +135,11 @@ private:
     TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t validation_class, std::shared_ptr<const NativeTaskRegion> region,
         std::vector<std::shared_ptr<const TaskComputationBase>> children = {},
         std::optional<NativeRangeSampleSpec> sample = {}, std::optional<NativeRangeMapSpec> map = {},
-        std::vector<TaskMetricsBinding> metrics = {}, std::vector<TaskMetricExpectation> expectations = {})
+        std::vector<TaskMetricsBinding> metrics = {}, std::vector<TaskMetricExpectation> expectations = {},
+        std::optional<NativeSampleSpec> bernoulli = {})
         : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), validation_class_(validation_class), region_(std::move(region)),
           children_(std::move(children)),range_sample_(std::move(sample)),range_map_(std::move(map)),
-          metrics_(std::move(metrics)),metric_expectations_(std::move(expectations)) {}
+          metrics_(std::move(metrics)),metric_expectations_(std::move(expectations)), sample_(bernoulli) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
     uint32_t validation_class_;
@@ -147,6 +149,9 @@ private:
     std::optional<NativeRangeMapSpec> range_map_;
     std::vector<TaskMetricsBinding> metrics_;
     std::vector<TaskMetricExpectation> metric_expectations_;
+    std::optional<NativeSampleSpec> sample_;
+    friend std::shared_ptr<const TaskComputationBase> make_native_sample_base(
+        const std::shared_ptr<const TaskComputationBase> &, const NativeSampleSpec &);
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
     friend std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
         const std::shared_ptr<const TaskComputationBase> &, const NativeRangeMapSpec &, bool);
@@ -154,6 +159,8 @@ private:
         std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
 };
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
+std::shared_ptr<const TaskComputationBase> make_native_sample_base(
+    const std::shared_ptr<const TaskComputationBase> &child, const NativeSampleSpec &sample);
 std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
     const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general);
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,

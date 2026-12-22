@@ -123,14 +123,19 @@ d::unique_ptr<d::LogicalOperator> native_tail_plan(d::Connection &connection,
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references,
-    std::optional<uint32_t> sample_partition, bool *freeze_joins, RegionIndexes *indexes) {
-    validate_native_task_fragment(fragment);
+    std::optional<uint32_t> sample_partition, bool *freeze_joins, RegionIndexes *indexes,
+    const TaskComputationBase *checked) {
+    if (checked && &checked->fragment() != &fragment)
+        throw std::invalid_argument("native node computation cache mismatch");
     if (is_native_sample(fragment)) {
-        const auto program = decode_native_sample(fragment);
-        const auto &sample = program.sample;
+        const auto owned = checked ? nullptr : make_task_computation_base(fragment);
+        const auto &base = checked ? *checked : *owned;
+        const auto &sample = base.sample().value();
         if (!metadata && (!sample_partition || *sample_partition >= sample.partitions))
             throw std::invalid_argument("Sample has a missing or foreign input Partition");
-        auto input = restore_task_node(connection, program.input, inputs, internal, metadata, shared_references, {}, freeze_joins);
+        const auto &child = base.children().front();
+        auto input = restore_task_node(connection, child->fragment(), inputs, internal, metadata,
+            shared_references, {}, freeze_joins, nullptr, child.get());
         if (metadata) return input;
         if (sample.fraction == 1) return input;
         if (sample.fraction == 0) {
@@ -143,6 +148,7 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         auto result = d::make_uniq<d::LogicalSample>(std::move(options), std::move(input));
         result->ResolveOperatorTypes(); return result;
     }
+    if (!checked) validate_native_task_fragment(fragment);
     if (is_native_tail(fragment)) {
         const auto program = decode_native_tail(fragment);
         return native_tail_plan(connection, restore_task_node(connection, program.input, inputs, internal,
@@ -246,7 +252,7 @@ d::unique_ptr<d::LogicalOperator> native_task_detail::restore_task_tree(d::Conne
     if (is_native_region(fragment)) {
         freeze_joins = true;
         return restore_execution_region(connection,fragment,inputs,false,outputs,
-            computation?computation->region().get():nullptr,region_recipe,sample_partition);
+            computation.get(),region_recipe,sample_partition);
     }
     auto root = restore_task_node(connection, fragment, inputs, {}, false, nullptr, {}, &freeze_joins);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {

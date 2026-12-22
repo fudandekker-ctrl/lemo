@@ -273,7 +273,7 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().sample : std::optional<LocalSampleSpec>{};
         require(bool(selected_sample) == is_native_sample(encoded.fragment), "native codec changed selected Sample role");
         if (selected_sample) {
-            const auto actual = decode_native_sample(encoded.fragment).sample;
+            const auto &actual = encoded.checked->sample().value();
             require(actual.fraction == selected_sample->fraction && actual.seed == selected_sample->seed &&
                 actual.partitions == selected_sample->partitions && request.require_inline_inputs,
                 "native codec changed Sample probability, seed or partition domain");

@@ -14,17 +14,16 @@ struct RegionIndexes {
 using RegionPlans = std::map<uint32_t, std::shared_ptr<NativeLogicalPlan>>;
 NativeFragmentSource native_source(const NativeTaskSource &source);
 bool wire_type_matches(const DataType &wire,const d::LogicalType &type);
-std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const NativeTaskFragment &fragment);
 
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
-    const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr,
+    const NativeTaskOutputFactory &outputs = {}, const TaskComputationBase *cached = nullptr,
     std::optional<NativeRegionRecipeSelection> recipe = {}, std::optional<uint32_t> sample_partition = {});
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references = nullptr,
     std::optional<uint32_t> sample_partition = {}, bool *freeze_joins = nullptr,
-    RegionIndexes *indexes = nullptr);
+    RegionIndexes *indexes = nullptr, const TaskComputationBase *checked = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_task_tree(d::Connection &, const NativeTaskFragment &,
     const std::vector<NativeFileInput> &, const NativeTaskOutputFactory &, std::shared_ptr<const TaskComputationBase>,
     std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,

@@ -112,12 +112,12 @@ static bool single_use_region(const NativeTaskRegion &region) {
 
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
-    const NativeTaskOutputFactory &outputs, const NativeTaskRegion *cached,
+    const NativeTaskOutputFactory &outputs, const TaskComputationBase *cached,
     std::optional<NativeRegionRecipeSelection> recipe, std::optional<uint32_t> sample_partition) {
     const char *role = metadata ? "master" : "worker";
     StartupTrace restore_timing(role, "native_region.restore");
     const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
-    const auto &region = cached ? *cached : decoded;
+    const auto &region = cached ? *cached->region() : decoded;
     if (sample_partition && !std::any_of(region.nodes.begin(), region.nodes.end(),
             [](const auto &node) { return is_native_sample(node.fragment); }))
         throw std::invalid_argument("foreign Sample partition override");
@@ -136,6 +136,8 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         d::HTTPTransportManager::SetInterruptOwner(*local.context, *connection.context);
         if(lifetime->connections.size()>1)
             inherit_native_fragment_inputs(*lifetime->connections[lifetime->connections.size()-2],local);
+        const auto sample = is_native_sample(node.fragment) ?
+            (cached ? cached->children().at(plans.size()) : make_task_computation_base(node.fragment)) : nullptr;
         RegionPlans internal;
         std::vector<NativeFileInput> external;
         for (const auto &binding : node.inputs) {
@@ -158,7 +160,8 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
                 });
                 internal.emplace(binding.port,std::move(combined));
             } else if (metadata) {
-                auto definitions=task_sources(local,node.fragment);
+                TaskFragmentReader reader(local, sample ? sample->children().front()->fragment() : node.fragment);
+                const auto &definitions = reader.sources();
                 auto definition=*std::find_if(definitions.begin(),definitions.end(),[&](const auto &s){return s.port==binding.port;});
                 definition.port = 1024+binding.external;
                 register_native_fragment_source(local,definition);
@@ -185,10 +188,10 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
                 &plan->shared_references);
             bind_native_task_partition(*plan->root, *partition);
-        } else if (is_native_sample(node.fragment)) {
+        } else if (sample) {
             const auto selected = sample_partition ? sample_partition : partition;
-            plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
-                &plan->shared_references, selected);
+            plan->root = restore_task_node(local, sample->fragment(), external, internal, metadata,
+                &plan->shared_references, selected, nullptr, nullptr, sample.get());
         } else if (partition) {
             if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
             bool freeze_joins = false;
@@ -323,7 +326,6 @@ NativeRegionRecipeSelection qualify_native_region_recipe(const TaskComputationBa
 }
 
 NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
-    validate_native_task_fragment(fragment);
     if (is_native_tail(fragment) || is_native_sample(fragment)) {
         NativeLogicalPlan result;
         result.root = restore_task_node(connection, fragment, {}, {}, true, nullptr);
@@ -338,11 +340,13 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
             native_range_map_plan(connection,std::move(input),*checked->range_map());
     }
     if (is_native_region(fragment)) {
-        NativeLogicalPlan result; result.root = restore_execution_region(connection, fragment, {}, true);
+        const auto checked = make_task_computation_base(fragment);
+        NativeLogicalPlan result; result.root = restore_execution_region(connection, fragment, {}, true, {}, checked.get());
         result.types = result.root->types;
         for (const auto &field : fragment.output_schema) result.names.emplace_back(field.name);
         return result;
     }
+    validate_native_task_fragment(fragment);
     std::vector<NativeFragmentInput> inputs;
     TaskFragmentReader reader(connection, fragment);
     for (auto definition : reader.sources()) {
