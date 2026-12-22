@@ -120,7 +120,11 @@ const TaskMetrics::NamedAccumulators &TaskMetrics::name_to_accums() const {
     return name_to_accums_;
 }
 TaskMetrics::Accumulators TaskMetrics::internal_accums() const {
-    Accumulators values;for (const auto &entry:name_to_accums()) values.push_back(entry.second);return values;
+    const auto &named = name_to_accums();
+    Accumulators values;
+    values.reserve(named.size());
+    for (const auto &entry : named) values.push_back(entry.second);
+    return values;
 }
 util::AccumulatorV2Node::Ptr TaskMetrics::find_accumulator(const std::string &name) const {
     for (const auto &entry:name_to_accums()) if (entry.first==name) return entry.second;
@@ -156,7 +160,12 @@ TaskMetrics::Accumulators TaskMetrics::accumulators() const {
     });
 }
 TaskMetrics::Accumulators TaskMetrics::non_zero_internal_accums() const {
-    Accumulators values;for (const auto &value:internal_accums()) if (!value->is_zero() || value==result_size_) values.push_back(value);return values;
+    Accumulators values;
+    for (const auto &entry : name_to_accums()) {
+        const auto &value = entry.second;
+        if (!value->is_zero() || value == result_size_) values.push_back(value);
+    }
+    return values;
 }
 std::shared_ptr<TaskMetrics> TaskMetrics::empty(bool testing) {
     auto metrics=std::make_shared<TaskMetrics>(testing);

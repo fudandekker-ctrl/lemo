@@ -79,18 +79,16 @@ Task::Accumulators Task::collect_accumulator_updates(bool task_failed) const {
 
     const auto external_metrics = current_context->task_metrics();
     if (!external_metrics) throw std::logic_error("Task context has no external TaskMetrics");
-    auto external = external_metrics->with_external_accums([&](const auto &values) {
-        Accumulators selected;
-        for (const auto &value : values) {
-            if (!task_failed) selected.push_back(value);
-            else {
-                if (!value) throw std::logic_error("null external accumulator in failed Task");
-                if (value->count_failed_values()) selected.push_back(value);
-            }
+    external_metrics->with_external_accums([&](const auto &values) {
+        if (!task_failed) {
+            result.insert(result.end(), values.begin(), values.end());
+            return;
         }
-        return selected;
+        for (const auto &value : values) {
+            if (!value) throw std::logic_error("null external accumulator in failed Task");
+            if (value->count_failed_values()) result.push_back(value);
+        }
     });
-    result.insert(result.end(), external.begin(), external.end());
     return result;
 }
 void Task::log_not_interruptible(int64_t task_attempt_id) const {
