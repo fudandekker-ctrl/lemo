@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -624,9 +624,71 @@
 
 **实际消费。** 16 桶密集组开启广播时，合并使最终任务从 16 降为 1，追加的广播阶段仍有 16 个任务。首轮诊断读块链接从 336 降为 96，关档均为 80。默认组左侧四文件装成两个 Map，开关档分别有 8 和 6 条链接。链接数不能直接换算为网络流量。诊断独立执行，计时轮逐请求按阶段判定，关档均无追加阶段。
 
-**剩余疑点。** 只有固定 16 桶稀疏组两轮都过初筛。每轮开档四次中仅两次转广播，反序连保留原计划的两次也耗时 371.3 和 508.1 ms。恢复合并后首轮差距仅 0.6%。若继续排查，先按统计到达顺序、实际策略和阶段等待拆解稀疏组耗时。当前样本不足以归因，未覆盖跨机、并发或稳定受益的广播负载。
+**剩余疑点。** 只有固定 16 桶稀疏组两轮都过初筛。每轮开档四次中仅两次转广播，反序连保留原计划的两次也耗时 371.3 和 508.1 ms。恢复合并后首轮差距仅 0.6%。[D10-02](#d10-timing) 进一步核对了稀疏组的阶段时序。当前样本不足以归因，未覆盖跨机、并发或稳定受益的广播负载。
 
 首轮 `20261222T103531Z-586ea133` 18 项，反序同日按稀疏、固定大表、合并大表、默认组依次为 `103738Z-dbcfac84` / `103747Z-80c3bce7`、`103800Z-c7cf898c` / `103810Z-7aacc660`、`103819Z-3022fec1` / `103828Z-487f6ab0`、`103836Z-7c5d4366` / `103844Z-3e8f930c`。156 次结果多重集一致，其中计时 104 次，任务无失败或重试。26 次诊断均有两个 Worker 参与。首轮报告目录保留 `d10-requests.csv` 和 `d10-reverse.csv`，可按查询 ID 回查夹具。
+
+<a id="d10-timing"></a>
+### D10-02 稀疏输入决策时序 · 保留现状
+
+**统计顺序能解释本次选型，关闭 A03 的收益未稳定复现。** 沿用 D10-01 Release 制品、输入摘要、双 Worker 资源和结果核对。复用固定组两轮和合并组首轮的 24 次稀疏计时，另用 [同一入口](../testing/runner.md#物化后广播-join-对照) 按开、关、关、开独立启动四次固定 16 桶用例。新增 16 次计时，四次预热和四次独立诊断均不计时。下表按各轮分别计算，单位 ms。
+
+| 固定组 | A03 开的四次请求 | A03 关的四次请求 | 中位数 开 / 关 | 关闭后变化及胜次 | 开档广播轮次 |
+|---|---|---|---|---|---|
+| 复核一 | 354.5 / 304.7 / 179.5 / 186.7 | 241.0 / 186.9 / 184.8 / 202.4 | 245.7 / 194.7 | -20.8%，2/4 | 1、2 |
+| 复核二 | 273.8 / 211.7 / 229.3 / 213.2 | 268.6 / 193.6 / 202.8 / 222.0 | 221.2 / 212.4 | -4.0%，3/4 | 3 |
+
+**物化与决策。** [DAG 调度器](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)提交选中输出、记录阶段完成，再由[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)调用[物化观察者](../../modules/query/integration/src/aqe_observer/source_observer.cpp)发布统计。按同一查询的历史事件顺序判断哪侧先完成，无法精确计量规则计算时间。40 次计时中，A03 开档右侧先完成 8 次，均注册广播作业、追加构建阶段，左侧先完成 12 次，均保留原计划。关档 20 次均未广播。开档从最后输入完成到最终阶段启动，广播组 14–72 ms（含构建），保留组 0–2 ms。两侧输入可并行，不能累加阶段耗时。
+
+**拖尾发生在多个阶段。** 计时请求中有 5 次出现同一轮同一 Attempt 换 Worker 再派发，共 8 个任务（左输入 2、广播构建 2、最终阶段 4）。两次派发间隔 54–60 ms，重新派发后 Master 记录的 running 至选中仅 1.4–2.8 ms，均比同阶段倒数第二个选中任务晚 50–60 ms。[调度代码](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)在提交返回 busy 且可保留准备预算时，释放原绑定、等待 50 ms 再选 Worker，沿用 Attempt 身份。日志符合该路径，未直接记录触发 busy 的具体原因。复核一前两次左侧在广播构建前就已换 Worker，落后右侧 55、59 ms，最终阶段又各出现一次换 Worker。不能把这些等待全计为广播成本，也不能将其直接换算为可节省时间。
+
+**反例与边界。** D10-01 反序固定开档没有重复派发。其最慢请求 701.0 ms 中，Master 规划阶段 207 ms、执行阶段 127 ms（含广播构建 19.5 ms）、游标打开至关闭 222 ms、接入 1 ms。客户端计时减去 Master 创建至游标关闭还剩约 144 ms，缺少更细的同期证据。只核对了本地共享环境，未测主机争用。[D10-03](#d10-admission) 进一步核对了准入等待。
+
+按 `request_id` 关联规划，按 `query_id` 关联阶段，再按阶段、轮次、任务、Attempt 顺序核对 `master/logs/scheduling.log` 的派发与 `master/logs/query-history.log` 的选中 Worker。计时及独立诊断合计 50 个请求、1,076 个选中任务。新增报告依次为 `20261222T115356Z-4fb257fe`、`20261222T115406Z-db979944`、`20261222T115413Z-0cdeb1e6`、`20261222T115421Z-a19d1360`。本地 `runs/d10-02/` 保留时间轴、逐请求表与离线分析脚本。
+
+<a id="d10-admission"></a>
+### D10-03 任务准入与 Worker 重选 · 保留现状
+
+**先区分发送前未获许可和远端拒绝。** 稀疏组补采中，两个拖尾任务的首次派发都没有对应的提交 RPC 记录。原 Worker 在每段等待内各完成了 5 个随后派发的任务。现有证据不支持把整个等待归因于 Worker 持续满槽，也不足以确认某次锁竞争。保留 A03 和现行退避。
+
+| 样本 | 调度派发 | 选中任务 | 配对的提交 RPC | 同一 Attempt 换 Worker |
+|---|---:|---:|---:|---:|
+| D10-02 稀疏计时 40 次 | 856 | 848 | 未开 trace | 8 |
+| D10-01、D10-02 独立诊断 30 次，含密集组 | 538 | 536 | 536 | 2，均为密集组 |
+| 本次稀疏组独立诊断 1 次 | 39 | 37 | 37 | 2 |
+
+复用相同 Release 主程序和 PG 模块。补采沿用 [固定 16 桶](../testing/runner.md#物化后广播-join-对照) `sparse_probe_on`，预定最多 8 次，首次独立诊断出现重选即停。首个用例即复现，不能用来估算发生率。按请求、查询、阶段、轮次、任务、Attempt 与 Worker 注册身份核对派发、成功诊断和选中输出。按 trace、客户端 span 与服务端父 span 配对提交，再从状态通知关联 Attempt。573 对提交两端均记录成功。日志有界，计时请求不能借用诊断的 RPC 结论。
+
+**本次现场。** 查询 `1abc5a2fcfa4ee9ced2cc7ec00b3bf82` 以 Master 进入 execution 为零点，时间单位 ms。原节点端口 65475，重选后 65473。两个任务的提交记录均只对应第二个 Worker，后续都选中了 Attempt 0。最后一列是同阶段最晚与次晚选中的时间差，不能当作可节省的请求耗时。
+
+| 阶段与任务 | 首次派发 → 重选 | 提交开始 | 选中 | 原节点随后派发的 5 项全部选中 | 阶段拖尾 |
+|---|---|---:|---:|---:|---:|
+| 广播构建 S4 T8 | 16 → 77 | 77.176 | 79 | 23 | 56 |
+| 最终阶段 S3 T5 | 88 → 148 | 148.840 | 152 | 107 | 45 |
+
+**如何解释。** [Registry](../../modules/cluster/membership/src/registry.cpp)按有效代次核对预留与活动任务。[TaskSetManager](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)在预留后记录派发，随后才检查[发送许可](../../modules/query/runtime/master/include/lemo/master/dispatch_fence.hpp)。[提交客户端](../../modules/cluster/worker/src/client.cpp)可能因本地未获许可、预算到期或远端 Busy 返回明确未接纳。[Worker](../../modules/cluster/worker/src/server.cpp)还会独立检查注册、资源就绪和内存准入，[任务运行时](../../modules/cluster/worker/src/task_runtime.cpp)在执行退出时释放槽位。成功可见与退出之间存在窗口，正常终态推送在释放后。既有日志没有同步的槽位快照，未证实本次存在资源视图偏差。
+
+**退避边界。** [重选](../design/master.md#busy-target-reservation)沿用原接纳截止时间。即使调度器被唤醒，未到 `next_submit` 仍会跳过该任务。仅依靠 Worker 释放通知无法覆盖本地未获许可的情况。[D10-04](#d10-reasons) 已补充分类观测。提交结果未知仍须维持原围栏，不得直接重用身份。
+
+补采 `20261222T122913Z-e1221d7c`，集成验证 `20261222T122730Z-c1e6ee45` 覆盖许可竞争、明确未接纳与重选、结果未知、成功可见但执行尚未退出。夹具验证路径存在，无法回推原 8 次的具体原因。本地 `runs/d10-03/` 保留时间轴、派发与 RPC 明细和离线复核脚本。
+
+<a id="d10-reasons"></a>
+### D10-04 提交准入原因观测 · 已验证
+
+**两次重选都发生在 Master 取得发送许可之前。** [诊断事件](../design/master.md#busy-target-reservation)均为 `dispatch_permit`、`not_admitted`，第一次派发未进入提交 RPC。一次转广播，一次保留原计划。只定位本次两条记录，不能回填 D10-02、D10-03 的原因。未改调度策略、重试期限、RPC 协议或 A03。
+
+本地 Release 主程序 SHA256 前缀 `c83a112b244f`，PG 模块 `31b2f2876620`。按 [D10-01 固定组](../testing/runner.md#物化后广播-join-对照)独立运行 8 次 `sparse_probe_on`，输入文件摘要和双 Worker 资源一致。全部 48 次取完结果并核对多重集。40 次关闭跟踪的请求（含预热）均未输出新事件。8 次独立诊断共 202 条派发、200 个选中任务、200 对成功的提交 RPC，均用状态通知关联到对应 Attempt。第 3、4 次各出现一次重选，其他 6 次无重选。下表时间相对 Master 进入 execution，单位 ms。
+
+| 轮次 / 最终阶段 | 策略 | 首次派发 / 未获许可 | 再派发 | 提交开始 | 选中 | 两次派发间隔 | 同阶段最后两项选中时间差 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 3 / S3 T2 | 广播 | 27 | 80 | 80.180 | 83 | 53 | 41 |
+| 4 / S3 T4 | 保留 | 12 | 68 | 68.692 | 71 | 56 | 48 |
+
+**恢复策略评估，尚未实施。** [查询围栏](../../modules/query/runtime/master/include/lemo/master/dispatch_fence.hpp)尝试取得终态锁，失败时返回空许可。[调度锁](../../modules/cluster/membership/include/lemo/cluster/scheduling_signal.hpp)已有竞争后解锁通知，[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)和[调度器](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)已经接入。但[任务集](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)仍以 `next_submit` 限制最早重试时刻。事件本身不能指认持锁方。下一步建议只在明确未接纳且确认本地许可暂不可用时尝试有界快速重试，复用现有通知，保留定时兜底，覆盖通知先于等待、持续竞争、取消和原截止时间。远端资源不足和本地 RPC 额度不足继续受各自预算约束。过期、取消及未知提交不能套用快速路径。无依据按这两次样本拟合自适应退避，阶段拖尾也不能直接换算为请求收益。
+
+对照 Spark 4.0.1 的 [CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala#L150-L178)、[TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L853-L866) 和 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala#L199-L220)。任务终态归还核心并触发资源提供，另有周期唤醒及失败后重新请求资源，测试核对核心不足时不派发。仅借鉴事件与定时兜底的组合，保留本地许可、预留和未知发送围栏，未运行上游测试。
+
+本地 `runs/d10-04/` 的 `samples.csv` 关联八份原报告，`tasks.csv`、`delays.csv` 及 `report.html` 可按任务复核。调度集成验证见 `20261222T125029Z-9e034fee`，客户端 15 项单测见 `20261222T130032Z-2107c989`。定义等待的单测按到期和撤销分别驱动回调，只核对原因和返回值。共享单机小样本，未测并发和跨机负载。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

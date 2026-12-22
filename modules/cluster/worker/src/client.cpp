@@ -31,6 +31,7 @@ struct TaskDefinitionState {
         uint64_t charge = 0;
         uint64_t last_use = 0;
     };
+    static constexpr int cancelled = -2, expired = -1;
     struct Waiter {std::string identity;std::chrono::steady_clock::time_point expires;std::function<void(int)> callback;};
     struct Entry {enum Phase {Loading,Ready,Bypass};Phase phase=Loading;uint32_t stage=0;std::vector<Waiter> waiters;};
     std::mutex mutex;std::string owner;
@@ -107,7 +108,7 @@ void NetworkClient::cancel_definition_waiters(const std::shared_ptr<TaskDefiniti
             item.second.waiters.clear();
         }
     }
-    for(auto &callback:callbacks)callback(-1);
+    for(auto &callback:callbacks)callback(TaskDefinitionState::cancelled);
 }
 std::optional<std::chrono::steady_clock::time_point> NetworkClient::definition_wait_deadline(
     const std::shared_ptr<TaskDefinitionState> &state,const TaskIdentity &identity) {
@@ -134,7 +135,7 @@ void NetworkClient::expire_definition_waiter(const std::shared_ptr<TaskDefinitio
             it=state->pending.erase(it);
         }
     }
-    for(auto &callback:callbacks)callback(-1);
+    for(auto &callback:callbacks)callback(TaskDefinitionState::expired);
 }
 std::shared_ptr<TaskDefinitionState> NetworkClient::definition_state() {
     auto state=std::make_shared<TaskDefinitionState>();state->owner=token();return state;
@@ -498,6 +499,21 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         if(definition_leader){definition_leader=false;definitions->complete(definition_key,resident);}
     }
     void finish(int value,std::exception_ptr error={}) {announce(false);reply.finish(value,error);}
+    // Use the submission's trace even when a waiter resumes on another thread.
+    // The last cause never resolves an earlier send with an unknown result.
+    void finish_admission(const char *reason, int outcome) {
+        if (!trace_parent.empty()) capture_log([&] {
+            auto context = task_log_context(original->spec.identity, original->log_context);
+            context.worker = endpoint.str();
+            context.incarnation = incarnation;
+            context.registration = original->registration;
+            LogRecord event("master", "task_submission", "DEBUG", "task_submission_admission");
+            event.context(context).field("trace_parent", trace_parent)
+                .field("reason", reason).field("outcome", outcome == 1 ? "not_admitted" : "unknown");
+            emit_log(std::clog, std::move(event));
+        });
+        finish(outcome);
+    }
     void ordinary_request(const char *reason = nullptr) {
         request=session_request<wire::SubmitTaskRequest>(incarnation);
         *request.mutable_task()=protobuf::to_wire(*original);
@@ -549,7 +565,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     else {
                     const auto identity=remote_task_key(original->spec.identity);
                     auto pending=definitions->pending.emplace(identity,std::make_pair(definition_key,expires));
-                    try {it->second.waiters.push_back({identity,expires,[self=shared_from_this()](int resident){if(resident<0)self->finish(1);else self->resume_definition(resident);}});}
+                    try {
+                        it->second.waiters.push_back({identity,expires,[self=shared_from_this()](int resident) {
+                            if (resident < 0) self->finish_admission(resident == TaskDefinitionState::expired
+                                ? "definition_deadline" : "definition_cancelled", 1);
+                            else self->resume_definition(resident);
+                        }});
+                    }
                     catch(...){definitions->pending.erase(pending);throw;}
                     wait=true;
                     }
@@ -586,9 +608,9 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     bool submission_unknown = false;
     std::optional<TaskSpec> native_spec;
     std::string trace_parent;
-    void fail(std::exception_ptr error, bool sent = false) {
+    void fail(std::exception_ptr error, bool sent, const char *busy_reason) {
         try { std::rethrow_exception(worker_error(error)); }
-        catch (const WorkerBusy &) { finish(submission_unknown ? 2 : 1); }
+        catch (const WorkerBusy &) { finish_admission(busy_reason, submission_unknown ? 2 : 1); }
         catch (const NetworkError &) {
             submission_unknown |= sent;
             if (attempts < 2) {
@@ -597,7 +619,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     start();
                 }catch(...) {finish(0,std::current_exception());}
             }
-            else finish(2);
+            else finish_admission("network_error", 2);
         } catch (...) { finish(0, std::current_exception()); }
     }
     void start() {
@@ -614,7 +636,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     stub.async()->Inventory(context, request, response, std::move(done));
                 }, [self = shared_from_this(), spec = std::move(spec)](wire::WorkerInventory response,
                     std::exception_ptr error) {
-                    if (error) { self->fail(error); return; }
+                    if (error) { self->fail(error, false, "inventory_resource_exhausted"); return; }
                     try {
                         const auto inventory = protobuf::from_wire(response);
                         require(inventory.slots && inventory.slots <= 10000 && inventory.threads &&
@@ -640,23 +662,23 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     // invoke_rpc_async before this callback; acquire dispatch only now.
                     self->send();
                 });
-        } catch (...) { fail(std::current_exception()); }
+        } catch (...) { fail(std::current_exception(), false, "local_rpc_busy"); }
     }
     void send() {
         RpcTraceContext trace_context(trace_parent);
         std::shared_ptr<void> lease;
         try {
             lease = acquire();
-            if (!lease) { finish(submission_unknown ? 2 : 1); return; }
+            if (!lease) { finish_admission("dispatch_permit", submission_unknown ? 2 : 1); return; }
             const auto remaining=definitions ? std::chrono::duration_cast<std::chrono::milliseconds>(expires-std::chrono::steady_clock::now()).count() : int64_t(timeout);
-            if(remaining<=0){lease.reset();finish(submission_unknown?2:1);return;}
+            if (remaining <= 0) { lease.reset(); finish_admission("submit_deadline", submission_unknown ? 2 : 1); return; }
             const int budget=static_cast<int>(std::min<int64_t>(timeout,remaining));
             if(use_definition) {
                 WorkerClientRpc::async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,std::move(definition_request),
                     [](auto &stub,auto *context,auto *request,auto *response,auto done) {
                         stub.async()->SubmitDefinitionTask(context,request,response,std::move(done));
                     },[self=shared_from_this(),lease](wire::DefinitionTaskResponse response,std::exception_ptr error) mutable {
-                        lease.reset();if(error){self->fail(error,true);return;}
+                        lease.reset();if(error){self->fail(error, true, "submit_resource_exhausted");return;}
                         try {
                             require(response.definition_id()==self->definition->id && response.metadata_id()==self->metadata_id,"definition acknowledgement differs");
                             if(response.missing()) {
@@ -673,14 +695,14 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
                     lease.reset();
-                    if (error) { self->fail(error, true); return; }
+                    if (error) { self->fail(error, true, "submit_resource_exhausted"); return; }
                     try { require(ack.state() == "accepted", "invalid submit acknowledgement"); }
                     catch (...) { self->finish(0, std::current_exception()); return; }
                     self->finish(0);
                 });
         } catch (const Cancelled &) {
-            lease.reset(); finish(submission_unknown ? 2 : 1);
-        } catch (...) { lease.reset(); fail(std::current_exception(), true); }
+            lease.reset(); finish_admission("cancelled", submission_unknown ? 2 : 1);
+        } catch (...) { lease.reset(); fail(std::current_exception(), true, "local_rpc_busy"); }
     }
 };
 void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest request,

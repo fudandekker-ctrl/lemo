@@ -476,7 +476,7 @@ Task 计算基座在建立时固定协议、解析树和指标回执期望。直
 1. 令 i 为 Task 在当前 TaskSet 请求数组中的下标、tries 为本 TaskSet 中该任务此前已选择目标的次数、H 为当前查询候选数组长度。搜索起点为 `(i + tries) % H`；H 为零或可用集合为空时无目标。
 2. SchedulingOfferBatch 在一次查询资源接纳轮内复用 available 且 occupied 小于 slots 的负载有序索引，按 occupied/slots、原候选下标排序；比例相同时从不小于起点的首项开始环绕。初始化 O(H log H)，占用或可用性变化只更新该 Worker 的索引项 O(log H)，不为每个 Task 重建兼容候选向量或重新排序。按负载层检查当前 Task 的协议兼容性、发送就绪及权威预留，成功即停止；同质可用候选的单次选择为 O(log H)，大量不兼容、发送阻塞或预留拒绝时仍可能遍历全部候选。最轻负载层指当前 Task 的最轻兼容层，不兼容节点不能触发均衡等待。最终预留仍由 Registry 核对，不能因本地索引绕过权威容量。
 3. 执行负载资格与瞬时发送额度分开：准备管线优先在最轻负载层中寻找可发送目标；若该层暂时无发送额度，最多给予50ms均衡等待，再允许按负载顺序使用其他兼容可用节点。等待不预留、不增加Attempt计数，由额度释放通知或原事件定时器唤醒；不改变并发/字节预算、准入期限及失败/取消围栏。只有发送额度允许时才用当前Attempt身份预留，成功后绑定registration、递增Attempt并更新本轮占用。目标检查和Busy重试仍持有原预留。
-4. 成功的预留经过发送池中的 Worker 能力检查、目标/Attempt 绑定与不可变请求快照，再派发；托管异步提交复用当前注册的 Task 能力，省略逐 Task Inventory 往返，完整身份和接纳检查见[集群协议](../reference/protocols/cluster.md#能力准入的检查层次)；WorkerBusy 当前间隔50ms重试同一目标。确认接收后改用任务执行期限，结果通知和验收继续沿既有链路。
+4. 成功的预留经过发送池中的 Worker 能力检查、目标/Attempt 绑定与不可变请求快照，再派发；托管异步提交复用当前注册的 Task 能力，省略逐 Task Inventory 往返，完整身份和接纳检查见[集群协议](../reference/protocols/cluster.md#能力准入的检查层次)；明确未接纳时，按[Busy 重选规则](#busy-target-reservation)等待 50 ms 后重选或重试，取决于准备预算和可用目标。确认接收后改用任务执行期限，结果通知和验收继续沿既有链路。
 
 例如同规格的两个Worker各运行4个任务时，可先利用任一可发送节点；该节点增加至5个后，优先等待另一个4任务节点恢复发送额度，而不是立即持续填满较重节点。50ms等待到期仍有发送压力时允许回退，不保证所有时刻任务数严格相等。这里的 i 不是 task_id，也不是分区桶号。Backend 保留既有下标并追加新成员代次，候选顺序不等于每轮重新按负载排序；重试偏移也不等于历史失败节点排除。
 
@@ -488,6 +488,12 @@ Task 计算基座在建立时固定协议、解析树和指标回执期望。直
 #### 明确未接纳后的 Busy 重选
 
 `NetworkClient::SubmitCall` 只有在此前没有已发送但回复未知的请求时才把WorkerBusy或本地未获派发资格归为“未接纳”(outcome 1)；一次发送结果未知后，即使重试收到Busy或无法取得派发资格也返回“未知”(outcome 2)。TaskSetManager只为前者释放旧Worker完整endpoint/incarnation/registration下的预留并撤销旧发送资格；未知分支沿原失效/退役及Registry围栏，不据Busy推断旧Attempt停止。
+
+开启查询 trace 时，[提交客户端](../../modules/cluster/worker/src/client.cpp)针对未接纳或未知的返回值尽力记录一次 `task_submission_admission`。按请求、查询、阶段、轮次、任务、Attempt、endpoint、incarnation、registration 和时间顺序关联派发。同一未接纳 Attempt 可能多次派发。事件使用原提交的跟踪上下文，缺失不参与调度判断。成功提交（含重试后成功）不产生该事件。
+
+- `outcome` 取 `not_admitted` 或 `unknown`，沿用回给调度器的结论。只凭最后一次的 `reason` 不能解除此前发送的不确定性。
+- `dispatch_permit` 表示未取得本地发送许可，不能区分查询围栏与任务集发送门。`local_rpc_busy` 指同步发起 RPC 时的本地 Busy。`submit_deadline`、`definition_deadline` 分别指发送前剩余毫秒预算不足、等待共享定义到期。`cancelled`、`definition_cancelled` 分别指发送时取消、定义等待被撤销。
+- `submit_resource_exhausted` 和 `inventory_resource_exhausted` 分别来自提交或能力探测的 RPC 完成回调，不能推断具体是哪种 Worker 资源不足。`network_error` 表示网络错误重试耗尽，沿用未知处理。异常文本及任务载荷不进入原因字段。
 
 明确未接纳的Attempt没有实际执行，因此重选移动其待接纳Worker绑定，沿用同一未使用身份和历史项，不额外消耗执行重试预算；一旦接纳成功绑定即固定。旧目标的完成回复已消费，目标快照重建前清除旧回复/状态索引，新绑定重新核验能力、注册及DispatchFence；状态通知仍核对完整Worker身份，旧目标迟到通知不能选择结果。所有曾预留的精确身份仍保留在查询清理集合中。
 
