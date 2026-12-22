@@ -1,4 +1,5 @@
 #include "artifact_lifecycle.hpp"
+#include "output_file.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/worker/hdfs_results.hpp"
@@ -84,8 +85,9 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
                 block.sha256.size()==64,"invalid managed output receipt");
             hashes.push_back(block.sha256);continue;
         }
-        require(fs::is_regular_file(fs::symlink_status(block.file)), "output size changed");
-        const auto size = fs::file_size(block.file);
+        const auto observed = regular_output_file_size(block.file);
+        require(observed.has_value(), "output size changed");
+        const auto size = *observed;
         if (block.segments) {
             require(validate_file_segments(*block.segments, size) == file.bytes, "output size changed");
         } else {

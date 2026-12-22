@@ -2,6 +2,7 @@
 #include "lemo/common/query_trace.h"
 #include "lemo/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
+#include "output_file.hpp"
 #include <cstring>
 #include <array>
 #include <cstdlib>
@@ -66,12 +67,13 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
         }
         if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
             block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
-            block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
-            !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
-            block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
+            block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos)
+            throw std::runtime_error("invalid direct Shuffle receipt");
+        const auto size = worker_detail::regular_output_file_size(block.file);
+        if(!size || block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
             throw std::runtime_error("invalid direct Shuffle receipt");
         if(block.segments) {
-            if(!block.segmented || block.offset || validate_file_segments(*block.segments,std::filesystem::file_size(block.file))!=block.bytes)
+            if(!block.segmented || block.offset || validate_file_segments(*block.segments,*size)!=block.bytes)
                 throw std::runtime_error("invalid scattered Shuffle receipt");
             auto &parts=spans[block.file];parts.insert(parts.end(),block.segments->begin(),block.segments->end());
         } else spans[block.file].push_back({0,block.offset,block.bytes});

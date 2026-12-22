@@ -344,6 +344,19 @@ TEST_F(ResultLifecycle, MetadataReadBorrowsStablePublishedManifestUntilRelease) 
         EXPECT_THROW(artifacts.output_hashes(*reader, reader->manifest(), [] {}), std::runtime_error);
     }
     { std::ofstream out(source); out << "abc"; }
+    const auto original = root / "original";
+    fs::rename(source, original);
+    fs::create_symlink(original, source);
+    try {
+        artifacts.output_hashes(*reader, reader->manifest(), [] {});
+        FAIL() << "same-size symlink accepted as a published file";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string(error.what()).find("output size changed"), std::string::npos);
+    }
+    fs::remove(source);
+    fs::rename(original, source);
+    EXPECT_EQ(artifacts.output_hashes(*reader, reader->manifest(), [] {}),
+        std::vector<std::string>{digest.sha256});
     {
         std::unique_lock<std::mutex> lock(state);
         lemo::worker_detail::CleanupClaim claim(lock, cleanup);
