@@ -472,6 +472,7 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
     if (!fragment_ || !same_native_task_fragment(*fragment_,*spec.native_fragment))
         fragment_ = *spec.native_fragment;
 }
+static void check_tail(const NativeTaskFragment &fragment, CheckedChildren &children);
 static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
     if (is_native_sample(fragment)) {
         const auto program = decode_native_sample(fragment);
@@ -480,9 +481,8 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         return;
     }
     if (is_native_tail(fragment)) {
-        const auto program = decode_native_tail(fragment);
-        require(same_native_task_fragment(make_native_tail(program.input, program.limit, program.final), fragment),
-            "Tail envelope has mixed capabilities or a changed schema");
+        CheckedChildren children;
+        check_tail(fragment, children);
         return;
     }
     if(is_native_range_map(fragment)) {
@@ -1424,17 +1424,19 @@ bool native_fragment_requires_input_order(const TaskComputationBase &computation
 bool native_fragment_requires_input_order(const NativeTaskFragment &fragment) {
     return requires_order(fragment, nullptr);
 }
-NativeTaskFragment make_native_tail(const NativeTaskFragment &input, uint64_t limit, bool final) {
+static void check_tail_input(const NativeTaskFragment &input) {
     require(!is_native_tail(input) && !is_native_region(input) && !is_native_range_map(input) &&
         !is_native_range_sample(input), "nested Tail transform is not supported");
-    validate_native_task_fragment(input);
+}
+static NativeTaskFragment build_native_tail(const NativeTaskFragment &input, uint64_t limit, bool final,
+        const std::string &encoded) {
     require(limit <= uint64_t(INT32_MAX) && input.sources.size() == 1 &&
         input.partitioning.scope == NativePartitionScope::RowLocal && !input.collection_partitions &&
         !input.range_input && input.output_schema == input.sources.front().schema &&
         !input.state_codec && !input.topn && !input.window && !input.composition && !input.range &&
         !input.rank && !input.offset, "Tail requires its complete one-input row-local storage layout");
     std::ostringstream payload;
-    payload << "spark_tail_v1 " << limit << ' ' << final << '\n' << std::quoted(encode_native_task_fragment(input));
+    payload << "spark_tail_v1 " << limit << ' ' << final << '\n' << std::quoted(encoded);
     NativeTaskFragment result;
     result.format_version = 88; result.engine_version = input.engine_version; result.build_id = input.build_id;
     result.payload = payload.str(); result.sources = input.sources; result.output_schema = input.output_schema;
@@ -1442,14 +1444,29 @@ NativeTaskFragment make_native_tail(const NativeTaskFragment &input, uint64_t li
     require(result.payload.size() <= native_fragment_payload_limit(88), "Tail computation payload limit");
     return result;
 }
-NativeTailProgram decode_native_tail(const NativeTaskFragment &fragment) {
+NativeTaskFragment make_native_tail(const NativeTaskFragment &input, uint64_t limit, bool final) {
+    check_tail_input(input);
+    return build_native_tail(input, limit, final, encode_native_task_fragment(input));
+}
+static NativeTailProgram read_tail(const NativeTaskFragment &fragment, CheckedChildren *children) {
     require(is_native_tail(fragment) && fragment.payload.size() <= native_fragment_payload_limit(88), "invalid Tail envelope");
     FragmentInput in(fragment.payload); field(in, "spark_tail_v1");
     NativeTailProgram result; result.limit = number(in, INT32_MAX); result.final = number(in, 1);
     const auto encoded = in.quoted_fragment_bytes(); end(in);
     std::istringstream header(encoded); field(header, "native_fragment"); const auto version = number(header, UINT32_MAX);
     require(version != 88 && version != 84 && version != 85 && version != 86 && version != 87 && version != 26, "nested Tail transform is not supported");
-    result.input = decode_native_task_fragment(encoded); return result;
+    result.input = read_fragment(encoded, children); return result;
+}
+static void check_tail(const NativeTaskFragment &fragment, CheckedChildren &children) {
+    const auto tail = read_tail(fragment, &children);
+    require(children.size() == 1, "Tail requires one checked input");
+    const auto &child = *children.front();
+    check_tail_input(child.fragment());
+    const auto expected = build_native_tail(child.fragment(), tail.limit, tail.final, child.encoded_fragment());
+    require(same_native_task_fragment(expected, fragment), "Tail envelope has mixed capabilities or a changed schema");
+}
+NativeTailProgram decode_native_tail(const NativeTaskFragment &fragment) {
+    return read_tail(fragment, nullptr);
 }
 bool is_native_range_map(const NativeTaskFragment &fragment) { return fragment.format_version==85 || fragment.format_version==87 || fragment.format_version==91; }
 static NativeTaskFragment build_range_map(const NativeTaskFragment &input,const NativeRangeMapSpec &map, bool general,
@@ -1536,18 +1553,6 @@ bool task_has_metrics(const TaskSpec &spec) {
     const auto *fragment = task_native_fragment(spec);
     return fragment && (spec.computation_base ? !spec.computation_base->metrics().empty() : !task_metrics_bindings(*fragment).empty());
 }
-namespace {
-// Raw TaskSpecs have no checked base. Tail also embeds its child without
-// retaining a child base. Only these bindings still need their update read.
-void append_metric_expectations(std::vector<TaskMetricExpectation> &result,
-        const std::vector<TaskMetricsBinding> &bindings) {
-    result.reserve(bindings.size());
-    for (size_t i = result.size(); i < bindings.size(); ++i) {
-        const auto &binding = bindings[i];
-        result.push_back(metric_expectation(binding, decode_native_task_fragment(binding.definition.update)));
-    }
-}
-}
 static std::string encode_checked_base(const NativeTaskFragment &fragment) {
     std::ostringstream out; native_fragment(out, fragment);
     auto encoded = out.str();
@@ -1580,7 +1585,9 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     std::shared_ptr<const NativeTaskRegion> region;
     std::optional<NativeRangeSampleSpec> sample;
     std::optional<NativeRangeMapSpec> map;
-    if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
+    if (is_native_tail(fragment)) {
+        check_tail(fragment, children);
+    } else if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
         const bool general = is_native_range_general(fragment);
         if (is_native_range_sample(fragment)) sample = read_range_sample(fragment, &children).sample;
         else map = read_range_map(fragment, &children).map;
@@ -1605,17 +1612,17 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     auto encoded = encode_checked_base(fragment);
     const auto ordinary_class = native_validation_class_impl(fragment, region.get());
     std::vector<TaskMetricsBinding> metrics;
-    if (region || sample || map) {
+    if (region || sample || map || is_native_tail(fragment)) {
         for (const auto &marker : fragment.metrics) metrics.push_back(marker.binding);
         for (const auto &child : children) {
             metrics.insert(metrics.end(), child->metrics().begin(), child->metrics().end());
             require(metrics.size() <= 64, "native Task metric binding limit");
             expectations.insert(expectations.end(), child->metric_expectations().begin(), child->metric_expectations().end());
         }
-    } else {
-        metrics = task_metrics_bindings(fragment);
-        append_metric_expectations(expectations, metrics);
-    }
+        // Tail embeds its input in the canonical payload. Keep only the
+        // derived bindings and expectations, not a second copy of the child.
+        if (is_native_tail(fragment)) children.clear();
+    } else metrics = task_metrics_bindings(fragment);
     const auto validation_class = metrics.empty() ? ordinary_class : std::max(103u, ordinary_class);
     return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
 }
@@ -2050,8 +2057,15 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
 }
 void validate_result_receipt(const TaskSpec &spec, const ResultManifest &result) {
     std::vector<TaskMetricExpectation> owned_metrics;
-    if (!spec.computation_base)
-        if (const auto *fragment = task_native_fragment(spec)) append_metric_expectations(owned_metrics, task_metrics_bindings(*fragment));
+    if (!spec.computation_base) {
+        // A raw TaskSpec has no checked program or inherited expectations.
+        if (const auto *fragment = task_native_fragment(spec)) {
+            const auto bindings = task_metrics_bindings(*fragment);
+            owned_metrics.reserve(bindings.size());
+            for (const auto &binding : bindings)
+                owned_metrics.push_back(metric_expectation(binding, decode_native_task_fragment(binding.definition.update)));
+        }
+    }
     const auto &metrics = spec.computation_base ? spec.computation_base->metric_expectations() : owned_metrics;
     std::map<std::pair<int64_t, std::string>, std::pair<size_t, bool>> expected_metrics;
     for (const auto &binding : metrics) {

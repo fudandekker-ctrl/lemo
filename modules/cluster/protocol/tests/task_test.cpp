@@ -1002,6 +1002,22 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto input = identity;
         input.output_schema = input.sources.front().schema;
         auto tail = make_native_tail(input, 3, false);
+        const auto marked_input = add_transport_metrics(input);
+        const auto marked_tail = make_native_tail(marked_input, 3, false);
+        const auto checked_tail = make_task_computation_base(marked_tail);
+        const auto &expected = checked_tail->metric_expectations();
+        require(checked_tail->encoded_fragment() == encode_native_task_fragment(marked_tail) &&
+            checked_tail->children().empty() && native_fragment_requires_input_order(*checked_tail) &&
+            checked_tail->metrics() == task_metrics_bindings(marked_input) &&
+            expected.size() == 1 && expected[0].accumulator == 1 && !expected[0].empty_state &&
+            expected[0].definition == marked_input.metrics.front().binding.definition.identity,
+            "Tail lost the checked child metric or changed its canonical envelope");
+        auto damaged = marked_tail;
+        const auto digest_at = damaged.payload.find(expected.front().definition);
+        require(digest_at != std::string::npos, "missing embedded Tail metric identity");
+        damaged.payload[digest_at] = 'g';
+        rejects([&] { (void)make_task_computation_base(damaged); });
+        rejects([&] { validate_native_task_fragment(damaged); });
         check_fragment_size(tail);
         require(native_fragment_requires_input_order(*make_task_computation_base(tail)),
             "checked Tail lost its input ordering requirement");

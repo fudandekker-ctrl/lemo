@@ -96,12 +96,16 @@ void require(bool ok, const char *message) {
 bool digest(const std::string &value) {
     return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
+void validate_producer(const SchedulingWorker &worker, const ResultManifest &receipt,
+        const std::vector<std::string> &hashes) {
+    require(!worker.incarnation.empty() && worker.endpoint.port != 0, "missing producing Worker");
+    require(hashes.size() == receipt.outputs.size(), "missing output hashes");
+    for (const auto &hash : hashes) require(digest(hash), "invalid output hash");
+}
 void validate_locations(SelectedTaskOutput &value, bool index = true) {
     const auto &id = value.local.identity;
     const auto object = remote_task_key(id);
-    require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
-    require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
-    for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
+    validate_producer(value.worker, value.local, value.sha256);
     require(value.sources.size()==value.local.outputs.size(),"missing output locations");
     value.output_indices.clear();
     for (size_t i=0;i<value.sources.size();++i) {
@@ -140,21 +144,21 @@ size_t SelectedTaskOutput::output_index(uint32_t port,uint32_t partition) const 
 bool SelectedTaskOutput::is_compact_empty(uint32_t port, uint32_t partition) const {
     return empty_ && empty_->contains(port, partition);
 }
-SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, SelectedTaskOutput value) {
-    if (!spec.sparse_shuffle) return value;
-    validate_result_receipt(spec, value.local);
-    validate_locations(value, false);
+std::shared_ptr<const EmptyShuffleBuckets> OutputTracker::compact_buckets(const TaskSpec &spec,
+        const ResultManifest &receipt, const std::vector<std::string> &hashes,
+        const std::vector<RemoteFile> *sources, std::vector<size_t> &payload) {
+    validate_result_receipt(spec, receipt);
     auto empty = std::make_shared<EmptyShuffleBuckets>();
-    std::vector<size_t> payload;
-    for (size_t i = 0; i < value.local.outputs.size(); ++i) {
-        const auto &output = value.local.outputs[i];
-        if (!empty_shuffle_output(spec, output) || !value.sources[i].fallback_key.empty()) {
+    const auto key = remote_task_key(receipt.identity);
+    for (size_t i = 0; i < receipt.outputs.size(); ++i) {
+        const auto &output = receipt.outputs[i];
+        if (!empty_shuffle_output(spec, output) || (sources && !(*sources)[i].fallback_key.empty())) {
             payload.push_back(i);
             continue;
         }
-        require(output.path == std::filesystem::path("/objects") / value.sources[i].key,
+        require(output.path == std::filesystem::path("/objects") / (key + output_suffix(output.port, output.partition)),
             "invalid empty Shuffle output location");
-        require(value.sha256[i] == empty_sha256(), "invalid empty Shuffle output digest");
+        require(hashes[i] == empty_sha256(), "invalid empty Shuffle output digest");
         const auto port = std::find_if(spec.output_ports.begin(), spec.output_ports.end(),
             [&](const auto &entry) { return entry.port == output.port; });
         auto &bitmap = empty->ports_[output.port];
@@ -165,7 +169,14 @@ SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, Selecte
         bitmap.words[output.partition / 64] |= uint64_t{1} << (output.partition % 64);
         ++bitmap.count;
     }
-    if (empty->ports().empty()) return value;
+    return empty->ports().empty() ? nullptr : empty;
+}
+SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, SelectedTaskOutput value) {
+    if (!spec.sparse_shuffle) return value;
+    validate_locations(value, false);
+    std::vector<size_t> payload;
+    auto empty = compact_buckets(spec, value.local, value.sha256, &value.sources, payload);
+    if (!empty) return value;
     SelectedTaskOutput compact{{std::move(value.local.identity), {}, value.local.table_output},
         {}, std::move(value.worker), {}};
     compact.empty_ = std::move(empty);
@@ -178,6 +189,37 @@ SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, Selecte
         compact.sha256.push_back(std::move(value.sha256[i]));
     }
     return compact;
+}
+SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, const ResultManifest &receipt,
+        const SchedulingWorker &worker, const std::vector<std::string> &hashes) {
+    // The result pool has already checked the full Attempt and object keys.
+    // A compressed selection must additionally prove every omitted bucket.
+    SelectedTaskOutput selected;
+    selected.worker = worker;
+    std::vector<size_t> payload;
+    if (spec.sparse_shuffle) {
+        validate_producer(worker, receipt, hashes);
+        selected.empty_ = compact_buckets(spec, receipt, hashes, nullptr, payload);
+    }
+    if (selected.empty_) {
+        selected.local.identity = receipt.identity;
+        selected.local.table_output = receipt.table_output;
+        selected.local.outputs.reserve(payload.size());
+        selected.sha256.reserve(payload.size());
+        for (auto i : payload) {
+            selected.local.outputs.push_back(receipt.outputs[i]);
+            selected.sha256.push_back(hashes[i]);
+        }
+    } else {
+        selected.local = receipt;
+        selected.sha256 = hashes;
+    }
+    selected.sources.reserve(selected.local.outputs.size());
+    for (const auto &file : selected.local.outputs) {
+        selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
+            {}, "", InputOrigin::ExchangeOutput, file.parquet_parts, file.format});
+    }
+    return selected;
 }
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(plan,query_,hash) {

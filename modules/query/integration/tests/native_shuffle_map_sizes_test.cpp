@@ -129,8 +129,17 @@ TEST(NativeShuffleMapSizeBoundaries, AuthenticatedCompactEmptyBucketsCountWithou
             if (!receipt.outputs[index].bytes) selected.sha256[index] = fingerprint_bytes("").sha256;
         auto spec = plan_task_spec(plan, plan.stages[0], plan.stages[0].tasks[0], receipt.identity, "/fixture/output");
         spec.sparse_shuffle = true;
-        auto compact = OutputTracker::prepare_selected(spec, std::move(selected));
+        auto compact = OutputTracker::prepare_selected(spec, receipt, selected.worker, selected.sha256);
         ASSERT_TRUE(compact.is_compact_empty(0, 0));
+        EXPECT_EQ(receipt.outputs.size(), 2u);
+        EXPECT_EQ(selected.sha256.size(), 2u);
+        ASSERT_EQ(compact.sources.size(), all_empty ? 0u : 1u);
+        ASSERT_EQ(compact.sha256.size(), compact.sources.size());
+        if (!all_empty) {
+            EXPECT_EQ(compact.sources.front().key, receipt.outputs[1].path.filename().string());
+            EXPECT_EQ(compact.sources.front().bytes, 20u);
+            EXPECT_EQ(compact.sha256.front(), std::string(64, 'b'));
+        }
         EXPECT_EQ(compact.local.outputs.size(), all_empty ? 0u : 1u);
         ASSERT_TRUE(tracker.register_selected(std::move(compact)));
         ASSERT_NE(tracker.complete(0), nullptr);
@@ -148,6 +157,51 @@ TEST(NativeShuffleMapSizeBoundaries, AuthenticatedCompactEmptyBucketsCountWithou
         EXPECT_EQ(sizes.for_reducer(0), (std::vector<int64_t>{0}));
         EXPECT_TRUE(tracker.ready(0));
     }
+}
+
+TEST(NativeShuffleMapSizeBoundaries, NetworkCompactionChecksOmittedBucketsBeforeRegistration) {
+    const auto plan = test::native_partitioned_scan({"/fixture/not-read.parquet"}, 2);
+    ResultManifest receipt;
+    receipt.identity = {"sparse-receipt", 0, 0, 0};
+    for (uint32_t bucket = 0; bucket < 2; ++bucket) {
+        OutputFile file;
+        file.partition = bucket;
+        file.path = std::filesystem::path("/objects") / (remote_task_key(receipt.identity) + output_suffix(0, bucket));
+        receipt.outputs.push_back(std::move(file));
+    }
+    auto spec = plan_task_spec(plan, plan.stages[0], plan.stages[0].tasks[0], receipt.identity, "/fixture/output");
+    spec.sparse_shuffle = true;
+    auto selected = test::selected_output(receipt);
+    const auto prepare = [&] { return OutputTracker::prepare_selected(spec, receipt, selected.worker, selected.sha256); };
+    EXPECT_THROW(prepare(), std::invalid_argument);
+    selected.sha256.assign(2, fingerprint_bytes("").sha256);
+    const auto path = receipt.outputs[1].path;
+    receipt.outputs[1].path = "/objects/other";
+    EXPECT_THROW(prepare(), std::invalid_argument);
+    receipt.outputs[1].path = path;
+    selected.sha256.pop_back();
+    EXPECT_THROW(prepare(), std::invalid_argument);
+    selected.sha256.push_back(fingerprint_bytes("").sha256);
+    receipt.outputs[1].partition = 0;
+    EXPECT_THROW(prepare(), std::runtime_error);
+    receipt.outputs[1].partition = 1;
+    const auto compact = prepare();
+    EXPECT_TRUE(compact.is_compact_empty(0, 0));
+    EXPECT_TRUE(compact.is_compact_empty(0, 1));
+    EXPECT_TRUE(compact.local.outputs.empty());
+    EXPECT_TRUE(compact.sources.empty());
+    EXPECT_TRUE(compact.sha256.empty());
+
+    // A previously materialized fallback must survive even for a zero-byte bucket.
+    selected.sources[0].fallback = {"127.0.0.1", 9002};
+    selected.sources[0].fallback_key = "saved";
+    const auto retained = OutputTracker::prepare_selected(spec, std::move(selected));
+    EXPECT_FALSE(retained.is_compact_empty(0, 0));
+    EXPECT_TRUE(retained.is_compact_empty(0, 1));
+    ASSERT_EQ(retained.sources.size(), 1u);
+    EXPECT_EQ(retained.sources.front().fallback_key, "saved");
+    ASSERT_EQ(retained.local.outputs.size(), 1u);
+    EXPECT_EQ(retained.local.outputs.front().partition, 0u);
 }
 
 TEST(NativeShuffleMapSizeBoundaries, CompactEmptyBitmapCrossesWordBoundariesAndValidatesCompleteLayout) {

@@ -245,7 +245,6 @@ void TaskSetManager::discard_candidate(Task &task) {
     task.candidate.reset();
     task.prepared_result.reset();
     task.metrics_retry_at.reset();
-    task.output_hashes.reset();
 }
 
 void TaskSetManager::release_result_read(Task &task, TaskSchedulerQuery &scheduler) {
@@ -976,8 +975,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     state.result_waiting=false;
                     if(receipt.use_legacy){state.result_legacy=true;queue_task(i);continue;}
                     state.candidate = std::make_shared<CandidateOutput>(
-                        CandidateOutput{std::move(*receipt.result), receipt.observation_sequence});
-                    state.output_hashes=std::move(receipt.sha256);
+                        CandidateOutput{std::move(*receipt.result), receipt.observation_sequence, std::move(receipt.sha256)});
                 } catch(const Cancelled &){throw;}
                 catch(const WorkerBusy &){throw;}
                 catch(const NetworkError &){throw;}
@@ -1029,7 +1027,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (state.metrics_retry_at && Clock::now() < *state.metrics_retry_at) continue;
                     state.metrics_retry_at.reset();
                     const auto &result = state.candidate->manifest;
-                    if (!state.output_hashes) {
+                    if (!state.candidate->output_hashes) {
                         {
                             if (!state.reading_result.valid()) {
                                 if (scheduler.result_reads_ >= TaskSchedulerQuery::result_read_limit_) {
@@ -1051,28 +1049,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 continue;
                             }
                             release_result_read(state, scheduler);
-                            state.output_hashes = state.reading_result.get();
+                            state.candidate->output_hashes = state.reading_result.get();
                         }
                     }
-                    const auto make_confirm = [&] {
-                        return [confirm = callbacks_.confirm_result, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
-                            const auto begin = Clock::now();
-                            validate_memory_selection(task, result, hashes);
-                            const auto validated = Clock::now();
-                            auto prepared = confirm(task, worker, result, hashes);
-                            if (lemo_query_trace_enabled()) capture_log([&] {
-                                const auto finish = Clock::now();
-                                const auto ns = [](auto end, auto start) { return uint64_t(
-                                    std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count()); };
-                                LogRecord record("master","task_result","DEBUG","task_result_confirmation_timing");
-                                record.context(task_log_context(task.spec.identity,task.log_context)).field("message","")
-                                    .field("receipt_validation_ns",ns(validated,begin))
-                                    .field("confirmation_ns",ns(finish,validated));
-                                emit_log(std::clog,std::move(record));
-                            });
-                            return prepared;
-                        };
-                    };
                     if (!state.prepared_result) {
                         if (!state.validating.valid()) {
                             if (scheduler.validation_busy_) {
@@ -1080,11 +1059,26 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 continue;
                             }
                             scheduler.cancel_result_wait(*this, i, true);
-                            auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
-                            auto work = submit_result([confirm = std::move(confirm), worker,
+                            auto work = submit_result([confirm = callbacks_.confirm_result, worker,
                                     candidate = std::shared_ptr<const CandidateOutput>(state.candidate)](const RemoteTask &task) {
-                                return std::make_shared<PreparedTaskResult>(confirm(task, worker, candidate->manifest));
+                                const auto &result = candidate->manifest;
+                                const auto &hashes = *candidate->output_hashes;
+                                const auto begin = Clock::now();
+                                validate_memory_selection(task, result, hashes);
+                                const auto validated = Clock::now();
+                                auto prepared = confirm(task, worker, result, hashes);
+                                if (lemo_query_trace_enabled()) capture_log([&] {
+                                    const auto finish = Clock::now();
+                                    const auto ns = [](auto end, auto start) { return uint64_t(
+                                        std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count()); };
+                                    LogRecord record("master","task_result","DEBUG","task_result_confirmation_timing");
+                                    record.context(task_log_context(task.spec.identity,task.log_context)).field("message","")
+                                        .field("receipt_validation_ns",ns(validated,begin))
+                                        .field("confirmation_ns",ns(finish,validated));
+                                    emit_log(std::clog,std::move(record));
+                                });
+                                return std::make_shared<PreparedTaskResult>(std::move(prepared));
                             });
                             if (work) {
                                 state.validating = std::move(*work); scheduler.validation_busy_ = true;

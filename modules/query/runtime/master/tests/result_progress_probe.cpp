@@ -123,7 +123,7 @@ struct ResultProgressProbe {
                 } else {
                     task.candidate = std::make_shared<TaskSetManager::CandidateOutput>(
                         TaskSetManager::CandidateOutput{*status.result, 0});
-                    task.output_hashes=std::vector<std::string>{std::string(64,'a')};
+                    task.candidate->output_hashes=std::vector<std::string>{std::string(64,'a')};
                     if(phase=="confirmed")task.prepared_result=std::make_shared<PreparedTaskResult>(PreparedTaskResult{[]{}});
                 }
                 manager->refresh_task(i);manager->queue_task(i);
@@ -203,16 +203,21 @@ struct ResultProgressProbe {
     }
     static void manifest_handoff() {
         const OutputFile *read_storage = nullptr;
+        const std::string *read_hashes = nullptr;
         std::vector<const OutputFile *> confirmed;
         Fixture f(1, 1, "status-ready");
         f.hold_read = true;
         auto &callbacks = f.query->callbacks_;
         callbacks.read_result = [&, read = callbacks.read_result](const auto &task, const auto &worker, const auto &result) {
             read_storage = result.outputs.data();
-            return read(task, worker, result);
+            auto hashes = read(task, worker, result);
+            read_hashes = hashes.data();
+            return hashes;
         };
         callbacks.confirm_result = [&, confirm = callbacks.confirm_result](const auto &task, const auto &worker,
                 const auto &result, const auto &hashes) {
+            check(hashes.data() == read_hashes && hashes.size() == 1 && hashes[0] == std::string(64, 'a'),
+                "confirmation copied or changed the digest list");
             confirmed.push_back(result.outputs.data());
             auto prepared = confirm(task, worker, result, hashes);
             if (confirmed.size() == 1) prepared.before_selected = [] { return false; };
@@ -302,7 +307,7 @@ struct ResultProgressProbe {
         const auto *storage=task.candidate->manifest.outputs.data();
         f.step();
         check(task.metrics_retry_at && task.wake_at==task.metrics_retry_at && !task.prepared_result &&
-            task.candidate && task.output_hashes && !task.confirm_waiter,
+            task.candidate && task.candidate->output_hashes && !task.confirm_waiter,
             "metric contention did not retain its result with an explicit retry deadline");
         const auto retry=*task.metrics_retry_at;
         // Force an unrelated wake while the retry is still in the future.
@@ -527,7 +532,7 @@ struct ResultProgressProbe {
     static void definition_wait_deadline() {
         Fixture f(1,1,"combined");auto &task=f.manager->tasks_[0];
         auto &backend=static_cast<Backend &>(*f.query->backend_);
-        task.submitted=false;task.candidate.reset();task.output_hashes.reset();
+        task.submitted=false;task.candidate.reset();
         task.prepared_task=task.request_snapshot;task.dispatch_bytes=4096;
         backend.definition_reply=std::make_shared<std::promise<int>>();task.submitting=backend.definition_reply->get_future();
         backend.definition_deadline=Clock::now()+std::chrono::milliseconds(20);task.deadline=Clock::now()+std::chrono::seconds(1);

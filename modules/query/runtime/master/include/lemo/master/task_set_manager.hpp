@@ -29,6 +29,9 @@ public:
     struct CandidateOutput {
         ResultManifest manifest;
         uint64_t observation_sequence = 0;
+        // Filled on admission or after the legacy read returns. Immutable
+        // through confirmation, including retries after a metric conflict.
+        std::optional<std::vector<std::string>> output_hashes = {};
     };
     struct Task {
         uint32_t tries = 0, failures = 0;
@@ -59,7 +62,6 @@ public:
         std::future<TaskResultMetadata> reading_task_result;
         std::optional<CancellationSource> result_cancellation;
         bool result_waiting = false, result_legacy = false;
-        std::optional<std::vector<std::string>> output_hashes;
         bool result_read_counted = false;
         // The control thread owns publication. Pool callbacks retain only
         // const views and may finish after cancellation drops this handle.

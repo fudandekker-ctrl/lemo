@@ -453,11 +453,12 @@ void TaskSchedulerQuery::wake_result_waiters() {
             auto &manager = *it->manager;
             auto &task = manager.tasks_.at(it->index);
             const auto round = latest_round_.find(manager.execution_.stage_id);
+            const bool has_hashes = task.candidate && task.candidate->output_hashes;
             const bool eligible = !manager.zombie_ && task.active && task.submitted && !task.selected && (task.candidate || task.result_waiting) &&
                 round != latest_round_.end() && round->second == manager.execution_.round &&
                 manager.requests_[it->index].spec.identity.attempt_id == it->attempt &&
-                (confirm ? bool(task.output_hashes) && !task.prepared_result && !task.validating.valid() :
-                    !task.output_hashes && !task.reading_result.valid() && !task.reading_task_result.valid());
+                (confirm ? has_hashes && !task.prepared_result && !task.validating.valid() :
+                    !has_hashes && !task.reading_result.valid() && !task.reading_task_result.valid());
             if (!eligible) {
                 (confirm ? task.confirm_waiter : task.read_waiter).reset();
                 it = queue.erase(it);

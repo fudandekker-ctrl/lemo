@@ -52,6 +52,10 @@ public:
     // Consumes an admitted immutable Task/plan binding; checks result contents,
     // locations and empty-block proofs, without reauthorizing computation.
     static SelectedTaskOutput prepare_selected(const TaskSpec &spec, SelectedTaskOutput selected);
+    // Network confirmation borrows the complete candidate until selection.
+    // Build locations only for outputs retained by this tracker.
+    static SelectedTaskOutput prepare_selected(const TaskSpec &spec, const ResultManifest &receipt,
+        const SchedulingWorker &worker, const std::vector<std::string> &hashes);
     // Idempotent for identical metadata. A valid selection cannot be replaced.
     bool register_selected(SelectedTaskOutput selected);
     // Borrowed until the next adaptive replacement; never retain across a control turn.
@@ -82,6 +86,9 @@ public:
     void release();
     uint64_t epoch() const { return epoch_; }
 private:
+    static std::shared_ptr<const EmptyShuffleBuckets> compact_buckets(const TaskSpec &spec,
+        const ResultManifest &receipt, const std::vector<std::string> &hashes,
+        const std::vector<RemoteFile> *sources, std::vector<size_t> &payload);
     struct StageOutputs {
         std::shared_ptr<const ExecutionPlanSnapshot> definition;
         std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> tasks;

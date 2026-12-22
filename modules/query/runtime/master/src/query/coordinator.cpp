@@ -300,21 +300,14 @@ struct NetworkCoordinator::Impl {
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
             const std::vector<std::string> &hashes) {
             check_cancelled();
-            const auto task_key = master_detail::validate_result_locations(request.spec, result);
-            Selected output{result, {}, worker, hashes};
-            output.sources.reserve(result.outputs.size());
-            for (const auto &file : result.outputs) {
-                output.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
-                    {}, "", InputOrigin::ExchangeOutput, file.parquet_parts, file.format});
-            }
             auto selected = std::make_shared<Selected>(
-                OutputTracker::prepare_selected(request.spec, std::move(output)));
+                OutputTracker::prepare_selected(request.spec, result, worker, hashes));
             PreparedTaskResult prepared;
             if (!result.metrics.empty()) {
                 if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
                 std::optional<NetworkClient> client;
                 const auto cancelled = [this] { check_cancelled(); };
-                prepared.before_selected = master_detail::prepare_metric_inputs(job, task_key, result,
+                prepared.before_selected = master_detail::prepare_metric_inputs(job, remote_task_key(result.identity), result,
                     selected->has_compact_empty_buckets() ? nullptr : &selected->local,
                     [&](const std::string &key, uint64_t bytes, const fs::path &path) {
                         if (!client) client.emplace(worker.endpoint, std::max(3000, options.rpc_timeout_ms));
