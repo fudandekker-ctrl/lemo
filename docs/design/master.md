@@ -249,7 +249,7 @@ AQE 修订时，[候选快照](../../modules/query/plan/src/validation_build.inc
 
 支持 `task_result_protocol=1` 且主查询开启优化时，合法成功终态通知进入原结果读取 FIFO，在取得每查询两份读取额度之一后，由原四线程结果池调用 `FetchTaskResult`。一次返回完整 Manifest、逐输出 SHA256 和同 incarnation 的观察序号；完成后进入原 query-serial confirm 和最终取消/注册围栏下的选择。通知只允许等待结果，不登记选中输出、不确认终止，也不提前归还 Registry 的未知预留。失败/取消状态仍走原 TaskStatus；旧能力、关闭优化及大响应继续原 TaskStatus + OutputMetadata 路径。没有逐 Task inventory 探测或新的工作线程。
 
-Master 将组合读取、兼容路径的摘要读取和串行确认投递到结果池时，核对 Attempt 身份及注册代次，并让作业持有派发时的只读请求快照。各回调共享这份快照，无需再复制调度器中的可变请求。回执、摘要及取消令牌按各自生命周期持有，最终选择仍由控制线程完成。
+Master 将组合读取、兼容路径的摘要读取和串行确认投递到结果池时，核对 Attempt 身份及注册代次，并让作业持有派发时的只读请求快照。各回调共享这份快照，无需再复制调度器中的可变请求。读取摘要和确认的回调各自持有同一候选回执的只读引用，取消时在途回调仍能读完。控制线程消费两个阶段的 future 后，在原有围栏内选择结果。指标冲突重试保留候选，选择成功才转移普通回执或采用稀疏 Shuffle 的压缩回执。TaskSet 的唯一终态事件按提交顺序接管已选回执，失败退役时仍保留选择标记。
 
 Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回执并取得 immutable Manifest 与 MetadataRead，锁外检查文件存在/大小、物理段或 ManagedBuffer，锁内重验相同回执/产物记录、未取消/未退役及服务仍在运行，然后分配观察序号。返回拥有数据的协议对象，读者在状态锁外释放。这里使用发布摘要，不新增整文件重哈希，不保证回复后文件永不丢失；实际块丢失仍沿原 Shuffle FetchFailed/DAG 重算。
 
@@ -465,7 +465,7 @@ flowchart LR
     B --> W[Worker：注册围栏 / 本地准入 / 幂等接收]
 ```
 
-Task 计算基座在建立时固定协议、解析树和指标回执期望；不可变基座的派发及回执检查复用这些静态信息，不重新解码完整计算图。Task 输入与输出绑定仍在请求快照准入时校验。普通结果读取只取得并解码回执；表输出在调用可能持久化 closed Attempt 的观察者之前，先核对回执与对象位置。结果线程池检查实际布局、摘要、指标及输出位置并准备选中记录；最终控制线程只核对身份和当前取消/注册/Attempt 围栏。OutputTracker 登记时对当前有效计划核对结果布局和位置，不重新授权计算。外部未准入的 TaskSpec 仍通过完整校验入口，不以调用方布尔标记免检。
+Task 计算基座在建立时固定协议、解析树和指标回执期望。直接标记复用定义校验时已解码的更新程序，Region 和 Range 复用已校验子基座的期望。未保留子基座的 Tail 内嵌标记和原始 TaskSpec 仍从更新程序核对状态布局。不可变基座的派发及回执检查复用这些静态信息，不重新解码完整计算图。Task 输入与输出绑定仍在请求快照准入时校验。普通结果读取只取得并解码回执；表输出在调用可能持久化 closed Attempt 的观察者之前，先核对回执与对象位置。结果线程池检查实际布局、摘要、指标及输出位置并准备选中记录；最终控制线程只核对身份和当前取消/注册/Attempt 围栏。OutputTracker 登记时对当前有效计划核对结果布局和位置，不重新授权计算。外部未准入的 TaskSpec 仍通过完整校验入口，不以调用方布尔标记免检。
 
 依据为 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DAGScheduler.submitMissingTasks`、`TaskResultGetter.enqueueSuccessfulTask` 与 `TaskSetManager.handleSuccessfulTask`：公共任务定义与结果状态处理分离，结果取回/反序列化在线程池完成，调度锁内复用已解析结果并处理重复完成和 Attempt 选择。已读取 `TaskResultGetterSuite` 的大小限制/结果丢失重试及 `TaskSetManagerSuite` 的 SPARK-13343 推测 Attempt 竞争测试，未运行上游测试。lemo 保留原生文件、端口、指标回执和注册代次合同，不迁移 JVM 闭包或 Spark BlockManager；本次不改变恢复及状态权威。
 

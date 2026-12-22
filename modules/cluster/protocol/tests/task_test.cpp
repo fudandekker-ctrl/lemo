@@ -907,6 +907,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         for (const auto &metric : raw_metrics)
             receipt.metrics.push_back({metric.accumulator,metric.definition.identity,true,{}});
         auto raw=spec;raw.native_fragment=spec.computation_base->fragment();raw.computation_base.reset();
+        auto malformed = raw;
+        malformed.native_fragment->metrics.front().binding.definition.update = "not a native fragment";
+        rejects([&] { validate_result_receipt(malformed, receipt); });
         for (const auto &binding : {raw,spec}) {
             validate_result_layout(binding,receipt);
             validate_result_receipt(binding,receipt);
@@ -916,6 +919,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             rejects([&]{validate_result_receipt(binding,bad);});
             bad=receipt;bad.metrics.front().definition=std::string(64,'f');
             rejects([&]{validate_result_receipt(binding,bad);});
+            bad = receipt;
+            bad.metrics.front().zero = false;
+            rejects([&] { validate_result_receipt(binding, bad); });
             auto with_file = receipt;
             auto &state = with_file.metrics.front();
             state.zero = false;
@@ -2222,10 +2228,18 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         sample.sample_size = 3;
         sample.keys = {{0, false, false}};
         const auto outer = make_native_range_sample(region->fragment(), sample, true);
-        auto wire = protobuf::definition_to_wire(*make_task_computation_base(outer));
+        const auto checked = make_task_computation_base(outer);
+        auto wire = protobuf::definition_to_wire(*checked);
         const auto restored = protobuf::definition_from_wire(wire);
         require(restored->metrics().size() == 64 && restored->metrics() == task_metrics_bindings(outer),
             "Range child metrics changed order");
+        for (const auto &base : {region, checked, restored}) {
+            const auto &expected = base->metric_expectations();
+            require(expected.size() == 64, "lost nested metric receipt expectations");
+            for (size_t i = 0; i < expected.size(); ++i)
+                require(expected[i].accumulator == 64 - int64_t(i) && !expected[i].empty_state &&
+                    expected[i].definition == marker.binding.definition.identity, "nested metric receipt expectation changed");
+        }
         wire = protobuf::definition_to_wire(*region);
         auto extra = protobuf::definition_to_wire(*make_task_computation_base(add_transport_metrics(seed)));
         *wire.add_metrics() = extra.metrics(0);

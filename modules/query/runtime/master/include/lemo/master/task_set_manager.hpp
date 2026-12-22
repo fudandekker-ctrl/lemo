@@ -61,7 +61,9 @@ public:
         bool result_waiting = false, result_legacy = false;
         std::optional<std::vector<std::string>> output_hashes;
         bool result_read_counted = false;
-        std::optional<CandidateOutput> candidate;
+        // The control thread owns publication. Pool callbacks retain only
+        // const views and may finish after cancellation drops this handle.
+        std::shared_ptr<CandidateOutput> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::optional<std::chrono::steady_clock::time_point> metrics_retry_at;
         std::future<RemoteStatus> retiring;
@@ -101,6 +103,7 @@ private:
     void remove_running_attempt(size_t index, TaskSchedulerQuery &scheduler,
         std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers);
     static void discard_candidate(Task &task);
+    std::vector<ResultManifest> take_results();
     void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
     void release_submission(Task &task);
     void reschedule(size_t index, TaskSchedulerQuery &scheduler);

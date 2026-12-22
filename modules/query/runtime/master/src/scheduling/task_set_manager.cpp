@@ -372,7 +372,16 @@ bool TaskSetManager::has_work() {
 }
 std::vector<ResultManifest> TaskSetManager::results() const {
     std::vector<ResultManifest> result;
+    result.reserve(selected_count_);
     for (const auto &task : tasks_) if (task.selected) result.push_back(*task.selected);
+    return result;
+}
+std::vector<ResultManifest> TaskSetManager::take_results() {
+    // A single terminal event owns the payloads. Retiring a failed set
+    // still needs the selected markers for accounting and Worker loss.
+    std::vector<ResultManifest> result;
+    result.reserve(selected_count_);
+    for (auto &task : tasks_) if (task.selected) result.push_back(std::move(*task.selected));
     return result;
 }
 void TaskSetManager::fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input, bool terminal, std::optional<TaskFailure> failure) {
@@ -966,7 +975,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     validate_task_result_metadata(receipt,request.spec.identity);
                     state.result_waiting=false;
                     if(receipt.use_legacy){state.result_legacy=true;queue_task(i);continue;}
-                    state.candidate=CandidateOutput{std::move(*receipt.result),receipt.observation_sequence};
+                    state.candidate = std::make_shared<CandidateOutput>(
+                        CandidateOutput{std::move(*receipt.result), receipt.observation_sequence});
                     state.output_hashes=std::move(receipt.sha256);
                 } catch(const Cancelled &){throw;}
                 catch(const WorkerBusy &){throw;}
@@ -1013,7 +1023,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (!state.candidate) {
                         validate_remote_status(status);
                         check(status.result.has_value(), "successful status missing manifest");
-                        state.candidate = CandidateOutput{std::move(*status.result), observation_sequence};
+                        state.candidate = std::make_shared<CandidateOutput>(
+                            CandidateOutput{std::move(*status.result), observation_sequence});
                     }
                     if (state.metrics_retry_at && Clock::now() < *state.metrics_retry_at) continue;
                     state.metrics_retry_at.reset();
@@ -1028,8 +1039,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 scheduler.cancel_result_wait(*this, i, false);
                                 auto read = callbacks_.read_result;
                                 const auto worker = nodes_[state.node].descriptor();
-                                auto work = submit_result([read = std::move(read), worker, result = result](const RemoteTask &task) {
-                                    return read(task, worker, result);
+                                auto work = submit_result([read = std::move(read), worker,
+                                        candidate = std::shared_ptr<const CandidateOutput>(state.candidate)](const RemoteTask &task) {
+                                    return read(task, worker, candidate->manifest);
                                 });
                                 if (work) {
                                     state.reading_result = std::move(*work);
@@ -1070,8 +1082,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             scheduler.cancel_result_wait(*this, i, true);
                             auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
-                            auto work = submit_result([confirm = std::move(confirm), worker, result = result](const RemoteTask &task) {
-                                return std::make_shared<PreparedTaskResult>(confirm(task, worker, result));
+                            auto work = submit_result([confirm = std::move(confirm), worker,
+                                    candidate = std::shared_ptr<const CandidateOutput>(state.candidate)](const RemoteTask &task) {
+                                return std::make_shared<PreparedTaskResult>(confirm(task, worker, candidate->manifest));
                             });
                             if (work) {
                                 state.validating = std::move(*work); scheduler.validation_busy_ = true;
@@ -1093,7 +1106,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if (prepared.before_selected && !prepared.before_selected()) { retry_metrics = true; return; }
                         prepared.selected();
                         if (prepared.compact_receipt) state.selected = std::move(*prepared.compact_receipt);
-                        else state.selected = result;
+                        // Both pool reads have returned via future::get. No retry
+                        // or rejected selection can consume the candidate early.
+                        else state.selected = std::move(state.candidate->manifest);
                     };
                     const auto select = [&] {
                         if (scheduling_.accept) {

@@ -3,6 +3,7 @@
 #include "task_snapshot.hpp"
 #include "lemo/protocol/detail/task_binding_validation.hpp"
 #include "lemo/protocol/task.hpp"
+#include "lemo/protocol/metrics_programs.hpp"
 #include "lemo/storage/uri.hpp"
 #include "lemo/storage/immutable_file.hpp"
 
@@ -1036,7 +1037,11 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
             type(partition.keys[i])==type(partition.keys[width+i]),composite_set?"composite Set tuple position/type mismatch":"composite Join tuple position/type mismatch");
     }
 }
-static void validate_fragment_metrics(const NativeTaskFragment &fragment) {
+static TaskMetricExpectation metric_expectation(const TaskMetricsBinding &binding, const NativeTaskFragment &update) {
+    return {binding.accumulator, binding.definition.identity, update.output_schema.empty()};
+}
+static void validate_fragment_metrics(const NativeTaskFragment &fragment,
+        std::vector<TaskMetricExpectation> *expectations = nullptr) {
     require(fragment.metrics.size() <= 64, "too many native metric markers");
     std::set<std::vector<uint32_t>> paths;
     size_t metric_bytes = 0;
@@ -1046,7 +1051,10 @@ static void validate_fragment_metrics(const NativeTaskFragment &fragment) {
         const auto &definition = metric.binding.definition;
         metric_bytes += definition.update.size() + definition.merge.size() + definition.result.size();
         require(metric_bytes <= 2 * 1024 * 1024, "native metric definition budget");
-        validate_metrics_aggregation_definition(definition);
+        if (expectations) {
+            const auto programs = decode_metrics_aggregation_programs(definition);
+            expectations->push_back(metric_expectation(metric.binding, programs.update));
+        } else validate_metrics_aggregation_definition(definition);
     }
 }
 
@@ -1529,12 +1537,15 @@ bool task_has_metrics(const TaskSpec &spec) {
     return fragment && (spec.computation_base ? !spec.computation_base->metrics().empty() : !task_metrics_bindings(*fragment).empty());
 }
 namespace {
-std::vector<TaskMetricExpectation> metric_expectations(const std::vector<TaskMetricsBinding> &bindings) {
-    std::vector<TaskMetricExpectation> result;
-    for (const auto &binding : bindings)
-        result.push_back({binding.accumulator, binding.definition.identity,
-            decode_native_task_fragment(binding.definition.update).output_schema.empty()});
-    return result;
+// Raw TaskSpecs have no checked base. Tail also embeds its child without
+// retaining a child base. Only these bindings still need their update read.
+void append_metric_expectations(std::vector<TaskMetricExpectation> &result,
+        const std::vector<TaskMetricsBinding> &bindings) {
+    result.reserve(bindings.size());
+    for (size_t i = result.size(); i < bindings.size(); ++i) {
+        const auto &binding = bindings[i];
+        result.push_back(metric_expectation(binding, decode_native_task_fragment(binding.definition.update)));
+    }
 }
 }
 static std::string encode_checked_base(const NativeTaskFragment &fragment) {
@@ -1563,7 +1574,8 @@ std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
 }
 
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment) {
-    validate_fragment_metrics(fragment);
+    std::vector<TaskMetricExpectation> expectations;
+    validate_fragment_metrics(fragment, &expectations);
     CheckedChildren children;
     std::shared_ptr<const NativeTaskRegion> region;
     std::optional<NativeRangeSampleSpec> sample;
@@ -1598,9 +1610,12 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
         for (const auto &child : children) {
             metrics.insert(metrics.end(), child->metrics().begin(), child->metrics().end());
             require(metrics.size() <= 64, "native Task metric binding limit");
+            expectations.insert(expectations.end(), child->metric_expectations().begin(), child->metric_expectations().end());
         }
-    } else metrics = task_metrics_bindings(fragment);
-    auto expectations = metric_expectations(metrics);
+    } else {
+        metrics = task_metrics_bindings(fragment);
+        append_metric_expectations(expectations, metrics);
+    }
     const auto validation_class = metrics.empty() ? ordinary_class : std::max(103u, ordinary_class);
     return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
 }
@@ -2036,7 +2051,7 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
 void validate_result_receipt(const TaskSpec &spec, const ResultManifest &result) {
     std::vector<TaskMetricExpectation> owned_metrics;
     if (!spec.computation_base)
-        if (const auto *fragment = task_native_fragment(spec)) owned_metrics = metric_expectations(task_metrics_bindings(*fragment));
+        if (const auto *fragment = task_native_fragment(spec)) append_metric_expectations(owned_metrics, task_metrics_bindings(*fragment));
     const auto &metrics = spec.computation_base ? spec.computation_base->metric_expectations() : owned_metrics;
     std::map<std::pair<int64_t, std::string>, std::pair<size_t, bool>> expected_metrics;
     for (const auto &binding : metrics) {

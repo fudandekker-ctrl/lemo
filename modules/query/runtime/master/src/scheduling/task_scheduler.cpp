@@ -700,7 +700,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         if (manager.failure_ && !manager.event_emitted_) {
             auto event = *manager.failure_;
             event.task_set = it->first;
-            event.results = manager.results();
+            event.results = manager.take_results();
             event.failed_attempts = manager.failed_attempts_;
             event.retried_attempts = manager.retried_attempts_;
             events.push_back(std::move(event));
@@ -715,7 +715,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         manager.fetch_failure_notices_.clear();
         const bool completed = !manager.zombie_ && manager.finished();
         if (completed)
-            events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}, {},
+            events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.take_results(), {}, {}, {}, {}, {},
                 manager.failed_attempts_, manager.retried_attempts_});
         if (completed || (manager.zombie_ && !manager.in_flight())) {
             for (const auto &request : manager.requests_) {

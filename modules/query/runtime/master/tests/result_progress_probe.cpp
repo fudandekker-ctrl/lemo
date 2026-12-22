@@ -121,7 +121,8 @@ struct ResultProgressProbe {
                 } else if(phase=="status-ready") {
                     std::promise<RemoteStatus> reply;task.reading=reply.get_future();reply.set_value(status);
                 } else {
-                    task.candidate=TaskSetManager::CandidateOutput{*status.result,0};
+                    task.candidate = std::make_shared<TaskSetManager::CandidateOutput>(
+                        TaskSetManager::CandidateOutput{*status.result, 0});
                     task.output_hashes=std::vector<std::string>{std::string(64,'a')};
                     if(phase=="confirmed")task.prepared_result=std::make_shared<PreparedTaskResult>(PreparedTaskResult{[]{}});
                 }
@@ -199,6 +200,101 @@ struct ResultProgressProbe {
         check(!f.manager->tasks_[2].work_queued && f.query->result_confirm_waiters_.size()==3,
             "one free confirmation slot woke a herd of dependents");
         std::cout<<"RESULT_CONFIRM_LIMIT admitted=1 completed_future_still_busy=1 own_completion_events=1 notify_on_consume=1 retry_fallback_ms=0\n";
+    }
+    static void manifest_handoff() {
+        const OutputFile *read_storage = nullptr;
+        std::vector<const OutputFile *> confirmed;
+        Fixture f(1, 1, "status-ready");
+        f.hold_read = true;
+        auto &callbacks = f.query->callbacks_;
+        callbacks.read_result = [&, read = callbacks.read_result](const auto &task, const auto &worker, const auto &result) {
+            read_storage = result.outputs.data();
+            return read(task, worker, result);
+        };
+        callbacks.confirm_result = [&, confirm = callbacks.confirm_result](const auto &task, const auto &worker,
+                const auto &result, const auto &hashes) {
+            confirmed.push_back(result.outputs.data());
+            auto prepared = confirm(task, worker, result, hashes);
+            if (confirmed.size() == 1) prepared.before_selected = [] { return false; };
+            return prepared;
+        };
+        f.step();
+        await([&] { return f.reads == 1; });
+        auto &task = f.manager->tasks_[0];
+        ASSERT_TRUE(task.candidate);
+        const auto *storage = task.candidate->manifest.outputs.data();
+        EXPECT_EQ(read_storage, storage);
+        f.read_gate.open();
+        std::vector<TaskSetEvent> events;
+        await([&] { events = f.query->advance(); return !events.empty(); });
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
+        ASSERT_EQ(events.front().results.size(), 1u);
+        const auto &receipt = events.front().results.front();
+        EXPECT_EQ(confirmed, (std::vector<const OutputFile *>{storage, storage}));
+        EXPECT_EQ(receipt.identity, f.manager->requests_[0].spec.identity);
+        ASSERT_EQ(receipt.outputs.size(), 1u);
+        EXPECT_EQ(receipt.outputs.data(), storage);
+        EXPECT_EQ(receipt.outputs[0].bytes, 100u);
+        EXPECT_FALSE(task.candidate);
+    }
+    static void compact_handoff() {
+        Fixture f(1, 1, "confirmed");
+        auto &task = f.manager->tasks_[0];
+        // Seed the already prepared, nonempty payload and the original
+        // candidate with an additional empty bucket.
+        auto &full = task.candidate->manifest;
+        task.prepared_result->compact_receipt = full;
+        const auto *storage = task.prepared_result->compact_receipt->outputs.data();
+        OutputFile empty;
+        empty.partition = 1;
+        empty.path = std::filesystem::path("/objects") / (remote_task_key(full.identity) + "-port-0-part-1");
+        full.outputs.push_back(std::move(empty));
+        auto events = f.query->advance();
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
+        ASSERT_EQ(events.front().results.size(), 1u);
+        const auto &receipt = events.front().results.front();
+        EXPECT_EQ(receipt.identity, f.manager->requests_[0].spec.identity);
+        ASSERT_EQ(receipt.outputs.size(), 1u);
+        EXPECT_EQ(receipt.outputs.data(), storage);
+        EXPECT_EQ(receipt.outputs[0].bytes, 100u);
+    }
+    static void partial_failure_handoff() {
+        Fixture f(1, 3, "confirmed");
+        auto &tasks = f.manager->tasks_;
+        const auto *first = tasks[0].candidate->manifest.outputs.data();
+        const auto *second = tasks[1].candidate->manifest.outputs.data();
+        tasks[2].prepared_result->selected = [] { throw std::runtime_error("refused third selection"); };
+        auto events = f.query->advance();
+        ASSERT_EQ(events.size(), 1u);
+        const auto &event = events.front();
+        ASSERT_EQ(event.kind, TaskSetEventKind::Failed);
+        EXPECT_EQ(event.reason.kind, TaskFailureKind::InvalidResult);
+        EXPECT_EQ(event.detail, "refused third selection");
+        ASSERT_EQ(event.results.size(), 2u);
+        EXPECT_EQ(event.results[0].identity.task_id, 0u);
+        EXPECT_EQ(event.results[1].identity.task_id, 1u);
+        EXPECT_EQ(event.results[0].outputs.data(), first);
+        EXPECT_EQ(event.results[1].outputs.data(), second);
+        EXPECT_TRUE(f.query->advance().empty());
+    }
+    static void cancelled_manifest() {
+        Fixture f(1, 1, "hash-ready");
+        auto &task = f.manager->tasks_[0];
+        std::weak_ptr<const TaskSetManager::CandidateOutput> candidate = task.candidate;
+        f.hold_confirm = true;
+        f.step();
+        await([&] { return f.confirms == 1; });
+        f.query->abandon(true);
+        TaskSetManager::discard_candidate(task);
+        EXPECT_FALSE(candidate.expired());
+        f.confirm_gate.open();
+        f.query->detach();
+        task.validating = {}; // A future may keep its packaged task alive after wait().
+        await([&] { return candidate.expired(); });
+        EXPECT_FALSE(task.selected);
+        EXPECT_EQ(f.stamps[0].selected, Time{});
     }
     static void metrics_retry_deadline() {
         Fixture f(1,1,"confirmed");auto &task=f.manager->tasks_[0];
@@ -463,6 +559,10 @@ TEST(ResultHandoff, MissingSnapshot) { ResultProgressProbe::reject_snapshot(Resu
 TEST(ResultHandoff, StaleAttempt) { ResultProgressProbe::reject_snapshot(ResultProgressProbe::SnapshotError::Attempt); }
 TEST(ResultHandoff, StaleRegistration) { ResultProgressProbe::reject_snapshot(ResultProgressProbe::SnapshotError::Registration); }
 
+TEST(ResultHandoff, SharesManifestThroughRetryAndCompletion) { ResultProgressProbe::manifest_handoff(); }
+TEST(ResultHandoff, TransfersPreparedCompactReceipt) { ResultProgressProbe::compact_handoff(); }
+TEST(ResultHandoff, FailureTransfersOnlySelectedResultsInOrder) { ResultProgressProbe::partial_failure_handoff(); }
+TEST(ResultHandoff, CancelledConfirmationRetainsCandidateUntilReturn) { ResultProgressProbe::cancelled_manifest(); }
 TEST(ResultProgress, MetricsRetryDeadline) { ResultProgressProbe::metrics_retry_deadline(); }
 TEST(ResultProgress, DefinitionWaitDeadline) { ResultProgressProbe::definition_wait_deadline(); }
 TEST(ResultProgress, CombinedHandoff) { ResultProgressProbe::combined_handoff(); }
