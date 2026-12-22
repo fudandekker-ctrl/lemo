@@ -40,20 +40,8 @@ namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
-    return true;
-}
-bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
-    // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
-    // qualifiers. BindReferences resolves by ExprId, never qualifier text.
-    // BindReferences takes nullability from the actual input; a conservative
-    // nullable reference remains legal after InferFilters strengthens its input.
-    // Reject an unsound non-NULL reference and seal actual input facts separately.
-    if (input.nullable() && !reference.nullable()) return false;
-    return reference.with_qualifier({})->with_nullability(input.nullable())->fast_equals(*input.with_qualifier({}));
-}
+using execution::native_rdd::same_attributes;
+using execution::native_rdd::same_key_reference;
 std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
         const e::SparkPlan::Attributes &input, const Schema &schema) {
     require(partitioning.num_partitions()>0 && partitioning.num_partitions()<=4096,

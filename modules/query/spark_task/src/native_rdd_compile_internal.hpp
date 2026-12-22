@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/execution/native_rdd_attributes.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/catalyst/expressions/sort_order.hpp"
 namespace lemo::execution::window { class WindowExec; }
@@ -11,12 +12,12 @@ enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate, H
 void require(bool value,const char *message);
 void trace_partial_shuffle(e::PlanningOwnerAccess &, NativeBatchPlanningRDD::Ptr input,
                            uint32_t ordinal, const Schema &, uint32_t buckets, int32_t shuffle_id);
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
+using execution::native_rdd::same_attributes;
 e::SparkPlan::Ptr copy_unary_region(const e::SparkPlan::Ptr &node, const NativeBatchPlanningRDD &parent);
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);
 void qualify_native_filter_nullability(const e::FilterExec &filter, const NativeBatchPlanningRDD &parent);
 void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd);
-bool same_key_reference(const c::Attribute &reference, const c::Attribute &input);
+using execution::native_rdd::same_key_reference;
 bool inputless_empty_chain(const NativeBatchPlanningRDD &root);
 NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd);
 void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,

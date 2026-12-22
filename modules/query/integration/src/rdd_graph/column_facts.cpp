@@ -63,7 +63,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                     for (const auto &expression : route->expressions()) {
                         const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
                         const auto ordinal = key ? scope.index_of(key->expr_id()) : -1;
-                        require(key && ordinal >= 0 && matching_reference(*key, *attributes.at(size_t(ordinal))),
+                        require(key && ordinal >= 0 && same_key_reference(*key, *attributes.at(size_t(ordinal))),
                             "aggregate actual route differs from its frozen input occurrence");
                         record_hash_column(attributes.at(size_t(ordinal)));
                     }
@@ -135,7 +135,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                     const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
                     require(key && !native_value_codec_type(key->data_type()) &&
                         std::any_of(output.begin(), output.end(), [&](const auto &attribute) {
-                            return attribute->expr_id() == key->expr_id() && matching_reference(*key, *attribute);
+                            return attribute->expr_id() == key->expr_id() && same_key_reference(*key, *attribute);
                         }), "native ordered Join output key must identify its qualified scalar column");
                     const auto fact = order_columns.emplace(key->expr_id(),
                         OrderFact{key->data_type(), native_physical::comparison(key->data_type())});
@@ -151,7 +151,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                 const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
                 const auto owns_key = [&](const auto &attributes) {
                     return std::any_of(attributes.begin(), attributes.end(), [&](const auto &attribute) {
-                        return attribute->expr_id() == key->expr_id() && matching_reference(*key, *attribute);
+                        return attribute->expr_id() == key->expr_id() && same_key_reference(*key, *attribute);
                     });
                 };
                 require(key && !native_value_codec_type(key->data_type()) && owns_key(stream) && owns_key(output),
@@ -162,7 +162,8 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                     "native ordered Broadcast Join output conflicts with an existing comparison fact");
             }
         }
-        if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
+        if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary);
+                window && resolve_window_input(*window).hash_reader)
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
         if (const auto candidate = e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary)) {
             // EnsureRequirements can keep an already ordered child, e.g. a Filter.
@@ -177,7 +178,6 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
     // Bind the exact native keys in its frozen certificate; do not infer an
     // order/comparison fact from a display name or a same-type column.
     for(const auto &region:lineage)if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary)) {
-        window->validate();
         const auto &attributes=window->window_binding()->input_layout()->business_attributes();
         const c::AttributeSeq input(attributes);
         for(const auto &order:window->window_binding()->orders()) {
@@ -311,7 +311,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
             const auto found=std::find_if(input.begin(),input.end(),[&](const auto &attribute) {
                 return reference->expr_id()==attribute->expr_id();
             });
-            require(found!=input.end() && matching_reference(*reference,**found),
+            require(found!=input.end() && same_key_reference(*reference,**found),
                 "native TopK Final direct projection lost its actual input occurrence");
             if(output[i]->expr_id()==(*found)->expr_id())continue;
             const auto inserted=direct_aliases.emplace(output[i]->expr_id(),(*found)->expr_id());

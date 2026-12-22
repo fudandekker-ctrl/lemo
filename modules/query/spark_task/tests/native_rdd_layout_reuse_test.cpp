@@ -5,6 +5,7 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/native_rdd_attributes.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -215,6 +216,41 @@ TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
         EXPECT_EQ(row_domain->storage_schema(), (lemo::Schema{{1, "__native_rdd_row_domain", {lemo::TypeKind::BigInt}, false}}));
         EXPECT_NE(row_domain, lemo::prepare_native_rdd_output_layout(zero));
         EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(zero, lemo::Schema{}));
+    });
+}
+TEST(NativeRDDLayoutReuse, OrderedOutputsRequireExactAttributes) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        const auto first = c::NodeFactory<c::AttributeReference>::make(access, "key", d::LogicalType::BIGINT, true);
+        const auto second = c::NodeFactory<c::AttributeReference>::make(access, "key", d::LogicalType::BIGINT, true);
+        ASSERT_NE(first->expr_id(), second->expr_id());
+        const e::SparkPlan::Attributes output{first, second};
+        using e::native_rdd::same_attributes;
+        EXPECT_TRUE(same_attributes({}, {}));
+        EXPECT_TRUE(same_attributes(output, {first->with_qualifier({"t"})->with_qualifier({}), second}));
+        EXPECT_FALSE(same_attributes(output, {first}));
+        EXPECT_FALSE(same_attributes(output, {second, first}));
+        EXPECT_FALSE(same_attributes(output, {first, second->with_qualifier({"t"})}));
+        EXPECT_FALSE(same_attributes(output, {first, second->with_nullability(false)}));
+    });
+}
+TEST(NativeRDDLayoutReuse, KeyReferenceAllowsOnlySafeInputRefinement) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        const auto input = c::NodeFactory<c::AttributeReference>::make(access, "key", d::LogicalType::BIGINT, true);
+        const auto reference = input->with_qualifier({"t"});
+        const auto required = input->with_nullability(false);
+        const auto other = c::NodeFactory<c::AttributeReference>::make(access, "key", d::LogicalType::BIGINT, true);
+        using e::native_rdd::same_key_reference;
+        EXPECT_TRUE(same_key_reference(*reference, *input));
+        EXPECT_TRUE(same_key_reference(*reference, *required));
+        EXPECT_FALSE(same_key_reference(*required, *input));
+        EXPECT_FALSE(same_key_reference(*reference, *other));
+        EXPECT_FALSE(same_key_reference(*reference->with_name("other"), *input));
     });
 }
 TEST(NativeRDDLayoutReuse, SortRejectsLayoutWithDifferentInputAttributes) {

@@ -36,11 +36,7 @@ namespace e = execution;
 namespace c = catalyst;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
-    return true;
-}
+using execution::native_rdd::same_attributes;
 // AQE wrappers execute to an already-issued native reader. Compile against
 // that reader's region only after proving each substituted child returned the
 // exact RDD handed to this backend; structural equality cannot mint a reader.

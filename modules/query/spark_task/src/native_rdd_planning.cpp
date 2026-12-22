@@ -129,7 +129,8 @@ execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
     }
 }
 namespace {
-bool same_attributes(const execution::SparkPlan::Attributes &, const execution::SparkPlan::Attributes &);
+using execution::native_rdd::same_attributes;
+using execution::native_rdd::same_key_reference;
 namespace e = execution;
 namespace c = catalyst;
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
@@ -493,11 +494,6 @@ NativeBatchPlanningRDD::Ptr actual_parent(const NativeBatchPlanningRDD &view) {
     const auto children = view.inputs();
     if (children.size() != 1) throw std::logic_error("native planning RDD has no singular actual parent");
     return execution::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[0]);
-}
-bool same_attributes(const execution::SparkPlan::Attributes &left, const execution::SparkPlan::Attributes &right) {
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
-    return true;
 }
 }
 NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
@@ -1261,9 +1257,7 @@ std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_si
         const auto reference=access.cast<const c::AttributeReference>(key);
         require(bool(reference),"native broadcast requires direct attribute equi keys");
         const auto ordinal=c::AttributeSeq(attributes).index_of(reference->expr_id());
-        require(ordinal>=0 && reference->with_qualifier({})->with_nullability(attributes[size_t(ordinal)]->nullable())->fast_equals(
-            *attributes[size_t(ordinal)]->with_qualifier({})) &&
-            (!attributes[size_t(ordinal)]->nullable() || reference->nullable()),
+        require(ordinal>=0 && same_key_reference(*reference, *attributes[size_t(ordinal)]),
             "native broadcast key differs from its actual input occurrence");
         result.push_back(uint32_t(ordinal));
     }
@@ -1431,7 +1425,7 @@ std::vector<uint32_t> join_key_ordinals(NativeBatchPlanningRDD::Ptr input,const 
     for(const auto &key:keys) {
         const auto attribute=access.cast<const c::AttributeReference>(key);
         const auto ordinal=attribute?scope.index_of(attribute->expr_id()):-1;
-        require(attribute && ordinal>=0 && native_rdd_compile_detail::same_key_reference(*attribute,*attrs[size_t(ordinal)]),
+        require(attribute && ordinal>=0 && same_key_reference(*attribute,*attrs[size_t(ordinal)]),
             "native computed Join key is not its actual direct input occurrence");
         const auto type=attribute->data_type();const auto annotations=attribute->type_annotations();
         require(native_join_hash_type(type,true) && !type.HasAlias() &&
@@ -1547,7 +1541,7 @@ bool NativeJoinPlanningRDD::matches_hash_input_key(Ptr input,
                     !c::same_type_annotations(expressions[ordinal]->type_annotations(), attribute->type_annotations())) return false;
             auto alias = access.cast<const c::Alias>(expressions[ordinal]);
             auto original = access.cast<const c::AttributeReference>(alias ? alias->child() : c::Expression::Ptr(expressions[ordinal]));
-            if (!original || !native_rdd_compile_detail::same_key_reference(*original, *child[ordinal]))
+            if (!original || !same_key_reference(*original, *child[ordinal]))
                 return false;
             attribute = access.cast<const c::AttributeReference>(child[ordinal]);
             if (!attribute) return false;
@@ -1771,9 +1765,7 @@ void NativeWindowGroupLimitPlanningRDD::validate() const {
     const auto qualify_key=[&](const catalyst::Expression::Ptr &expression) {
         const auto key=access.cast<const catalyst::AttributeReference>(expression);
         const auto ordinal=key?attributes.index_of(key->expr_id()):-1;
-        require(key && ordinal>=0 && (key->nullable() || !input->region()->output()[size_t(ordinal)]->nullable()) &&
-            key->with_qualifier({})->with_nullability(input->region()->output()[size_t(ordinal)]->nullable())->fast_equals(
-                *input->region()->output()[size_t(ordinal)]->with_qualifier({})),"WindowGroupLimit requires exact direct input keys");
+        require(key && ordinal>=0 && same_key_reference(*key, *input->region()->output()[size_t(ordinal)]),"WindowGroupLimit requires exact direct input keys");
     };
     for(const auto &key:node->partition_spec())qualify_key(key);
     for(const auto &order:node->order_spec())qualify_key(order->child());

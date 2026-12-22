@@ -22,18 +22,7 @@ namespace d = duckdb;
 using namespace native_rdd_compile_detail;
 namespace native_rdd_compile_detail {
 void require(bool value,const char *message) {if(!value)throw std::invalid_argument(message);}
-} // namespace native_rdd_compile_detail
 
-namespace native_rdd_compile_detail {
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i)
-        if (!left[i]->fast_equals(*right[i])) return false;
-    return true;
-}
-} // namespace native_rdd_compile_detail
-
-namespace native_rdd_compile_detail {
 // For a direct unary edge, only the operator root needs a fresh execution
 // identity. Prove the original edge before substituting the detached region.
 e::SparkPlan::Ptr copy_unary_region(const e::SparkPlan::Ptr &node, const NativeBatchPlanningRDD &parent) {
@@ -123,18 +112,6 @@ void qualify_native_collection_final_output(const NativeBatchPlanningRDD &rdd) {
     require(rdd.get_num_partitions() == 1 && same_attributes(layout->business_attributes(), rdd.region()->output()),
         "native collection Final output differs from its actual public singleton result");
 }
-
-namespace native_rdd_compile_detail {
-bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
-    // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
-    // qualifiers. BindReferences resolves by ExprId, never qualifier text.
-    // BindReferences takes nullability from the actual input; a conservative
-    // nullable reference remains legal after InferFilters strengthens its input.
-    // Reject an unsound non-NULL reference and seal actual input facts separately.
-    if (input.nullable() && !reference.nullable()) return false;
-    return reference.with_qualifier({})->with_nullability(input.nullable())->fast_equals(*input.with_qualifier({}));
-}
-} // namespace native_rdd_compile_detail
 
 namespace native_rdd_compile_detail {
 bool inputless_empty_chain(const NativeBatchPlanningRDD &root) {

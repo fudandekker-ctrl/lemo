@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/execution/native_rdd_attributes.hpp"
 #include "region_records.hpp"
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
@@ -12,9 +13,14 @@ void unmaterialized(const std::shared_ptr<BatchRDD> &node);
 void one_to_one(const std::shared_ptr<BatchRDD> &child, const std::shared_ptr<BatchRDD> &parent);
 void unmaterialized(NativeBatchPlanningRDD::Ptr node);
 void one_to_one(NativeBatchPlanningRDD::Ptr child, NativeBatchPlanningRDD::Ptr parent);
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
-e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window);
-e::PlanningBorrow<const NativeShuffledPlanningRDD> window_range_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window);
+using execution::native_rdd::same_attributes;
+
+struct WindowInput {
+    NativeRDDTaskInput task;
+    e::PlanningBorrow<const NativeShuffledPlanningRDD> hash_reader;
+    e::PlanningBorrow<const NativeShuffledPlanningRDD> range_reader;
+};
+WindowInput resolve_window_input(const NativeWindowPlanningRDD &window);
 void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle);
 void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD> &product);
 void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join);

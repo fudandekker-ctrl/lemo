@@ -179,8 +179,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto candidate_reader=candidate_body?candidate->hash_reader():e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary);
         const bool window_body=window && region.root==window;
-        const auto ntile_reader=window_body?window_range_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
-        const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        const auto window_input = window_body ? resolve_window_input(*window) : WindowInput{};
+        const auto &ntile_reader = window_input.range_reader;
+        const auto &window_reader = window_input.hash_reader;
         const bool window_after_cutoff=window && !window_body;
         const auto full_boundary = native_full_outer_input(*region.root);
         const auto expand_boundary = full_boundary ? full_boundary : native_expand_input(*region.root);
@@ -284,7 +285,6 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             candidate->validate();
             value_references=pass_through(candidate->region()->output(),input_columns);
         } else if(window_body) {
-            window->validate();
             const auto &binding=*window->window_binding();
             const auto &input=binding.input_layout()->business_attributes();
             require(same_attributes(input,window->parent()->region()->output()) &&
@@ -902,7 +902,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto ref=[&](const c::Expression::Ptr &expression) {
                     const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
                     const auto ordinal=attribute?scope.index_of(attribute->expr_id()):-1;
-                    require(attribute && ordinal>=0 && matching_reference(*attribute,*attrs[size_t(ordinal)]),
+                    require(attribute && ordinal>=0 && same_key_reference(*attribute,*attrs[size_t(ordinal)]),
                         "WindowGroupLimit key escaped its actual direct input occurrence");
                     const auto slot=parent.layout->business_to_storage().at(size_t(ordinal));
                     return p::PhysicalValueRef{input.producer,slot,input.columns.at(slot).value};
@@ -915,7 +915,6 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.kind=p::PhysicalNodeKind::WindowGroupLimit;
                 request.selected_node=std::make_shared<p::WindowGroupLimitNode>(description,std::move(spec));
             } else if(window_body) {
-                window->validate();
                 const auto &binding=*window->window_binding();
                 const auto &actual=*binding.actual();
                 const auto &parent=outputs.at(region.parents.at(0));
@@ -956,7 +955,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto group_ref=[&](const c::Expression::Ptr &value) {
                     const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(value);
                     const auto ordinal=key?scope.index_of(key->expr_id()):-1;
-                    require(key && ordinal>=0 && matching_reference(*key,*attributes.at(size_t(ordinal))),
+                    require(key && ordinal>=0 && same_key_reference(*key,*attributes.at(size_t(ordinal))),
                         "native Window logical key differs from its actual input occurrence");
                     const auto slot=input_layout.business_to_storage().at(size_t(ordinal));
                     return p::PhysicalValueRef{input.producer,slot,input.columns.at(slot).value};
@@ -984,7 +983,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
                     require(bool(key),"native Window ordering requires its actual bound AttributeReference");
                     const auto found=scope.index_of(key->expr_id());
-                    require(found>=0 && size_t(found)<attributes.size() && matching_reference(*key,*attributes[size_t(found)]),
+                    require(found>=0 && size_t(found)<attributes.size() && same_key_reference(*key,*attributes[size_t(found)]),
                         "native Window ordering lost its actual child occurrence");
                     const auto ordinal=input_layout.business_to_storage().at(size_t(found));
                     const auto &column=input.columns.at(ordinal);
@@ -1028,7 +1027,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     for(const auto &route:actual_hash->expressions()) {
                         const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(route);
                         const auto ordinal=key?scope.index_of(key->expr_id()):-1;
-                        require(key && ordinal>=0 && matching_reference(*key,*attrs.at(size_t(ordinal))),
+                        require(key && ordinal>=0 && same_key_reference(*key,*attrs.at(size_t(ordinal))),
                             "aggregate actual route differs from its frozen input occurrence");
                         const auto slot=input_slot(uint32_t(ordinal));
                         spec.routing_keys->push_back({input.producer,slot,input.columns.at(slot).value});
@@ -1278,7 +1277,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
                         require(bool(reference),"ordered native local input requires actual attribute keys");
                         const auto found=std::find_if(attributes.begin(),attributes.end(),[&](const auto &attribute){return attribute->expr_id()==reference->expr_id();});
-                        require(found!=attributes.end() && matching_reference(*reference,**found),"ordered native local key differs from its actual parent");
+                        require(found!=attributes.end() && same_key_reference(*reference,**found),"ordered native local key differs from its actual parent");
                         const auto ordinal=parent_layout.business_to_storage().at(size_t(found-attributes.begin()));
                         const auto &column=input.columns.at(ordinal);
                         if (refined_filter) {
@@ -1487,9 +1486,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         } else if(window_body) {
             require(window->window_binding()->input_layout()->storage_schema()==outputs.at(region.parents[0]).schema,
                 "native Window computed cutoff schema drifted from its original child");
-            const auto inputs=window->task_inputs();
-            require(inputs.size()==1,"native Window lost its one actual Task input");
-            selection=NativeRDDRegionSelection{region.root,{{inputs[0].boundary,inputs[0].owner,
+            selection=NativeRDDRegionSelection{region.root,{{window_input.task.boundary,window_input.task.owner,
                 outputs.at(region.parents[0]).schema}}};
         } else if(aggregate_body && !aggregate->phase_binding()->is_sort_aggregate()) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,
@@ -1634,7 +1631,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
                     require(bool(attribute),"native output Sort requires an actual output occurrence");
                     const auto found=std::find_if(attributes.begin(),attributes.end(),[&](const auto &candidate) {
-                        return candidate->expr_id()==attribute->expr_id() && matching_reference(*attribute,*candidate);
+                        return candidate->expr_id()==attribute->expr_id() && same_key_reference(*attribute,*candidate);
                     });
                     require(found!=attributes.end(),"native output Sort lost its actual output occurrence");
                     const auto slot=layout->business_to_storage().at(size_t(found-attributes.begin()));

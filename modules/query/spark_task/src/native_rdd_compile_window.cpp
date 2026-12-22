@@ -89,9 +89,7 @@ void validate_window_metadata(const e::window::WindowExec &node) {
         // FinishAnalysis may remove the source qualifier while retaining the
         // bound partition reference. Match the actual ExprId ordinal, preserving
         // name/type/metadata/annotations and conservative input nullability.
-        require(attribute && ordinal>=0 && (attribute->nullable() || !input[size_t(ordinal)]->nullable()) &&
-            attribute->with_qualifier({})->with_nullability(input[size_t(ordinal)]->nullable())->fast_equals(
-                *input[size_t(ordinal)]->with_qualifier({})),
+        require(attribute && ordinal>=0 && same_key_reference(*attribute, *input[size_t(ordinal)]),
             "native Window partition requires its exact direct input attribute");
     }
     direct_orders(node.order_spec(),input);

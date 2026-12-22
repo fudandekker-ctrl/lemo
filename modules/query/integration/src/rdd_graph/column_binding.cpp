@@ -28,11 +28,6 @@ uint32_t sort_key_ordinal(const NativeSortBinding &certificate,const c::SortOrde
     return *ordinal;
 }
 
-bool matching_reference(const c::Attribute &reference,const c::Attribute &actual) {
-    return (!actual.nullable() || reference.nullable()) &&
-        reference.with_qualifier({})->with_nullability(actual.nullable())->fast_equals(*actual.with_qualifier({}));
-}
-
 p::PhysicalColumn ColumnSemantics::describe_column(const c::AttributePtr &attribute) const {
     const auto &hash_columns = facts_.hash_columns;
     const auto &order_columns = facts_.order_columns;
@@ -92,7 +87,7 @@ InputReferences projected_references(const std::vector<c::NamedExpressionPtr> &p
             "native Project output ExprId shadows another actual input expression");
         if(!reference) { output.push_back({});continue; }
         const auto ordinal=attributes.index_of(reference->expr_id());
-        require(ordinal>=0 && matching_reference(*reference->with_name(input[size_t(ordinal)]->name()),*input[size_t(ordinal)]),
+        require(ordinal>=0 && same_key_reference(*reference->with_name(input[size_t(ordinal)]->name()),*input[size_t(ordinal)]),
             "native Project reference differs from its actual child occurrence");
         output.push_back(references[size_t(ordinal)]);
     }

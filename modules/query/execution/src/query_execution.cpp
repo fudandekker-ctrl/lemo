@@ -60,6 +60,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/native_rdd_attributes.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
@@ -309,9 +310,7 @@ void require_window_group_limit(PlanningBorrow<const window::WindowGroupLimitExe
     const auto direct=[&](const c::Expression::Ptr &expression) {
         const auto key=plan_cast<const c::AttributeReference>(expression);
         const auto ordinal=key?attributes.index_of(key->expr_id()):-1;
-        if(!key || ordinal<0 || (!key->nullable() && node->child()->output()[size_t(ordinal)]->nullable()) ||
-            !key->with_qualifier({})->with_nullability(node->child()->output()[size_t(ordinal)]->nullable())->fast_equals(
-                *node->child()->output()[size_t(ordinal)]->with_qualifier({})))
+        if(!key || ordinal<0 || !native_rdd::same_key_reference(*key, *node->child()->output()[size_t(ordinal)]))
             throw UnsupportedQueryExecutionPath("native WindowGroupLimit requires exact direct input keys");
     };
     for(const auto &key:node->partition_spec())direct(key);

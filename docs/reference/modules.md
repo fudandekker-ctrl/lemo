@@ -303,6 +303,8 @@ CMake 检查纯原生共享层、证书适配与 Spark Task 都不能反向链�
 | `spark_task/native_rdd_planning_compile.cpp` | 输入与窄链编译、Limit、Window、辅助校验与封存 | 原 PlanningRDD、编译 Session 及输出布局 |
 | `integration/src/native_rdd_execution.cpp`、`src/rdd_graph/*` | 输入分析、计算描述、读取域绑定与附件组装 | 原入口保留作用域及顺序；region/encode 实现继续归 `lemo_native_rdd_regions`，私有编码记录只读传给适配函数 |
 
+[原生 RDD 字段比较](../../modules/query/execution/include/lemo/execution/native_rdd_attributes.hpp)由执行层提供，查询准入、Task 编译和 RDD 图展开共用。输出布局逐位核对完整属性。键引用按 ExprId 定位后可以忽略限定名，并允许实际输入收紧可空性。窗口输入由 `NativeWindowPlanningRDD::task_inputs()` 核对绑定和分区，图展开在本次解析内复用其返回的边界和实际父 RDD，仍独立检查 Shuffle 及不同的物理节点。
+
 直接使用的实现类型由对应 `.cpp` 包含；公共头只在合法的指针/引用声明处前置声明。行内模板、按值成员及实际需要完整类型的原生合同保留定义。拆出的 `.cpp` 均显式登记到职责对应的 CMake 目标。RDD 图编译入口、输入分析、计算描述、读取域绑定及最终附件组装已分工；计算描述仍保留原单次遍历和局部回调，不按行数继续切分算子分支。以上为候选源码组织，尚未完成最终编译、链接、运行或耗时对照，不能据文件大小宣称收益。
 
 ## NativeRead Session 的编译单元

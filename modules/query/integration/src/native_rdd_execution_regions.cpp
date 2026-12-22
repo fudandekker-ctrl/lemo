@@ -62,34 +62,29 @@ void one_to_one(NativeBatchPlanningRDD::Ptr child, NativeBatchPlanningRDD::Ptr p
     one_to_one(child->native_core(), parent->native_core());
 }
 
-bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
-    if (left.size() != right.size()) return false;
-    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
-    return true;
-}
-
-e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
-    if(!window || !window->window_binding()->direct_hash_input())return {};
-    window->validate();
-    if(e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))return {};
-    const auto inputs=window->task_inputs();
-    const auto sorted=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent());
-    const auto reader=sorted?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
-    require(reader && inputs.size()==1 && inputs[0].owner==reader &&
-        inputs[0].boundary==window->region()->children()[0]->children()[0] &&
-        reader->hash_binding()==window->window_binding()->hash_binding(),
+WindowInput resolve_window_input(const NativeWindowPlanningRDD &window) {
+    // task_inputs() validates the binding, owner and partition domain. Keep the
+    // resulting cutoff local to this pass, including when selecting the fragment.
+    const auto inputs = window.task_inputs();
+    require(inputs.size() == 1, "native Window lost its one actual Task input");
+    const auto &task = inputs.front();
+    auto access = e::CurrentAccess::get();
+    if (window.global_ntile_apply()) {
+        const auto reader = access.cast<const NativeShuffledPlanningRDD>(task.owner);
+        require(reader && reader->range_binding() && task.boundary == window.region()->children()[0]->children()[0],
+            "Global NTILE lost its actual prepared Range Task cutoff");
+        return {task, {}, reader};
+    }
+    if (!window.window_binding()->direct_hash_input() ||
+            access.cast<const NativeWindowGroupLimitPlanningRDD>(window.parent()))
+        return {task, {}, {}};
+    const auto sorted = access.cast<const NativeNarrowPlanningRDD>(window.parent());
+    const auto reader = access.cast<const NativeShuffledPlanningRDD>(task.owner);
+    require(sorted && reader && sorted->parent() == reader &&
+        task.boundary == window.region()->children()[0]->children()[0] &&
+        reader->hash_binding() == window.window_binding()->hash_binding(),
         "native Hash Window lost its actual prepared Shuffle Task cutoff");
-    return reader;
-}
-
-e::PlanningBorrow<const NativeShuffledPlanningRDD> window_range_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
-    if (!window || !window->global_ntile_apply()) return {};
-    const auto inputs=window->task_inputs();
-    require(inputs.size()==1,"Global NTILE lost its actual Range read");
-    const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs.front().owner);
-    require(reader && reader->range_binding() && inputs.front().boundary==window->region()->children()[0]->children()[0],
-        "Global NTILE lost its actual prepared Range Task cutoff");
-    return reader;
+    return {task, reader, {}};
 }
 
 void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle) {
@@ -569,17 +564,18 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require(native_window_input(*current)==window,
                 "native Window EP requires its actual deterministic Project/Filter root chain");
-            window->validate();
-            const auto range_reader=window_range_reader(window);
+            const auto input = resolve_window_input(*window);
+            const auto &range_reader = input.range_reader;
             if (!range_reader) one_to_one(window,window->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::window::WindowExec>(physical);
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
-            const auto reader=range_reader?range_reader:window_hash_reader(window);
+            const auto &reader = range_reader ? range_reader : input.hash_reader;
             if(reader)validate_shuffle(reader);
             require(range_reader || window->window_binding()->hash_binding() ||
                 (window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
                 "native Window EP requires its actual complete Single, Hash or selected Range parent");
-            window->window_binding()->validate(*actual,*window->parent());
+            // A detached consumer can retain a distinct physical Window.
+            if (physical != window->region()) window->window_binding()->validate(*actual, *window->parent());
             require((window->window_binding()->input_layout()->owner() ? &*window->window_binding()->input_layout()->owner() : nullptr)==(window->parent() ? &*window->parent() : nullptr),
                 "native Window EP input layout belongs to another RDD");
             if(current!=window) {
