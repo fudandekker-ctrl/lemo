@@ -623,7 +623,15 @@ public:
         check(!owner && job.native_job && job.validation,"sampling Job must execute outside owner with real Job provenance");
         check(job.stages.size()==1 && job.stages[0].exchanges.empty(),"sampling acquired a data Shuffle");
         const auto sample=decode_native_range_sample(*job.stages[0].native_fragment).sample;
-        check(!sample.resample || sample.fraction>0,"resample lost Bernoulli fraction");
+        const auto &base = job.stages.front().checked_computations.at(0);
+        check(base && base->children().size() == 1 && same_native_task_fragment(base->fragment(),
+            *job.stages.front().native_fragment), "sampling lost the checked action");
+        const auto &input = base->children().front();
+        if (sample.resample) {
+            check(sample.fraction > 0, "resample lost Bernoulli fraction");
+            check(sketch_input_.lock() == input, "resampling rebuilt the original sketch input");
+            ++resamples;
+        } else sketch_input_ = input;
         if(!sample.resample)check(sample.sample_size==(expected_budget?expected_budget:(1200u+sample.partitions-1)/sample.partitions),"SQL sample-size hint/default differs from Spark");
         if(is_native_range_external(*job.stages[0].native_fragment)) {
             for(const auto &task:job.stages[0].tasks) {
@@ -644,9 +652,10 @@ public:
             bool(a[i].range)==bool(b[i].range) && (!a[i].range || (a[i].range->begin==b[i].range->begin && a[i].range->end==b[i].range->end)) &&
             a[i].parquet_read_schema==b[i].parquet_read_schema,"sampling/resampling/map must retain exact URI/row range/mapping");
     }
-    uint32_t expected_budget=0,calls=0;
+    uint32_t expected_budget=0,calls=0,resamples=0;
     std::map<uint32_t,std::vector<PlanInput>> source_inputs;
 private:
+    std::weak_ptr<const TaskComputationBase> sketch_input_;
     fs::path root_;std::vector<Endpoint> endpoints_;
     std::vector<std::unique_ptr<test::RegisteredCoordinator>> jobs_;
 };
@@ -2519,6 +2528,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
                     " slice=" + std::to_string(slice) + " projection=" + std::to_string(projection));
         } else {
             check(compiled.query.stages.size()==unsigned(slice && mode!=2 && mode!=4?3:2) && (mode==5?jobs.calls>=1:jobs.calls==unsigned(mode==3?2:1)),"fixed-source Sort lost its real sampling/resampling Job or Shuffle");
+            if (mode == 3) check(jobs.resamples == 1, "skewed input must exercise one real resampling Job");
             const auto &maps=compiled.query.stages.front();const auto map=decode_native_range_map(*maps.native_fragment).map;
             check(maps.native_fragment->format_version==87 && maps.tasks.size()==map.input_partitions && (mode==5 || map.input_partitions==unsigned(mode==7?5:4)) &&
                 (slice?compiled.query.stages.back().tasks.size()==1:compiled.query.stages.back().tasks.size()==map.buckets),"fixed-source Sort changed original partitions or actual reducers");
