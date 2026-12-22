@@ -49,7 +49,7 @@ template<class F> void rejects(F action, const std::string &text, int line = __b
         if (std::string(error.what()).find(text) != std::string::npos) return;
         throw std::runtime_error("line " + std::to_string(line) + ": expected Join rejection '" + text + "', got: " + error.what());
     }
-    throw std::runtime_error("expected rejection: " + text);
+    throw std::runtime_error("line " + std::to_string(line) + ": expected rejection: " + text);
 }
 struct Directory {
     fs::path path;
@@ -203,7 +203,11 @@ void exercise(const TableDefinition &fixed) {
         auto fake=local;fake.inputs.at(0).owner=foreign;
         const auto prior=services->compilations;
         rejects([&]{compile_native_rdd_region(fake);},"actual owner/physical child");
-        fake=local;fake.inputs.at(0).boundary=join->region();
+        // Project reuses its parent's detached region. The original physical
+        // plan is structurally equal but is not that cutoff occurrence.
+        check(local.inputs.at(0).boundary == join->region() && plan != join->region() &&
+            plan->fast_equals(*join->region()), "Join cutoff fixture requires a distinct equivalent plan");
+        fake=local;fake.inputs.at(0).boundary=plan;
         rejects([&]{compile_native_rdd_region(fake);},"actual owner/physical child");
         fake=local;
         check(fake.inputs.at(0).storage_schema && !fake.inputs.at(0).storage_schema->empty(),"Join schema rejection fixture needs a complete nonempty schema");

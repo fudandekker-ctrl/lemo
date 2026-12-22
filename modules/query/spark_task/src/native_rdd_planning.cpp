@@ -1042,7 +1042,6 @@ void qualify_join(const Join &join,
         NativeBatchPlanningRDD::Ptr left_input, NativeBatchPlanningRDD::Ptr right_input) {
     require(left && right && left->context()==right->context() && left->services()==right->services(),
         "native Join requires its actual same-query shuffled parents");
-    require(e::exchange::ValidateRequirements::validate_node(join), "native Join has unmet physical requirements");
     if (!left->hash_binding() || !right->hash_binding() ||
             !left->hash_binding()->hash().equals(right->hash_binding()->hash())) {
         const auto describe = [](const auto &reader) {

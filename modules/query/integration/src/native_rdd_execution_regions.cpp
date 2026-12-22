@@ -11,15 +11,12 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
-#include "lemo/execution/joins/sort_merge_join_exec.hpp"
-#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
-#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
-#include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
@@ -234,13 +231,15 @@ void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD
 }
 
 void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
+    // validate_inputs owns Join type, build side, physical children and
+    // distribution requirements. Check the actual EP lineage below.
     join->validate_inputs();
     const auto left=join->left_input(),right=join->right_input();
     require(left && right && join->context()==left->context() && join->context()==right->context() &&
         join->services()==left->services() && join->services()==right->services(),"native Join mixes query owners");
     // Direct-reader prefixes compile within Join; computed prefixes have
     // their own producer regions. Both retain the ordinary narrow guards.
-    for(auto input:{join->left_input(),join->right_input()}) {
+    for(auto input:{left,right}) {
         while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input)) {
             unmaterialized(narrow);one_to_one(narrow,narrow->parent());
             require(narrow->context()==join->context() && narrow->services()==join->services(),
@@ -252,28 +251,12 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     if(!join->single_input_domain())require(join->input_hash_binding(false)->hash().equals(join->input_hash_binding(true)->hash()),
         "native Join requires one qualified Hash family");
     const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
-    const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
-    const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
-    require(physical && !physical->is_skew_join() &&
-        ((merge && (e::CurrentAccess::get().cast<const c::InnerLike>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
-            e::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || e::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()) ||
-            e::CurrentAccess::get().cast<const c::ExistenceJoin>(merge->join_type()))) ||
-         (hash && (e::CurrentAccess::get().cast<const c::InnerLike>(hash->join_type()) ||
-            e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
-            e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) ||
-            e::CurrentAccess::get().cast<const c::FullOuter>(hash->join_type()) ||
-            (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)))) &&
-        physical->left()->fast_equals(*join->left_input()->region()) &&
-        physical->right()->fast_equals(*join->right_input()->region()) &&
-        same_attributes(physical->left()->output(),join->left_input()->region()->output()) &&
-        same_attributes(physical->right()->output(),join->right_input()->region()->output()) &&
-        e::exchange::ValidateRequirements::validate_node(*physical), "native Join differs from its prepared physical inputs");
     const auto deps=join->dependencies();require(deps->size()==2,"native Join requires two real dependencies");
-    const auto parts=join->partitions(),lp=join->left_input()->partitions(),rp=join->right_input()->partitions();
+    const auto parts=join->partitions(),lp=left->partitions(),rp=right->partitions();
     require(parts->size()==lp->size() && lp->size()==rp->size(),"native Join reducer domain differs");
     for(size_t side=0;side<2;++side) {
         const auto dep=std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->at(side));
-        require(dep && typeid(*dep)==typeid(rdd::OneToOneDependency<duckdb::DataChunk>) && dep->rdd()==(side?join->right_input():join->left_input())->native_core(),
+        require(dep && typeid(*dep)==typeid(rdd::OneToOneDependency<duckdb::DataChunk>) && dep->rdd()==(side?right:left)->native_core(),
             "native Join dependency is not its actual one-to-one parent");
         if(!join->computed_input(side!=0)) {
             const auto reader=side?join->right():join->left();
@@ -281,7 +264,7 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
             const auto &binding=*reader->hash_binding();
             require(keys.size()==binding.key_expr_ids().size(),"native Join key width differs from complete Hash keys");
             for(size_t i=0;i<keys.size();++i)
-                require(NativeJoinPlanningRDD::matches_hash_input_key(side?join->right_input():join->left_input(),reader,i,keys[i]),
+                require(NativeJoinPlanningRDD::matches_hash_input_key(side?right:left,reader,i,keys[i]),
                     "native Join key occurrence/order differs from Hash keys");
         }
         for(size_t i=0;i<parts->size();++i)
@@ -411,7 +394,6 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if (const auto coalesced=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(boundary)) {
                 require(!region.coalesced && native_coalesced_input(*current)==coalesced,
                     "native Coalesce EP requires its actual Project/Filter chain");
-                coalesced->validate();
                 if (!native_coalesced_source_input(*coalesced)) break;
                 region.coalesced=coalesced;
                 require(physical->children().size()==1 &&
@@ -593,7 +575,6 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(boundary)) {
             require(native_union_input(*current)==united,
                 "native Union EP requires its actual deterministic Project/Filter root chain");
-            united->validate();
             if(current!=united) {
                 // Preserve the actual common Union computation and its full
                 // ordinal layout. Its row-local consumer is a separate narrow
