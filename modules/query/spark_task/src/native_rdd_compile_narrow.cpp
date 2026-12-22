@@ -357,13 +357,14 @@ static std::optional<std::vector<std::optional<uint32_t>>> compute_ordered_mappi
         qualify_take_ordered_final_output(*cutoff);
         qualify_native_filter_nullability(*filter,*cutoff);
     }
+    const c::AttributeSeq input_index(input);
     std::vector<std::optional<uint32_t>> mapping(output.size());
     for(size_t i=0;i<output.size();++i) {
         c::Expression::Ptr expression=filter?c::Expression::Ptr(output[i]):c::Expression::Ptr(project->project_list().at(i));
         while(const auto alias=e::CurrentAccess::get().cast<const c::Alias>(expression))expression=alias->child();
         const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
         if(!reference)continue;
-        const int32_t index=c::AttributeSeq(input).index_of(reference->expr_id());
+        const int32_t index=input_index.index_of(reference->expr_id());
         require(index>=0 && size_t(index)<input.size(),"ordered local direct reference has no actual input occurrence");
         const auto &actual=input[size_t(index)];
         const bool tightened=refines_filter && actual->nullable() && !output[i]->nullable();
@@ -377,7 +378,7 @@ static std::optional<std::vector<std::optional<uint32_t>>> compute_ordered_mappi
     }
     for(const auto &order:ordering) {
         const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
-        const int32_t index=key?c::AttributeSeq(input).index_of(key->expr_id()):-1;
+        const int32_t index=key?input_index.index_of(key->expr_id()):-1;
         if(index<0 || !same_key_reference(*key,*input[size_t(index)]) ||
             std::none_of(mapping.begin(),mapping.end(),[&](const auto &slot){return slot && *slot==uint32_t(index);}))return {};
     }

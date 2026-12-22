@@ -1250,12 +1250,12 @@ std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_si
     require(bool(join),"native broadcast lost its selected physical type");
     const auto index=build_side?sides().build_index:sides().stream_index;
     const auto keys=index?join->right_keys():join->left_keys();
-    const auto attributes=region()->children()[index]->output();
+    const c::AttributeSeq attributes(region()->children()[index]->output());
     std::vector<uint32_t> result;
     for(const auto &key:keys) {
         const auto reference=access.cast<const c::AttributeReference>(key);
         require(bool(reference),"native broadcast requires direct attribute equi keys");
-        const auto ordinal=c::AttributeSeq(attributes).index_of(reference->expr_id());
+        const auto ordinal=attributes.index_of(reference->expr_id());
         require(ordinal>=0 && same_key_reference(*reference, *attributes[size_t(ordinal)]),
             "native broadcast key differs from its actual input occurrence");
         result.push_back(uint32_t(ordinal));

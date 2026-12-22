@@ -895,10 +895,10 @@ bool rewritten_first_input(d::Connection &connection,
     std::vector<c::ExprId> computed_columns;
     while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source)) {
         if (const auto project = access.cast<const e::ProjectExec>(narrow->region())) {
-            const auto visible = narrow->parent()->region()->output();
+            const c::AttributeSeq visible(narrow->parent()->region()->output());
             for (const auto &expression : project->project_list()) {
                 const auto column = access.cast<const c::AttributeReference>(expression);
-                const auto ordinal = column ? c::AttributeSeq(visible).index_of(column->expr_id()) : -1;
+                const auto ordinal = column ? visible.index_of(column->expr_id()) : -1;
                 if (ordinal < 0 || !same_key_reference(*column,*visible[size_t(ordinal)]))
                     computed_columns.push_back(expression->expr_id());
             }
@@ -926,27 +926,28 @@ bool rewritten_first_input(d::Connection &connection,
     if (!expand) return false;
     const auto lower = binding->request();
     const auto keys = lower.grouping_expressions.size(), groups = request.grouping_expressions.size();
-    const auto input = parent->region()->output(), expanded = expand->output();
-    const auto original_output = inner->region()->output();
+    if (keys <= groups + 1) return false;
+    const c::AttributeSeq original_output(inner->region()->output());
     const auto carries_key = [&](const c::Expression::Ptr &key) {
         const auto named = access.cast<const c::NamedExpression>(key);
         if (named && std::find(computed_columns.begin(),computed_columns.end(),named->expr_id()) != computed_columns.end()) return false;
-        const auto ordinal = named ? c::AttributeSeq(original_output).index_of(named->expr_id()) : -1;
+        const auto ordinal = named ? original_output.index_of(named->expr_id()) : -1;
         if (ordinal < 0 || size_t(ordinal) >= lower.result_expressions.size()) return false;
         c::Expression::Ptr result = lower.result_expressions[size_t(ordinal)];
         while (const auto alias = access.cast<const c::Alias>(result)) result = alias->child();
         return access.cast<const c::AttributeReference>(result) && result->semantic_equals(*key);
     };
-    if (keys <= groups + 1) return false;
     for (size_t i = 0; i < groups; ++i)
         if (!request.grouping_expressions[i]->semantic_equals(*lower.grouping_expressions[i]) ||
             !carries_key(lower.grouping_expressions[i])) return false;
+    const c::AttributeSeq input(parent->region()->output());
     const auto gid = lower.grouping_expressions.back()->to_attribute();
-    if (c::AttributeSeq(input).index_of(gid->expr_id()) < 0 || !carries_key(gid)) return false;
+    if (input.index_of(gid->expr_id()) < 0 || !carries_key(gid)) return false;
     if (gid->data_type() != d::LogicalType::INTEGER || gid->nullable()) return false;
+    const c::AttributeSeq expanded(expand->output());
     std::vector<size_t> slots;
     for (size_t i = 0; i < keys; ++i) {
-        const auto slot = c::AttributeSeq(expanded).index_of(lower.grouping_expressions[i]->expr_id());
+        const auto slot = expanded.index_of(lower.grouping_expressions[i]->expr_id());
         if (slot < 0) return false;
         slots.push_back(size_t(slot));
     }
@@ -977,7 +978,7 @@ bool rewritten_first_input(d::Connection &connection,
         // a literal. Uniqueness concerns the protected grouping/gid values;
         // the selected payload need not itself be an AttributeReference.
         for (const auto &argument : function->children()[0]->references().to_seq()) {
-            const auto ordinal = c::AttributeSeq(input).index_of(argument->expr_id());
+            const auto ordinal = input.index_of(argument->expr_id());
             if (ordinal < 0 || !same_key_reference(*argument,*input[size_t(ordinal)])) return false;
         }
         const auto equal = access.cast<const c::EqualTo>(*call->filter());
