@@ -29442,7 +29442,7 @@
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "456583580a480564d9018295fd7816f702c24f711c2fbf44f49cd7112d5e0dd4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -29862,7 +29862,7 @@
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "456583580a480564d9018295fd7816f702c24f711c2fbf44f49cd7112d5e0dd4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -30557,7 +30557,7 @@
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "456583580a480564d9018295fd7816f702c24f711c2fbf44f49cd7112d5e0dd4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -30911,7 +30911,7 @@
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "456583580a480564d9018295fd7816f702c24f711c2fbf44f49cd7112d5e0dd4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",

@@ -55,6 +55,10 @@ void task_runtime_contracts() {
     auto before_submit=runtime.admit_locked(precancelled,"pre",gate,context).entry;
     check(before_submit && before_submit->state()=="cancelled" && !before_submit->execution && runtime.active_locked().empty() && !runtime.has_queued_locked(),
         "cancel-before-submit consumed a slot or queued execution");
+    const auto cancelled_replay = runtime.admit_locked(precancelled, "pre", gate, context);
+    check(!cancelled_replay.inserted && cancelled_replay.entry == before_submit && before_submit->cancelled() &&
+        before_submit->artifacts && before_submit->artifacts->cleanup_pending_locked() &&
+        !runtime.cancel_locked(prekey).queued, "pre-cancelled replay lost cancellation or cleanup ownership");
     gate.resource_ready=true;
     // Publication, execution exit and artifact reclamation are separate events.
     // Exercise the gap directly rather than racing a live execution thread.
@@ -119,6 +123,7 @@ void task_runtime_contracts() {
         const auto entry=queued_runtime.admit_locked(task,"queued-cancel",gate,context).entry;
         const auto cancelled=queued_runtime.cancel_locked(key);
         check(cancelled.queued && entry && entry->state()=="cancelled" && !entry->execution &&
+            entry->cancelled() && entry->artifacts && entry->artifacts->cleanup_pending_locked() &&
             !queued_runtime.has_queued_locked() && queued_runtime.active_locked().empty(),
             "queued cancellation left execution eligible for dispatch");
         check(!queued_runtime.cancel_locked(key).queued,"repeated cancellation emitted a second queued transition");

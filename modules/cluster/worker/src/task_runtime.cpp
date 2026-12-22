@@ -25,14 +25,14 @@ TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,const TaskRep
         context(*entry,request);
         entry->identity = request.spec.identity;
         entry->registration = request.registration;
-        entry->execution = std::make_shared<RunningAttempt>();
-        entry->execution->request = std::move(request);
         entry->artifacts = std::make_shared<AttemptArtifacts>();
         entry->canonical = canonical;
-        if(pre_cancelled) {
-            entry->state_="cancelled";entry->cancellation_.cancel();entry->artifacts->request_cleanup_locked();
-
-            release_execution_locked(*entry);
+        if (pre_cancelled) {
+            // Keep replay and cleanup ownership without allocating a running Task.
+            cancel_entry_locked(*entry);
+        } else {
+            entry->execution = std::make_shared<RunningAttempt>();
+            entry->execution->request = std::move(request);
         }
         receipts_.emplace(key,entry);
         try {
@@ -59,7 +59,7 @@ void TaskRuntime::cancel_entry_locked(AttemptReceipt &entry) {
     if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
     if(entry.state_=="queued") {
         entry.state_="cancelled";entry.artifacts->request_cleanup_locked();
-        release_execution_locked(entry);
+        if (entry.execution) release_execution_locked(entry);
     }
 }
 TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
@@ -69,13 +69,8 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     if(entry.cancelled())return {"accepted",false};
     if(entry.state_!="queued" && entry.state_!="running")return {"terminal",false};
     const bool queued=entry.state_=="queued";
-    entry.cancellation_.cancel();
-    if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
-    if(queued) {
-        queue_.erase(std::remove(queue_.begin(),queue_.end(),found->second),queue_.end());
-        entry.state_="cancelled";entry.artifacts->request_cleanup_locked();
-        release_execution_locked(entry);
-    }
+    if (queued) queue_.erase(std::remove(queue_.begin(),queue_.end(),found->second),queue_.end());
+    cancel_entry_locked(entry);
     return {"accepted",queued};
 }
 bool TaskRuntime::close_query_locked(const std::string &query) {
