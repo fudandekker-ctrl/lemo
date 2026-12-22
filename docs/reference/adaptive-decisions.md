@@ -386,7 +386,25 @@
 
 补充 rows-only 原因断言后，IT 摘要为 `8f1c537a4e83`。切片用例两次均通过。`20261222T062224Z-ef36968e` 的 PackedOccurrences 触发[双 Worker 参与断言](optimizer-statistics.md#ndv-map-placement)，同制品 `20261222T062329Z-33890428` 全部 23 项通过。该次单节点参与的具体原因未确认。合入双 Worker 夹具修复后，Release `20261222T062928Z-244b1846` 的 23 项通过。表内计时保留首轮完整样本。
 
-**重开条件。** 先区分编码后物化量和计算开销，验证不同状态宽度、NULL 分布和块数量能否解释方向反转，再评估更大输入、并发、网络与内存压力。不能用已完成的输出量决定首轮规划。
+### D06 行组切片的 Shuffle 编码成本
+
+**结论。** 混合键的 23 行局部结果比 8,192 行原始键占用更多存储，主要线索是原始键从字典编码中获益。控制非空片段数后，关闭字典使两侧差距从 2,162 缩至 489 字节，缩小 77.4%。关闭列统计后差距仍为 1,896 字节。四档均未消除反转。继续保留 P07 和写入默认值。
+
+**对照方法。** [ManagedSliceShuffleEncoding](../../modules/query/integration/tests/native_distributed_ndv_test.cpp) 复用上一节同样的造数、切分、聚合和参考校验。沿用[写入实验入口](../testing/runner.md#受管行组的-shuffle-编码对照)，各组合独立启动 Master 和两个 Worker 进程，使用同一受管表版本，固定同一 P07 档下各列的计划。只统计选中的生产阶段。每项一次 trace，计量存储字节，未测稳定时延、网络传输或压缩 CPU 收益。下表每格为 P07 开 / 关，均取自同一诊断制品。
+
+| 分组列 | 默认 | 关 Bloom | 关字典 | 关列统计 | 每侧非空 Parquet 片段 |
+|---|---:|---:|---:|---:|---:|
+| 混合 | 4,175 / 2,013 | 4,175 / 1,806 | 4,175 / 3,686 | 3,707 / 1,811 | 6 |
+| 稀疏重复 | 12,789 / 12,927 | 12,373 / 10,703 | 12,453 / 11,055 | 12,037 / 12,535 | 8 |
+| 稀疏唯一 | 57,875 / 52,259 | 57,459 / 52,259 | 60,303 / 52,259 | 57,123 / 51,891 | 8 |
+
+**定位。** 混合列按四个行组分别对照。关字典后局部结果各任务字节均不变，而直接写原始键的任务分别增加 462、514、697、0 字节。第四个行组全 NULL。关闭 Bloom 只使原始键合计减少 207 字节。稀疏重复列关闭 Bloom 后，物化量较小的一侧从开变为关。稀疏唯一列关闭字典后，局部结果增加 2,428 字节，原始键不变。字典收益取决于实际写出的键和状态列分布，不能将其视为每行恒定成本。
+
+**源码依据与限制。** 核对 DuckDB 2.0.0 的 [COPY 选项](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_extension.cpp)、[StandardColumnWriter](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/include/writer/templated_column_writer.hpp) 和 [PrimitiveColumnWriter](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/writer/primitive_column_writer.cpp)。字典为空或已满时改用其他编码，写字典时也可能构建 Bloom。关闭字典会连带改变相关路径，表内各列差值不能相加分摊。对照了 [Bloom 测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/bloom_filters.test) 和[字典测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/copy/parquet/dictionary_compression_ratio_threshold.test)中的元数据检查，未运行上游套件。[现有写入器](../../modules/engine/executor/src/output_writer.cpp)复用原生选项，关列统计使用[诊断补丁](../../patches/duckdb/0002-shuffle-parquet-options.patch)。未逐页拆分编码、压缩和文件元数据。
+
+**证据。** 基于 `b1b8581f4` 的本地 Release 诊断构建 `20261222T072152Z-df80ed53`，24 个 IT 用例通过。编码用例的 24 次结果均与 DuckDB 双向 EXCEPT ALL 一致。96 个 Map 写入记录逐任务与片段输出字节核对，合计与选中 Exchange 及阶段输出一致，没有失败或重试。原始日志、任务表和摘要见报告目录 `encoding.log`、`encoding.csv`、`encoding.sha256`。诊断库、IT、主程序 SHA-256 前缀分别为 `77081b7765a9`、`e7ff88627b9d`、`508417c688e8`。普通 Release `20261222T072319Z-6f50e261` 同样通过 24 个 IT 用例，IT 与主程序摘要前缀为 `35513fc5bae6`、`bc9dac7a85cf`。三档共 18 个组合的物化字节均与诊断构建相同。早期诊断版运行曾触发[停机心跳问题](../design/master.md#master-heartbeat-shutdown)，实验现先停止心跳。此处未验证生产停机并发。
+
+**重开条件。** 后续独立改变块大小与状态宽度，检验编码收益能否从规划时可用的输入信息估出，再对照执行代价。更大输入、并发、网络及内存压力仍待验证。不能用已完成的输出量决定首轮规划。
 
 <a id="dpp-cost"></a>
 ## D07 动态分区裁剪 · 保留现状

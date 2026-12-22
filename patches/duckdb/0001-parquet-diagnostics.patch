@@ -36,10 +36,10 @@
 +}
 --- a/extension/parquet/include/parquet_writer.hpp
 +++ b/extension/parquet/include/parquet_writer.hpp
-@@ -9,6 +9,7 @@
- #pragma once
+@@ -10,6 +10,7 @@
  
  #include <stdint.h>
+ #include <algorithm>
 +#include "parquet_diagnostic.hpp"
  #include <atomic>
  #include <memory>

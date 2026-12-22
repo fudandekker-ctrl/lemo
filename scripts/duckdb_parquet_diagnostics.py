@@ -9,6 +9,7 @@ import os
 import ctypes
 
 from bootstrap_duckdb_cancel import BASE_PATCHES, apply_base_patches, static_extension_config
+from native_package import DUCKDB_SOURCE_HEADERS
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATCH = ROOT / 'patches/duckdb/0001-parquet-diagnostics.patch'
@@ -21,6 +22,7 @@ def sha(path):
 
 def identity():
     return {'sdk_recipe_sha256': sha(ROOT / 'scripts/bootstrap_duckdb.py'),
+            'builtin_headers': sorted(DUCKDB_SOURCE_HEADERS),
             'patch_sha256': sha(PATCH), 'recipe_sha256': sha(__file__), 'options_patch_sha256': sha(OPTIONS_PATCH),
             'cancellation_recipe_sha256': sha(ROOT / 'scripts/bootstrap_duckdb_cancel.py'),
             'base_patch_sha256': {
@@ -122,13 +124,8 @@ def build(root, library, jobs):
     shutil.copy2(source / 'third_party/yyjson/include/yyjson.hpp', headers / 'duckdb/third_party/yyjson.hpp')
     shutil.copy2(source / 'src/include/duckdb.h', root / 'duckdb.h')
     installed_headers = {str(path.relative_to(root)): sha(path) for path in headers.rglob('*') if path.is_file()}
-    for core_header in (
-            pathlib.Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp'),
-            pathlib.Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp'),
-            pathlib.Path('extension/json/include/json_functions.hpp'),
-            pathlib.Path('extension/json/include/json_common.hpp'),
-            pathlib.Path('third_party/yyjson/include/yyjson.hpp'),
-            pathlib.Path('third_party/yyjson/include/yyjson_memory.hpp')):
+    # Share the SDK's required paths, but keep declarations from this patched build.
+    for core_header in recipe['builtin_headers']:
         (root / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / core_header, root / 'source' / core_header)
         installed_headers[str(pathlib.Path('source') / core_header)] = sha(root / 'source' / core_header)

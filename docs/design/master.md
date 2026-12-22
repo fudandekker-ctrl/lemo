@@ -402,6 +402,11 @@ Task 查找从逐份线性扫描改为有序映射查找，索引构造及空间
 
 ### 生命周期与不变量
 
+<a id="master-heartbeat-shutdown"></a>
+**MASTER-HEARTBEAT-01 退出期间心跳回调崩溃**（Bug，Master / Transport，L2 待专项核实，待同步）。基于 `b1b8581f4` 的本地诊断构建 `20261222T065647Z-bac41265`，ManagedSliceTaskGroupDecisions 完成首档查询后，Master 退出检查失败。该时段 native_distributed_ndv_test 子进程的 macOS 崩溃记录（PID 63841）显示 SIGSEGV，地址 0。故障线程为 HeartbeatReport → NetworkServer::dispatch，另一线程为 ClusterQueryService::Impl::shutdown → NetworkServer 析构 → gRPC ShutdownInternal。
+
+[查询服务](../../modules/query/runtime/master/src/query/query_service.cpp)在 shutdown 中调用 server.reset()，HeartbeatReport 仍通过该成员派发。[网络服务](../../modules/foundation/transport/src/server.cpp)在析构时才停止并等待 gRPC。存在回调读取已清空成员的窗口，具体交错待复现。NDV 实验已先停注册心跳再停 Master，不覆盖生产并发停机。后续需用可控在途心跳验证停止接纳、排空回调和销毁顺序，覆盖正常响应、拒绝和退出无挂起。尚未改生产生命周期。
+
 以下是概念状态，不规定现有协议枚举名称或持久化格式：
 
 - Query：已接纳 → 执行中 → 成功 / 失败；取消经取消中到已取消。请求取消先阻止新派发与重试，再组织在途终止。写入只有提交确认成功才可成功，结果消费和资源释放单独跟踪。

@@ -199,7 +199,7 @@
  
  		if (COPY_DIRECTLY_FROM_VECTOR) {
  			continue;
-@@ -263,7 +263,10 @@
+@@ -263,6 +263,9 @@
  	}
  
  	unique_ptr<ColumnWriterStatistics> InitializeStatsState() override {
@@ -209,7 +209,6 @@
  		auto stats = OP::template InitializeStats<SRC, TGT>();
  		if constexpr (std::is_same<OP, ParquetStringOperator>::value) {
  			stats->template Cast<StringStatisticsState>().exact_bounds = writer.ExactStringStatistics(schema_path);
- 		}
 @@ -302,7 +302,7 @@
  		state.dictionary.IterateValues([&](const SRC &src_value, const TGT &tgt_value) {
  			if (!STATS_PER_OCCURRENCE) {

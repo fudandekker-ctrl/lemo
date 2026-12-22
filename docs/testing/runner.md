@@ -461,6 +461,14 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 每项独立启动并预热一次，连续四次计时到取完所有结果，单独执行 EXPLAIN 和一次开启 trace 的诊断查询。每次都按键对照 Python 计算的完整结果，包括全 NULL 组。用例 `artifacts` 中的 `aggregate-plan.txt` 和 `aggregate-stages.json` 保存计划、文件及输入摘要、资源、开关、各轮耗时和阶段事件。跨用例对比先核对输入与资源。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#aggregate-stages)。
 
+### 受管行组的 Shuffle 编码对照
+
+`python3 scripts/run_tests.py --build-type Release --tests native_distributed_ndv` 中的 `ManagedSliceShuffleEncoding` 在同一个受管文件上运行三列 GROUP BY、COUNT(*)。每个写入选项各测一次开启和关闭局部聚合，所有请求均开启 trace，比较实际物化字节，不用这组诊断计时判断性能。普通构建包含 baseline、no-bloom 和 no-dictionary。独立 Worker 子进程分别接收 `LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT`，不改父进程环境。
+
+若需 no-statistics，使用 `python3 scripts/run_tests.py --build-type Release --duckdb-parquet-diagnostics --build-dir build/test-runner-d06-encoding --metadata-build-dir build/test-runner-d06-parquet-metadata --tests native_distributed_ndv`。使用单独构建目录，诊断库通过补丁和制品校验后，该用例在同一构建内运行四档。保持普通构建及部署的写入默认值。远端选定 SQL 诊断沿用[既有流程](benchmarking.md)。
+
+从本次构建目录 `Testing/Temporary/LastTest.log` 的该用例提取 d06_encoding、d06_event、d06_stage、d06_writer 和 d06_fragment 行。按执行 query_id 核对选中代际、生产阶段和四个 Map。按 remote_task_key 关联任务写入路径，核对选项与各任务写入字节合计。场景和判定见 [D06](../reference/adaptive-decisions.md#aggregate-stages)。
+
 ## 物化后广播 Join 对照
 
 `python3 scripts/run_tests.py --tests pg_adaptive_broadcast` 显式选择本地 PG、旧 Catalog、Iceberg 及双 Worker 串行左外连接实验，可加 `--case sparse_probe_on`。左表 16,384 行分四文件，每 127 行有一个 NULL 键。右表单文件、键唯一。`dense_small`、`dense_large` 的左侧非空键取行号对 12,288 的余数，右侧分别为 256 和 8,192 行。`sparse_probe` 的左侧非空键都为 0，右侧 256 行。前三档固定 16 桶，`two_buckets` 沿用 `dense_large` 的数据并设为 2 桶。开启 AQE，关闭初始自动广播、读分区合并和小文件合并，后缀 `on`、`off` 只切换 `--query-aqe-rule broadcast=on|off`。

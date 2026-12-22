@@ -61,6 +61,7 @@
 #include <set>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 extern char **environ;
 namespace {
@@ -358,7 +359,18 @@ struct ServiceProcess {
     Endpoint start(const fs::path &root) {
         return launch(root / "metadata.log", "metadata=", {metadata_binary, "127.0.0.1:0", (root / "warehouse").string()});
     }
-    Endpoint launch(const fs::path &log, const std::string &prefix, std::vector<std::string> command) {
+    Endpoint launch(const fs::path &log, const std::string &prefix, std::vector<std::string> command,
+                    const std::string &experiment = {}) {
+        // Only the new Worker process sees the requested writer mode.
+        std::vector<char *> environment;
+        const std::string key = "LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=";
+        auto setting = key + experiment;
+        if (!experiment.empty()) {
+            for (auto entry = environ; *entry; ++entry)
+                if (std::string_view(*entry).substr(0, key.size()) != key) environment.push_back(*entry);
+            environment.push_back(setting.data());
+            environment.push_back(nullptr);
+        }
         std::vector<char *> args;
         for (auto &arg : command) args.push_back(arg.data());
         args.push_back(nullptr);
@@ -367,7 +379,7 @@ struct ServiceProcess {
         const auto failed = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
                                                              O_CREAT | O_WRONLY | O_TRUNC, 0600) ||
                             posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) ||
-                            posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ);
+                            posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environment.empty() ? environ : environment.data());
         posix_spawn_file_actions_destroy(&actions);
         if (failed) {
             pid = -1;
@@ -376,7 +388,11 @@ struct ServiceProcess {
         for (int i = 0; i < 500; ++i) {
             std::ifstream lines(log);
             for (std::string line; std::getline(lines, line);)
-                if (!lines.eof() && line.rfind(prefix, 0) == 0) return Endpoint::parse(line.substr(prefix.size()));
+                if (!lines.eof() && line.rfind(prefix, 0) == 0) {
+                    auto address = line.substr(prefix.size());
+                    if (prefix == "worker=") address = address.substr(0, address.find(' '));
+                    return Endpoint::parse(address);
+                }
             if (waitpid(pid, nullptr, WNOHANG) == pid) {
                 pid = -1;
                 throw std::runtime_error("NDV service exited during startup");
@@ -672,7 +688,11 @@ struct RegisteredPair {
         a = std::make_unique<WorkerRegistration>(address, first, 100);
         b = std::make_unique<WorkerRegistration>(address, second, 100);
     }
-    bool ready(ClusterClient &frontend) {
+    void stop_heartbeats() {
+        a.reset();
+        b.reset();
+    }
+    static bool ready(ClusterClient &frontend) {
         return eventually([&] {
             const auto members = frontend.call<wire::MembersResponse>(wire::Empty{}, &wire::Cluster::Stub::Members);
             return members.members_size() == 2 && members.members(0).state() == "alive" && members.members(1).state() == "alive";
@@ -686,8 +706,13 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     const auto started = std::chrono::steady_clock::now();
     id = frontend.submit_plan(2, "postgres", query);
     ASSERT_TRUE(eventually([&] {
-        auto status = frontend.wait_query(id, 500);
-        return status.state != "queued" && status.state != "running";
+        try {
+            auto status = frontend.wait_query(id, 500);
+            return status.state != "queued" && status.state != "running";
+        } catch (const WorkerBusy &busy) {
+            if (std::string(busy.what()) != "query wait registry busy; retry the same query") throw;
+            return false;
+        }
     }));
     const auto result = frontend.query_artifact(id);
     ASSERT_EQ(result.state(), "succeeded") << result.detail();
@@ -784,6 +809,7 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
         } else if (mode == "both") {
             EXPECT_TRUE(eventually([&] { return logged("cached"); }));
         }
+        workers.stop_heartbeats();
         ASSERT_TRUE(master.stop());
         if (mode != "enabled" && mode != "busy" && mode != "both") EXPECT_FALSE(logged(""));
         if (mode == "both") EXPECT_FALSE(logged("published"));
@@ -905,6 +931,7 @@ TEST(DistributedNdv, SingleSparseFileBoundsBothTableAndFileEstimates) {
         return whole && whole->count(1) && whole->at(1).estimate == 4096 && files.files.size() == 1 &&
                files.files.front().sample && files.files.front().sample->estimate == 4096;
     }));
+    workers.stop_heartbeats();
     ASSERT_TRUE(master.stop());
     client.commit_read_transaction(table, read.transaction_id);
     directory.success = !testing::Test::HasFailure();
@@ -976,6 +1003,7 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         RpcTraceContext trace("00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-abababababababab-01");
         ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, mode, root / "out.parquet", oracle,
             expected, 19, plan, id));
+        workers.stop_heartbeats();
         ASSERT_TRUE(master.stop());
         std::ifstream logs(log);
         std::set<size_t> seen;
@@ -1085,6 +1113,7 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
             ASSERT_EQ(oracle.query("SELECT count(*)" + from + " HAVING approx_count_distinct(k)+1=" +
                 std::to_string(groups)).rows, 1u);
         }
+        workers.stop_heartbeats();
         ASSERT_TRUE(master.stop());
         std::ifstream logs(log);
         const unsigned expected_tasks = (mode == "unpacked" || mode == "single") ? 4 : 2;
@@ -1116,12 +1145,57 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
     directory.success = !testing::Test::HasFailure();
 }
 
-void verify_group_decisions(Layout layout) {
+struct EncodingWorkers {
+    ServiceProcess first, second;
+
+    void start(const fs::path &root, const Endpoint &address, const std::string &experiment) {
+        for (auto *worker : {&first, &second}) {
+            const std::string name = worker == &first ? "a" : "b";
+            worker->launch(root / (name + ".log"), "worker=",
+                {master_binary, "worker", address.str(), "127.0.0.1:0", (root / name).string()}, experiment);
+        }
+    }
+
+    void verify(const fs::path &root, const std::string &experiment,
+                const std::map<std::string, uint64_t> &expected) {
+        std::map<std::string, uint64_t> written;
+        std::set<std::string> seen;
+        for (const auto name : {"a.log", "b.log"}) {
+            std::ifstream log(root / name);
+            ASSERT_TRUE(log);
+            for (std::string line; std::getline(log, line);) {
+                if (line.find("\"event\":\"fragment_execution_timing\"") != line.npos &&
+                    line.find("\"stage_id\":1,") != line.npos)
+                    std::cout << "d06_fragment " << line << std::endl;
+                if (line.find("\"event\":\"shuffle_writer_timing\"") == line.npos ||
+                    line.find("-stage-1-task-") == line.npos) continue;
+                EXPECT_NE(line.find("\"experiment\":\"" + experiment + "\""), line.npos);
+                EXPECT_NE(line.find("\"buckets\":2,"), line.npos);
+                std::cout << "d06_writer " << line << std::endl;
+                const std::string bytes = "\"write_bytes\":";
+                const auto start = line.find(bytes);
+                ASSERT_NE(start, line.npos);
+                for (const auto &item : expected) {
+                    for (uint32_t task = 0; task < 4; ++task) {
+                        const auto key = remote_task_key({item.first, 1, task, 0});
+                        if (line.find("/tasks/" + key + "/") == line.npos) continue;
+                        EXPECT_TRUE(seen.insert(key).second);
+                        written[item.first] += std::stoull(line.substr(start + bytes.size()));
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(seen.size(), expected.size() * 4);
+        EXPECT_EQ(written, expected);
+    }
+};
+
+void verify_group_decisions(Layout layout, bool encoding = false) {
     const bool packed = layout == Layout::Pack;
     const bool sliced = layout == Layout::Slice;
     const auto tasks = sliced ? 4u : 2u;
     const auto rows_per_task = 8192 / tasks;
-    const char trace_prefix = sliced ? 'c' : packed ? 'b' : 'a';
+    const char trace_prefix = encoding ? 'd' : sliced ? 'c' : packed ? 'b' : 'a';
     Directory directory;
     ServiceProcess metadata_service;
     const auto endpoint = metadata_service.start(directory.path);
@@ -1202,8 +1276,14 @@ void verify_group_decisions(Layout layout) {
         }
     }
     // Slices rely solely on footer statistics. Only whole files need a collection pass.
-    for (unsigned pass = sliced ? 1 : 0; pass <= 4; ++pass) {
-        const std::string mode = pass == 2 || pass == 3 ? "off" : "on";
+    std::vector<std::string> options{"baseline", "no-bloom", "no-dictionary"};
+#ifdef LEMO_NDV_PARQUET_DIAGNOSTICS
+    options.emplace_back("no-statistics");
+#endif
+    for (unsigned pass = sliced ? 1 : 0; pass <= (encoding ? 2 * options.size() : 4); ++pass) {
+        const bool disable = encoding ? pass % 2 == 0 : pass == 2 || pass == 3;
+        const std::string mode = disable ? "off" : "on";
+        const auto &experiment = options.at(encoding ? (pass - 1) / 2 : 0);
         const auto root = directory.path / std::to_string(pass);
         fs::create_directories(root);
         const auto log = root / "master.log";
@@ -1218,8 +1298,11 @@ void verify_group_decisions(Layout layout) {
             "--query-state-aggregates-enabled", mode, "--master-ndv-observation-enabled", sliced ? "off" : "on",
             "--master-auto-ndv-enabled", pass ? "off" : "on"});
         ClusterClient frontend(address, 5000);
-        RegisteredPair workers(root, address);
-        ASSERT_TRUE(workers.ready(frontend));
+        std::unique_ptr<RegisteredPair> workers;
+        EncodingWorkers processes;
+        if (encoding) processes.start(root, address, experiment);
+        else workers = std::make_unique<RegisteredPair>(root, address);
+        ASSERT_TRUE(RegisteredPair::ready(frontend));
         const auto all = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
         std::map<std::string, uint64_t> requests;
         for (size_t i = 0; i < profiles.size(); ++i) {
@@ -1235,13 +1318,13 @@ void verify_group_decisions(Layout layout) {
             validate_native_query(query);
             const auto expected = "SELECT " + name + ", count(*)" + from + " GROUP BY " + name;
             const auto trace_id = std::string(30, trace_prefix) + std::to_string(pass * 10 + i);
-            for (unsigned round = 0; round <= (pass ? 5u : 0u); ++round) {
+            for (unsigned round = encoding ? 5u : 0u; round <= (pass ? 5u : 0u); ++round) {
                 std::unique_ptr<RpcTraceContext> trace;
                 if (round == 5) trace = std::make_unique<RpcTraceContext>("00-" + trace_id + "-abababababababab-01");
                 const auto label = std::to_string(pass) + "-" + mode + "-" + name + "-" + std::to_string(round);
                 std::string id;
                 ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, label, root / (label + ".parquet"),
-                    oracle, expected, profiles[i].result_groups, plans[mode + name], id, pass != 0));
+                    oracle, expected, profiles[i].result_groups, plans[mode + name], id, pass != 0 && !encoding));
                 ASSERT_TRUE(requests.emplace(id, profiles[i].partial_rows()).second);
             }
         }
@@ -1272,13 +1355,20 @@ void verify_group_decisions(Layout layout) {
                     estimates[name + std::to_string(task)] = point;
                 }
             }
+            workers->stop_heartbeats();
             ASSERT_TRUE(master.stop());
             continue;
+        }
+        if (workers) workers->stop_heartbeats();
+        else {
+            ASSERT_TRUE(processes.first.stop());
+            ASSERT_TRUE(processes.second.stop());
         }
         ASSERT_TRUE(master.stop());
         std::ifstream logs(log);
         ASSERT_TRUE(logs);
         std::set<std::string> producers, details, selections;
+        std::map<std::string, uint64_t> selected_bytes;
         for (std::string line; std::getline(logs, line);) {
             if (line.find("\"event\":\"partial_task_estimate\"") != line.npos) {
                 ASSERT_EQ(mode, "on");
@@ -1313,6 +1403,17 @@ void verify_group_decisions(Layout layout) {
                     const auto trace_id = std::string(30, trace_prefix) + std::to_string(pass * 10 + i);
                     if (line.find("\"trace_parent\":\"00-" + trace_id + "-") == line.npos) continue;
                     EXPECT_TRUE(selections.insert(profiles[i].name).second);
+                    if (encoding) {
+                        const std::string query = "\"query_id\":\"", bytes = "\"stored_bytes\":";
+                        const auto begin = line.find(query), value = line.find(bytes);
+                        ASSERT_NE(begin, line.npos);
+                        ASSERT_NE(value, line.npos);
+                        const auto start = begin + query.size();
+                        const auto id = line.substr(start, line.find('"', start) - start);
+                        ASSERT_TRUE(selected_bytes.emplace(id, std::stoull(line.substr(value + bytes.size()))).second);
+                        std::cout << "d06_encoding " << experiment << " " << mode << " " << profiles[i].name
+                                  << " " << id << " " << selected_bytes.at(id) << std::endl;
+                    }
                     const auto rows = mode == "on" ? profiles[i].partial_rows() : 8192;
                     EXPECT_NE(line.find("\"rows\":" + std::to_string(rows) + ","), line.npos);
                 }
@@ -1336,6 +1437,10 @@ void verify_group_decisions(Layout layout) {
                 EXPECT_NE(line.find("\"round_output_rows\":" + std::to_string(rows) + ","), line.npos);
             }
         }
+        if (encoding) {
+            ASSERT_EQ(selected_bytes.size(), profiles.size());
+            ASSERT_NO_FATAL_FAILURE(processes.verify(root, experiment, selected_bytes));
+        }
         EXPECT_EQ(selections.size(), profiles.size());
         EXPECT_EQ(producers.size(), requests.size());
         EXPECT_EQ(details.size(), mode == "on" ? tasks * profiles.size() : 0u);
@@ -1347,6 +1452,7 @@ void verify_group_decisions(Layout layout) {
 TEST(DistributedNdv, ManagedSingleFileTaskGroupDecisions) { verify_group_decisions(Layout::Whole); }
 TEST(DistributedNdv, ManagedPackedTaskGroupDecisions) { verify_group_decisions(Layout::Pack); }
 TEST(DistributedNdv, ManagedSliceTaskGroupDecisions) { verify_group_decisions(Layout::Slice); }
+TEST(DistributedNdv, ManagedSliceShuffleEncoding) { verify_group_decisions(Layout::Slice, true); }
 
 TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     Directory directory;
@@ -1522,6 +1628,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             }
             samples.emplace(id, std::move(batch));
         }
+        workers.stop_heartbeats();
         ASSERT_TRUE(master.stop());
         const auto cached = lookup();
         ASSERT_TRUE(cached);
