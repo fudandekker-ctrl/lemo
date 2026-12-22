@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
+#include "query_lookup.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/result/cursor.hpp"
 #include "lemo/storage/immutable_file.hpp"
@@ -68,7 +69,7 @@ public:
     void artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &);
     std::vector<std::shared_ptr<ResultCursor>> readers_locked() const;
     void stop_locked();
-    void cancel_publications_locked(const std::string &query);
+    void cancel_publications_locked(const QueryLookup &query);
 private:
     struct RetainedResult {
         std::filesystem::path path;
@@ -100,7 +101,11 @@ private:
     CursorFactory open_cursor_;
     Diagnostic diagnostic_;
     Storage storage_;
-    std::map<std::string, RetainedResult> retained_results_;
+    using Results = std::map<std::string, RetainedResult>;
+    Results retained_results_;
+    // Restored records may carry an opaque key unrelated to their query ID.
+    bool grouped_by_query_ = true;
+    std::pair<Results::iterator, Results::iterator> query_range_locked(std::string prefix);
     uint64_t retained_bytes_ = 0;
     static constexpr uint64_t retained_limit_ = 8ULL*1024*1024*1024;
 };

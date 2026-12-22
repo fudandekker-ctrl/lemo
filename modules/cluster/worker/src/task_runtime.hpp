@@ -1,5 +1,6 @@
 #pragma once
 #include "attempt_artifacts.hpp"
+#include "query_lookup.hpp"
 #include "../../protocol/src/task_replay.hpp"
 #include "cancellation_marks.hpp"
 #include "lemo/executor/executor.hpp"
@@ -60,7 +61,8 @@ public:
         const std::function<void(AttemptReceipt &,const RemoteTask &)> &context);
     Cancellation cancel_locked(const std::string &key);
     // Fence/cancel only. True acknowledges cleanup already confirmed by the reaper.
-    bool close_query_locked(const std::string &query);
+    bool close_query_locked(const QueryLookup &lookup);
+    bool close_query_locked(const std::string &query) { return close_query_locked(QueryLookup(query)); }
     void retire_registration_locked(const std::string &registration,const std::function<void(const std::string &)> &retire_query);
     void shutdown_locked();
     Entry start_next_locked();
@@ -79,16 +81,10 @@ public:
     size_t queued_locked() const {return queue_.size();}
     uint32_t running_locked() const;
     bool has_active_query_locked(const std::string &query) const;
-    // remote_task_key groups hex-encoded query IDs with a delimiter. With
-    // unsigned stage/task/attempt IDs, the all-zero key sorts first.
-    struct QueryLookup {
-        explicit QueryLookup(const std::string &query) : id(query), first(remote_task_key({query, 0, 0, 0})) {}
-        const std::string id, first;
-    };
     // Visit under the state lock. Collect deletion keys before unlocking or erasing.
     template<class Visit>
     void for_each_query_receipt_locked(const QueryLookup &query, Visit visit) const {
-        auto it = receipts_.lower_bound(query.first);
+        auto it = receipts_.lower_bound(query.prefix);
         for (; it != receipts_.end() && it->second->identity.query_id == query.id; ++it)
             visit(it->first, *it->second);
     }

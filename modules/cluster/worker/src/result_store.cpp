@@ -42,7 +42,9 @@ void ResultStore::restore_archives(fs::path directory,std::string worker,std::st
         require(valid_key(record.key()) && record.worker_id()==archive_worker_ &&
             file.path().filename()==record.key()+".pb" && record.uri().rfind(archive_root_+"/",0)==0 &&
             record.sha256().size()==64 && record.manifest_sha256().size()==64,"archived result ownership mismatch");
-        remote_task_key({record.query_id(),0,0,0});validate_hdfs_uri(record.uri());
+        const QueryLookup query(record.query_id());
+        validate_hdfs_uri(record.uri());
+        if (record.key().compare(0, query.prefix.size(), query.prefix) != 0) grouped_by_query_ = false;
         require(retained_results_.size()<4096 && record.bytes()<=retained_limit_-retained_bytes_,"archived result capacity exhausted");
         RetainedResult held{};held.bytes=held.storage_bytes=record.bytes();held.sha256=record.sha256();
         held.manifest_sha256=record.manifest_sha256();held.query=record.query_id();held.remote_uri=record.uri();
@@ -151,9 +153,21 @@ void ResultStore::stop_locked() {
         item.second.publication_stop->store(true);
     }
 }
-void ResultStore::cancel_publications_locked(const std::string &query) {
-    for(auto &item:retained_results_)if(item.second.query==query && item.second.publishing) {
-        item.second.retiring=true;item.second.publication_stop->store(true);
+std::pair<ResultStore::Results::iterator, ResultStore::Results::iterator>
+ResultStore::query_range_locked(std::string prefix) {
+    if (!grouped_by_query_) return {retained_results_.begin(), retained_results_.end()};
+    const auto first = retained_results_.lower_bound(prefix);
+    ++prefix.back(); // Exclusive upper bound for every suffix after '-'.
+    return {first, retained_results_.lower_bound(prefix)};
+}
+void ResultStore::cancel_publications_locked(const QueryLookup &query) {
+    if (retained_results_.empty()) return;
+    auto [it, end] = query_range_locked(query.prefix);
+    for (; it != end; ++it) {
+        auto &held = it->second;
+        if (held.query != query.id || !held.publishing) continue;
+        held.retiring = true;
+        held.publication_stop->store(true);
     }
 }
 bool ResultStore::release(const std::string &key) {
@@ -162,9 +176,10 @@ bool ResultStore::release(const std::string &key) {
     return release_locked(key,lock);
 }
 bool ResultStore::release_query(const std::string &query) {
-    remote_task_key({query,0,0,0});
+    const QueryLookup lookup(query);
     std::unique_lock<std::mutex> lock(mutex_);bool drained=true;
-    for(auto it=retained_results_.begin();it!=retained_results_.end();) {
+    auto [it, end] = query_range_locked(lookup.prefix);
+    while (it != end) {
         const auto current=it++;
         if(current->second.query==query && !release_locked(current->first,lock))drained=false;
     }
@@ -180,15 +195,21 @@ void ResultStore::renew(const std::string &key, uint32_t lease_ms) {
     found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
 }
 void ResultStore::renew_query(const std::string &query, uint32_t lease_ms) {
-    validate_lease(lease_ms);remote_task_key({query,0,0,0});
+    validate_lease(lease_ms);
+    const QueryLookup lookup(query);
     std::unique_lock<std::mutex> lock(mutex_);
     const auto now=std::chrono::steady_clock::now();bool found=false;
-    for(const auto &item:retained_results_)if(item.second.query==query) {
-        require(!item.second.retiring && !item.second.publishing && (item.second.archived || now<item.second.deadline),"query result lease expired");found=true;
+    const auto [first, end] = query_range_locked(lookup.prefix);
+    for (auto it = first; it != end; ++it) {
+        const auto &held = it->second;
+        if (held.query != query) continue;
+        require(!held.retiring && !held.publishing && (held.archived || now < held.deadline), "query result lease expired");
+        found = true;
     }
     require(found,"query result lease unavailable");
-    for(auto &item:retained_results_)if(item.second.query==query)
-        item.second.deadline=now+std::chrono::milliseconds(lease_ms);
+    const auto deadline = now + std::chrono::milliseconds(lease_ms);
+    for (auto it = first; it != end; ++it)
+        if (it->second.query == query) it->second.deadline = deadline;
 }
 std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, const std::string &digest,
     uint32_t lease_ms, const SourceFactory &acquire_source) {

@@ -555,7 +555,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const bool cache_drained=!active && cleanup.run([&]{return broadcast_cache->release_query(query);});
         bool drained=true;
         std::vector<std::string> keys;
-        attempts.for_each_query_receipt_locked(worker_detail::TaskRuntime::QueryLookup(query),
+        attempts.for_each_query_receipt_locked(worker_detail::QueryLookup(query),
             [&](const std::string &key, const AttemptReceipt &entry) {
                 if (entry.is_active() || !artifacts->revoke_locked(key) ||
                     (entry.artifacts && entry.artifacts->has_readers_locked())) drained = false;
@@ -665,7 +665,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reply(0,done?"closed":"draining");return response;
         }
         if (command == Operation::CloseQuery) {
-            const auto &query = call.query;
+            const worker_detail::QueryLookup query(call.query);
             std::unique_lock<std::mutex> lock(mutex);
             const bool closed=attempts.close_query_locked(query);
 
@@ -674,7 +674,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             retained_changed.notify_all();
             // The existing reaper owns physical cleanup. A lifecycle RPC must
             // not delete files or wait for readers/quotas to drain.
-            lock.unlock();definitions.clear({},query);broadcast_metadata.clear({},query);replay_fragments.clear({},query);
+            lock.unlock();definitions.clear({},query.id);broadcast_metadata.clear({},query.id);replay_fragments.clear({},query.id);
             reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {

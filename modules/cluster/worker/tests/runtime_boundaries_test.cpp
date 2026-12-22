@@ -127,7 +127,7 @@ TEST(TaskRuntimeBoundary, CloseAndDrainMatchOnlyTheExactQueryAndAttempt) {
     ASSERT_EQ(runtime.forget_cleaned_locked(key), zero);
     EXPECT_FALSE(runtime.closing_output_locked(key + suffix));
     std::vector<std::string> remaining;
-    runtime.for_each_query_receipt_locked(Runtime::QueryLookup(query),
+    runtime.for_each_query_receipt_locked(lemo::worker_detail::QueryLookup(query),
         [&](const auto &receipt_key, const auto &) { remaining.push_back(receipt_key); });
     EXPECT_EQ(remaining, std::vector<std::string>{lemo::remote_task_key(high->identity)});
 }

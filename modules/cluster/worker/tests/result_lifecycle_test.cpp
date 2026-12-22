@@ -87,6 +87,20 @@ protected:
     }
     void reap() { std::unique_lock<std::mutex> lock(state); store->reap_locked(lock); }
     std::string hold() { return store->hold(manifest, 0, digest.sha256, 60000, factory()); }
+    void write_record(const std::string &key, uint64_t expiry, bool pending, const std::string &query = "query") {
+        lemo::wire::ArchivedResultRecord record;
+        record.set_key(key);
+        record.set_worker_id("worker");
+        record.set_query_id(query);
+        record.set_uri("hdfs://warehouse/results/" + key);
+        record.set_sha256(digest.sha256);
+        record.set_manifest_sha256(digest.sha256);
+        record.set_bytes(digest.bytes);
+        record.set_confirmed(true);
+        record.set_expires_at_ms(expiry);
+        record.set_pending_publication(pending);
+        lemo::durable_metadata::write(root / "journal" / (key + ".pb"), record.SerializeAsString());
+    }
     void TearDown() override { store.reset(); if (!HasFailure()) fs::remove_all(root); }
 };
 TEST_F(ResultLifecycle, SegmentedPublicationDoesNotRequireUnrelatedCleanupClaim) {
@@ -211,6 +225,49 @@ TEST_F(ResultLifecycle, TransportReaderDrainPrecedesFileDeletion) {
     transport.drained = true;
     EXPECT_TRUE(store->release(key));
     EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+TEST_F(ResultLifecycle, QueryLeaseOperationsIsolateAdjacentQueryNames) {
+    manifest.identity = {"query1", 0, 0, 0};
+    const auto next = hold();
+    manifest.identity = {"query", 0, 0, 0};
+    const auto first = hold();
+    manifest.identity = {"query", UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    const auto last = hold();
+    EXPECT_NO_THROW(store->renew_query("query", 60000));
+    EXPECT_THROW(store->renew_query("quer", 60000), std::runtime_error);
+    EXPECT_TRUE(store->release_query("quer"));
+    EXPECT_EQ(transport.exposed.size(), 3u);
+    EXPECT_TRUE(store->release_query("query"));
+    EXPECT_EQ(transport.exposed, std::set<std::string>{next});
+    EXPECT_FALSE(fs::exists(root / "results" / (first + ".parquet")));
+    EXPECT_FALSE(fs::exists(root / "results" / (last + ".parquet")));
+    EXPECT_THROW(store->renew_query("query", 60000), std::runtime_error);
+    EXPECT_NO_THROW(store->renew(next, 60000));
+    EXPECT_TRUE(store->release_query("query1"));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+TEST_F(ResultLifecycle, PublicationCancellationIsScopedToThePublishingQuery) {
+    bool cancel = false;
+    reset({[](const auto &key) { return "s3://bucket/" + key; },
+        [&](const auto &, const auto &, const auto &, const auto &stop, bool &dispatched) {
+            dispatched = true;
+            std::lock_guard<std::mutex> lock(state);
+            store->cancel_publications_locked(lemo::worker_detail::QueryLookup("query1"));
+            EXPECT_FALSE(stop.load());
+            if (cancel) store->cancel_publications_locked(lemo::worker_detail::QueryLookup("query"));
+            EXPECT_EQ(stop.load(), cancel);
+        },
+        [](const auto &, const auto &, bool) { return true; }});
+    const auto published = hold();
+    ++manifest.identity.task_id;
+    cancel = true;
+    EXPECT_THROW(hold(), std::runtime_error);
+    reap();
+    EXPECT_NO_THROW(store->renew(published, 60000));
+    EXPECT_EQ(transport.exposed, std::set<std::string>{published});
+    EXPECT_FALSE(store->release_query("query"));
+    reap();
     EXPECT_TRUE(fs::is_empty(root / "results"));
 }
 TEST_F(ResultLifecycle, PublicationFailureLeavesNoSuccessfulLeaseAndCanRetry) {
@@ -448,6 +505,52 @@ TEST_F(ResultLifecycle, DurableArchiveReplayAndDiscardRetainConfirmedRemoteRecei
     EXPECT_EQ(deletes, 1u);
     EXPECT_TRUE(fs::is_empty(root / "journal"));
     EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, BatchRenewalProtectsAllMatchingResultsDuringReaping) {
+    const auto journal = root / "journal";
+    fs::create_directory(journal);
+    std::vector<std::string> deleted;
+    reset({{}, {}, [&](const auto &uri, const auto &, bool) { deleted.push_back(uri); return true; }});
+    const auto first = lemo::remote_task_key({"query", 0, 0, 0}) + "-result-0-held";
+    const auto second = lemo::remote_task_key({"query", 0, 1, 0}) + "-result-0-held";
+    const auto neighbor = lemo::remote_task_key({"query1", 0, 0, 0}) + "-result-0-held";
+    write_record(first, 1, false);
+    write_record(second, 1, false);
+    write_record(neighbor, 1, false, "query1");
+    store->restore_archives(journal, "worker", "hdfs://warehouse/results");
+    // Retention has elapsed for all three. Only the renewed short leases protect deletion.
+    store->renew_query("query", 60000);
+    reap();
+    EXPECT_EQ(deleted, std::vector<std::string>{"hdfs://warehouse/results/" + neighbor});
+    EXPECT_TRUE(fs::exists(journal / (first + ".pb")));
+    EXPECT_TRUE(fs::exists(journal / (second + ".pb")));
+    EXPECT_FALSE(fs::exists(journal / (neighbor + ".pb")));
+}
+TEST_F(ResultLifecycle, FailedBatchRenewalDoesNotExtendAnEarlierArchive) {
+    const auto journal = root / "journal";
+    fs::create_directory(journal);
+    unsigned deletions = 0;
+    reset({{}, {}, [&](const auto &, const auto &, bool) { ++deletions; return true; }});
+    for (uint32_t i = 0; i < 2; ++i) {
+        const auto key = lemo::remote_task_key({"query", 0, i, 0}) + "-result-0-held";
+        write_record(key, 1, i == 1);
+    }
+    store->restore_archives(journal, "worker", "hdfs://warehouse/results");
+    EXPECT_THROW(store->renew_query("query", 60000), std::runtime_error);
+    // Both records are due. A partial renewal would keep the first one alive.
+    reap();
+    EXPECT_EQ(deletions, 2u);
+    EXPECT_TRUE(fs::is_empty(journal));
+}
+TEST_F(ResultLifecycle, RestoredOpaqueKeyUsesRecordedQueryIdentity) {
+    const auto journal = root / "journal";
+    fs::create_directory(journal);
+    write_record("opaque", lemo::durable_metadata::now_ms() + 60000, false);
+    store->restore_archives(journal, "worker", "hdfs://warehouse/results");
+    EXPECT_THROW(store->renew_query("query1", 60000), std::runtime_error);
+    EXPECT_TRUE(store->release_query("query1"));
+    EXPECT_NO_THROW(store->renew_query("query", 60000));
+    EXPECT_FALSE(store->release_query("query"));
 }
 TEST_F(ResultLifecycle, DurablePendingUploadRecoveryDeletesWithOriginalConfirmation) {
     unsigned deletes = 0;

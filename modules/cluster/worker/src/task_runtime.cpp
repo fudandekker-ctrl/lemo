@@ -73,8 +73,8 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     cancel_entry_locked(entry);
     return {"accepted",queued};
 }
-bool TaskRuntime::close_query_locked(const std::string &query) {
-    const QueryLookup lookup(query); // Validate before changing cancellation marks.
+bool TaskRuntime::close_query_locked(const QueryLookup &lookup) {
+    const auto &query = lookup.id;
     const bool cleaned=closed_queries_.contains(query) && !closing_queries_.count(query);
     closed_queries_.remember(query);
     if(cleaned)return true;
