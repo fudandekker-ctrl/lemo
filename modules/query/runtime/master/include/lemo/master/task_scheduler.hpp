@@ -174,6 +174,7 @@ private:
     void resource_offers(SharedResourceOffers *shared = nullptr);
     void announce_pending();
     void withdraw(TaskSetManager &manager);
+    void cancel_results_and_withdraw(TaskSetManager &manager);
     void wait_for_result(TaskSetManager &manager, size_t index, bool confirm);
     void cancel_result_wait(TaskSetManager &manager, size_t index, bool confirm);
     void clear_result_waiters(TaskSetManager &manager);

@@ -322,9 +322,7 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
         if (!stages.count(manager.execution_.stage_id)) continue;
         manager.send_admission_->close();
         manager.zombie_ = true;
-        for(auto &task:manager.tasks_)if(task.result_cancellation)task.result_cancellation->cancel();
-        clear_result_waiters(manager);
-        withdraw(manager);
+        cancel_results_and_withdraw(manager);
     }
     backend_->cancel_submission_waiters(stages);
     if (wake_scheduler_) wake_scheduler_();
@@ -338,12 +336,7 @@ void TaskSchedulerQuery::abandon(bool cancelled) {
         entry.second->send_admission_->close();
         entry.second->zombie_ = true;
     }
-    for (auto &entry : task_sets_) {
-        for (auto &task : entry.second->tasks_)
-            if (task.result_cancellation) task.result_cancellation->cancel();
-        clear_result_waiters(*entry.second);
-        withdraw(*entry.second);
-    }
+    for (auto &entry : task_sets_) cancel_results_and_withdraw(*entry.second);
     backend_->cancel_submission_waiters();
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
@@ -351,7 +344,6 @@ void TaskSchedulerQuery::abandon(bool cancelled) {
 }
 TaskSchedulerQuery::~TaskSchedulerQuery() {
     detach();
-    for (auto &entry : task_sets_) withdraw(*entry.second);
 }
 bool TaskSchedulerQuery::close_query(size_t worker) {
     return backend_->close_query(worker, query_);
@@ -413,6 +405,12 @@ std::vector<SchedulingWorker> TaskSchedulerQuery::cleanup_workers() const {
 void TaskSchedulerQuery::withdraw(TaskSetManager &manager) {
     if (scheduling_.task_set_pending)
         scheduling_.task_set_pending(manager.execution_.stage_id, manager.execution_.round, 0);
+}
+void TaskSchedulerQuery::cancel_results_and_withdraw(TaskSetManager &manager) {
+    for (auto &task : manager.tasks_)
+        if (task.result_cancellation) task.result_cancellation->cancel();
+    clear_result_waiters(manager);
+    withdraw(manager);
 }
 void TaskSchedulerQuery::wait_for_result(TaskSetManager &manager, size_t index, bool confirm) {
     auto &task = manager.tasks_.at(index);
@@ -800,7 +798,10 @@ void TaskSchedulerQuery::detach() {
         detached_ = true;
         {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
         // Withdraw readiness, retaining dispatched/unknown reservations.
-        for (auto &entry : task_sets_) {entry.second->send_admission_->close();for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel();clear_result_waiters(*entry.second);withdraw(*entry.second);}
+        for (auto &entry : task_sets_) {
+            entry.second->send_admission_->close();
+            cancel_results_and_withdraw(*entry.second);
+        }
         backend_->cancel_submission_waiters();
         dag_wake_->notify();
     }
