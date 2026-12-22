@@ -123,6 +123,8 @@ struct CatalystExpressionCompiler::CompilationScope {
     bool boolean_expression = false;
     bool boolean_context() const { return boolean_expression || (parent && parent->boolean_context()); }
     std::vector<d::LogicalType> slots;
+    const std::vector<d::LogicalType> *root_types = nullptr;
+    const auto &slot_types() const { return root_types ? *root_types : slots; }
     struct Parameter {
         execution::PlanningBorrow<const c::NamedLambdaVariable> variable;
         d::unique_ptr<d::Expression> expression;
@@ -144,8 +146,16 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile(const c::Expres
         if (expression->children_resolved()) message += ": " + expression->check_input_data_types().message;
         throw std::invalid_argument(message);
     }
+    // Check the owner frame even for a literal or an already prepared input.
+    const auto width = input_.size();
+    if (input_types_.size() != width) {
+        std::vector<d::LogicalType> types;
+        types.reserve(width);
+        for (size_t i = 0; i < width; ++i) types.push_back(input_[i]->data_type());
+        input_types_ = std::move(types);
+    }
     CompilationScope scope;
-    for (size_t i = 0; i < input_.size(); ++i) scope.slots.push_back(input_[i]->data_type());
+    scope.root_types = &input_types_;
     return compile_bound(c::BindReferences::bind_reference(expression, input_), scope);
 }
 execution::PlanningBorrow<const c::Cast> CatalystExpressionCompiler::bind_cast(const execution::PlanningBorrow<const c::Cast> &expression) const {
@@ -460,7 +470,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         // Only a root column or an outer lambda variable can reach this path.
         // Capture it once in the immediate parent, chaining through any nested
         // frames. Identity uses complete ExprId, never variable display names.
-        d::idx_t slot = scope.slots.size();
+        d::idx_t slot = scope.slot_types().size();
         bool found = false;
         for (const auto &capture : scope.captured) {
             bool same = false;
@@ -1823,7 +1833,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         arguments.push_back(compile_child(contains->left()));
         auto keys = bind_native_scalar(connection_, "main", "map_keys", std::move(arguments));
         auto key = compile_child(contains->right());
-        result = bind_native_array_search(connection_, NativeArraySearchKind::Contains, std::move(keys), std::move(key), scope.slots);
+        result = bind_native_array_search(connection_, NativeArraySearchKind::Contains, std::move(keys), std::move(key), scope.slot_types());
     } else if (auto keys = access.cast<const c::MapKeys>(expression)) {
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(compile_child(keys->child()));
@@ -1968,13 +1978,13 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
     if (auto element = access.cast<const c::ElementAt>(expression)) {
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
-        result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+        result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slot_types());
     } else if (auto sort = access.cast<const c::SortArray>(expression)) {
         if (!sort->resolved() || !sort->check_input_data_types().is_success())
             throw std::invalid_argument("SortArray requires an orderable array and foldable BOOLEAN direction");
         auto array = compile_child(sort->left());
         auto ascending = compile_child(sort->right());
-        result = bind_native_sort_array(connection_, std::move(array), std::move(ascending), scope.slots);
+        result = bind_native_sort_array(connection_, std::move(array), std::move(ascending), scope.slot_types());
     } else if (auto compact = access.cast<const c::ArrayCompact>(expression)) {
         if (!compact->resolved() || !compact->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayCompact requires a prepared array");
@@ -1986,7 +1996,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto position = compile_child(insert->second());
         auto item = compile_child(insert->third());
         result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
-            scope.slots);
+            scope.slot_types());
     } else if (access.cast<const c::ArrayAppend>(expression) || access.cast<const c::ArrayPrepend>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("array append/prepend requires prepared array/item types");
@@ -1995,7 +2005,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto position = d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(append ? -1 : 1));
         auto item = compile_child(expression->children()[1]);
         result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
-            scope.slots);
+            scope.slot_types());
     } else if (access.cast<const c::ArrayDistinct>(expression) || access.cast<const c::ArrayUnion>(expression) ||
             access.cast<const c::ArrayIntersect>(expression) || access.cast<const c::ArrayExcept>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
@@ -2006,7 +2016,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
             access.cast<const c::ArrayIntersect>(expression) ? NativeArraySetKind::Intersect : NativeArraySetKind::Except;
         auto array = compile_child(children[0]);
         auto other = children.size() == 2 ? compile_child(children[1]) : d::unique_ptr<d::Expression>{};
-        result = bind_native_array_set(connection_, kind, std::move(array), std::move(other), scope.slots);
+        result = bind_native_array_set(connection_, kind, std::move(array), std::move(other), scope.slot_types());
     } else if (access.cast<const c::ArrayMin>(expression) || access.cast<const c::ArrayMax>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("array extremum requires a prepared array with orderable elements");
@@ -2018,20 +2028,20 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto array = compile_child(join->array());
         auto delimiter = compile_child(join->delimiter());
         auto replacement = join->null_replacement() ? compile_child(join->null_replacement()) : d::unique_ptr<d::Expression>{};
-        result = bind_native_array_join(connection_, std::move(array), std::move(delimiter), std::move(replacement), scope.slots);
+        result = bind_native_array_join(connection_, std::move(array), std::move(delimiter), std::move(replacement), scope.slot_types());
     } else if (auto repeat = access.cast<const c::ArrayRepeat>(expression)) {
         if (!repeat->resolved() || !repeat->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayRepeat requires an element and prepared INTEGER count");
         auto count = compile_child(repeat->right());
         auto element = compile_child(repeat->left());
-        result = bind_native_array_repeat(connection_, std::move(element), std::move(count), scope.slots);
+        result = bind_native_array_repeat(connection_, std::move(element), std::move(count), scope.slot_types());
     } else if (auto slice = access.cast<const c::Slice>(expression)) {
         if (!slice->resolved() || !slice->check_input_data_types().is_success())
             throw std::invalid_argument("Slice requires prepared array/INTEGER/INTEGER operands");
         auto array = compile_child(slice->x());
         auto start = compile_child(slice->start());
         auto length = compile_child(slice->length());
-        result = bind_native_slice(connection_, std::move(array), std::move(start), std::move(length), scope.slots);
+        result = bind_native_slice(connection_, std::move(array), std::move(start), std::move(length), scope.slot_types());
     } else if (auto reverse = access.cast<const c::Reverse>(expression)) {
         if(!reverse->resolved())throw std::invalid_argument("Reverse requires prepared operand types");
         if(reverse->function()) {
@@ -2059,12 +2069,12 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
             access.cast<const c::ArraysOverlap>(expression) ? NativeArraySearchKind::Overlap :
             access.cast<const c::ArrayRemove>(expression) ? NativeArraySearchKind::Remove : NativeArraySearchKind::Contains;
         result = bind_native_array_search(connection_, kind,
-            std::move(array), std::move(value), scope.slots);
+            std::move(array), std::move(value), scope.slot_types());
     } else if (auto item = access.cast<const c::GetArrayItem>(expression)) {
         auto child = compile_child(item->child());
         auto ordinal = compile_child(item->ordinal());
         result = bind_native_array_item(connection_, std::move(child), std::move(ordinal),
-            scope.slots, item->fail_on_error());
+            scope.slot_types(), item->fail_on_error());
     } else if (auto map = access.cast<const c::GetMapValue>(expression)) {
         // GetMapValue and MAP ElementAt share source NULL/missing-key
         // semantics. Reuse the existing scoped adapter so a NULL map skips a
@@ -2073,7 +2083,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto key = compile_child(map->key());
         const auto lookup = c::NodeFactory<c::ElementAt>::make(access, map->child(), map->key(),
             c::PlanningBorrow<const c::Literal>{}, false);
-        result = bind_native_element_at(connection_, *lookup, std::move(collection), std::move(key), scope.slots);
+        result = bind_native_element_at(connection_, *lookup, std::move(collection), std::move(key), scope.slot_types());
     } else if (auto field = access.cast<const c::GetArrayStructFields>(expression)) {
         const auto input_type = field->child()->data_type();
         if (input_type.id() != d::LogicalTypeId::LIST && input_type.id() != d::LogicalTypeId::ARRAY)

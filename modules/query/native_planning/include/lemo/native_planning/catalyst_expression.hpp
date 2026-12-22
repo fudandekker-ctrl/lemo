@@ -12,6 +12,7 @@
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include "lemo/duckdb/semantic.hpp"
 #include <utility>
+#include <vector>
 
 namespace lemo::catalyst { class Stack; class InSubquery; class Literal; }
 namespace lemo {
@@ -98,6 +99,8 @@ private:
     duckdb::unique_ptr<duckdb::Expression> compile_bound(const catalyst::Expression::Ptr &, CompilationScope &) const;
     duckdb::Connection &connection_;
     const catalyst::AttributeSeq input_;
+    // The owner frame fixes this input layout. Lambda parameters and captures stay local.
+    mutable std::vector<duckdb::LogicalType> input_types_;
     const bool preserve_checked_arithmetic_;
 };
 } // namespace lemo
