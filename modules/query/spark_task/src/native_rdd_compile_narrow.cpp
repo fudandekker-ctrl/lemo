@@ -317,8 +317,8 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
             producer.output_layout->storage_schema()}}};
         return compose_expand_output(std::move(producer), compile_native_rdd_region(selected, storage_schema));
     }
-    if(find_native_coalesced_input(rdd))
-        return compile_native_coalesced_region(rdd,storage_schema);
+    if (auto compiled = try_compile_coalesced_region(rdd, storage_schema))
+        return std::move(*compiled);
     if(const auto union_rdd=find_native_union_input(rdd))
         require(&rdd==union_rdd,"native Union consumer compilation requires its actual Union computed cutoff");
     if(const auto window_rdd=find_native_window_input(rdd))

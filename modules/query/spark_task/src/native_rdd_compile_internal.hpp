@@ -26,6 +26,8 @@ e::PlanningBorrow<const NativeJoinPlanningRDD> computed_join_input_owner(const C
         e::SparkPlan::Ptr boundary, NativeBatchPlanningRDD::Ptr owner, size_t *matched_side = nullptr);
 NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd,std::optional<size_t> branch,
         const std::optional<Schema> &storage_schema);
+std::optional<NativeRDDCompiledRegion> try_compile_coalesced_region(const NativeBatchPlanningRDD &rdd,
+    const std::optional<Schema> &storage_schema);
 const NativeCoalescedPlanningRDD *find_native_coalesced_input(const NativeBatchPlanningRDD &root);
 const NativeUnionPlanningRDD *find_native_union_input(const NativeBatchPlanningRDD &root);
 const NativeWindowPlanningRDD *find_native_window_input(const NativeBatchPlanningRDD &root);

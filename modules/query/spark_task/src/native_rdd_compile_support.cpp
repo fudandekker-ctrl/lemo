@@ -158,9 +158,11 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
         collect_correspondence(coalesced->parent(),node->children()[0],result,leaves_only);return;
     }
     if(const auto union_rdd=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(rdd)) {
-        require(node->children().size()==union_rdd->parents().size(),"native Union physical child arity differs");
-        for(size_t i=0;i<union_rdd->parents().size();++i)
-            collect_correspondence(union_rdd->parents()[i],node->children()[i],result,leaves_only);
+        const auto parents = union_rdd->parents();
+        const auto children = node->children();
+        require(children.size() == parents.size(), "native Union physical child arity differs");
+        for (size_t i = 0; i < parents.size(); ++i)
+            collect_correspondence(parents[i], children[i], result, leaves_only);
         return;
     }
     if (const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(rdd)) {
