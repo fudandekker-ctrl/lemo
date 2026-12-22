@@ -1,4 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
+#include "gtest_runner.hpp"
 #include "publication_cleanup_faults.hpp"
 
 namespace lemo::worker_detail::publication_test {
@@ -66,12 +67,16 @@ void absent(const WorkerServer &worker,const std::string &key) {
         "artifact was present or transport failed for an unrelated reason");
 }
 void run_case(const fs::path &base,const fs::path &input,const std::string &mode,bool consolidated=false) {
+    require(setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE",consolidated?"consolidated":"direct",1)==0,
+        "cannot configure Shuffle layout");
     FaultScope scope;auto &fault=scope.value;
     auto task=task_for(mode,input,mode=="baseline" || mode=="finish-failure" || mode=="batch-conflict");
+    const bool reregister = mode == "broadcast-registration";
+    if (reregister) task.spec.identity.stage_id = 2;
     if(consolidated)task.spec.output_ports.front()={0,OutputLayout::Hash,2,0,1};
     fault.key=remote_task_key(task.spec.identity);
-    fault.candidate.enabled=mode=="baseline" || mode=="cancel" || mode=="batch-conflict";
-    fault.inputs.enabled=mode!="baseline";
+    fault.candidate.enabled=mode=="baseline" || mode=="cancel" || mode=="batch-conflict" || reregister;
+    fault.inputs.enabled=mode!="baseline" && !reregister;
     fault.maintenance.enabled=mode=="cleanup" || mode=="input-retry" || mode=="cancel";
     fault.fail_inputs=mode=="cleanup" || mode=="input-retry";fault.fail_removal=fault.fail_inputs.load();
     if(mode=="finish-failure")fault.fail_finish=2;
@@ -80,11 +85,21 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     producer.publish("selected",input);producer.start();
     // The unwind gate must intercept real private input cleanup. The
     // direct-read baseline must reach publication with no staging at all.
-    if(fault.inputs.enabled) {
+    if(fault.inputs.enabled || reregister) {
         const auto proof=fingerprint_local_file(input);
         task.spec.inputs={{"/network/input.parquet",proof.bytes}};
         task.files={{producer.endpoint(),"selected",proof.bytes,{},{},InputOrigin::ExchangeOutput}};
         task.input_sha256={{0,proof.sha256}};
+    }
+    if (reregister) {
+        task.broadcast_inputs = task.input_sha256;
+        BroadcastObject broadcast;
+        broadcast.id = std::string(64, 'a');
+        broadcast.port = task.spec.input_ports.front().port;
+        broadcast.schema = task.spec.native_fragment->sources.at(0).schema;
+        broadcast.blocks = {{0, {mode, 1, 0, 0}, producer.incarnation(), 0, 0}};
+        broadcast.version = broadcast_version(task, broadcast);
+        task.broadcasts = {broadcast};
     }
     std::atomic<unsigned> notifications{0};
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);
@@ -103,6 +118,29 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
         require(status.state=="running" && !status.result && client.capacity(worker.incarnation()).running==1,
             "candidate was exposed before publication");
         absent(worker,object(task));
+        if (reregister) {
+            const auto cache = root / ("session-" + worker.incarnation()) / "broadcast";
+            require(!fs::is_empty(cache), "broadcast candidate has no disk cache");
+            until([&] { return producer.erase_artifacts("selected"); }, "broadcast producer did not drain");
+            worker.set_cluster_registration("replacement-registration");
+            const auto inventory = worker.inventory_value();
+            require(!inventory.registration_ready && inventory.retiring_attempts == 1 &&
+                client.capacity(worker.incarnation()).running == 1 && !fs::is_empty(cache),
+                "re-registration lost a live broadcast reader or reported ready too early");
+            fault.candidate.release();
+            until([&] { return worker.inventory_value().registration_ready; }, "broadcast retirement did not drain");
+            require(!fault.candidate.timed_out && !fs::exists(folder) && fs::is_empty(cache),
+                "registration retained broadcast files or the old attempt");
+            absent(worker, object(task));
+            task.registration = "replacement-registration";
+            ++task.spec.identity.attempt_id;
+            client.submit(worker.incarnation(), task);
+            const auto retry = finished(client, worker, task);
+            require(retry.state == "fetch_failed" && retry.failed_input() == 0 && !retry.result,
+                "new registration reused stale broadcast data or lost the missing input identity");
+            closed(client, worker, mode);
+            return;
+        }
         if(mode=="baseline") {
             require(fault.staging.expired() && !fs::exists(folder/"inputs"),
                 "direct read acquired a private staging lease or directory");
@@ -220,24 +258,38 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     require(!fault.candidate.timed_out && !fault.inputs.timed_out && !fault.maintenance.timed_out,"fault gate timed out");
     std::cout<<"PASS publication cleanup "<<mode<<'\n';
 }
-}
-int main() {
-    const auto root=fs::temp_directory_path()/("lemo-publication-cleanup-"+std::to_string(getpid()));
-    try {
+
+class WorkerPublicationCleanup : public ::testing::Test {
+protected:
+    inline static const fs::path root = fs::temp_directory_path() / ("lemo-publication-cleanup-" + std::to_string(getpid()));
+    inline static const fs::path input = root / "source.parquet";
+    static void SetUpTestSuite() {
         setenv("LEMO_WORKER_SLOTS","1",1);setenv("LEMO_WORKER_ENGINE_THREADS","1",1);
         setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1);
         setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES","0",1);
-        fs::create_directories(root);
-        const auto input=root/"source.parquet";
+        require(setenv("LEMO_WORKER_BROADCAST_CACHE_BYTES", "2097152", 1) == 0,
+                "cannot configure broadcast cache for the registration test");
+        fs::create_directories(root / "consolidated");
         DuckDBExecutor executor((root/"spill").string());
         executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
-        for(const auto &mode:{"baseline","unwind","finish-failure","cancel","batch-conflict","input-retry","cleanup"})run_case(root,input,mode);
-        // Exercise failure after the first port and before publication on the
-        // consolidated file path as well as the default direct layout.
-        require(setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","consolidated",1)==0,"cannot configure consolidated layout");
-        const auto consolidated=root/"consolidated";
-        fs::create_directories(consolidated);
-        for(const auto &mode:{"finish-failure","cancel","batch-conflict"})run_case(consolidated,input,mode,true);
-        fs::remove_all(root);return 0;
-    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+    }
+    static void TearDownTestSuite() {
+        if (!::testing::UnitTest::GetInstance()->Failed()) fs::remove_all(root);
+    }
+};
+TEST_F(WorkerPublicationCleanup, PublishesCompleteBatch) { run_case(root, input, "baseline"); }
+TEST_F(WorkerPublicationCleanup, UnwindsInputs) { run_case(root, input, "unwind"); }
+TEST_F(WorkerPublicationCleanup, RejectsFailedFinish) { run_case(root, input, "finish-failure"); }
+TEST_F(WorkerPublicationCleanup, CancelsCandidate) { run_case(root, input, "cancel"); }
+TEST_F(WorkerPublicationCleanup, RejectsBatchConflict) { run_case(root, input, "batch-conflict"); }
+TEST_F(WorkerPublicationCleanup, RetriesInputCleanup) { run_case(root, input, "input-retry"); }
+TEST_F(WorkerPublicationCleanup, RetriesTaskCleanup) { run_case(root, input, "cleanup"); }
+TEST_F(WorkerPublicationCleanup, RetiresBroadcastDuringRegistration) { run_case(root, input, "broadcast-registration"); }
+TEST_F(WorkerPublicationCleanup, ConsolidatedFailedFinish) { run_case(root / "consolidated", input, "finish-failure", true); }
+TEST_F(WorkerPublicationCleanup, ConsolidatedCancel) { run_case(root / "consolidated", input, "cancel", true); }
+TEST_F(WorkerPublicationCleanup, ConsolidatedBatchConflict) { run_case(root / "consolidated", input, "batch-conflict", true); }
+}
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -30096,15 +30096,16 @@
     {
       "review_state": "needs_recheck",
       "decision": "already_shared",
-      "reason": "source.parquet仅生成一次，7个mode复用；各mode单独Worker和producer绑定不同fault gate/回调并测试publication/unwind/cleanup边界，保留。",
+      "reason": "11 个具名用例共享只读 source.parquet。每个用例单独创建 Worker、生产者和故障开关，分别检查直接输出、合并输出与广播重注册。",
       "evidence": [
-        "modules/cluster/worker/tests/publication_cleanup_test.cpp:70-100/213-224"
+        "modules/cluster/worker/tests/publication_cleanup_test.cpp::WorkerPublicationCleanup",
+        "modules/cluster/worker/tests/publication_cleanup_test.cpp::run_case"
       ],
       "implementation_state": "unchanged",
-      "validation": "not_run_by_user_instruction",
+      "validation": "20261222T080544Z-152713c5 passed all 11 cases before pinning the broadcast cache budget.",
       "name": "worker_publication_cleanup",
       "namespace": "main",
-      "command": "lemo_it_scenario_test worker_publication_cleanup -1 -- $<TARGET_FILE:worker_publication_cleanup_test>",
+      "command": "worker_publication_cleanup_test",
       "sources": [
         "modules/cluster/worker/tests/publication_cleanup_artifacts.cpp",
         "modules/cluster/worker/tests/publication_cleanup_fragment.cpp",
@@ -30115,12 +30116,12 @@
         "modules/cluster/worker/tests/publication_cleanup_artifacts.cpp": "c920f98076d8d088fa6446db4446d455b8c351709a9ede1a35fa27c1f3c4c3c1",
         "modules/cluster/worker/tests/publication_cleanup_fragment.cpp": "519077c71be99ccbb1b42ba13aeb6e74f29b3b78d2fa47c42adff377fbcf18b3",
         "modules/cluster/worker/tests/publication_cleanup_server.cpp": "843e7037adfcf7451a85066d3279b10a2dfaf04a1a8ffacaa7feffd3e59f0a1a",
-        "modules/cluster/worker/tests/publication_cleanup_test.cpp": "bfef553cda86c6c1de2c50eb5c6247bf0af9e15e0d8fc42eff93428b9e5b5469"
+        "modules/cluster/worker/tests/publication_cleanup_test.cpp": "dfe24216492c60cd8bf6557b108278568079b3d9e33681689bc9ad915c5d5a0a"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "32b4e3815c0da6abfacbb2e2f30a87c2b392822d",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
