@@ -18154,7 +18154,175 @@
       }
     },
     {
+      "name": "native_aqe_broadcast_build_first",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_aqe_broadcast_build_first -1 -- $<TARGET_FILE:native_aqe_rdd_execution_test> --broadcast-build-first",
+      "sources": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp"
+      ],
+      "admission_sha256": "02be20c362893007775f7180969a0d8144744a1938154638b940683449bac720",
+      "source_sha256": {
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
+      },
       "review_state": "reviewed",
+      "decision": "share",
+      "reason": "aqe_private 复用固定输入，各场景独立创建稀疏探测文件、双 Worker、查询和回执状态。",
+      "evidence": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed",
+      "dependencies": [
+        "tests/support/shared_worker_fixture.hpp",
+        "tests/support/it_shared_cases.def"
+      ],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "e4e1ba31b2ff2f421dddc1e776e5e84a13ed9105",
+        "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+        "source_sha256": {
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+          "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+        },
+        "scenarios": [
+          {
+            "id": "native_aqe_broadcast_build_first/ordered_inputs",
+            "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
+            "conclusion": "右先生成广播候选，左侧统计排队，核对原候选安装与最终广播。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。",
+            "review": {
+              "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+              "independent_review": "completed",
+              "reviewer": "/root/d10_09_review"
+            }
+          }
+        ],
+        "remaining": [
+          "仅覆盖固定完成顺序。旧来源检查使用独立准入副本，未触发实际丢块。"
+        ],
+        "static_findings": [],
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed"
+      }
+    },
+    {
+      "name": "native_aqe_broadcast_probe_first",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_aqe_broadcast_probe_first -1 -- $<TARGET_FILE:native_aqe_rdd_execution_test> --broadcast-probe-first",
+      "sources": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp"
+      ],
+      "admission_sha256": "02be20c362893007775f7180969a0d8144744a1938154638b940683449bac720",
+      "source_sha256": {
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
+      },
+      "review_state": "reviewed",
+      "decision": "share",
+      "reason": "aqe_private 复用固定输入，各场景独立创建稀疏探测文件、双 Worker、查询和回执状态。",
+      "evidence": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed",
+      "dependencies": [
+        "tests/support/shared_worker_fixture.hpp",
+        "tests/support/it_shared_cases.def"
+      ],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "e4e1ba31b2ff2f421dddc1e776e5e84a13ed9105",
+        "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+        "source_sha256": {
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+          "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+        },
+        "scenarios": [
+          {
+            "id": "native_aqe_broadcast_probe_first/ordered_inputs",
+            "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
+            "conclusion": "左先发布稀疏探测侧，验证无广播候选且最终保留 Shuffle。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。",
+            "review": {
+              "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+              "independent_review": "completed",
+              "reviewer": "/root/d10_09_review"
+            }
+          }
+        ],
+        "remaining": [
+          "仅覆盖固定完成顺序。"
+        ],
+        "static_findings": [],
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed"
+      }
+    },
+    {
+      "name": "native_aqe_broadcast_reject_build",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_aqe_broadcast_reject_build -1 -- $<TARGET_FILE:native_aqe_rdd_execution_test> --broadcast-reject-build",
+      "sources": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp"
+      ],
+      "admission_sha256": "02be20c362893007775f7180969a0d8144744a1938154638b940683449bac720",
+      "source_sha256": {
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+        "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
+      },
+      "review_state": "reviewed",
+      "decision": "share",
+      "reason": "aqe_private 复用固定输入，各场景独立创建稀疏探测文件、双 Worker、查询和回执状态。",
+      "evidence": [
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed",
+      "dependencies": [
+        "tests/support/shared_worker_fixture.hpp",
+        "tests/support/it_shared_cases.def"
+      ],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "e4e1ba31b2ff2f421dddc1e776e5e84a13ed9105",
+        "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+        "source_sha256": {
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "a031fb842907d469ee4719de120b61862274728bd5ec462236cdec5581c86d4d",
+          "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+        },
+        "scenarios": [
+          {
+            "id": "native_aqe_broadcast_reject_build/ordered_inputs",
+            "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
+            "conclusion": "右先生成广播候选，拒绝回执后保留 Shuffle 并发布排队统计。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。",
+            "review": {
+              "method": "独立只读源码快照 e4e1ba31，运行证据另列",
+              "independent_review": "completed",
+              "reviewer": "/root/d10_09_review"
+            }
+          }
+        ],
+        "remaining": [
+          "仅覆盖固定完成顺序。旧来源检查使用独立准入副本，未触发实际丢块。"
+        ],
+        "static_findings": [],
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed"
+      }
+    },
+    {
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18189,7 +18357,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18227,7 +18395,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18262,7 +18430,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18300,7 +18468,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18335,7 +18503,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18373,7 +18541,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "同一输入组共享固定Parquet、oracle和双Worker；保留每场景独立编译owner、查询、工作目录和原断言。多种场景仅在各自占满原资源预算时批量；共享后检查指纹、任务排空及清理诊断。",
       "evidence": [
@@ -18418,7 +18586,7 @@
       },
       "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18456,7 +18624,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18491,7 +18659,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18529,7 +18697,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18564,7 +18732,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18602,7 +18770,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18637,7 +18805,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18675,7 +18843,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18710,7 +18878,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18748,7 +18916,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18783,7 +18951,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18821,7 +18989,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18856,7 +19024,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18894,7 +19062,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -18929,7 +19097,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -18967,7 +19135,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19002,7 +19170,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19040,7 +19208,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19075,7 +19243,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19113,7 +19281,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19148,7 +19316,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19186,7 +19354,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19221,7 +19389,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19259,7 +19427,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19294,7 +19462,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19332,7 +19500,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "同一输入组共享固定Parquet、oracle和双Worker；保留每场景独立编译owner、查询、工作目录和原断言。多种场景仅在各自占满原资源预算时批量；共享后检查指纹、任务排空及清理诊断。",
       "evidence": [
@@ -19377,7 +19545,7 @@
       },
       "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19415,7 +19583,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19450,7 +19618,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19488,7 +19656,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19523,7 +19691,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19561,7 +19729,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19596,7 +19764,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -19634,7 +19802,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -19669,7 +19837,7 @@
         "execution": "not_run_by_user_instruction"
       },
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -34127,11 +34295,11 @@
     }
   ],
   "progress": {
-    "total": 365,
-    "reviewed": 297,
-    "implemented": 79,
+    "total": 368,
+    "reviewed": 279,
+    "implemented": 61,
     "keep_independent_or_no_merge": 218,
-    "remaining_review": 68,
+    "remaining_review": 89,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
@@ -34154,11 +34322,11 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 365,
+    "total_entries": 368,
     "pending": 4,
     "partial": 0,
-    "static_reviewed": 349,
-    "needs_recheck": 12,
-    "distinct_reviewed_scenarios": 1439
+    "static_reviewed": 330,
+    "needs_recheck": 34,
+    "distinct_reviewed_scenarios": 1442
   }
 }

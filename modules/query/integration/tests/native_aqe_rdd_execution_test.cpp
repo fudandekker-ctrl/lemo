@@ -2099,7 +2099,22 @@ void source_shared_alias_boundaries(e::PlanningOwnerAccess &access,const NativeR
     observer->close({});gate->close({});
 }
 
+// Hold back one producer until the first completion reaches the planning owner.
+// The next completion cannot enter that owner until the first turn has returned.
+struct BroadcastInputOrder {
+    uint32_t probe, build;
+    bool build_first;
+    std::atomic<bool> first_completed{false};
+    e::PlanningObjectIdentity candidate;
+    bool pending=false, checked_prepare=false, checked_stale=false, checked_receipt=false, checked_result=false;
+    BroadcastInputOrder(uint32_t left,uint32_t right,bool right_first)
+        : probe(left),build(right),build_first(right_first) {}
+    bool ready(uint32_t stage) const {
+        return stage!=(build_first ? probe : build) || first_completed.load();
+    }
+};
 struct CoalescedDriverFacts {
+    std::shared_ptr<BroadcastInputOrder> order;
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
     bool verify_distinct_reads=false;
@@ -2146,6 +2161,41 @@ public:
     bool needs_result_admission() const override { return next_->needs_result_admission(); }
     void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
     void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override {
+        if (auto order=facts_->order; order && (stage==order->probe || stage==order->build)) {
+            auto access=e::CurrentAccess::get();
+            auto plan=access.borrow(controller_);
+            const auto &partitions=source->statistics.port_partitions;
+            const auto nonempty=std::count_if(partitions.begin(),partitions.end(),[](const auto &p) {
+                return p.second.stored_bytes!=0;
+            });
+            check(partitions.size()==4 && (stage==order->probe ? nonempty==1 : nonempty>=2),
+                "ordered join needs a sparse probe and a broadcast-eligible non-sparse build");
+            const bool first=!order->first_completed.load();
+            check((stage==(order->build_first ? order->build : order->probe))==first,
+                "unexpected broadcast input completion order");
+            const auto candidate=plan->provisional_replan_plan();
+            const bool broadcast=candidate && candidate->exists([&](const auto &node) {
+                return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+            });
+            if (broadcast!=(!first && order->build_first) || (first && candidate))
+                throw std::runtime_error("unexpected input candidate: "+(candidate ? candidate->tree_string() : "none"));
+            if (candidate) {
+                order->pending=true;
+                order->candidate=access.identity_key(candidate);
+            }
+            if (first) {
+                plan->executed_plan()->foreach([&](const auto &node) {
+                    auto input=access.cast<const e::adaptive::ShuffleQueryStageExec>(node);
+                    if (!input) return;
+                    auto id=plan->registry()->binding_for(input->shuffle()).producer_stage;
+                    if (id==order->probe) probe_=access.export_root(input);
+                    if (id==order->build) build_=access.export_root(input);
+                });
+                check(probe_ && build_,"ordered fixture needs both original Shuffle stages");
+                order->first_completed.store(true);
+            }
+            check_visibility(!first && !order->build_first,!first && order->build_first);
+        }
         if(stage!=facts_->result_stage)facts_->generations.push_back(source);
         if(facts_->submitted) {
             auto access=e::CurrentAccess::get();
@@ -2157,6 +2207,10 @@ public:
     void invalidated(const TaskIdentity &id) override { facts_->invalidated.push_back(id);next_->invalidated(id); }
     bool result_submitted(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             e::adaptive::StageMaterializationSubmission::Ptr record) override {
+        if (facts_->order) {
+            check_visibility(true,true);
+            facts_->order->checked_result=true;
+        }
         const bool supported=next_->result_submitted(access,controller,record);
         facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
@@ -2232,7 +2286,18 @@ public:
         return supported;
     }
     std::optional<bool> take_result_admission() override {
-        auto receipt=next_->take_result_admission();if(receipt && !*receipt)++facts_->rejected;return receipt;
+        auto receipt=next_->take_result_admission();
+        if (receipt && !*receipt) ++facts_->rejected;
+        auto order=facts_->order;
+        if (receipt && order && order->build_first && order->checked_stale && !order->checked_receipt) {
+            auto access=e::CurrentAccess::get();
+            const auto candidate=access.borrow(controller_)->provisional_replan_plan();
+            check(candidate && access.matches_identity(order->candidate,candidate) &&
+                *receipt==!facts_->reject_broadcast,"broadcast receipt did not settle the original candidate");
+            check_visibility(false,true);
+            order->checked_receipt=true;
+        }
+        return receipt;
     }
     e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override { return next_->result_fallback(access); }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
@@ -2243,12 +2308,46 @@ public:
                 "Result handler was submitted before native admission");
         }
         if(facts_->admitted)check(base==facts_->admitted,"source prepare must follow the latest exact installed snapshot");
+        auto order=facts_->order;
+        if (order && stage==facts_->result_stage && !order->checked_prepare) {
+            check_visibility(!order->build_first || !order->pending,order->build_first || !order->pending);
+            if (order->pending)
+                check(access.matches_identity(order->candidate,controller->provisional_replan_plan()),
+                    "queued probe completion replaced the pending broadcast candidate");
+            else if (auto candidate=controller->provisional_replan_plan())
+                check(!candidate->exists([&](const auto &node) {
+                    return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+                }),"sparse published probe should inhibit broadcast");
+            order->checked_prepare=true;
+        }
         auto result=next_->prepare(access,controller,base,stage,parallelism);
         check(!facts_->submitted || !result,"source recovery must keep the submitted Result plan");
         if(result) {
             ++facts_->proposals;
             if(result->decision.rule==AdaptiveRule::SourceReplan) {
                 check(result->native_job && !result->changed_computations.empty(),"graph proposal lacks native compilation");
+                if (order && order->build_first && !order->checked_stale) {
+                    check(result->sources.size()==2 && facts_->generations.size()==2 &&
+                        std::is_permutation(result->sources.begin(),result->sources.end(),facts_->generations.begin()),
+                        "both native snapshots must fence the pending broadcast");
+                    // Validate a copy against a changed probe snapshot. The coordinator
+                    // still receives the untouched proposal and real selected outputs.
+                    AdaptivePlanState admission(base);
+                    auto replacement=std::make_shared<Materialization>(*facts_->generations.back());
+                    ++replacement->generation;
+                    bool admitted=false;
+                    try {
+                        (void)admission.prepare_source_revision(*result,[&](uint32_t id) -> std::shared_ptr<const Materialization> {
+                            if (id==order->probe) return replacement;
+                            check(id==order->build,"unrecognized broadcast input");
+                            return facts_->generations.front();
+                        },[&](const auto &) { admitted=true;return true; });
+                    } catch (const std::exception &error) {
+                        if (std::string(error.what()).find("stale or foreign materialization")==std::string::npos) throw;
+                        order->checked_stale=true;
+                    }
+                    check(order->checked_stale && !admitted,"stale probe reached broadcast admission");
+                }
                 pending_graph_=result->decision.snapshot;
                 return result;
             }
@@ -2391,6 +2490,18 @@ public:
         ++facts_->closed;facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
     }
 private:
+    e::PlanningRoot<const e::adaptive::ShuffleQueryStageExec> probe_, build_;
+    void check_visibility(bool probe,bool build) const {
+        auto access=e::CurrentAccess::get();
+        auto verify=[&](const auto &root,bool visible) {
+            auto stage=access.borrow(root);
+            if (stage->is_materialized()!=visible || (visible && !stage->map_stats()))
+                throw std::runtime_error("unexpected Shuffle publication for stage "+std::to_string(stage->id())+
+                    " expected="+std::to_string(visible)+" prepare="+std::to_string(facts_->order->checked_prepare));
+        };
+        verify(probe_,probe);
+        verify(build_,build);
+    }
     std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
     e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller_;
     std::shared_ptr<CoalescedDriverFacts> facts_;
@@ -4189,7 +4300,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, RejectBuild };
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
@@ -4203,26 +4314,38 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    constexpr int rule_off = 19, rule_on = 20;
+    constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23;
+    const auto sparse_file=directory.path/"ordered-probe.parquet";
+    const bool ordered=selection==BroadcastReplanSelection::ProbeFirst ||
+        selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild;
+    if (ordered)
+        oracle.query("COPY (SELECT 100::BIGINT AS key,range AS value FROM range(4096)) TO "+
+            sql_string(sparse_file.string())+" (FORMAT PARQUET)");
+    std::optional<TableDefinition> sparse_probe;
+    if (ordered) sparse_probe=discover_parquet_table({sparse_file});
     const auto modes=selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
         selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11,rule_off,rule_on} :
+        selection==BroadcastReplanSelection::ProbeFirst ? std::vector<int>{probe_first} :
+        selection==BroadcastReplanSelection::BuildFirst ? std::vector<int>{build_first} :
+        selection==BroadcastReplanSelection::RejectBuild ? std::vector<int>{reject_build} :
         std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,rule_off,rule_on};
     for(int mode : modes) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
-        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && mode!=rule_off && (mode==1 || mode>=3);
+        const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
+        const bool installed=ordered ? mode==build_first : !demote && mode!=rule_off && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
         // Both fixture inputs fit the production adaptive threshold. A left
         // outer join makes the right side the sole legal broadcast build.
         const bool rule_case = mode == rule_off || mode == rule_on;
-        const bool outer = mode==13 || mode==14 || rule_case;
+        const bool outer = mode==13 || mode==14 || rule_case || ordered;
         const bool semi=mode==15, anti=mode==16;
         const bool cross=mode==17 || mode==18;
         const bool build_left = mode==12 || mode==14 || mode==18;
-        const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case) || semi || anti || cross;
-        const bool lose_probe = mode==9 || build_left || (outer && !rule_case) || semi || anti || cross;
-        const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
+        const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
+        const bool lose_probe = mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
+        const auto &input=ordered?*sparse_probe:local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
-        facts->reject_broadcast=mode==2;
+        facts->reject_broadcast=mode==2 || mode==reject_build;
         facts->reject_second_graph=mode==5;
         facts->reject_live_broadcast_graph=mode==7;
         auto runtime=NativePlanningRuntime::create_native_safe();
@@ -4241,6 +4364,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
         if (local) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+        if (ordered) {
+            conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.5");
+            conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
+        }
         if (demote) {
             conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.75");
             conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
@@ -4312,9 +4439,21 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             hashes+=exchange.kind==ExchangeKind::Hash;
         check(hashes==(second?3U:2U) && execution.query.stages.size()==hashes+1,
             "initial no-hint Join lost its expected Hash producers");
+        if (ordered) {
+            std::set<uint32_t> left,right;
+            for (const auto &stage:execution.query.stages) {
+                for (const auto &task:stage.tasks) for (const auto &scan:task.inputs) {
+                    if (scan.uri.empty()) continue;
+                    (fs::path(scan.uri).filename()==sparse_file.filename() ? left : right).insert(stage.id);
+                }
+            }
+            check(left.size()==1 && right.size()==1 && left!=right,"ordered join requires two distinct scan stages");
+            facts->order=std::make_shared<BroadcastInputOrder>(*left.begin(),*right.begin(),mode!=probe_first);
+        }
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+            if (ordered) return facts->order->ready(consumer.stage_id);
             if((mode!=3 && !lose_probe) || removed || consumer.stage_id!=execution.query.result_stage) return true;
             check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
             if (lose_probe) {
@@ -4441,7 +4580,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             continue;
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
-        const auto file=sql_string(probe_file.string());
+        const auto file=sql_string((ordered?sparse_file:probe_file).string());
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
@@ -4499,7 +4638,12 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         stage.exchanges.front().kind==ExchangeKind::Broadcast;
                 }),"newly completed Stage must be an installed Broadcast cut");
         }
-        if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
+        if (ordered) {
+            check(facts->order->checked_prepare && facts->order->checked_result &&
+                facts->order->checked_stale==(mode!=probe_first) &&
+                facts->order->checked_receipt==(mode!=probe_first),"missing ordered broadcast observations");
+        }
+        if (mode==2 || mode==reject_build) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
         if (semi || anti) check(facts->result_has_semi_broadcast==semi && facts->result_has_anti_broadcast==anti,
             "local probe fixture must submit the intended ordinary semi or anti broadcast Join");
@@ -4558,7 +4702,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 "Broadcast Join recovery must replace the exact lost selected Attempt");
         }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
-            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote && mode!=rule_off),
+            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote && mode!=rule_off && mode!=probe_first),
                 "runtime Broadcast candidate must respect AQE, the broadcast rule and sparse-build demotion");
         });
     }
@@ -5819,6 +5963,18 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-demotion") {
             run(directory,true,false,false,BroadcastReplanSelection::Demotion);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
+            run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-build-first") {
+            run(directory,true,false,false,BroadcastReplanSelection::BuildFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-reject-build") {
+            run(directory,true,false,false,BroadcastReplanSelection::RejectBuild);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {

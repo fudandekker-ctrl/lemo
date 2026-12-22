@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -775,7 +775,20 @@
 
 9 次稀疏广播的转换均在左侧完成回调结束后 224–305 μs 开始。12 次广播均记录一次编译复用，复用数为 2，不能据此推断规则读过两侧统计。回调时长也无法证明事件是否排队。现存日志缺少同一候选的生成时刻、当时两侧已发布的统计和准入前队列状态。逐次关联见本地 `runs/d10-08/report.html`。
 
-**下一步。** 先在现有测试夹具中固定左右完成顺序，分别检查候选生成、另一侧完成、接受和拒绝回执后的统计可见性，并核对失效时旧快照无法安装。不要在安装回调中自行发布统计或启动第二次选型。
+<a id="d10-order-test"></a>
+### D10-09 固定左右输入完成顺序 · 已验证
+
+**右先时，候选可在左侧统计发布前生成，并在两侧原生结果已到达时按原身份接受或拒绝。** [双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)在 `source_broadcast_join_replan` 中通过扫描 URI 区分两侧，暂缓第二侧的任务预留，直到第一侧进入完成回调。规划线程串行处理事件，不靠睡眠或耗时阈值。左外连接固定 4 桶，左侧恰好 1 桶非空，右侧至少 2 桶非空，稀疏比例门槛 0.5。三个场景都核对实际阶段、最终 Join 和 DuckDB 双向 `EXCEPT ALL`。
+
+| 可单独选择的 IT | 第二侧完成回调进入时 | 准入及最终执行 |
+|---|---|---|
+| `native_aqe_broadcast_probe_first` | 仅左侧统计已发布，没有广播候选 | 保留 Shuffle，不新增广播构建阶段 |
+| `native_aqe_broadcast_build_first` | 仅右侧统计已发布，已有广播候选 | 原候选获准，追加广播构建阶段，最终使用广播 |
+| `native_aqe_broadcast_reject_build` | 同样已有广播候选 | 测试驱动拒绝广播，原候选收到拒绝回执，最终保留 Shuffle |
+
+**核对边界。** 右先两例在原生提案中核对两侧物化快照，到取出回执、交给规划器前仍只有右侧统计可见。结果提交时，三个场景均已发布两侧统计。另对右先提案副本替换当前左侧快照并增加代次，[生产准入检查](../../modules/query/runtime/master/src/recovery/execution_context.cpp)在调用许可回调前拒绝过期来源。真实查询继续使用原始快照。未模拟真实丢块或安装中失效。
+
+[上游依据和差异](#d10-wait)沿用 Spark 4.0.1 的已发布统计语义，本地额外验证原生准入回执。与 D10-08 的历史请求分开，受控样本不能反推其候选生成时刻。Release 共享运行 `20261222T144658Z-c16ac3c3` 覆盖三个新入口及原降级和投影场景。按表中顺序独立运行 `20261222T144819Z-282c4ead`、`20261222T144823Z-446d7bdf`、`20261222T144826Z-ab411467` 均通过。保留 A03、重规划和执行路径，无新增参数。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
