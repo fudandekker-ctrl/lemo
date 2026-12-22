@@ -15,6 +15,27 @@ protected:
         db_->query("COPY ("+sql+") TO "+sql_string(file.string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");return file;
     }
 };
+TEST_F(ParquetContract, GroupDistinctCountsStayWithinFooterBudget) {
+    const auto file = parquet("SELECT CASE WHEN i < 2048 THEN CASE WHEN i%4<>0 THEN i%4 END "
+                              "WHEN i < 4096 THEN 9 END AS k FROM range(6144) t(i)");
+    auto source = inspect_parquet_files({file, file});
+    const auto &groups = source.file_row_groups.at(file.string());
+    ASSERT_EQ(groups.size(), 3u);
+    for (const auto &g : groups) {
+        ASSERT_EQ(g.distinct.size(), 1u);
+        EXPECT_EQ(g.distinct[0].field_id, 1u);
+        EXPECT_EQ(g.distinct[0].type.kind, TypeKind::BigInt);
+    }
+    EXPECT_EQ(groups[0].distinct[0].distinct, 3u);
+    EXPECT_EQ(groups[0].distinct[0].nulls, 512u);
+    EXPECT_EQ(groups[1].distinct[0].distinct, 1u);
+    EXPECT_EQ(groups[2].distinct[0].distinct, 0u);
+    EXPECT_EQ(groups[2].distinct[0].nulls, 2048u);
+    EXPECT_FALSE(source.statistics->columns.at(1).distinct_count);
+    collect_parquet_metadata_statistics(parquet_metadata_view(source), 2);
+    for (const auto &g : source.file_row_groups.at(file.string())) EXPECT_TRUE(g.distinct.empty());
+}
+
 struct TypeCase {const char *name,*sql;DataType expected;};
 class ParquetType : public ParquetContract,public testing::WithParamInterface<TypeCase> {};
 TEST_P(ParquetType, ScalarSchemaMapsExactPublicTypeAndOrdinalIdentity) {
@@ -191,6 +212,19 @@ TEST_F(ParquetContract, ObjectIdentityAndPhysicalLocationRemainSeparateAndDedupl
     EXPECT_EQ(source.object_uris,(std::vector<std::string>{"s3://unit/fixed","s3://unit/fixed"}));
     EXPECT_EQ(source.statistics->rows,2u);
     EXPECT_EQ(source.file_statistics.size(),1u);
+}
+TEST_F(ParquetContract, ObjectGroupsUseCanonicalIdentityAndSkipMissingCounts) {
+    LocalObjectProvider io;
+    io.file = parquet("SELECT i%7 AS k, i*1000003 AS sparse FROM range(4096) t(i)");
+    auto source = inspect_parquet_objects({"s3://unit/alias"}, io);
+    const auto &groups = source.file_row_groups.at("s3://unit/fixed");
+    ASSERT_EQ(groups.size(), 2u);
+    for (const auto &group : groups) {
+        ASSERT_EQ(group.distinct.size(), 1u);
+        EXPECT_EQ(group.distinct.front().field_id, 1u);
+        EXPECT_EQ(group.distinct.front().distinct, 7u);
+    }
+    EXPECT_FALSE(source.file_row_groups.count(io.file.string()));
 }
 TEST_F(ParquetContract, WholeObjectInputIsValidatedBeforeConfiguringProvider) {
     LocalObjectProvider io;

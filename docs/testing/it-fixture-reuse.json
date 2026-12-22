@@ -20228,20 +20228,20 @@
     {
       "name": "native_distributed_ndv",
       "namespace": "main",
-      "command": "native_distributed_ndv_test \"${LEMO_METADATA_BINARY}\" $<TARGET_FILE:lemo>",
+      "command": "native_distributed_ndv_test \"${LEMO_METADATA_BINARY}\" $<TARGET_FILE:lemo> \"${LEMO_DUCKDB_EXTENSIONS}\"",
       "sources": [
         "modules/query/integration/tests/native_distributed_ndv_test.cpp"
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "1419bd14f3fdf95d6d6cb1ef91452f830fe217b8e59ea6a9a1552d4c92d89b92"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "059085a9d7e930c9974245a22b518003bbd4c962d5023398abd187209222763f"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261222T045103Z-de280c9a, 19 cases passed",
+      "validation": "Release 20261222T051221Z-a8f14722, 20 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []

@@ -76,12 +76,13 @@
 | N06 自动维护 | [已完成（本地，默认关闭）](#ndv-maintenance) | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
 | N07 规划消费 | [单键分组观测已完成，决策待验证](#ndv-single-group) | 已对照六列的统计覆盖率、读取成本、估计与实测分组数。尚未用于计划选择 |
 | N08 文件级统计 | [采集与复用已完成（本地）](#ndv-files) | 同版本、完整单文件的单键分组观测。任务映射见 [N09](#ndv-task) |
-| N09 单文件任务 | [D06 估计对照已完成（本地）](#ndv-task) | 完整单文件按路径绑定，切片回退，未启用自动选型 |
+| N09 单文件任务 | [D06 估计对照已完成（本地）](#ndv-task) | 完整单文件按路径绑定，切片另见 N11，未启用自动选型 |
 | N10 装箱任务 | [D06 多文件并集观测已完成（本地）](#ndv-packed) | 完整文件合并 DuckDB HLL，单独验证小文件合并开关 |
+| N11 行组切片 | [D06 切片观测已完成（本地）](#ndv-slice) | 已有 Parquet 页脚统计按任务范围对齐，无法证明键域并集时回退 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
 
-N02 只涉及统计语义和验证。新增公共字段、持久化格式、执行阶段或后台任务须另行评估。N01–N10 不增加自适应决策总数。
+N02 只涉及统计语义和验证。新增公共字段、持久化格式、执行阶段或后台任务须另行评估。N01–N11 不增加自适应决策总数。
 
 ### N03 本地采集验证
 
@@ -297,6 +298,26 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 装箱时每个任务实际 258 组，点估计与 DuckDB 对相同键域的直接估计一致，误差 −2.33%。每任务行数上界 2,048，COUNT 状态列点估计 2,016 字节。只切换观测时计划描述不变。这组输入键域完全重叠，不能据此推断其他分布的误差或性能收益。
 
+<a id="ndv-slice"></a>
+### N11 按行组切片估计任务分组数
+
+**来源。** 对照 DuckDB 2.0.0 的 `primitive_column_writer.cpp`，字典编码列块写入字典大小作为 distinct_count。[Parquet 元数据函数](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_metadata.cpp) 按行组和列返回可选统计，源码测试见 `test/sql/copy/parquet/parquet_metadata.test` 和 `parquet_column_statistics_option.test`。本项目复用[现有页脚读取](../../modules/storage/formats/src/parquet.cpp)，不重新扫描数据，也不使用整文件 HLL 估算切片。只保留有符号整数直接列的有效非空去重数、NULL 数和可用的精确端点。全 NULL、仅一行非空和精确常量域可直接推导。沿用 10,000 个列块预算，按文件校验列序号、类型映射、行组编号和范围。预算不足或列块不完整时不发布部分覆盖。
+
+**执行边界。** 固定 Parquet 来源及[本地 Iceberg 清单规划](../../modules/query/table_access/src/scan.cpp)可提供行组统计。受管表的 Metadata 枚举及 Master 固定快照两种路径都只读清单，均无行组明细，保持原来的整文件估算。切分沿用 `--query-source-row-group-splitting-enabled` 和原字节目标，观测沿用 D06 的查询 trace。无需开启后台 NDV 或文件缓存观测，不改持久化、任务分配和 PG 协议。
+
+**合并与回退。** [任务估算](../../modules/query/spark_task/src/partial_group_rows.hpp)按路径、字段 ID、类型及连续的半开行范围匹配。只接受完整行组。多个非空行组须能按精确端点证明键域互斥，重复常量只计一次。沿用 [Spark 单键分组规则](#ndv-single-group)，任一行组含 NULL 时统一补一组。部分切片、跨组重叠无法判定、字段不符、缺失或与原上界冲突时保留原估算。日志 `partial_task_estimate.reason=row-group-ndv` 只补点估计和可用的状态列字节，不改变硬上界或自动选型。
+
+**本地验收。** Release `20261222T051221Z-a8f14722` 四个入口共 74 项通过。[存储单测](../../modules/storage/formats/tests/parquet_contract_test.cpp)验证字典统计、对象路径映射、无去重数及预算回退。[任务单测](../../modules/query/spark_task/tests/partial_group_rows_test.cpp)验证部分行组、跨组键域、重复常量、NULL 和字段冲突。[双 Worker 对照](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)使用同一个 8,192 行文件，四个行组各 2,048 行。按 file_row_number 在 DuckDB 分别执行 GROUP BY 核对，四种路径均按双向 EXCEPT ALL 得到相同的 19 组。原始观测和制品摘要见报告目录 `ndv-slices.log`、`ndv.sha256`。
+
+| 读取方式 | 扫描任务数 | 每任务估计组数 | 依据 |
+|---|---:|---|---|
+| 本地 Catalog，切分开，目标 1 字节 | 4 | 4、17、1、1 | 与四段独立分组一致，扫描阶段实测输出 23 行 |
+| 本地 Catalog，切分关 | 1 | 未知 | 仅值域上界 1,001 |
+| 受管 Metadata 枚举 | 1 | 未知 | 缺少逐文件行组证据 |
+| 受管 Master 固定快照 | 1 | 未知 | 仅行数上界 8,192 |
+
+第四个行组全为 NULL。跨任务有重复键，23 是局部输出总数，不能用作整表组数。该轮仅验证本地观测与结果，未运行上游测试，未量化收益。
+
 ## 固定来源到 DuckDB 的列范围交接
 
 native_planning 在来源绑定时，按字段 ID、完整类型及物理列布局，将固定来源的可靠非 NULL 范围注册到当前编译连接的 TableFunction `statistics` 回调。仅接纳范围完整、`range_exact` 有效、证据可用且来源为 ParquetFooter/FullScan/Derived 的整袋统计；Unknown/Provided、部分或非法范围及未支持类型保持未知。当前范围类型沿 `statistics_valid_range`，不将浮点/DECIMAL 转成整数或 DOUBLE。范围不提供 NULL 性、精确计数或新的上界证明。
@@ -330,7 +351,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 仅在 trace 开启时，`NativeAggregatePhaseBinding::prepare_actual` 校验普通 Partial 后记录 `partial_group_rows`。按分组输入位置回溯直接属性及其别名，再按扫描映射取字段 ID。只支持固定扫描的单个有符号整数键。缓存、过滤、计算键或其他无法回溯的输入不提供数值。此记录不写入 PhysicalEstimate，也不改变 Exchange 或 AQE。
 
 - 每个扫描任务单独计算。已知行数是第一道上界。可信整数端点给出至多 `max - min + 1` 个非空键，再按文件非空行数收紧。NULL 存在或未知时预留一组，总数不超过切片行数。端点跨度用 128 位计算。
-- 空输入、单行、已证全 NULL 或可证明的单值及其 NULL 组可给精确值。整文件有可信非空 NDV 和 NULL 数时，用 NDV 加实际存在的 NULL 组作点估计。切片不按比例分摊 NDV。任务内多个非空文件的键域可能重叠。缺少 [N10](#ndv-packed) 要求的完整状态时只累加上界。
+- 空输入、单行、已证全 NULL 或可证明的单值及其 NULL 组可给精确值。整文件有可信非空 NDV 和 NULL 数时，用 NDV 加实际存在的 NULL 组作点估计。切片不按比例分摊 NDV，可用的行组级证据见 [N11](#ndv-slice)。任务内多个非空文件的键域可能重叠。缺少 [N10](#ndv-packed) 要求的完整状态时只累加上界。
 - 任务间相同键会分别输出。对所有任务累加 `upper_rows`，全部精确才写 `exact_rows`，都有数值但部分为估计才写 `estimated_rows`。有任务仅能给上界时保留上界及原因。缺失输入行数或累加溢出时不报总行数。各项计数都描述局部聚合输出，不能推断最终结果行数。
 
 <a id="partial-shuffle-bytes"></a>

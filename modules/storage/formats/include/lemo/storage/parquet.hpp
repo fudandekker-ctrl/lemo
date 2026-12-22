@@ -10,7 +10,8 @@ TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location
 // Enrich one validated file only. The caller owns the executor and the
 // remaining column-chunk budget shared by the entire fixed scan.
 void collect_parquet_file_columns(DuckDBExecutor &, const std::string &location, const Schema &,
-                                  TableStatistics &file, uint64_t &remaining);
+                                  TableStatistics &file, uint64_t &remaining,
+                                  std::vector<ParquetRowGroup> *groups = nullptr);
 // Ordered footer facts; reject fixed-row mismatches and enforce the 10000-group budget.
 std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &, const std::string &location,
     uint64_t expected_rows, uint64_t max_groups = 10000);

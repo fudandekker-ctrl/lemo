@@ -556,8 +556,9 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         // facts. Only collect after name, type, order and Iceberg ID checks.
         if (local_columns) {
             check_cancelled();
-            collect_parquet_file_columns(executor, file, schema,
-                                         result.table.file_statistics.at(identity), remaining_columns);
+            auto groups = result.table.file_row_groups.find(identity);
+            collect_parquet_file_columns(executor, file, schema, result.table.file_statistics.at(identity),
+                remaining_columns, groups == result.table.file_row_groups.end() ? nullptr : &groups->second);
         }
     }
     check_cancelled();

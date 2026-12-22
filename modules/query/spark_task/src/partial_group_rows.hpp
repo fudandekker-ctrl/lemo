@@ -122,6 +122,50 @@ inline Rows packed_file_rows(const TableDefinition &table, const std::vector<phy
     return {upper, groups >= upper ? upper : groups + uint64_t(any_null), false, "packed-file-ndv"};
 }
 
+// The fixed-source owner has already validated the ordered row groups and
+// their total. Only consume complete groups covered by this exact slice.
+inline Rows slice_rows(const std::vector<ParquetRowGroup> &groups, const physical::ReadRange &slice,
+                       const ColumnField &key, Rows baseline) {
+    if (!baseline.upper || baseline.point || slice.begin >= slice.end) return baseline;
+    auto current = std::lower_bound(groups.begin(), groups.end(), slice.begin,
+        [](const auto &group, uint64_t offset) { return group.row_start < offset; });
+    uint64_t position = slice.begin, distinct = 0;
+    bool any_null = false;
+    std::vector<const ParquetGroupDistinct *> domains;
+    for (; current != groups.end() && position < slice.end; ++current) {
+        if (current->row_start != position || current->rows > slice.end - position) return baseline;
+        if (!current->rows) continue;
+        position += current->rows;
+        const auto &facts = current->distinct;
+        const auto found = std::find_if(facts.begin(), facts.end(),
+            [&](const auto &column) { return column.field_id == key.id; });
+        if (found == facts.end() || found->type != key.type || found->nulls > current->rows ||
+            found->distinct > current->rows - found->nulls ||
+            (found->distinct == 0) != (found->nulls == current->rows)) return baseline;
+        any_null |= found->nulls != 0;
+        if (!found->distinct) continue;
+        distinct += found->distinct;
+        domains.push_back(&*found);
+    }
+    if (position != slice.end) return baseline;
+    if (domains.size() > 1) {
+        for (const auto *domain : domains)
+            if (!domain->minimum || !domain->maximum) return baseline;
+        std::sort(domains.begin(), domains.end(), [](const auto *a, const auto *b) {
+            return *a->minimum < *b->minimum;
+        });
+        for (size_t n = 1; n < domains.size(); ++n) {
+            const auto &a = *domains[n - 1], &b = *domains[n];
+            if (*a.maximum < *b.minimum) continue;
+            if (a.distinct != 1 || b.distinct != 1 || a.minimum != b.minimum) return baseline;
+            --distinct;
+        }
+    }
+    const auto point = distinct + uint64_t(any_null);
+    if (point > *baseline.upper) return baseline;
+    return {baseline.upper, point, false, "row-group-ndv"};
+}
+
 inline Rows task_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
                       const physical::PhysicalSourcePartition &partition, const ColumnField &key) {
     if (key.type.kind != TypeKind::Integer && key.type.kind != TypeKind::BigInt &&
@@ -142,6 +186,10 @@ inline Rows task_rows(const TableDefinition &table, const std::vector<physical::
                                       it == table.file_statistics.end() ? nullptr : &it->second);
         if (it == table.file_statistics.end()) return {};
         const auto next = file_rows(it->second, key, slice.rows);
+        if (partition.slices.size() == 1 && slice.rows) {
+            const auto groups = table.file_row_groups.find(range.location);
+            if (groups != table.file_row_groups.end()) return slice_rows(groups->second, *slice.rows, key, next);
+        }
         if (!next.upper) return next;
         if (!*next.upper) continue;
         if (!*total.upper) {

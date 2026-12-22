@@ -7,10 +7,19 @@
 #include <vector>
 
 namespace lemo {
+// Diagnostic facts for a complete flat integral column chunk. The enclosing
+// file and row group own the identity and coverage of these counts.
+struct ParquetGroupDistinct {
+    uint32_t field_id;
+    DataType type;
+    uint64_t nulls, distinct;
+    std::optional<int64_t> minimum = {}, maximum = {};
+};
 struct ParquetRowGroup {
     uint64_t row_start = 0;
     uint64_t rows = 0;
     uint64_t compressed_bytes = 0;
+    std::vector<ParquetGroupDistinct> distinct = {};
 };
 // Owned format facts, independent of query scopes, snapshots and execution plans.
 struct ParquetSourceMetadata {

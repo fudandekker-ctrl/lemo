@@ -82,6 +82,45 @@ TEST_F(PartialGroupRows, SliceRetainsOnlyContainment) {
     EXPECT_FALSE(rows().upper);
 }
 
+TEST_F(PartialGroupRows, OnlyCompleteSlicesWithProvenDomainsGetAnEstimate) {
+    column.null_count = 29;
+    auto &groups = table.file_row_groups["a"];
+    groups = {{0, 25, 1, {{37, key.type, 2, 3, -5, -3}}},
+              {25, 25, 1, {{37, key.type, 2, 2, 0, 3}}},
+              {50, 25, 1, {{37, key.type, 25, 0}}},
+              {75, 25, 1, {}}};
+    auto &slice = task.slices.front().rows;
+    slice = physical::ReadRange{0, 75};
+    EXPECT_EQ(rows().point, 6u);
+    EXPECT_FALSE(rows().exact);
+    EXPECT_EQ(rows().upper, 11u);
+    slice = physical::ReadRange{50, 75};
+    EXPECT_EQ(rows().point, 1u);
+    slice = physical::ReadRange{1, 25};
+    EXPECT_FALSE(rows().point);
+    slice = physical::ReadRange{0, 49};
+    EXPECT_FALSE(rows().point);
+    slice = physical::ReadRange{25, 100};
+    EXPECT_FALSE(rows().point);
+    slice = physical::ReadRange{0, 50};
+    groups[1].distinct[0].minimum = -3;
+    EXPECT_FALSE(rows().point);
+    groups[0].distinct[0] = groups[1].distinct[0] = {37, key.type, 2, 1, 3, 3};
+    EXPECT_EQ(rows().point, 2u);
+    groups[1].distinct[0].minimum.reset();
+    groups[1].distinct[0].maximum.reset();
+    EXPECT_FALSE(rows().point);
+    slice = physical::ReadRange{25, 50};
+    EXPECT_EQ(rows().point, 2u);
+    ++groups[1].distinct[0].field_id;
+    EXPECT_FALSE(rows().point);
+    --groups[1].distinct[0].field_id;
+    groups[1].distinct[0].nulls = 26;
+    EXPECT_FALSE(rows().point);
+    slice.reset();
+    EXPECT_FALSE(rows().point);
+}
+
 TEST_F(PartialGroupRows, PackedOverlappingOccurrencesCannotSumNdv) {
     column.distinct_count = 7;
     table.file_statistics["b"] = file;

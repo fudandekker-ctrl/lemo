@@ -3,6 +3,7 @@
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/cli/ndv_maintenance.hpp"
 #include "../src/ndv_scan_budget.hpp"
@@ -64,7 +65,7 @@
 extern char **environ;
 namespace {
 using namespace lemo;
-std::string metadata_binary, master_binary;
+std::string metadata_binary, master_binary, extension_directory;
 namespace c = catalyst;
 namespace e = execution;
 namespace p = physical;
@@ -325,13 +326,16 @@ struct ServiceProcess {
         }
         throw std::runtime_error("NDV service startup timeout");
     }
-    bool stop() {
+    enum class Exit { Clean, Terminated };
+    bool stop(Exit expected = Exit::Clean) {
         if (pid <= 0) return true;
         kill(pid, SIGTERM);
         int status = 0;
         pid_t result;
         do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
         pid = -1;
+        if (expected == Exit::Terminated)
+            return result > 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM;
         return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
     ~ServiceProcess() { stop(); }
@@ -458,7 +462,7 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
 
 MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle,
                         const Schema &schema, uint64_t rows_per_file,
-                        const std::function<std::string(uint32_t)> &projection, uint32_t file_count = 2) {
+                        const std::function<std::string(uint32_t)> &projection, uint32_t file_count = 2, bool split = false) {
     const auto base = client.create(table, "create-ndv", schema);
     std::string ids;
     for (const auto &field : schema) {
@@ -476,7 +480,7 @@ MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, Duck
         client.record_partition_attempt(write, attempt, "fixture-worker", {}, {}, 5000, {});
         fs::create_directories(folder);
         oracle.query("COPY (" + projection(task) + ") TO " + sql_string(path.string()) +
-                     " (FORMAT PARQUET, FIELD_IDS {" + ids + "})");
+                     " (FORMAT PARQUET, FIELD_IDS {" + ids + "}" + (split ? ", ROW_GROUP_SIZE 2048)" : ")"));
         auto file = attempt;
         const auto fingerprint = fingerprint_local_file(path);
         file.rows = rows_per_file;
@@ -827,6 +831,108 @@ TEST(DistributedNdv, SingleSparseFileBoundsBothTableAndFileEstimates) {
                files.files.front().sample && files.files.front().sample->estimate == 4096;
     }));
     ASSERT_TRUE(master.stop());
+    client.commit_read_transaction(table, read.transaction_id);
+    directory.success = !testing::Test::HasFailure();
+}
+
+TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_files(client, table, oracle, {{1, "k", {TypeKind::BigInt}}}, 8192,
+        [](uint32_t) {
+            return "SELECT CASE WHEN i < 2048 THEN CASE WHEN i%4<>0 THEN i%4 END "
+                   "WHEN i < 4096 THEN i%17 WHEN i < 6144 THEN 999 END AS k FROM range(8192) t(i)";
+        }, 1, true);
+    const auto read = client.begin_read_transaction(table, "slices", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 1u);
+    const auto from = " FROM read_parquet(" + sql_string(read.files[0]) + ", file_row_number=true)";
+    const auto expected = "SELECT k, count(*)" + from + " GROUP BY k";
+    std::vector<uint64_t> counts;
+    for (size_t n = 0; n < 4; ++n)
+        counts.push_back(oracle.query("SELECT k" + from + " WHERE file_row_number BETWEEN " +
+            std::to_string(n * 2048) + " AND " + std::to_string((n + 1) * 2048 - 1) + " GROUP BY k").rows);
+    ASSERT_EQ(counts, (std::vector<uint64_t>{4, 17, 1, 1}));
+    // Read the same pinned immutable metadata through the local Catalog
+    // scan (with footers) and both managed scan planners (manifest only).
+    const auto pin = client.begin_read_transaction(table, "manifest", 0, head.table_id, {}, true);
+    ASSERT_FALSE(pin.pinned_iceberg_uuid.empty());
+    ASSERT_EQ(pin.metadata, read.metadata);
+    ServiceProcess catalog;
+    const auto legacy = catalog.launch(directory.path / "catalog.log", "catalog=", {
+        master_binary, "catalog-serve", "127.0.0.1:0", (directory.path / "catalog.sqlite").string(),
+        (directory.path / "catalog").string()});
+    CatalogClient(legacy).commit({"initial", pin.pinned_iceberg_uuid, "sales.ndv", 0, pin.metadata, pin.schema});
+    for (const std::string mode : {"split", "whole", "metadata", "pinned"}) {
+        const bool managed = mode == "metadata" || mode == "pinned";
+        SCOPED_TRACE(mode);
+        const auto root = directory.path / mode;
+        fs::create_directories(root);
+        const auto log = root / "master.log";
+        ServiceProcess master;
+        const auto address = master.launch(log, "coordinator=", {
+            master_binary, "master", "127.0.0.1:0", (root / "master").string(),
+            managed ? "--master-metadata-endpoint" : "--master-legacy-catalog-endpoint",
+            managed ? endpoint.str() : legacy.str(),
+            managed ? "--master-internal-table" : "--master-catalog-table",
+            managed ? "data=local.default.ndv" : "data=sales.ndv",
+            "--master-extension-directory", extension_directory,
+            "--query-iceberg-scan-planner", mode == "pinned" ? "master" : "metadata",
+            "--query-source-partition-bytes", "1", "--query-aqe-enabled", "off",
+            "--query-source-row-group-splitting-enabled", mode == "whole" ? "off" : "on"});
+        ClusterClient frontend(address, 5000);
+        RegisteredPair workers(root, address);
+        ASSERT_TRUE(workers.ready(frontend));
+        auto query = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
+        auto &block = query.native_blocks.front();
+        const auto key = test::query_column(query, 1, "k");
+        block.aggregation = true;
+        block.groups = {key};
+        block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        validate_native_query(query);
+        std::string plan, id;
+        RpcTraceContext trace("00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-abababababababab-01");
+        ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, mode, root / "out.parquet", oracle,
+            expected, 19, plan, id));
+        ASSERT_TRUE(master.stop());
+        std::ifstream logs(log);
+        std::set<size_t> seen;
+        size_t scan_stages = 0, observations = 0;
+        const size_t tasks = mode == "split" ? counts.size() : 1;
+        for (std::string line; std::getline(logs, line);) {
+            if (line.find("\"event\":\"stage_state\"") != line.npos &&
+                line.find("\"request_id\":\"" + id + "\"") != line.npos &&
+                line.find("\"stage_id\":1,") != line.npos && line.find("\"state\":\"completed\"") != line.npos) {
+                ++scan_stages;
+                EXPECT_NE(line.find("\"round_selected_tasks\":" + std::to_string(tasks) + ","), line.npos);
+                if (mode == "split") EXPECT_NE(line.find("\"round_output_rows\":23,"), line.npos);
+            }
+            if (line.find("\"event\":\"partial_task_estimate\"") == line.npos) continue;
+            ++observations;
+            std::cout << "ndv_slice " << mode << " " << line << std::endl;
+            if (mode != "split") {
+                EXPECT_EQ(line.find("row-group-ndv"), line.npos);
+                continue;
+            }
+            for (size_t n = 0; n < counts.size(); ++n) {
+                if (line.find("\"scan_partition\":" + std::to_string(n) + ",") == line.npos) continue;
+                EXPECT_TRUE(seen.insert(n).second);
+                EXPECT_NE(line.find("\"reason\":\"row-group-ndv\""), line.npos);
+                EXPECT_NE(line.find("\"estimated_rows\":" + std::to_string(counts[n]) + ","), line.npos);
+                EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * counts[n]) + "}"), line.npos);
+            }
+        }
+        EXPECT_EQ(scan_stages, 1u);
+        EXPECT_EQ(observations, tasks);
+        if (mode == "split") EXPECT_EQ(seen.size(), tasks);
+    }
+    // catalog-serve waits directly in NetworkServer::wait without a signal handler.
+    ASSERT_TRUE(catalog.stop(ServiceProcess::Exit::Terminated));
+    client.commit_read_transaction(table, pin.transaction_id);
     client.commit_read_transaction(table, read.transaction_id);
     directory.success = !testing::Test::HasFailure();
 }
@@ -1510,7 +1616,8 @@ TEST(DistributedNdv, RejectMissingOccurrence) {
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
-    if (argc != 3) throw std::invalid_argument("expected metadata and Master binaries");
+    if (argc != 4) throw std::invalid_argument("expected metadata and Master binaries and extension directory");
+    extension_directory = argv[3];
     master_binary = argv[2];
     metadata_binary = argv[1];
     install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
