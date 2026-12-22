@@ -1,4 +1,5 @@
 #include "lemo/native_planning/metrics.hpp"
+#include "lemo/protocol/metrics_programs.hpp"
 #include "lemo/common/task_metrics_state.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -35,9 +36,9 @@ Row own_batch(const d::DataChunk &input) {
 }
 class AggregateState {
 public:
-    AggregateState(d::shared_ptr<d::DatabaseInstance> database, const std::string &encoded)
+    AggregateState(d::shared_ptr<d::DatabaseInstance> database, const NativeTaskFragment &fragment)
         : database_(std::move(database)), connection_(*database_) {
-        auto plan = restore_native_task_plan(connection_, decode_native_task_fragment(encoded));
+        auto plan = restore_native_task_plan(connection_, fragment);
         require(plan.root->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, "metric program is not an aggregate root");
         auto &aggregate = plan.root->Cast<d::LogicalAggregate>();
         require(aggregate.groups.empty() && aggregate.children.size() == 1, "metric program must aggregate the whole partition");
@@ -117,23 +118,28 @@ struct NativeMetricsState::Impl {
 };
 NativeMetricsState::NativeMetricsState(std::shared_ptr<Impl> value) : impl_(std::move(value)) {}
 struct NativeMetricsAggregation::Impl {
-    MetricsAggregationDefinition definition;
+    Impl(MetricsAggregationDefinition &&definition, d::shared_ptr<d::DatabaseInstance> db)
+        : programs(decode_metrics_aggregation_programs(definition)), identity(std::move(definition.identity)),
+          input_columns(definition.input_columns), database(std::move(db)) {
+        require(bool(database), "missing actual metrics database");
+    }
+    const MetricsAggregationPrograms programs;
+    const std::string identity;
+    const uint32_t input_columns;
     d::shared_ptr<d::DatabaseInstance> database;
-    Row empty() const { AggregateState state(database, definition.update); return state.snapshot(); }
+    Row empty() const { AggregateState state(database, programs.update); return state.snapshot(); }
     Row combine(Row a, Row b) const {
         if (!a) return b; if (!b) return a;
-        AggregateState state(database, definition.merge); state.add(*a); state.add(*b); return state.snapshot();
+        AggregateState state(database, programs.merge); state.add(*a); state.add(*b); return state.snapshot();
     }
     Row snapshot(NativeMetricsState::Impl &buffer) const {
         return combine(buffer.closed, buffer.updating ? buffer.updating->snapshot() : Row{});
     }
 };
 NativeMetricsAggregation::NativeMetricsAggregation(MetricsAggregationDefinition definition, d::shared_ptr<d::DatabaseInstance> database)
-    : impl_(std::make_unique<Impl>(Impl{std::move(definition), std::move(database)})) {
-    validate_metrics_aggregation_definition(impl_->definition); require(bool(impl_->database), "missing actual metrics database");
-}
+    : impl_(std::make_unique<Impl>(std::move(definition), std::move(database))) {}
 NativeMetricsAggregation::~NativeMetricsAggregation() = default;
-const std::string &NativeMetricsAggregation::identity() const { return impl_->definition.identity; }
+const std::string &NativeMetricsAggregation::identity() const { return impl_->identity; }
 NativeMetricsAggregation::Buffer NativeMetricsAggregation::create_buffer() const {
     auto value = std::make_shared<NativeMetricsState::Impl>(); value->definition = identity();
     return Buffer(new NativeMetricsState(std::move(value)));
@@ -145,8 +151,8 @@ NativeMetricsAggregation::Buffer NativeMetricsAggregation::copy_buffer(const Buf
 void NativeMetricsAggregation::update(Buffer &target, const d::DataChunk &batch) const {
     require(target && target->impl_->definition == identity(), "foreign native metrics buffer");
     auto &buffer = *target->impl_;
-    if (!buffer.updating) buffer.updating = std::make_unique<AggregateState>(impl_->database, impl_->definition.update);
-    if (!impl_->definition.input_columns) {
+    if (!buffer.updating) buffer.updating = std::make_unique<AggregateState>(impl_->database, impl_->programs.update);
+    if (!impl_->input_columns) {
         d::DataChunk carrier; carrier.InitializeEmpty({d::LogicalType::BOOLEAN});
         carrier.data[0].Reference(d::Value::BOOLEAN(true), d::count_t(batch.size()));
         carrier.SetCardinalityUnsafe(batch.size());
@@ -161,7 +167,7 @@ void NativeMetricsAggregation::merge(Buffer &target, const Buffer &source) const
 NativeMetricsAggregation::Row NativeMetricsAggregation::value(const Buffer &source) const {
     Row state = source ? export_state(source) : impl_->empty();
     d::Connection connection(*impl_->database);
-    auto plan = restore_native_task_plan(connection, decode_native_task_fragment(impl_->definition.result));
+    auto plan = restore_native_task_plan(connection, impl_->programs.result);
     require(plan.root->type == d::LogicalOperatorType::LOGICAL_PROJECTION && plan.root->children.size() == 1,
             "metric result program is not a native projection");
     auto &projection = plan.root->Cast<d::LogicalProjection>(); const auto bindings = projection.children[0]->GetColumnBindings();
@@ -176,12 +182,12 @@ NativeMetricsAggregation::Row NativeMetricsAggregation::export_state(const Buffe
 }
 NativeMetricsAggregation::Buffer NativeMetricsAggregation::import_state(const d::DataChunk &batch) const {
     require(batch.size() == 1, "a metric state receipt must contain one native row");
-    AggregateState state(impl_->database, impl_->definition.merge); state.add(batch);
+    AggregateState state(impl_->database, impl_->programs.merge); state.add(batch);
     auto result = create_buffer(); result->impl_->closed = state.snapshot(); return result;
 }
 NativeMetricsAggregation::Row NativeMetricsAggregation::read_state_file(const std::string &path) const {
     d::Connection connection(*impl_->database);
-    const auto fragment = decode_native_task_fragment(impl_->definition.merge);
+    const auto &fragment = impl_->programs.merge;
     NativeFileInput input; input.port = fragment.sources.at(0).port; input.locations = {path};
     auto root = restore_native_task(connection, fragment, {input});
     require(root->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && root->children.size() == 1,

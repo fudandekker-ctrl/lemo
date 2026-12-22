@@ -5,6 +5,7 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/protocol/metrics_programs.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include <duckdb/parser/parser.hpp>
@@ -53,6 +54,48 @@ CompletionInput completion_input(bool with_metrics=true) {
     input.result.identity=input.spec.identity;
     input.result.outputs={{0,"/contract-only/not-written/output/part.parquet",0,0}};
     return input;
+}
+
+TEST(MetricsPrograms, CheckedBasesPreserveCanonicalEncodingAndRejectWrongInputWidth) {
+    auto input = completion_input();
+    const auto &definition = input.spec.native_fragment->metrics.at(0).binding.definition;
+    const auto programs = decode_metrics_aggregation_programs(definition);
+    const auto update = make_task_computation_base(programs.update);
+    const auto merge = make_task_computation_base(programs.merge);
+    const auto result = make_task_computation_base(programs.result);
+    ASSERT_EQ(definition.input_columns, 0u);
+    EXPECT_EQ(programs.update.sources.at(0).schema.size(), 1u);
+    EXPECT_EQ(definition.update, encode_native_task_fragment(programs.update));
+    EXPECT_EQ(definition.merge, encode_native_task_fragment(programs.merge));
+    EXPECT_EQ(definition.result, encode_native_task_fragment(programs.result));
+    EXPECT_EQ(definition.identity, metrics_aggregation_identity(definition));
+    EXPECT_THROW(make_metrics_aggregation_definition(*update, *merge, *result, 2), std::invalid_argument);
+    EXPECT_TRUE(make_metrics_aggregation_definition(*update, *merge, *result, 0) == definition);
+}
+
+TEST(MetricsPrograms, RuntimeRejectsStaleIdentityBeforeUsingPrograms) {
+    auto input = completion_input();
+    auto definition = input.spec.native_fragment->metrics.at(0).binding.definition;
+    d::DuckDB database(nullptr);
+    const auto original = definition.identity;
+    definition.identity.front() = original.front() == '0' ? '1' : '0';
+    EXPECT_THROW(NativeMetricsAggregation(definition, database.instance), std::invalid_argument);
+    definition.identity = original;
+    NativeMetricsAggregation engine(std::move(definition), database.instance);
+    EXPECT_EQ(engine.identity(), original);
+}
+
+TEST(MetricsPrograms, MatchingDigestDoesNotPermitDifferentStateSchema) {
+    auto input = completion_input();
+    const auto &definition = input.spec.native_fragment->metrics.at(0).binding.definition;
+    auto result = decode_native_task_fragment(definition.result);
+    result.sources.at(0).schema.at(0).name = "foreign_state";
+    auto changed = definition;
+    changed.result = encode_native_task_fragment(result);
+    changed.identity = metrics_aggregation_identity(changed);
+    d::DuckDB database(nullptr);
+    EXPECT_THROW(NativeMetricsAggregation(changed, database.instance), std::invalid_argument);
+    EXPECT_NO_THROW(NativeMetricsAggregation(definition, database.instance));
 }
 
 TEST(MetricsCompletionContract, NoMetricsStillValidateTaskAndReceipt) {

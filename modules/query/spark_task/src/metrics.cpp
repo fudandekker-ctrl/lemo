@@ -1,4 +1,5 @@
 #include "lemo/spark_task/metrics.hpp"
+#include "lemo/protocol/metrics_programs.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/spark_task/input.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -63,20 +64,17 @@ NativeTaskSource source_for(const e::SparkPlan::Attributes &attributes, const st
     }
     return {port, identity, std::move(schema)};
 }
-std::string freeze(d::Connection &connection, d::unique_ptr<d::LogicalOperator> root,
-        const NativeTaskSource &source, const std::vector<std::string> &state_names = {}) {
+std::shared_ptr<const TaskComputationBase> freeze(d::Connection &connection, d::unique_ptr<d::LogicalOperator> root,
+        const NativeTaskSource &source, const Schema *state_output = nullptr) {
     NativeLogicalPlan plan; plan.root = std::move(root); plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    auto schema = metric_storage_schema(plan.types);
-    if (!state_names.empty()) {
-        require(schema.size() == state_names.size(), "metric state width differs from its frozen program");
-        for (size_t i = 0; i < schema.size(); ++i) schema[i].name = state_names[i];
-    }
+    // The update and merge programs have one state layout. Finalization still
+    // checks each serialized plan's width and types against that layout.
+    auto schema = state_output ? *state_output : metric_storage_schema(plan.types);
     // Metric results are positional. Their private schema cannot inherit
     // repeated display aliases from the enclosing Spark plan.
     for (const auto &field : schema) plan.names.emplace_back(field.name);
     auto fragment = serialize_native_fragment(connection, plan);
-    auto checked = finalize_native_task_fragment(fragment, {source}, std::move(schema));
-    return encode_native_task_fragment(checked->fragment());
+    return finalize_native_task_fragment(fragment, {source}, std::move(schema));
 }
 }
 MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning_connection,
@@ -135,10 +133,8 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     }
     auto update = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(), binder->GenerateTableIndex(), std::move(calls));
     update->children.push_back(std::move(child));
-    std::vector<std::string> state_names; for (auto state : states) state_names.push_back(state->name());
-    MetricsAggregationDefinition definition;
-    definition.update = freeze(connection, std::move(update), source, state_names);
     const auto state_source = source_for(states, "collect-metrics-state", 2, true);
+    auto update_base = freeze(connection, std::move(update), source, &state_source.schema);
     auto merge_child = compile_native_boundary_input(connection, states, state_source, *binder);
     merge_child->ResolveOperatorTypes(); const auto state_bindings = merge_child->GetColumnBindings();
     d::vector<d::unique_ptr<d::Expression>> combines;
@@ -152,7 +148,7 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     }
     auto merge = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(), binder->GenerateTableIndex(), std::move(combines));
     merge->children.push_back(std::move(merge_child));
-    definition.merge = freeze(connection, std::move(merge), state_source, state_names);
+    auto merge_base = freeze(connection, std::move(merge), state_source, &state_source.schema);
     auto result_child = compile_native_boundary_input(connection, states, state_source, *binder);
     result_child->ResolveOperatorTypes(); const auto result_bindings = result_child->GetColumnBindings();
     CatalystExpressionCompiler result_compiler(connection, c::AttributeSeq(results));
@@ -173,10 +169,8 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     }
     auto result = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(output));
     result->children.push_back(std::move(result_child));
-    definition.result = freeze(connection, std::move(result), state_source);
-    definition.input_columns = uint32_t(input.size());
-    definition.identity = metrics_aggregation_identity(definition);
-    validate_metrics_aggregation_definition(definition); return definition;
+    auto result_base = freeze(connection, std::move(result), state_source);
+    return make_metrics_aggregation_definition(*update_base, *merge_base, *result_base, uint32_t(input.size()));
 }
 namespace {
 class EngineMetricsBuffer final : public e::MetricsAggregateBuffer {

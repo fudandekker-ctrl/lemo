@@ -1,5 +1,4 @@
-#include "lemo/protocol/metrics.hpp"
-#include "lemo/protocol/native_fragment.hpp"
+#include "lemo/protocol/metrics_programs.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/common/fingerprint.hpp"
 namespace lemo {
@@ -8,22 +7,43 @@ std::string metrics_aggregation_identity(const MetricsAggregationDefinition &val
     return fingerprint_bytes(std::to_string(value.input_columns) + ":" + std::to_string(value.update.size()) + ":" + value.update +
         std::to_string(value.merge.size()) + ":" + value.merge + std::to_string(value.result.size()) + ":" + value.result).sha256;
 }
-void validate_metrics_aggregation_definition(const MetricsAggregationDefinition &value) {
-    if (value.identity.empty() || value.identity != metrics_aggregation_identity(value))
-        throw std::invalid_argument("metric aggregation definition digest mismatch");
+namespace {
+void check_program_budget(const MetricsAggregationDefinition &value) {
     if (value.update.size() + value.merge.size() + value.result.size() > 2 * 1024 * 1024 ||
         value.update.find("\nnative_metrics ") != std::string::npos || value.merge.find("\nnative_metrics ") != std::string::npos ||
         value.result.find("\nnative_metrics ") != std::string::npos)
         throw std::invalid_argument("metric program budget or nested metric program");
-    auto update = decode_native_task_fragment(value.update);
-    auto merge = decode_native_task_fragment(value.merge);
-    auto result = decode_native_task_fragment(value.result);
+}
+void check_program_schemas(const NativeTaskFragment &update, const NativeTaskFragment &merge,
+        const NativeTaskFragment &result, uint32_t input_columns) {
     if (!update.metrics.empty() || !merge.metrics.empty() || !result.metrics.empty() || is_native_region(update) || is_native_region(merge) || is_native_region(result) ||
         update.sources.size() != 1 || merge.sources.size() != 1 || result.sources.size() != 1 ||
-        update.sources[0].schema.size() != (value.input_columns ? value.input_columns : 1) ||
+        update.sources[0].schema.size() != (input_columns ? input_columns : 1) ||
         update.output_schema != merge.output_schema || merge.sources[0].schema != update.output_schema ||
         result.sources[0].schema != update.output_schema)
         throw std::invalid_argument("metric aggregation program schemas or source roles differ");
+}
+} // namespace
+
+MetricsAggregationDefinition make_metrics_aggregation_definition(const TaskComputationBase &update,
+        const TaskComputationBase &merge, const TaskComputationBase &result, uint32_t input_columns) {
+    MetricsAggregationDefinition value{{}, update.encoded_fragment(), merge.encoded_fragment(), result.encoded_fragment(), input_columns};
+    check_program_budget(value);
+    check_program_schemas(update.fragment(), merge.fragment(), result.fragment(), input_columns);
+    value.identity = metrics_aggregation_identity(value);
+    return value;
+}
+MetricsAggregationPrograms decode_metrics_aggregation_programs(const MetricsAggregationDefinition &value) {
+    if (value.identity.empty() || value.identity != metrics_aggregation_identity(value))
+        throw std::invalid_argument("metric aggregation definition digest mismatch");
+    check_program_budget(value);
+    MetricsAggregationPrograms programs{decode_native_task_fragment(value.update),
+        decode_native_task_fragment(value.merge), decode_native_task_fragment(value.result)};
+    check_program_schemas(programs.update, programs.merge, programs.result, value.input_columns);
+    return programs;
+}
+void validate_metrics_aggregation_definition(const MetricsAggregationDefinition &value) {
+    (void)decode_metrics_aggregation_programs(value);
 }
 std::vector<TaskMetricsBinding> task_metrics_bindings(const NativeTaskFragment &fragment) {
     std::vector<TaskMetricsBinding> result;
