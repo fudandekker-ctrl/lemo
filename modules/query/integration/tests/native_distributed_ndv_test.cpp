@@ -141,13 +141,41 @@ NativeRDDExecution compile(const TableDefinition &fixed, Layout layout, size_t o
     return std::move(out.value());
 }
 
-// Production placement may legally reuse a free Worker. Require both
-// endpoints for this fixture's initial map attempts, leaving the registry
-// responsible for capacity, and keep recovery placement unconstrained.
-bool initial_map_worker(const std::vector<Endpoint> &endpoints, const SchedulingWorker &worker,
-                        const TaskIdentity &id, uint32_t result_stage) {
-    return id.stage_id == result_stage || id.attempt_id ||
-           worker.endpoint.str() == endpoints.at(id.task_id % endpoints.size()).str();
+// Spread only the first successful reservation for each map. A busy
+// Worker can reject admission *after* reservation. The scheduler then
+// releases it and may require another endpoint for the same attempt ID.
+SchedulingHooks spread_maps(test::RegisteredWorkers &cluster, const std::vector<Endpoint> &endpoints,
+                            uint32_t result_stage) {
+    auto hooks = cluster.scheduling();
+    auto placed = std::make_shared<std::set<uint32_t>>();
+    hooks.reserve = [reserve = hooks.reserve, placed, endpoints, result_stage](
+            const SchedulingWorker &worker, const TaskIdentity &id) {
+        if (id.stage_id == result_stage || id.attempt_id || placed->count(id.task_id))
+            return reserve(worker, id);
+        if (worker.endpoint.str() != endpoints.at(id.task_id % endpoints.size()).str() || !reserve(worker, id))
+            return false;
+        placed->insert(id.task_id);
+        return true;
+    };
+    return hooks;
+}
+
+TEST(DistributedNdv, MapPlacementAllowsBusyReselectionWithSameAttempt) {
+    Directory directory;
+    test::FixtureWorkers workers(directory.path);
+    const auto endpoints = workers.endpoints();
+    test::RegisteredWorkers cluster(endpoints);
+    auto hooks = spread_maps(cluster, endpoints, 1);
+    auto nodes = hooks.discover();
+    ASSERT_EQ(nodes.size(), 2u);
+    if (nodes.front().endpoint.str() != endpoints.front().str()) std::swap(nodes[0], nodes[1]);
+    const TaskIdentity map{"ndv-placement", 0, 0, 0};
+    EXPECT_FALSE(hooks.reserve(nodes[1], map));
+    ASSERT_TRUE(hooks.reserve(nodes[0], map));
+    hooks.release(nodes[0], map);
+    ASSERT_TRUE(hooks.reserve(nodes[1], map));
+    hooks.release(nodes[1], map);
+    directory.success = !testing::Test::HasFailure();
 }
 
 void verify(Layout layout, bool retry = false, bool all_null = false) {
@@ -179,13 +207,13 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     ASSERT_TRUE(partial.format_version == 3 || partial.state_codec);
     test::FixtureWorkers workers(directory.path);
     const auto endpoints = workers.endpoints();
-    SchedulingHooks hooks;
+    test::RegisteredWorkers cluster(endpoints);
+    auto hooks = spread_maps(cluster, endpoints, plan.result_stage);
     fs::path victim_root;
     bool removed = false;
     const auto victim = maps.tasks.front().id;
-    hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
-        if (!initial_map_worker(endpoints, worker, id, plan.result_stage)) return false;
-        if (!retry) return true;
+    if (retry) hooks.reserve = [&, reserve = hooks.reserve](const SchedulingWorker &worker, const TaskIdentity &id) {
+        if (!reserve(worker, id)) return false;
         if (id.stage_id == maps.id && id.task_id == victim && !id.attempt_id) {
             const auto root = directory.path / (worker.endpoint.str() == endpoints.front().str() ? "worker-a" : "worker-b");
             victim_root = root / ("session-" + worker.incarnation) / "tasks" / remote_task_key(id);
@@ -197,7 +225,7 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
         }
         return true;
     };
-    test::RegisteredCoordinator coordinator(directory.path / "job", endpoints, {}, hooks);
+    test::MetadataCoordinator coordinator(directory.path / "job", {}, std::move(hooks), cluster.scheduler());
     const auto result = coordinator.execute(plan);
     ASSERT_EQ(removed, retry);
     std::map<uint32_t, uint32_t> selected;
@@ -427,9 +455,15 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
     EXPECT_FALSE(budget.charge(start + 1101ms, 1, 1));
 }
 
-MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle) {
-    const auto base = client.create(table, "create-ndv", {{1, "other", {TypeKind::BigInt}, true},
-                                                         {2, "k", {TypeKind::BigInt}, true}});
+MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle,
+                        const Schema &schema, uint64_t rows_per_file,
+                        const std::function<std::string(uint32_t)> &projection) {
+    const auto base = client.create(table, "create-ndv", schema);
+    std::string ids;
+    for (const auto &field : schema) {
+        if (!ids.empty()) ids += ",";
+        ids += field.name + ":" + std::to_string(field.id);
+    }
     const MetadataWrite write{table, "append-ndv", "append-ndv", base.table_id, base.metadata,
                               false, base.schema_id, base.schema};
     client.begin(write);
@@ -440,12 +474,11 @@ MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, Duck
         MetadataFile attempt{write.query, 0, task, 0, path.string()};
         client.record_partition_attempt(write, attempt, "fixture-worker", {}, {}, 5000, {});
         fs::create_directories(folder);
-        oracle.query("COPY (SELECT 1::BIGINT AS other, CASE WHEN i%4<>0 THEN i+" +
-                     std::to_string(task * 4) + " END AS k FROM range(8) t(i)) TO " + sql_string(path.string()) +
-                     " (FORMAT PARQUET, FIELD_IDS {other:1,k:2})");
+        oracle.query("COPY (" + projection(task) + ") TO " + sql_string(path.string()) +
+                     " (FORMAT PARQUET, FIELD_IDS {" + ids + "})");
         auto file = attempt;
         const auto fingerprint = fingerprint_local_file(path);
-        file.rows = 8;
+        file.rows = rows_per_file;
         file.bytes = fingerprint.bytes;
         file.sha256 = fingerprint.sha256;
         client.record_partition_attempt(write, attempt, "fixture-worker", {}, {file}, 5000, {});
@@ -453,6 +486,14 @@ MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, Duck
     }
     client.seal(write, files);
     return client.commit(write);
+}
+
+MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle) {
+    return seed_files(client, table, oracle, {{1, "other", {TypeKind::BigInt}}, {2, "k", {TypeKind::BigInt}}},
+        8, [](uint32_t task) {
+            return "SELECT 1::BIGINT AS other, CASE WHEN i%4<>0 THEN i+" +
+                   std::to_string(task * 4) + " END AS k FROM range(8) t(i)";
+        });
 }
 
 TEST(DistributedNdv, MasterCancellationDrainsPlanningBeforeReturningPin) {
@@ -554,6 +595,55 @@ TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates
     directory.success = !testing::Test::HasFailure();
 }
 
+struct RegisteredPair {
+    WorkerServer first, second;
+    std::unique_ptr<WorkerRegistration> a, b;
+    RegisteredPair(const fs::path &root, const Endpoint &address)
+        : first({"127.0.0.1", 0}, "127.0.0.1", root / "a"),
+          second({"127.0.0.1", 0}, "127.0.0.1", root / "b") {
+        for (auto *worker : {&first, &second}) {
+            worker->set_cluster_registration("");
+            worker->start();
+        }
+        a = std::make_unique<WorkerRegistration>(address, first, 100);
+        b = std::make_unique<WorkerRegistration>(address, second, 100);
+    }
+    bool ready(ClusterClient &frontend) {
+        return eventually([&] {
+            const auto members = frontend.call<wire::MembersResponse>(wire::Empty{}, &wire::Cluster::Stub::Members);
+            return members.members_size() == 2 && members.members(0).state() == "alive" && members.members(1).state() == "alive";
+        });
+    }
+};
+
+void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQuery &query,
+                 const std::string &mode, const fs::path &output, DuckDBExecutor &oracle,
+                 const std::string &expected, uint64_t rows, std::string &baseline, std::string &id) {
+    const auto started = std::chrono::steady_clock::now();
+    id = frontend.submit_plan(2, "postgres", query);
+    ASSERT_TRUE(eventually([&] {
+        auto status = frontend.wait_query(id, 500);
+        return status.state != "queued" && status.state != "running";
+    }));
+    const auto result = frontend.query_artifact(id);
+    ASSERT_EQ(result.state(), "succeeded") << result.detail();
+    std::cout << mode << " foreground_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count() << std::endl;
+    const auto live = frontend.observe();
+    std::string plan;
+    for (const auto &entry : live.queries())
+        if (entry.id() == id) plan = entry.execution_plan();
+    ASSERT_FALSE(plan.empty());
+    if (baseline.empty()) baseline = plan;
+    EXPECT_EQ(plan, baseline);
+    NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
+    frontend.release_query(id);
+    const auto actual = "SELECT * FROM read_parquet(" + sql_string(output.string()) + ")";
+    EXPECT_EQ(oracle.query(actual).rows, rows);
+    EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
+    EXPECT_EQ(oracle.query("(" + expected + ") EXCEPT ALL (" + actual + ")").rows, 0u);
+}
+
 TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     Directory directory;
     ServiceProcess metadata_service;
@@ -586,45 +676,16 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
         ServiceProcess master;
         const auto address = master.launch(log, "coordinator=", command);
         ClusterClient frontend(address, 5000);
-        WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", root / "a"), second({"127.0.0.1", 0}, "127.0.0.1", root / "b");
-        for (auto *worker : {&first, &second}) {
-            worker->set_cluster_registration("");
-            worker->start();
-        }
-        WorkerRegistration a(address, first, 100), b(address, second, 100);
-        ASSERT_TRUE(eventually([&] {
-            const auto members = frontend.call<wire::MembersResponse>(wire::Empty{}, &wire::Cluster::Stub::Members);
-            return members.members_size() == 2 && members.members(0).state() == "alive" && members.members(1).state() == "alive";
-        }));
+        RegisteredPair workers(root, address);
+        ASSERT_TRUE(workers.ready(frontend));
         const auto source = frontend.read_context("postgres", {"data"}).at(0);
         auto query = rewrite_files_query(source);
         test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
         const auto run = [&](const std::string &name) {
-            const auto started = std::chrono::steady_clock::now();
-            const auto id = frontend.submit_plan(2, "postgres", query);
-            ASSERT_TRUE(eventually([&] {
-                auto status = frontend.wait_query(id, 500);
-                return status.state != "queued" && status.state != "running";
-            }));
-            const auto result = frontend.query_artifact(id);
-            ASSERT_EQ(result.state(), "succeeded") << result.detail();
-            std::cout << mode << " foreground_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - started).count() << std::endl;
-            const auto live = frontend.observe();
-            std::string plan;
-            for (const auto &entry : live.queries())
-                if (entry.id() == id) plan = entry.execution_plan();
-            ASSERT_FALSE(plan.empty());
-            if (baseline.empty()) baseline = plan;
-            EXPECT_EQ(plan, baseline);
-            const auto output = root / name;
-            NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
-            frontend.release_query(id);
-            const auto actual = "SELECT * FROM read_parquet(" + sql_string(output.string()) + ")";
+            std::string id;
             const auto expected = "SELECT k FROM read_parquet([" + sql_string(read.files.at(0)) + "," +
                                   sql_string(read.files.at(1)) + "])";
-            EXPECT_EQ(oracle.query(actual).rows, 16u);
-            EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
+            verify_read(frontend, address, query, mode, root / name, oracle, expected, 16, baseline, id);
         };
         const auto logged = [&](const std::string &reason) {
             std::ifstream lines(log);
@@ -726,6 +787,171 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     directory.success = !testing::Test::HasFailure();
 }
 
+TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    struct Profile {
+        std::string name, expression;
+        uint64_t non_null, distinct;
+    };
+    // The two files share all sparse keys. A different column has a hot
+    // constant in the first 7800 rows and a unique tail in the second file.
+    const std::vector<Profile> profiles{
+        {"low_card", "i % 4", 8192, 4},
+        {"sparse_keys", "(i % 4096) * 1000003", 8192, 4096},
+        {"hot_key", "CASE WHEN i < 7800 THEN 0 ELSE i END", 8192, 393},
+        {"mostly_null", "CASE WHEN i % 32 = 0 THEN (i // 32) % 64 END", 256, 64},
+        {"constant_key", "42::BIGINT", 8192, 1},
+        {"all_null", "NULL::BIGINT", 0, 0}};
+    Schema schema;
+    std::vector<uint32_t> fields;
+    std::string projection;
+    for (const auto &profile : profiles) {
+        fields.push_back(static_cast<uint32_t>(fields.size() + 1));
+        schema.push_back({fields.back(), profile.name, {TypeKind::BigInt}});
+        if (!projection.empty()) projection += ", ";
+        projection += profile.expression + " AS " + profile.name;
+    }
+    const auto head = seed_files(client, table, oracle, schema, 4096, [&](uint32_t task) {
+        return "SELECT " + projection + " FROM range(" + std::to_string(task * 4096) + "," +
+               std::to_string((task + 1) * 4096) + ") t(i)";
+    });
+    const auto read = client.begin_read_transaction(table, "distribution-proof", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 2u);
+    const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
+                      sql_string(read.files.back()) + "])";
+    const auto lookup = [&] { return client.lookup_ndv(read, ndv_engine_version(), fields, 1000); };
+    std::string one_plan, all_plan;
+    for (const std::string mode : {"disabled", "cold", "both"}) {
+        const auto root = directory.path / mode;
+        fs::create_directories(root);
+        const auto log = root / "master.log";
+        ServiceProcess master;
+        const auto address = master.launch(log, "coordinator=", {
+            master_binary, "master", "127.0.0.1:0", (root / "master").string(),
+            "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+            "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", "100",
+            "--master-ndv-observation-enabled", mode == "disabled" ? "off" : "on",
+            "--master-auto-ndv-enabled", mode == "both" ? "on" : "off"});
+        ClusterClient frontend(address, 5000);
+        RegisteredPair workers(root, address);
+        ASSERT_TRUE(workers.ready(frontend));
+        const auto all = rewrite_files_query(frontend.read_context("postgres", {"data"}).at(0));
+        auto one = all;
+        test::query_outputs(one, {{"low_card", test::query_column(one, 1, "low_card")}});
+        struct Trial {
+            std::string id, name;
+            size_t columns, hits;
+        };
+        std::vector<Trial> trials;
+        const auto run = [&](bool batch, size_t hits, const std::string &name) {
+            Trial trial{"", mode + "-" + name, batch ? fields.size() : 1u, hits};
+            verify_read(frontend, address, batch ? all : one, trial.name, root / (name + ".parquet"), oracle,
+                        (batch ? "SELECT *" : "SELECT low_card") + from, 8192,
+                        batch ? all_plan : one_plan, trial.id);
+            trials.push_back(trial);
+        };
+        const auto initial = lookup();
+        ASSERT_TRUE(initial && initial->empty());
+        ASSERT_NO_FATAL_FAILURE(run(false, 0, "single"));
+        if (mode == "both") {
+            ASSERT_TRUE(eventually([&] {
+                const auto first = lookup();
+                return first && first->size() == 1 && first->count(1);
+            }));
+        }
+        ASSERT_NO_FATAL_FAILURE(run(true, mode == "both" ? 1 : 0, "batch"));
+        if (mode == "both") {
+            ASSERT_TRUE(eventually([&] {
+                const auto full = lookup();
+                return full && full->size() == fields.size();
+            }));
+            for (int round = 1; round <= 5; ++round) {
+                const bool batch_first = round % 2 == 0;
+                for (const bool batch : {batch_first, !batch_first}) {
+                    ASSERT_NO_FATAL_FAILURE(run(batch, batch ? fields.size() : 1,
+                        std::string(batch ? "warm-batch-" : "warm-single-") + std::to_string(round)));
+                }
+            }
+        }
+        ASSERT_TRUE(master.stop());
+        const auto cached = lookup();
+        ASSERT_TRUE(cached);
+        ASSERT_EQ(cached->size(), mode == "both" ? fields.size() : 0u);
+        std::ifstream logs(log);
+        ASSERT_TRUE(logs);
+        std::vector<std::string> events;
+        for (std::string line; std::getline(logs, line);)
+            if (line.find("\"event\":\"ndv_lookup\"") != line.npos ||
+                line.find("\"event\":\"ndv_observation\"") != line.npos)
+                events.push_back(line);
+        if (mode == "disabled") {
+            EXPECT_TRUE(events.empty());
+            continue;
+        }
+        for (const auto &trial : trials) {
+            SCOPED_TRACE(trial.name);
+            size_t summaries = 0;
+            std::set<uint32_t> observed;
+            for (const auto &line : events) {
+                if (line.find("\"request_id\":\"" + trial.id + "\"") == line.npos) continue;
+                if (line.find("\"event\":\"ndv_lookup\"") != line.npos) {
+                    ++summaries;
+                    EXPECT_NE(line.find("\"eligible\":" + std::to_string(trial.columns) + ","), line.npos);
+                    EXPECT_NE(line.find("\"selected\":" + std::to_string(trial.columns) + ","), line.npos);
+                    EXPECT_NE(line.find("\"requests\":1,"), line.npos);
+                    EXPECT_NE(line.find("\"hits\":" + std::to_string(trial.hits) + ","), line.npos);
+                    EXPECT_NE(line.find("\"lookup_ns\":"), line.npos);
+                    std::cout << "ndv_trial " << trial.name << " " << line << std::endl;
+                    continue;
+                }
+                for (uint32_t id = 1; id <= trial.columns; ++id) {
+                    if (line.find("\"field_id\":" + std::to_string(id) + ",") == line.npos) continue;
+                    EXPECT_TRUE(observed.insert(id).second);
+                    if (id <= trial.hits) {
+                        EXPECT_NE(line.find("\"reason\":\"hit\""), line.npos);
+                        EXPECT_NE(line.find("\"approx_ndv\":" + std::to_string(cached->at(id).estimate) + "}"), line.npos);
+                    } else {
+                        EXPECT_NE(line.find("\"reason\":\"missing\""), line.npos);
+                        EXPECT_EQ(line.find("approx_ndv"), line.npos);
+                    }
+                }
+            }
+            EXPECT_EQ(summaries, 1u);
+            EXPECT_EQ(observed.size(), trial.columns);
+        }
+    }
+    const auto cached = lookup();
+    ASSERT_TRUE(cached);
+    for (const auto id : fields) {
+        const auto &profile = profiles.at(id - 1);
+        SCOPED_TRACE(profile.name);
+        const auto sample = cached->at(id);
+        EXPECT_EQ(sample.rows, 8192u);
+        EXPECT_EQ(sample.non_null, profile.non_null);
+        const auto &column = profile.name;
+        const auto result = oracle.query("SELECT count(" + column + "), count(DISTINCT " + column +
+            "), approx_count_distinct(" + column + ")" + from, [&](duckdb_data_chunk raw) {
+                auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);
+                EXPECT_EQ(chunk.GetValue(0, 0).GetValue<uint64_t>(), profile.non_null);
+                const auto exact = chunk.GetValue(1, 0).GetValue<uint64_t>();
+                EXPECT_EQ(exact, profile.distinct);
+                EXPECT_EQ(chunk.GetValue(2, 0).GetValue<uint64_t>(), sample.estimate);
+                const auto error = std::max(exact, sample.estimate) - std::min(exact, sample.estimate);
+                std::cout << "ndv_profile " << column << " non_null=" << sample.non_null << " exact=" << exact
+                          << " estimate=" << sample.estimate << " abs_error=" << error << std::endl;
+                return true;
+            });
+        EXPECT_EQ(result.rows, 1u);
+    }
+    client.commit_read_transaction(table, read.transaction_id);
+    directory.success = !testing::Test::HasFailure();
+}
+
 TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
     Directory directory;
     ServiceProcess process;
@@ -806,11 +1032,9 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
             throw std::runtime_error("lost NDV input identity");
         auto built = compile(fixed, Layout::Whole, ordinal);
         const auto endpoints = workers.endpoints();
-        SchedulingHooks hooks;
-        hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
-            return initial_map_worker(endpoints, worker, id, built.query.result_stage);
-        };
-        test::RegisteredCoordinator coordinator(directory.path / "job", endpoints, {}, hooks);
+        test::RegisteredWorkers cluster(endpoints);
+        auto hooks = spread_maps(cluster, endpoints, built.query.result_stage);
+        test::MetadataCoordinator coordinator(directory.path / "job", {}, std::move(hooks), cluster.scheduler());
         coordinator.attach_lifecycle(scope);
         cancel();
         const auto result = coordinator.execute(built.query);
