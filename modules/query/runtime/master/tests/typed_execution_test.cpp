@@ -1390,6 +1390,17 @@ int main() {
             require(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
                     required_task_protocol(bound) == lemo::current_task_protocol,
                     "saved plan lost the fixed partition specification before task binding");
+            auto redirected = restored->plan();
+            auto &redirected_output = *std::find_if(redirected.stages.begin(), redirected.stages.end(),
+                [&](const auto &stage) { return stage.id == restored_stage->id; })->table_output;
+            redirected_output.destination = "/warehouse/table/data/another-operation";
+            const auto revised = make_plan_snapshot(std::move(redirected), "partition-plan", restored);
+            const auto next_base = revised->task_base(restored_stage->id, task.native_variant);
+            const auto next_task = next_base->bind(task, {"partition-plan", restored_stage->id, task.id, 0}, "/partition-plan");
+            require(next_base != restored->task_base(restored_stage->id, task.native_variant) &&
+                    next_task.table_output && next_task.table_output->destination == "/warehouse/table/data/another-operation" &&
+                    bound.table_output->destination == "/warehouse/table/data/partition-plan",
+                    "snapshot reused a stale table action or changed an in-flight binding");
             auto missing_spec = encoded;
             const auto spec_line = missing_spec.find("\npartition_spec 1 ");
             require(spec_line != std::string::npos, "saved plan did not encode its fixed specification");

@@ -919,6 +919,33 @@ TEST(NativeJob, PartitionedSavedPlanRecovery) {
     partitioned_saved_plan_contract(true,true);
 }
 
+TEST(NativeJob, AdaptiveAdmissionLooksUpEachVariantOnceAndChecksEveryTask) {
+    auto plan = test::native_shuffle_tasks({"a", "b", "c", "d"}, 2);
+    auto &stage = plan.stages.front();
+    ASSERT_EQ(stage.tasks.size(), 4u);
+    stage.native_variants.push_back(*stage.native_fragment);
+    stage.tasks[1].native_variant = stage.tasks[3].native_variant = 1;
+    const auto snapshot = make_plan_snapshot(std::move(plan), "variant-admission");
+    const auto &candidate = snapshot->plan().stages.front();
+    for (const bool reject_last : {false, true}) {
+        detail::StageTaskBases bases;
+        std::vector<uint32_t> lookups, checked;
+        const bool admitted = detail::admit_adaptive_stage(candidate, snapshot->query(), bases,
+            [&](uint32_t id, uint32_t variant) {
+                lookups.push_back(variant);
+                return snapshot->task_base(id, variant);
+            }, [&](const TaskSpec &spec) {
+                const auto id = spec.identity.task_id;
+                checked.push_back(id);
+                EXPECT_EQ(spec.computation_base, snapshot->task_base(candidate.id, id % 2)->computation());
+                return !reject_last || id != 3;
+            });
+        EXPECT_EQ(admitted, !reject_last);
+        EXPECT_EQ(lookups, (std::vector<uint32_t>{0, 1}));
+        EXPECT_EQ(checked, (std::vector<uint32_t>{0, 1, 2, 3}));
+    }
+}
+
 TEST(NativeJob, SourceGraphInstallation) {
     source_graph_installation();
 }

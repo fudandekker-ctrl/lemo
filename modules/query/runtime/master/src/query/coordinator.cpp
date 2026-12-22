@@ -528,7 +528,7 @@ struct NetworkCoordinator::Impl {
         };
         std::set<uint32_t> versioned_scan_producers;
         auto broadcast_budget=std::make_shared<master_detail::BroadcastDescriptionBudget>();
-        std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
+        detail::StageTaskBases task_bases;
         const auto compatible_partition_revision=[&](uint32_t stage_id,const PartitionScanInput &scan)->bool {
             if(active_plan==preparation_plan)return true;
             if(!scan.domain || scan.domain->blocks.empty())return false;
@@ -851,40 +851,18 @@ struct NetworkCoordinator::Impl {
         const bool source_controls_replanning = materialization_observer && materialization_observer->source_controls_replanning();
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_state;
-        const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate, auto &candidate_bases,
-                auto &admitted_computations) {
-                    check_cancelled();
-                    for(const auto stage_id:candidate.revised_stages) {
-                        const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
-                            [&](const auto &stage){return stage.id==stage_id;});
-                        check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
-                        const auto previous=std::find_if(plan().stages.begin(),plan().stages.end(),
-                            [&](const auto &stage){return stage.id==stage_id;});
-                        for(const auto &task:revised->tasks) {
-                            auto &base=candidate_bases[{revised->id,task.native_variant}];
-                            // Task domains change independently of computation. Reuse
-                            // only an exactly identical fragment and table action.
-                            const bool same_computation=previous!=plan().stages.end() &&
-                                task.native_variant<=previous->native_variants.size() &&
-                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(*previous,task)) &&
-                                bool(revised->table_output)==bool(previous->table_output) &&
-                                (!revised->table_output || (revised->table_output->port==previous->table_output->port &&
-                                    revised->table_output->schema==previous->table_output->schema &&
-                                    revised->table_output->storage_schema==previous->table_output->storage_schema &&
-                                    revised->table_output->preserve_input_file==previous->table_output->preserve_input_file &&
-                                    revised->table_output->destination==previous->table_output->destination &&
-                                    revised->table_output->identity_partition_source==previous->table_output->identity_partition_source &&
-                                    revised->table_output->partition_spec==previous->table_output->partition_spec &&
-                                    revised->table_output->upload_registry==previous->table_output->upload_registry &&
-                                    revised->table_output->count_matched_rows==previous->table_output->count_matched_rows));
-                            if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
-                                base=candidate.snapshot->task_base(revised->id,task.native_variant);
-                            }
-                            const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
-                            if(!task_scheduler->supports_task(spec))return false;
-                        }
-                    }
-                    return true;
+        const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate, auto &candidate_bases) {
+            check_cancelled();
+            for (const auto stage_id : candidate.revised_stages) {
+                const auto revised = std::find_if(candidate.plan().stages.begin(), candidate.plan().stages.end(),
+                    [&](const auto &stage) { return stage.id == stage_id; });
+                check(revised != candidate.plan().stages.end(), "adaptive revised stage missing");
+                if (!detail::admit_adaptive_stage(*revised, query, candidate_bases,
+                        [&](uint32_t id, uint32_t variant) { return candidate.snapshot->task_base(id, variant); },
+                        [&](const TaskSpec &spec) { return task_scheduler->supports_task(spec); }))
+                    return false;
+            }
+            return true;
         };
         const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared, auto &candidate_bases,
                 const AdaptivePlanState::CurrentMaterialization &current_sources,
@@ -963,13 +941,12 @@ struct NetworkCoordinator::Impl {
                             it=candidate_bases.erase(it);
                         else ++it;
                     }
-                    std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
                     const auto proposed = candidate->decision.snapshot;
                     const auto candidate_job = candidate->native_job;
                     const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
                     auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
                         [&](const AdaptivePlanRevision &revision) {
-                            return admit_adaptive_candidate(revision, candidate_bases, admitted_computations) &&
+                            return admit_adaptive_candidate(revision, candidate_bases) &&
                                 materialization_observer->validate_source_revision(base,revision.snapshot);
                         });
                     const auto tasks_before = find_stage(id).tasks.size();
@@ -1147,10 +1124,9 @@ struct NetworkCoordinator::Impl {
             };
             check_cancelled();
             auto candidate_bases=task_bases;
-            std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
             auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
                 physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
-                    return admit_adaptive_candidate(candidate, candidate_bases, admitted_computations);
+                    return admit_adaptive_candidate(candidate, candidate_bases);
                 }, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {

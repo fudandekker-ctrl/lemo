@@ -235,6 +235,8 @@ TaskSet 发送线程仍先创建独立 Attempt 快照并执行原规范化，通
 
 Master 在逻辑 Task 的首次请求准备中，通过 `StageTaskBase::bind_without_inputs` 取得身份、共享计算定义、端口、分区参数及表写入意图，随后由 Coordinator 按当前固定来源、选中输出、Shuffle 读取或缓存分区补齐实际输入。该准备骨架的端口索引仍指向原 PlanTask 输入，缺少输入时不是完整可派发 TaskSpec；必须在补齐后沿原入口规范化、校验和派发。完整 `bind` 继续生成占位输入，供验证、能力判断、统计及输出验收使用。两种入口共用 Stage/variant 校验和合同组装，不先构造输入再清空，不增加缓存或 wire 字段。
 
+AQE 修订时，[候选快照](../../modules/query/plan/src/validation_build.inc)按 Stage 和变体核对原生片段及表写入定义，完全一致时才复用已有计算基座。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 准入普通修订和来源重规划时，每个修订 Stage 的每种实际使用的变体只从候选快照取得一次基座，仍逐 Task 绑定并核对 Worker 能力。候选未安装时，当前计划及其派发基座保持不变。
+
 这项整理仅移除首次准备时随后被覆盖的路径、URI、范围及读取 Schema 组装；TaskSet 原有准备快照、Attempt 独立请求、原身份重发、Worker 能力适配、选中输出保活、预算和取消/失败清理均保持原边界。对照固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`：公共 taskBinary 与分区 Task 分开，准备失败终止原 Stage；已读 DAGSchedulerSuite 的 unserializable task、trivial job failure/cancellation 和 SPARK-5259 依赖注册断言，不引入 JVM 广播或更改本项目恢复状态机。`typed_execution` 增加源/选中输入的准备与完整绑定等价、不同 Attempt、源范围/空槽/读取 Schema 及未绑定拒绝断言；`native_job` 的表分区保存场景补充表写合同等价断言。源码已修改，未编译、未运行本项目或上游测试，不宣称实际性能收益。
 
 `task_definition_reuse` 默认开启，通过注册快照中的 `task_definition_protocol` 及精确注册关系已安装状态选择协议；关闭、旧能力或自定义 Backend 仍沿原完整请求。NetworkSchedulerBackend 拥有查询私有的有界定义描述和驻留提示，异步客户端合并同 Worker 注册代/Stage/定义的首发；首次完整提交顺带尝试驻留，无预安装往返。描述最多256份、按 wire×128+64KiB 总计不超过32MiB；提示最多1024项，等待者仍由原派发计数和完整字节计费约束。超出本地描述预算直接使用完整请求，不积累无界提示。
