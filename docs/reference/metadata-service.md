@@ -59,7 +59,7 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 受管 HDFS 上传通过 `RegisterAttemptUploads` 登记已派发 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分区上传可登记多个连续编号的文件，未分区原生上传只能登记与根 URI 相同的单个文件。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。原生 CREATE 成功后，Worker 先调用 `BindAttemptUploadInode` 再发送数据。单文件关闭回执在同一事务中核对 inode 绑定和原登记指纹，并将候选交给既有胜负处理。未知关闭的落选候选进入持久核验流程。
 
-S3 上传复用同一 `RegisterAttemptUploads` 清单和关闭/胜负处理；S3 不绑定 inode。元信息与 Parquet 位于独占未版本化前缀，HEAD/条件 Range 固定对象身份，GC 使用条件 DELETE。限制及凭证/端点要求统一见[S3 warehouse](../guides/tables/internal.md#s3-内表-warehouse)。
+受管 S3 的单文件和分区上传都必须在 PUT 前通过 `RegisterAttemptUploads` 登记逐文件清单。关闭时核对完整清单、大小和摘要，无需 HDFS inode。HDFS 写入后端配置不参与 S3 上传登记和 Worker 准入。元信息与 Parquet 位于独占未版本化前缀，HEAD/条件 Range 固定对象身份，GC 使用条件 DELETE。限制及凭证/端点要求统一见[S3 warehouse](../guides/tables/internal.md#s3-内表-warehouse)。
 
 ## 内表维护接口
 

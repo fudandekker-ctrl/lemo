@@ -109,6 +109,8 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
                 require(compatible,"unsupported table storage type adaptation");
             }
         }
+        if(table.destination.rfind("s3://",0)==0)
+            require(!table.upload_registry.empty(),"managed S3 output requires an upload registry");
         if(!table.upload_registry.empty())
             require((table.destination.rfind("hdfs://",0)==0 || table.destination.rfind("s3://",0)==0) &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,

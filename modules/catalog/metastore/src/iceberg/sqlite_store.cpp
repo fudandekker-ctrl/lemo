@@ -1473,9 +1473,11 @@ Status SqliteStore::close_single_file_attempt(const CommitContext &ctx, const Ob
                 "WHERE u.catalog=? AND u.root=? AND u.path=?");
             planned.bind(1, catalog_); planned.bind(2, file.path); planned.bind(3, file.path);
             const bool registered = planned.next();
+            const bool s3 = file.path.starts_with("s3://");
+            if (s3 && !registered) return ValidationFailed("S3 close requires a registered upload");
             if (registered && (planned.integer(0) != file.bytes || planned.text(1) != file.sha256 ||
-                               planned.text(2).empty()))
-                return ValidationFailed("closed file differs from the registered native upload");
+                               (!s3 && planned.text(2).empty())))
+                return ValidationFailed("closed file differs from the registered upload");
             ICEBERG_RETURN_UNEXPECTED(record_attempt(ctx, file.path, worker, file.bytes, file.sha256));
             if (registered) {
                 Statement transferred(db_, "UPDATE ice_partition_uploads SET done=1 WHERE catalog=? AND path=?");
@@ -1495,6 +1497,8 @@ Status SqliteStore::close_partition_attempt(const CommitContext &ctx,std::string
                 return ValidationFailed("partition Attempt inventory changed");
             Statement planned(db_,"SELECT count(*) FROM ice_partition_uploads WHERE catalog=? AND root=?");
             planned.bind(1,catalog_);planned.bind(2,root);planned.next();
+            if (!planned.integer(0) && root.starts_with("s3://"))
+                return ValidationFailed("S3 close requires a registered upload");
             if(planned.integer(0)) {
                 if(planned.integer(0)!=static_cast<int64_t>(files.size()))
                     return ValidationFailed("closed inventory does not match registered uploads");

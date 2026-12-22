@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "../src/task_activity.hpp"
+#include "../src/table_write.hpp"
 #include "../../../../tests/native_resource_fixture.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/worker/block_store.hpp"
@@ -15,6 +16,16 @@ namespace {
 namespace fs = std::filesystem;
 using lemo::worker_detail::TaskActivity;
 using Event = TaskActivity::Event;
+
+TEST(WorkerTableWrite, RegisteredS3UploadsNeverRequireANativeHdfsWriter) {
+    lemo::TaskSpec task;
+    auto &table = task.table_output.emplace();
+    table.destination = "s3://warehouse/tables/t/data/op";
+    table.upload_registry = "127.0.0.1:7001";
+    EXPECT_FALSE(lemo::worker_detail::use_native_table_writer(task));
+    table.identity_partition_source = 1;
+    EXPECT_FALSE(lemo::worker_detail::use_native_table_writer(task));
+}
 
 TEST(WorkerTaskActivity, UnionsNestedAndConcurrentTasksOutsideEachThreadsWriter) {
     TaskActivity clock;

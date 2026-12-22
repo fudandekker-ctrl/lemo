@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -41,15 +42,26 @@ def main():
         client.create_bucket(Bucket='lemo-managed')
         original = server._server.app
         requests = []
+        upload_intents = []
         lock = threading.Lock()
         fault = {'put': True}
 
         def observe(environ, respond):
             method, path = environ['REQUEST_METHOD'], environ['PATH_INFO']
+            candidate = (method == 'PUT' and path.startswith('/lemo-managed/warehouse/')
+                         and path.endswith('.parquet') and not environ.get('QUERY_STRING'))
+            if candidate:
+                # Observe the durable intent before the service can accept the bytes,
+                # including the Attempt whose successful response is lost.
+                uri = 's3:/' + path
+                with sqlite3.connect((warehouse / 'catalog.db').as_uri() + '?mode=ro', uri=True) as db:
+                    intent = db.execute('SELECT bytes, length(sha256), done FROM ice_partition_uploads '
+                                        'WHERE root=? AND path=?', (uri, uri)).fetchall()
             with lock:
                 requests.append((method, path, environ.get('HTTP_IF_MATCH'), environ.get('HTTP_IF_NONE_MATCH')))
-                lose = (fault['put'] and method == 'PUT' and path.startswith('/lemo-managed/warehouse/')
-                        and path.endswith('.parquet') and not environ.get('QUERY_STRING'))
+                if candidate:
+                    upload_intents.append((uri, intent))
+                lose = fault['put'] and candidate
                 if lose:
                     fault['put'] = False
             if not lose:
@@ -61,7 +73,8 @@ def main():
             finally:
                 if hasattr(result, 'close'):
                     result.close()
-            assert captured and captured[0][0].startswith('200'), captured
+            if captured and captured[0][0].startswith('200'):
+                fault['accepted_etag'] = next((value for key, value in captured[0][1] if key.lower() == 'etag'), None)
             body = b'<Error><Code>InternalError</Code></Error>'
             respond('500 Internal Server Error', [('Content-Length', str(len(body)))])
             return [body]
@@ -81,8 +94,9 @@ def main():
             master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'master',
                 '--master-metadata-endpoint', catalog, '--master-frontend-role', 'fixture',
                 '--master-managed-namespace', 'business=local.default')
-            start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker',
-                '--worker-heartbeat-interval-ms', '250')
+            with patch.dict(os.environ, LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='native'):
+                start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker',
+                    '--worker-heartbeat-interval-ms', '250')
             wait_for(lambda: ' alive ' in command('cluster-members', master))
             source = root / 'source.parquet'
             pq.write_table(pa.table({'k': pa.array([1, 1, None], pa.int64()),
@@ -92,12 +106,21 @@ def main():
                 'local.default.sample', 's3-seed', ['s3://lemo-managed/seed/source.parquet'],
                 [('k', 'BIGINT', True), ('v', 'VARCHAR', True)], root, partitions=1)
             assert 'rows=3' in result, result
-            assert not fault['put'], 'unknown publication fault was not exercised'
+            assert fault.get('accepted_etag'), 'the injected 500 must follow a successful PUT with an ETag'
+            attempts = [uri for uri, _ in upload_intents]
+            assert len(attempts) >= 2 and len(set(attempts)) == len(attempts), upload_intents
+            for uri, intent in upload_intents:
+                assert len(intent) == 1 and intent[0][0] > 0 and intent[0][1:] == (64, 0), (uri, intent)
             table_id, head = describe_table_head(binary, catalog, 'local.default.sample')
             table = StaticTable.from_metadata(head, properties={'s3.endpoint': endpoint,
                 's3.access-key-id': 'lemo-test', 's3.secret-access-key': 'lemo-test-secret', 's3.region': 'us-east-1'})
             files = [task.file.file_path for task in table.scan().plan_files()]
             assert files and all(path.startswith('s3://lemo-managed/warehouse/') for path in files), files
+            assert attempts[0] not in files and set(files) <= set(attempts), (attempts, files)
+            wait_for(lambda: not client.list_objects_v2(Bucket='lemo-managed',
+                     Prefix=attempts[0].split('/', 3)[3]).get('Contents'))
+            assert any(method == 'DELETE' and 's3:/' + path == attempts[0] and match == fault['accepted_etag']
+                       for method, path, match, _ in requests), 'lost PUT was not reclaimed using its original ETag'
             assert sum(task.file.record_count for task in table.scan().plan_files()) == 3
             client.delete_object(Bucket='lemo-managed', Key='seed/source.parquet')
             with patch.dict(os.environ, LEMO_SPARK_SQL_MASTER=master, LEMO_SPARK_SQL_ROLE='fixture',

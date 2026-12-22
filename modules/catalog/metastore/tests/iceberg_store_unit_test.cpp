@@ -479,6 +479,35 @@ TEST_F(IcebergStoreUnit, UploadInventoryAndInodeBindingAreImmutableAndAbortRecov
     require_ok(store->progress_partition_upload("/root/p0", "identity:17", true));
     pending = take(store->pending_partition_uploads()); ASSERT_EQ(pending.size(), 1u); EXPECT_EQ(pending[0].object.path, "/root/p1");
 }
+TEST_F(IcebergStoreUnit, S3SingleCloseRequiresMatchingIntentWithoutInode) {
+    preparing(context);
+    const SqliteStore::Object file{"s3://warehouse/data/single.parquet", 7, std::string(64, 'a')};
+    require_ok(store->record_attempt(context, file.path, "worker", -1, ""));
+    EXPECT_FALSE(store->close_single_file_attempt(context, file, "worker"));
+    ASSERT_TRUE(take(store->reserve_partition_uploads(file.path, "worker", {file})));
+    auto changed = file;
+    changed.sha256.assign(64, 'b');
+    EXPECT_FALSE(store->close_single_file_attempt(context, changed, "worker"));
+    EXPECT_FALSE(store->close_single_file_attempt(context, file, "other"));
+    require_ok(store->close_single_file_attempt(context, file, "worker"));
+    require_ok(store->close_single_file_attempt(context, file, "worker"));
+    const auto objects = take(store->objects(context));
+    ASSERT_EQ(objects.size(), 1u);
+    EXPECT_EQ(objects.front().sha256, file.sha256);
+    EXPECT_EQ(objects.front().bytes, file.bytes);
+}
+TEST_F(IcebergStoreUnit, S3PartitionCloseRequiresAllRegisteredFilesWithoutInodes) {
+    preparing(context);
+    const std::string root = "s3://warehouse/data/attempt-file-0.parquet";
+    const std::vector<SqliteStore::Object> files{
+        {root, 7, std::string(64, 'a')}, {"s3://warehouse/data/attempt-file-1.parquet", 8, std::string(64, 'b')}};
+    require_ok(store->record_attempt(context, root, "worker", -1, ""));
+    EXPECT_FALSE(store->close_partition_attempt(context, root, "worker", files));
+    ASSERT_TRUE(take(store->reserve_partition_uploads(root, "worker", files)));
+    EXPECT_FALSE(store->close_partition_attempt(context, root, "worker", {files.front()}));
+    require_ok(store->close_partition_attempt(context, root, "worker", files));
+    require_ok(store->validate_partition_attempt(context, root, 2));
+}
 TEST_F(IcebergStoreUnit, PartitionCloseRequiresWholeRegisteredInventoryAndFailureDoesNotPublishPartialFiles) {
     preparing(context); const std::string hash(64, 'a'); require_ok(store->record_attempt(context, "/root", "worker", -1, ""));
     const std::vector<SqliteStore::Object> files{{"/root/p0", 7, hash}, {"/root/p1", 8, hash}};

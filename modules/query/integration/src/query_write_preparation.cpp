@@ -167,12 +167,13 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                             extra.name, extra.transform});
                     }
                 }
-                const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
-                const bool native_table_write = table_write_backend &&
-                    std::string_view(table_write_backend) == "native";
-                if ((output.partition_source() || native_table_write) &&
-                    (target_write.location.rfind("hdfs://", 0) == 0 || target_write.location.rfind("s3://",0)==0))
+                if (target_write.location.rfind("s3://", 0) == 0) {
                     output.upload_registry = catalog_endpoint->str();
+                } else if (target_write.location.rfind("hdfs://", 0) == 0) {
+                    const auto *backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
+                    if (output.partition_source() || (backend && std::string_view(backend) == "native"))
+                        output.upload_registry = catalog_endpoint->str();
+                }
                 const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
                 const bool append = !statement.cow_delete && !statement.cow_update &&
                     statement.rewrite_files.empty();

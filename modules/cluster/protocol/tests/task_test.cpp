@@ -313,16 +313,6 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(decode_task_spec(registered))==registered &&
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
                                 "upload registry lost in Task codec");
-                        auto s3_intent=intent;
-                        s3_intent.table_output->destination="s3://warehouse/tables/t/data/op";
-                        const auto s3_text=encode_task_spec(s3_intent);
-                        require(!task_protocol_compatible(s3_intent,2),"pre-S3 Worker admitted S3 table output");
-                        auto old_s3=s3_text;
-                        old_s3.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 2");
-                        rejects([&]{decode_task_spec(old_s3);});
-                        require(encode_task_spec(decode_task_spec(s3_text))==s3_text &&
-                            encode_task_spec(protobuf::from_wire(protobuf::to_wire(s3_intent)))==s3_text,
-                            "S3 upload registry lost in Task codec");
                         auto fixed_spec = intent;
                         fixed_spec.table_output->identity_partition_source = 0;
                         fixed_spec.table_output->partition_spec = IcebergWritePartitionSpec{7, field->id, 1000,
@@ -789,6 +779,23 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     validate_task_spec(boundary);
     require(decode_task_spec(encode_task_spec(boundary)).table_output->identity_partition_source == INT32_MAX,
             "identity partition source lost the maximum signed field ID");
+    for (const auto source : {uint32_t{0}, uint32_t{INT32_MAX}}) {
+        auto s3 = boundary;
+        s3.table_output->identity_partition_source = source;
+        s3.table_output->destination = "s3://warehouse/tables/t/data/op";
+        s3.table_output->upload_registry = "127.0.0.1:7001";
+        validate_task_spec(s3);
+        const auto text = encode_task_spec(s3);
+        require(!task_protocol_compatible(s3, 2), "pre-S3 Worker admitted S3 table output");
+        auto old = text;
+        old.replace(0, std::string("LEMO_TASK 3").size(), "LEMO_TASK 2");
+        rejects([&] { decode_task_spec(old); });
+        require(encode_task_spec(decode_task_spec(text)) == text &&
+                encode_task_spec(protobuf::from_wire(protobuf::to_wire(s3))) == text,
+                "S3 upload registry lost in Task codec");
+        s3.table_output->upload_registry.clear();
+        rejects([&] { validate_task_spec(s3); });
+    }
     auto stored = boundary;
     stored.table_output->storage_schema = stored.table_output->schema;
     require(decode_task_spec(encode_task_spec(stored)).table_output->storage_schema == stored.table_output->schema,
