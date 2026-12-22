@@ -286,12 +286,17 @@ std::vector<NativeTaskMetricContribution> TaskContext::seal_native_metric_candid
     if (native_metrics_sealed_) throw std::logic_error("native metrics already sealed");
     auto result = native_metrics_; native_metrics_sealed_ = true; return result;
 }
-std::vector<NativeTaskMetricContribution> TaskContext::native_metric_candidates() const {
-    std::lock_guard<std::mutex> lock(native_metrics_mutex_); return native_metrics_;
-}
-std::vector<NativeTaskMetricContribution> TaskContext::completed_native_metrics() const {
+void TaskContext::require_native_metric_completion() const {
     if (!is_completed() || is_failed() || is_interrupted())
         throw std::logic_error("native metrics require successful Task completion");
+}
+std::size_t TaskContext::completed_native_metric_count() const {
+    require_native_metric_completion();
+    std::lock_guard<std::mutex> lock(native_metrics_mutex_);
+    return native_metrics_.size();
+}
+std::vector<NativeTaskMetricContribution> TaskContext::completed_native_metrics() const {
+    require_native_metric_completion();
     std::lock_guard<std::mutex> lock(native_metrics_mutex_);
     return native_metrics_;
 }

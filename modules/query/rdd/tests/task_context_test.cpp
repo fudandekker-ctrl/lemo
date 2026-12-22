@@ -290,20 +290,31 @@ void interruptible_iterator() {
 }
 void native_metric_completion() {
     const NativeTaskMetricContribution empty{17, std::string(64, 'a'), {}};
+    const auto reject_export = [](Context &context) {
+        const auto count = intercept<std::logic_error>([&] { context.completed_native_metric_count(); });
+        const auto values = intercept<std::logic_error>([&] { context.completed_native_metrics(); });
+        check(std::string(count.what()) == "native metrics require successful Task completion" &&
+            std::string(values.what()) == count.what(), "metric count and export must require successful completion");
+    };
+    Context no_metrics;
+    no_metrics.mark_task_completed();
+    check(no_metrics.completed_native_metric_count() == 0, "empty task exported metrics");
     Context successful;
     successful.record_native_metric(empty);
-    intercept<std::logic_error>([&] { successful.completed_native_metrics(); });
+    reject_export(successful);
     check(successful.seal_native_metric_candidates().size() == 1, "sealing lost private native state");
+    reject_export(successful);
     intercept<std::logic_error>([&] { successful.record_native_metric(empty); });
     successful.mark_task_completed();
+    check(successful.completed_native_metric_count() == 1, "completed metric count lost a zero contribution");
     const auto completed = successful.completed_native_metrics();
     check(completed.size() == 1 && completed[0].accumulator == 17 && !completed[0].state,
         "successful zero contribution lost source identity");
     Context failed; failed.record_native_metric(empty);
     failed.mark_task_failed(error("failed body")); failed.mark_task_completed();
-    intercept<std::logic_error>([&] { failed.completed_native_metrics(); });
+    reject_export(failed);
     Context killed; killed.record_native_metric(empty); killed.mark_interrupted("cancelled"); killed.mark_task_completed();
-    intercept<std::logic_error>([&] { killed.completed_native_metrics(); });
+    reject_export(killed);
     Context bad; intercept<std::logic_error>([&] { bad.record_native_metric({17, "bad", {}}); });
 }
 } // namespace
