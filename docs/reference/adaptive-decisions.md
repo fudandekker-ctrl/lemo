@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -727,6 +727,30 @@
 整合复验单列，未混入上表。相同数据、SQL 和资源下，`1439f4279`（`20261222T140113Z-f733b85a`）计时 4 次中右侧先完成并广播 1 次。发布版 `7fc527bf4`（`20261222T140929Z-78f7abc5`）计时 4 次及预热、诊断均左侧先完成并保留原计划。两次运行均通过完整结果对照，不能据此推断广播频率变化。
 
 本地 `runs/d10-06/report.html` 关联逐次报告、决策和重派记录。保留 A03、派发顺序与重试上限。若继续调查，优先在独立诊断请求中关联任务准备完成、首轮资源分配和每次准入原因。
+
+<a id="d10-wait"></a>
+### D10-07 是否等待另一侧统计 · 保留现状
+
+**不新增固定等待或参数。** 右侧先完成时，稀疏与密集输入都可能在几毫秒内等到左侧。只有完成顺序不足以预测是否该放弃广播。现有日志能区分阶段完成、广播注册和阶段启动，不能直接计量规则读取统计、候选生成和安装之间的耗时。
+
+**上游对照。** Spark 4.0.1 [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L283-L354)取到一个完成事件后取走已排队的其他事件，发布结果或清理失败，再按需重规划。没有为另一个输入额外设置等待窗口。[DynamicJoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala#L51-L86)只使用已物化且有 Map 统计的阶段。[SPARK-37753 测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L679-L717)明确允许左外连接右侧先完成时未能抑制广播，重试以观察左侧稀疏时的分支。只读核对，未执行上游测试。
+
+**本地边界。** [物化观察者](../../modules/query/integration/src/native_adaptive_result_action.cpp)接收完成回调并推进规划。[AQE](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)批量处理已入队事件，跳过已退役输出，先处理失败再尝试重规划。[原生候选](../../modules/query/integration/src/native_adaptive_spark_plan.cpp)等待准入期间，新的完成与失败事件保留在队列，回执后恢复处理。[DAG](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)在父输出就绪后才调用[阶段准备](../../modules/query/runtime/master/src/query/coordinator.cpp)。因此即使广播在两侧完成后才注册，也不能断定选型时已读到两侧统计。[本地规则测试](../../modules/query/execution/tests/query_stage_test.cpp)还区分左侧稀疏、两侧稀疏和广播资格。
+
+**实测。** 复用 [D10-06](#d10-order) 的 96 次稀疏计时。27 次广播中右侧先完成 1–50 ms，中位 2 ms。广播注册和构建启动均在左侧完成后 2–6 ms。最后输入完成到最终阶段启动的中位间隔为广播组 18 ms、保留组 1 ms。两组由运行时顺序形成，不能把差值当作避免广播的收益。两次整合复验的 8 次计时另列。密集反例取 [D10-01](#d10-release) 固定 16 桶的 `dense_small_on` 和 `dense_large_on` 共 12 次计时，均广播，其中右先 3 次，分别早 1、3、3 ms。密集小表有一次同样追加 9,436 字节。制品不同，不跨组比较耗时。
+
+**离线估算。** 只对右先样本，假设完成时间不变、完成即统计可用，完成差不大于窗口算覆盖。累计等待为逐次取窗口与完成差的较小值再求和。实际等待可能与已有工作重叠，覆盖不保证改变决策。时间戳只有毫秒精度。
+
+| 假设上限（ms） | 稀疏覆盖 / 27 | 稀疏累计（ms） | 密集覆盖 / 3 | 密集累计（ms） |
+|---:|---:|---:|---:|---:|
+| 1 | 11 | 27 | 1 | 3 |
+| 2 | 20 | 43 | 1 | 5 |
+| 3 | 23 | 50 | 3 | 7 |
+| 5 | 23 | 58 | 3 | 7 |
+| 10 | 25 | 75 | 3 | 7 |
+| 50 | 27 | 117 | 3 | 7 |
+
+**重开条件。** 先在独立诊断请求中关联同一候选的统计可见性、生成、准入回执和广播注册。若确有左侧统计已可用但错过本次决策的情况，再评估不增加等待的做法。需保留失败、取消、失效和单一候选约束，并以相同制品验证稀疏收益和密集代价。本地 `runs/d10-07/report.html` 可调窗口并链接逐次原始报告。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
