@@ -1,5 +1,6 @@
 #include "lemo/common/environment.hpp"
 #include "lemo/executor/output_writer.hpp"
+#include "lemo/executor/detail/shuffle_experiment.hpp"
 #include "lemo/common/partition_rows.hpp"
 #include "output_fingerprint.hpp"
 #include "lemo/common/async_log.hpp"
@@ -115,7 +116,7 @@ struct ParquetOutputWriter::Impl {
         if(shuffle_output) {
             const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT");
             if(value)experiment=value;
-            if(experiment!="baseline" && !clock.enabled)throw std::invalid_argument("Shuffle Parquet experiment requires query trace");
+            executor_detail::validate_shuffle_experiment_trace(experiment,clock.enabled);
             if(experiment=="no-bloom")info.options["write_bloom_filter"]={d::Value::BOOLEAN(false)};
             else if(experiment=="no-dictionary")info.options["dictionary_size_limit"]={d::Value::INTEGER(0)};
             else if(experiment=="no-statistics")info.options["lemo_write_statistics"]={d::Value::BOOLEAN(false)};

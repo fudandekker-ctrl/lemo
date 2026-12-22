@@ -469,11 +469,35 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 从本次构建目录 `Testing/Temporary/LastTest.log` 的该用例提取 d06_encoding、d06_event、d06_stage、d06_writer 和 d06_fragment 行。按执行 query_id 核对选中代际、生产阶段和四个 Map。按 remote_task_key 关联任务写入路径，核对选项与各任务写入字节合计。场景和判定见 [D06](../reference/adaptive-decisions.md#aggregate-stages)。
 
+### Shuffle 消费端 Bloom 对照
+
+用 `python3 scripts/run_tests.py --build-type Release --duckdb-parquet-diagnostics --build-dir build/test-runner-d06-encoding --tests native_shuffle_bloom` 复核 [D06 编码选择](../reference/adaptive-decisions.md#d06-encoding-choice)。沿用已有 Worker 网络夹具。生产端分别用 baseline 和 no-bloom 写出同一组 BIGINT 偶数键，接收端逐项读取独立的远端 Shuffle 输入。检查文件统计、字典、Bloom 存在性和范围内缺失值探测，再将四种读取的结果与独立生成的期望结果做双向 EXCEPT ALL。
+
+仅对照子进程设置 `LEMO_QUERY_TRACE_ENABLED=1`。诊断构建从接收端日志提取 `parquet_reader_timing`，仅统计 `lemo-shuffle://` 输入，避免把源表、结果文件或独立验证读取算进来。普通构建去掉诊断选项并使用独立构建目录，仍检查文件和结果，不要求内部计数。对照不用于计时排名。
+
+### Shuffle Bloom 成本对照
+
+`python3 scripts/run_tests.py --build-type Release --tests native_shuffle_bloom_cost` 使用普通 DuckDB 和独立的 [Worker 计时夹具](../../modules/cluster/worker/tests/shuffle_bloom_cost.inc)。两个目标共用执行器写入器。只有计时目标在链接时提供专用的 trace 校验，要求关闭 trace 且只允许 baseline、no-bloom 两档。生产程序及原诊断测试的 trace 限制不变。不要将带探针的运行与普通 Release 合并。
+
+每个布局、状态宽度、谓词和顺序使用独立的一对 Worker 比较两档（每档重启）。先预热一次检查写入元数据，再连续取回四轮。固定任务，轮询间隔 250 微秒，单次任务只执行一次。每轮结果与直接聚合做双向 EXCEPT ALL，随后关闭查询。进程启动、编译固定片段、预热、参考校验及清理不在计时区间。GoogleTest 按整个对照报告一个 case。
+
+在下一次构建目录测试覆盖日志前，从 `Testing/Temporary/LastTest.log` 提取 `BLOOM_COST`（场景、轮次、块字节、生产段、消费段、总纳秒）、`BLOOM_METADATA`（全块及 k 列 Bloom 数）、`BLOOM_USAGE`（进程角色、用户与系统 CPU 合计微秒、wait4 原始峰值 RSS，macOS 为字节，Linux 为 KiB）。场景名按布局、宽度、过滤、顺序、模式排列，顺序 0 为默认先跑，1 为关闭先跑。丢弃第 0 轮计时，按相同轮次比较胜数，分别对两档原始总耗时取中位。判定见 [D06](../reference/adaptive-decisions.md#d06-bloom-cost)。
+
 ## 物化后广播 Join 对照
 
-`python3 scripts/run_tests.py --tests pg_adaptive_broadcast` 显式选择本地 PG、旧 Catalog、Iceberg 及双 Worker 串行左外连接实验，可加 `--case sparse_probe_on`。左表 16,384 行分四文件，每 127 行有一个 NULL 键。右表单文件、键唯一。`dense_small`、`dense_large` 的左侧非空键取行号对 12,288 的余数，右侧分别为 256 和 8,192 行。`sparse_probe` 的左侧非空键都为 0，右侧 256 行。前三档固定 16 桶，`two_buckets` 沿用 `dense_large` 的数据并设为 2 桶。开启 AQE，关闭初始自动广播、读分区合并和小文件合并，后缀 `on`、`off` 只切换 `--query-aqe-rule broadcast=on|off`。
+`python3 scripts/run_tests.py --build-type Release --tests pg_adaptive_broadcast` 显式选择本地 PG、旧 Catalog、Iceberg 及双 Worker 串行左外连接实验，可加 `--case sparse_probe_on`。左表 16,384 行分四文件，每 127 行有一个 NULL 键。右表单文件、键唯一。`dense_small`、`dense_large` 的左侧非空键取行号对 12,288 的余数，右侧分别为 256 和 8,192 行。`sparse_probe` 的左侧非空键都为 0，右侧 256 行。前三档固定 16 桶，`two_buckets` 沿用 `dense_large` 的数据并设为 2 桶。
 
-各项独立启动，预热一次、关闭跟踪计时四次至取完结果，单独 EXPLAIN 和执行一次打开跟踪的诊断查询。逐次与 Python 计算的完整行多重集比对，检查生产者任务数、输出行数和重试。诊断核对初始双 Hash Exchange、左侧 Map 与桶覆盖及右侧按桶读取或全量广播。稀疏场景允许不同轮次采用不同合法策略。用例 `artifacts` 下的 `adaptive-join-plan.txt` 和 `adaptive-join.json` 保存初始计划、文件摘要、资源、计时、阶段事件及读块记录。耗时不作通过条件，详见[实验判定](../reference/adaptive-decisions.md#adaptive-broadcast)。
+同一行的 `on`、`off` 只对照 AQE 物化后广播 A03。阶段和任务数按实际执行记录，不能由桶数推断。
+
+| 用例前缀 | 控制条件 | 形状 |
+|---|---|---|
+| 无 | 开启 AQE，关闭初始自动广播、读分区合并和小文件装箱 | 四种 |
+| `merged_` | 与无前缀相同，只移除 `coalesce=off`，继承默认 A02 | 四种 |
+| `default_` | 不指定分区数、初始策略、AQE 或装箱参数。仅 off 传 `broadcast=off` | `two_buckets` |
+
+每项独立启动，关闭 trace 预热一次，计时四次至取完结果。随后单独开启 trace 做 EXPLAIN 和一次诊断查询。逐次与 Python 计算的完整行多重集对照，检查两侧输入行数、最终行数、阶段和重试。诊断核对初始双 Hash Exchange、实际任务、左侧 Map 与非空桶覆盖、右侧连续读取范围及每个广播消费者的完整覆盖。
+
+用例目录的 `adaptive-join-plan.txt`、`adaptive-join.json` 保存计划、文件摘要、资源和证据。`decisions` 和 `stages` 按预热、四轮计时、诊断排列，`request_ns` 仅含四轮。使用相同查询 ID 核实广播是否追加及最终任务数。`links` 和 `timing` 只对应最后一次诊断。稀疏场景可能逐轮改变策略。反序复测时用 `--case` 分别指定两档并交换执行顺序，不与首轮合并计时。耗时不作通过条件，详见 [D10-01](../reference/adaptive-decisions.md#d10-release)。
 
 ## 初始广播 Join 对照
 

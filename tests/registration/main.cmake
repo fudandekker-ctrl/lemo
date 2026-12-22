@@ -131,6 +131,9 @@ macro(lemo_register_integration_tests_part_088)
     lemo_add_e2e_workflows(pg_adaptive_broadcast --cases
       dense_small_on dense_small_off dense_large_off dense_large_on sparse_probe_on sparse_probe_off
       two_buckets_on two_buckets_off
+      merged_dense_small_on merged_dense_small_off merged_dense_large_off merged_dense_large_on
+      merged_sparse_probe_on merged_sparse_probe_off merged_two_buckets_on merged_two_buckets_off
+      default_two_buckets_on default_two_buckets_off
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_adaptive_broadcast PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_broadcast --cases

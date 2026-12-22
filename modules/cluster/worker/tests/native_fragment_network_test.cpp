@@ -1,4 +1,5 @@
 #include <spawn.h>
+#include "lemo/common/rpc_trace.hpp"
 #include <set>
 #include <utility>
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
@@ -29,8 +30,19 @@
 #include <iostream>
 #include <iterator>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <thread>
 #include <unistd.h>
+
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+#include "lemo/executor/detail/shuffle_experiment.hpp"
+namespace lemo::executor_detail {
+void validate_shuffle_experiment_trace(const std::string &mode, bool trace) {
+    if (trace || (mode!="baseline" && mode!="no-bloom"))
+        throw std::invalid_argument("invalid Shuffle Bloom timing mode");
+}
+}
+#endif
 
 extern char **environ;
 namespace {
@@ -98,9 +110,11 @@ struct Worker {
     fs::path root;
     Endpoint endpoint;
     std::string incarnation;
-    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024, bool local_reads=true):root(std::move(directory)) {
+    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024, bool local_reads=true,
+            const std::string &experiment={}):root(std::move(directory)) {
         fs::create_directories(root);
         std::vector<std::string> arguments{executable.string(),"--worker",root.string(),std::to_string(memory_bytes),local_reads?"1":"0"};
+        if (!experiment.empty()) arguments.push_back(experiment);
         std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -144,7 +158,11 @@ RemoteStatus await(const Worker &worker,const TaskIdentity &identity,bool runnin
         auto status=client.status(worker.incarnation,identity);
         if(status.state!="queued" && status.state!="running")return status;
         if(running && status.state=="running")return status;
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+        std::this_thread::sleep_for(250us);
+#else
         std::this_thread::sleep_for(5ms);
+#endif
     }
     throw std::runtime_error("native Worker task deadline");
 }
@@ -248,6 +266,108 @@ void cancel_before_launch_contract(NetworkClient &client,const Worker &worker,co
     require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
         "cancel-before-launch executed or published the Attempt");
 }
+
+enum class Probe { Full, Missing, Present, Outside };
+#ifdef LEMO_SHUFFLE_READER_DIAGNOSTICS
+void check_shuffle_reader(const fs::path &path, bool bloom, Probe probe) {
+    const bool missing = probe==Probe::Missing;
+    const bool in_range = missing || probe==Probe::Present;
+    const bool outside = probe==Probe::Outside;
+    std::ifstream log(path);
+    uint64_t readers = 0, checks = 0, present = 0, rejected = 0, stats_checks = 0, stats_rejects = 0, dictionaries = 0;
+    for (std::string line; std::getline(log,line);) {
+        if (line.find("\"event\":\"parquet_reader_timing\"")==line.npos ||
+            line.find("\"input_path\":\"lemo-shuffle://")==line.npos) continue;
+        const auto count = [&](const std::string &field) {
+            const auto key = "\"" + field + "\":";
+            const auto offset = line.find(key);
+            require(offset!=line.npos, "missing Parquet reader counter " + field);
+            return std::stoull(line.substr(offset + key.size()));
+        };
+        ++readers;
+        checks += count("bloom_checks");
+        present += count("bloom_present");
+        rejected += count("bloom_rejects");
+        stats_checks += count("stats_checks");
+        stats_rejects += count("stats_rejects");
+        dictionaries += count("dictionary_reads");
+        std::cout << line << '\n';
+    }
+    require(readers>0, "missing remote Shuffle reader evidence");
+    require(checks==uint64_t(in_range) && present==uint64_t(in_range && bloom) &&
+            rejected==uint64_t(missing && bloom), "unexpected Shuffle Bloom probe or exclusion");
+    require(stats_checks==uint64_t(in_range) && stats_rejects==0, "unexpected Shuffle statistics pruning");
+    require(dictionaries==uint64_t(!outside && !(missing && bloom)), "unexpected Shuffle dictionary read");
+}
+#endif
+
+// One remote reader per predicate keeps the diagnostic counters attributable
+// even when Parquet binds a metadata-only reader before the actual scan.
+void shuffle_bloom_contract(const fs::path &executable, const fs::path &root, DuckDBExecutor &oracle) {
+    const Schema schema{{1,"k",{},true}};
+    const auto source_path = root / "even.parquet";
+    const std::string values = "SELECT (i%256)*2 AS k FROM range(8192) t(i)";
+    oracle.query("COPY (" + values + ") TO " + sql_string(source_path.string()) + " (FORMAT PARQUET)");
+    for (const std::string mode : {"baseline", "no-bloom"}) {
+        const auto folder = root / mode;
+        Worker writer(executable, folder / "writer", 8*1024*1024, true, mode);
+        NetworkClient left(writer.endpoint, 5000);
+        RpcTraceContext trace("00-1234567890abcdef1234567890abcdef-1234567890abcdef-01");
+        auto map = task(folder, mode, 0, compile("SELECT k FROM lemo_fragment_input_1()",
+            {{1,"even@1",schema}},schema), {{{},0,"file://"+source_path.string()}}, {{}});
+        map.spec.output_ports = {{0,OutputLayout::Hash,1,0,1}};
+        if (mode=="no-bloom") {
+            Worker untraced(executable, folder/"untraced", 8*1024*1024, true, "untraced-no-bloom");
+            RpcTraceContext off("00-1234567890abcdef1234567890abcdef-1234567890abcdef-00");
+            NetworkClient(untraced.endpoint,5000).submit(untraced.incarnation,map);
+            const auto refused = await(untraced,map.spec.identity);
+            require(refused.state=="failed" && !refused.result &&
+                    refused.detail().find("Shuffle Parquet experiment requires query trace")!=std::string::npos,
+                    "non-timing Worker accepted untraced experiment: "+refused.detail());
+        }
+        left.submit(writer.incarnation,map);
+        const auto produced = success(writer,map);
+        const auto &file = produced.outputs.at(0);
+        const auto digest = left.output_hashes(writer.incarnation,produced).at(0);
+        const auto block = folder / "block.parquet";
+        left.download(key(produced),file.bytes,block);
+        const auto path = sql_string(block.string());
+        require(scalar(oracle,"SELECT count(*) FROM parquet_metadata("+path+") WHERE dictionary_page_offset IS NOT NULL "
+            "AND stats_min_value='0' AND stats_max_value='510' AND row_group_num_rows=8192 AND "
+            "bloom_filter_offset IS "+(mode=="baseline"?"NOT NULL":"NULL"))==1,"unexpected Shuffle metadata");
+        if (mode=="baseline")
+            require(scalar(oracle,"SELECT count(*) FROM parquet_bloom_probe("+path+",'k','201') "
+                "WHERE bloom_filter_excludes")==1,"absent in-range key not excluded by stored Bloom");
+        uint32_t stage = 0;
+        for (auto probe : {Probe::Full, Probe::Missing, Probe::Present, Probe::Outside}) {
+            const std::string predicate = probe==Probe::Full ? "" : probe==Probe::Missing ? " WHERE k=201" :
+                                          probe==Probe::Present ? " WHERE k=200" : " WHERE k=512";
+            const auto dir = folder / std::to_string(++stage);
+            Worker reader(executable, dir, 8*1024*1024, false, "baseline");
+            NetworkClient right(reader.endpoint,5000);
+            auto reduce = task(dir,mode,stage,compile("SELECT k FROM lemo_fragment_input_1()"+predicate,
+                {{1,"selected@1",schema}},schema),{{file.path,file.bytes}},
+                {{writer.endpoint,key(produced),file.bytes,{},{},InputOrigin::ExchangeOutput}});
+            reduce.input_sha256.emplace(0,digest);
+            right.submit(reader.incarnation,reduce);
+            const auto result = success(reader,reduce);
+            const auto output = dir / "result.parquet";
+            right.download(key(result),result.outputs.at(0).bytes,output);
+            require(scalar(oracle,"WITH expected AS (SELECT * FROM ("+values+") src"+predicate+
+                "), actual AS (SELECT * FROM read_parquet("+sql_string(output.string())+
+                ")) SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+                "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) diffs")==0,"Shuffle Bloom result changed");
+            std::cout << "SHUFFLE_BLOOM mode=" << mode << " stage=" << stage << " rows=" << result.outputs.at(0).rows << '\n';
+#ifdef LEMO_SHUFFLE_READER_DIAGNOSTICS
+            check_shuffle_reader(dir/"worker.log", mode=="baseline", probe);
+#endif
+        }
+    }
+}
+
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+#include "shuffle_bloom_cost.inc"
+#endif
 
 void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     if (cancel_only) {
@@ -809,8 +929,18 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
 }
 } // namespace
 int main(int argc,char **argv) {
-    if(argc==5 && std::string(argv[1])=="--worker") {
+    if((argc==5 || argc==6) && std::string(argv[1])=="--worker") {
         try {
+            if (argc==6) {
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+                const bool untraced = true;
+#else
+                const bool untraced = std::string(argv[5])=="untraced-no-bloom";
+#endif
+                require(setenv("LEMO_QUERY_TRACE_ENABLED",untraced?"0":"1",1)==0,"cannot configure trace");
+                const auto *mode = std::string(argv[5])=="untraced-no-bloom" ? "no-bloom" : argv[5];
+                require(setenv("LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT",mode,1)==0,"cannot set writer mode");
+            }
             require(setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
             require(setenv("LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED",argv[4],1)==0,"cannot configure local Shuffle reads");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
@@ -821,12 +951,25 @@ int main(int argc,char **argv) {
     fs::path root;
     try {
         const bool cancel_only=argc==2 && std::string(argv[1])=="--cancel-before-launch";
-        require(argc==1 || cancel_only,"unknown native Worker contract arguments");
+        const bool bloom_only=argc==2 && std::string(argv[1])=="--shuffle-bloom";
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+        require(argc==2 && std::string(argv[1])=="--shuffle-bloom-cost","expected Bloom cost fixture");
+#else
+        require(argc==1 || cancel_only || bloom_only,"unknown native Worker contract arguments");
+#endif
         auto pattern=(fs::temp_directory_path()/"lemo-native-network-XXXXXX").string();
         const auto created=::mkdtemp(pattern.data());
         require(created!=nullptr,"cannot create native Worker contract directory");
         root=created;
-        run(fs::canonical(argv[0]),root,cancel_only);
+#ifdef LEMO_TEST_SHUFFLE_BLOOM_COST
+        require(setenv("LEMO_QUERY_TRACE_ENABLED","0",1)==0,"cannot disable driver tracing");
+        shuffle_bloom_cost(fs::canonical(argv[0]), root);
+#else
+        if (bloom_only) {
+            DuckDBExecutor oracle((root/"oracle-spill").string());
+            shuffle_bloom_contract(fs::canonical(argv[0]),root,oracle);
+        } else run(fs::canonical(argv[0]),root,cancel_only);
+#endif
         fs::remove_all(root);return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<"; evidence: "<<root<<'\n';return 1;}
 }

@@ -20255,7 +20255,7 @@
         "modules/cluster/worker/tests/native_fragment_network_test.cpp:175-240/352-382/645-660"
       ],
       "implementation_state": "unchanged",
-      "validation": "not_run_by_user_instruction",
+      "validation": "Release 20261222T085649Z-3faab4d5 passed",
       "name": "native_fragment_network",
       "namespace": "main",
       "command": "lemo_it_scenario_test native_fragment_network -1 -- $<TARGET_FILE:native_fragment_network_test>",
@@ -20263,12 +20263,12 @@
         "modules/cluster/worker/tests/native_fragment_network_test.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "ea689ba43cfd47a5e904ac9665e60ae59afc6ba9dd83f4743fba7a22d6a5b72d"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "6c39b909559021f2f2b7b32f22ad2c5994f0e690",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -31936,7 +31936,7 @@
         "modules/cluster/tests/registration/main.cmake::native_fragment_cancel_before_launch"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "not_run_by_user_instruction",
+      "validation": "Release 20261222T085649Z-3faab4d5 passed",
       "review_scope": "本次独立场景的准备、交接、断言、收尾及注册；未运行验证",
       "name": "native_fragment_cancel_before_launch",
       "namespace": "main",
@@ -31946,11 +31946,11 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "ea689ba43cfd47a5e904ac9665e60ae59afc6ba9dd83f4743fba7a22d6a5b72d"
       },
       "dependencies": [],
       "correctness_review": {
-        "state": "static_reviewed",
+        "state": "needs_recheck",
         "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -34076,14 +34076,62 @@
         "static_findings": [],
         "validation": "No build or execution. Historical fixture hashes retained; current hashes identify actual command paths reviewed."
       }
+    },
+    {
+      "name": "native_shuffle_bloom",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_shuffle_bloom -1 -- $<TARGET_FILE:native_fragment_network_test> --shuffle-bloom",
+      "sources": [
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "ea689ba43cfd47a5e904ac9665e60ae59afc6ba9dd83f4743fba7a22d6a5b72d"
+      },
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "Release 20261222T085649Z-3faab4d5 passed and diagnostics 20261222T085748Z-e58a35a3 passed",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "name": "native_shuffle_bloom_cost",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_shuffle_bloom_cost -1 -- $<TARGET_FILE:native_shuffle_bloom_cost_test> --shuffle-bloom-cost",
+      "sources": [
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "ea689ba43cfd47a5e904ac9665e60ae59afc6ba9dd83f4743fba7a22d6a5b72d",
+        "modules/cluster/worker/tests/shuffle_bloom_cost.inc": "597f7848ab4b3ae01714f462c09afdd9aead9fb7b19584eca33e17560e940cbe"
+      },
+      "validation": "Release 20261222T085649Z-3faab4d5 passed",
+      "dependencies": [
+        "modules/cluster/worker/tests/shuffle_bloom_cost.inc"
+      ],
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     }
   ],
   "progress": {
-    "total": 363,
+    "total": 365,
     "reviewed": 297,
     "implemented": 79,
     "keep_independent_or_no_merge": 218,
-    "remaining_review": 66,
+    "remaining_review": 68,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
@@ -34106,11 +34154,11 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 363,
-    "pending": 2,
+    "total_entries": 365,
+    "pending": 4,
     "partial": 0,
-    "static_reviewed": 351,
-    "needs_recheck": 10,
+    "static_reviewed": 349,
+    "needs_recheck": 12,
     "distinct_reviewed_scenarios": 1439
   }
 }
