@@ -9,6 +9,9 @@
 #include "../src/ndv_scan_budget.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/fixed_sources.hpp"
+#include "lemo/protocol/worker_wire.hpp"
+#include "lemo/transport/grpc.hpp"
+#include <future>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -700,6 +703,36 @@ struct RegisteredPair {
     }
 };
 
+// Keep both real registrations alive and drive the same callback continuously
+// across SIGTERM. A stale registration probes dispatch without renewing a lease.
+void stop_with_heartbeats(ServiceProcess &master, const Endpoint &address, WorkerServer &worker) {
+    auto stub = wire::Cluster::NewStub(transport_detail::channel_for(address, false, true));
+    wire::HeartbeatReportRequest request;
+    request.set_worker_id(worker.worker_id());
+    request.set_incarnation(worker.incarnation());
+    request.set_registration("stale");
+    *request.mutable_inventory() = protobuf::to_wire(worker.inventory_value());
+    const auto report = [&] {
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(3));
+        wire::Ack reply;
+        auto status = stub->HeartbeatReport(&context, request, &reply);
+        if (status.ok()) EXPECT_EQ(reply.state(), "reregister");
+        return status.error_code();
+    };
+    ASSERT_EQ(report(), grpc::StatusCode::OK);
+    auto stopped = std::async(std::launch::async, [&] { return master.stop(); });
+    while (stopped.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        const auto code = report();
+        if (code == grpc::StatusCode::OK) continue;
+        EXPECT_TRUE(code == grpc::StatusCode::UNAVAILABLE || code == grpc::StatusCode::CANCELLED ||
+                    code == grpc::StatusCode::RESOURCE_EXHAUSTED) << code;
+        break;
+    }
+    ASSERT_TRUE(stopped.get());
+    EXPECT_EQ(report(), grpc::StatusCode::UNAVAILABLE);
+}
+
 void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQuery &query,
                  const std::string &mode, const fs::path &output, DuckDBExecutor &oracle,
                  const std::string &expected, uint64_t rows, std::string &baseline, std::string &id, bool measure = false) {
@@ -1359,12 +1392,17 @@ void verify_group_decisions(Layout layout, bool encoding = false) {
             ASSERT_TRUE(master.stop());
             continue;
         }
-        if (workers) workers->stop_heartbeats();
-        else {
-            ASSERT_TRUE(processes.first.stop());
-            ASSERT_TRUE(processes.second.stop());
+        if (sliced && workers) {
+            ASSERT_NO_FATAL_FAILURE(stop_with_heartbeats(master, address, workers->first));
+            workers->stop_heartbeats();
+        } else {
+            if (workers) workers->stop_heartbeats();
+            else {
+                ASSERT_TRUE(processes.first.stop());
+                ASSERT_TRUE(processes.second.stop());
+            }
+            ASSERT_TRUE(master.stop());
         }
-        ASSERT_TRUE(master.stop());
         std::ifstream logs(log);
         ASSERT_TRUE(logs);
         std::set<std::string> producers, details, selections;

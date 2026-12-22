@@ -403,9 +403,9 @@ Task 查找从逐份线性扫描改为有序映射查找，索引构造及空间
 ### 生命周期与不变量
 
 <a id="master-heartbeat-shutdown"></a>
-**MASTER-HEARTBEAT-01 退出期间心跳回调崩溃**（Bug，Master / Transport，L2 待专项核实，待同步）。基于 `b1b8581f4` 的本地诊断构建 `20261222T065647Z-bac41265`，ManagedSliceTaskGroupDecisions 完成首档查询后，Master 退出检查失败。该时段 native_distributed_ndv_test 子进程的 macOS 崩溃记录（PID 63841）显示 SIGSEGV，地址 0。故障线程为 HeartbeatReport → NetworkServer::dispatch，另一线程为 ClusterQueryService::Impl::shutdown → NetworkServer 析构 → gRPC ShutdownInternal。
+**Master 停机与心跳（MASTER-HEARTBEAT-01）。** [查询服务](../../modules/query/runtime/master/src/query/query_service.cpp)先在互斥锁下停止接纳新的规划和查询，取消并收尾已有工作。此时 Worker 仍可能发送心跳。完成游标和异步任务清理后，Master 在锁外依次调用 [NetworkServer](../../modules/foundation/transport/src/server.cpp) 的 `stop()` 和 `join()`，始终保留回调派发使用的服务指针。传输层停止接纳，关闭 gRPC 并等待派发池空闲后，Master 才能清空指针。已接纳请求可能完成或被取消，Worker 无需先行退出。
 
-[查询服务](../../modules/query/runtime/master/src/query/query_service.cpp)在 shutdown 中调用 server.reset()，HeartbeatReport 仍通过该成员派发。[网络服务](../../modules/foundation/transport/src/server.cpp)在析构时才停止并等待 gRPC。存在回调读取已清空成员的窗口，具体交错待复现。NDV 实验已先停注册心跳再停 Master，不覆盖生产并发停机。后续需用可控在途心跳验证停止接纳、排空回调和销毁顺序，覆盖正常响应、拒绝和退出无挂起。尚未改生产生命周期。
+直接用 `server.reset()` 触发关闭会先清空成员，仍在进入的 HeartbeatReport 可能在 dispatch 处访问空指针（诊断运行 `20261222T065647Z-bac41265`）。沿用 gRPC `f5ffb68d8` 的 `src/cpp/server/server_cc.cc` 中 ShutdownInternal 的截止时间取消与等待语义，以及 `test/cpp/end2end/shutdown_test.cc` 的在途请求验证思路。Lemo 保留现有立即截止策略，并额外等待本地派发池。验收由 `transport_lifecycle_burst` 控制心跳阻塞、排队取消和拒绝，`DistributedNdv.ManagedSliceTaskGroupDecisions` 在双 Worker 心跳和过期注册探测期间向 Master 发送 SIGTERM，检查退出码及退出后的拒绝。
 
 以下是概念状态，不规定现有协议枚举名称或持久化格式：
 

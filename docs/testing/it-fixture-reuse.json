@@ -20234,14 +20234,14 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "0bf0d858f6af8834bc0c801a0be1902c0346ae7524fb49c3e03379739aa93ce3"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "9f252da50ef44ab6b17cd9263a68a28714828535b5156e084330ef1c06914fbf"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261222T072319Z-6f50e261 and diagnostics 20261222T072152Z-df80ed53, 24 cases passed each",
+      "validation": "Release 20261222T080543Z-09ce7af0, 24 cases passed including managed slice shutdown with live heartbeats",
       "correctness_review": {
         "state": "pending",
         "scenarios": []

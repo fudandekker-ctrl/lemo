@@ -332,7 +332,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(q.cursor && !q.cursor_close_reported){q.cursor_close_reported=true;query_event(q,"result_cursor_closed");}
         }}
         fetch_pool.reset(); // Join active/queued fetches before callbacks lose this owner.
-        server.reset();
+        // RPC callbacks still dispatch through this member during gRPC shutdown.
+        // Keep it stable until both gRPC and the dispatch pools have drained.
+        if (server) {
+            server->stop();
+            server->join();
+            server.reset();
+        }
         // A later boot may reclaim this session once the root lock is released.
         // Complete accepted diagnostic retirement before that namespace can vanish.
         try {drain_logging();}catch(...) {note_log_capture_failure();}
