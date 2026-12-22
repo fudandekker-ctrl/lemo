@@ -150,6 +150,13 @@ private:
     std::vector<TaskMetricsBinding> metrics_;
     std::vector<TaskMetricExpectation> metric_expectations_;
     std::optional<NativeSampleSpec> sample_;
+    static std::shared_ptr<const TaskComputationBase> wrap(NativeTaskFragment,
+        const std::shared_ptr<const TaskComputationBase> &, std::optional<NativeRangeSampleSpec> = {},
+        std::optional<NativeRangeMapSpec> = {}, std::optional<NativeSampleSpec> = {});
+    friend std::shared_ptr<const TaskComputationBase> make_native_tail_base(
+        const std::shared_ptr<const TaskComputationBase> &, uint64_t, bool);
+    friend std::shared_ptr<const TaskComputationBase> make_native_range_sample_base(
+        const std::shared_ptr<const TaskComputationBase> &, const NativeRangeSampleSpec &, bool);
     friend std::shared_ptr<const TaskComputationBase> make_native_sample_base(
         const std::shared_ptr<const TaskComputationBase> &, const NativeSampleSpec &);
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
@@ -161,6 +168,10 @@ private:
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
 std::shared_ptr<const TaskComputationBase> make_native_sample_base(
     const std::shared_ptr<const TaskComputationBase> &child, const NativeSampleSpec &sample);
+std::shared_ptr<const TaskComputationBase> make_native_tail_base(
+    const std::shared_ptr<const TaskComputationBase> &child, uint64_t limit, bool final);
+std::shared_ptr<const TaskComputationBase> make_native_range_sample_base(
+    const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeSampleSpec &sample, bool general);
 std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
     const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general);
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,

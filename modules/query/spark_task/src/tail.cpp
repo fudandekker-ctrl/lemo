@@ -124,8 +124,9 @@ NativeRDDCompiledRegion compile_native_tail_phase(const NativeCollectTailPlannin
     } else plan.root = compile_native_boundary_input(connection, proxy, source, *binder, NativeInputProjection::identity());
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     for (const auto &field : schema) plan.names.emplace_back(field.name);
-    auto identity = native_task_fragment(serialize_native_fragment(connection, plan), {source}, schema);
-    auto fragment = make_native_tail(identity, uint64_t(actual->limit()), rdd.phase_binding()->scope() == NativeCollectTailScope::Final);
-    return {make_task_computation_base(fragment), 1, {{0, 1}}, std::move(layout)};
+    auto identity = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {source}, schema);
+    auto tail = make_native_tail_base(identity, uint64_t(actual->limit()),
+        rdd.phase_binding()->scope() == NativeCollectTailScope::Final);
+    return {std::move(tail), 1, {{0, 1}}, std::move(layout)};
 }
 } // namespace lemo

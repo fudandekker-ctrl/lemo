@@ -117,6 +117,26 @@ void sparse_roundtrip(TaskSpec task) {
     wrong.replace(at,end-at,"sparse_shuffle 2");
     if(wrong!=wire) rejects([&]{(void)decode_task_spec(wrong);});
 }
+void check_range_sample_base(const NativeTaskFragment &input, const NativeRangeSampleSpec &sample, bool general) {
+    const auto child = make_task_computation_base(input);
+    const auto direct = make_native_range_sample_base(child, sample, general);
+    const auto raw = make_native_range_sample(input, sample, general);
+    const auto received = protobuf::definition_from_wire(protobuf::definition_to_wire(*direct));
+    require(direct->children().size() == 1 && direct->children().front() == child,
+        "Range sampler rebuilt its checked input");
+    for (const auto &base : {direct, received}) {
+        require(base->encoded_fragment() == encode_native_task_fragment(raw) &&
+            base->validation_class() == native_task_validation_class(raw) &&
+            base->metrics() == child->metrics() && base->metric_expectations().size() == child->metric_expectations().size() &&
+            base->range_sample() && !base->range_map() && !base->sample(),
+            "Range sampler changed its canonical envelope, metrics or role");
+        const auto &controls = *base->range_sample();
+        require(controls.resample == sample.resample && controls.partitions == sample.partitions &&
+            controls.seed == sample.seed && controls.fraction == sample.fraction &&
+            controls.sample_size == sample.sample_size && controls.keys == sample.keys,
+            "Range sampler changed its sketch or resampling controls");
+    }
+}
 void check_range_map_base(const NativeTaskFragment &input, const NativeRangeMapSpec &map, bool general) {
     const auto child = make_task_computation_base(input);
     const auto direct = make_native_range_map_base(child, map, general);
@@ -141,6 +161,10 @@ void range_transform_roundtrip(const TaskSpec &seed) {
     map.bounds={std::string("a\0b",3),std::string("b\xff",2)};
     const auto mapped=make_native_range_map(*seed.native_fragment,map);
     check_range_map_base(*seed.native_fragment, map, false);
+    check_range_sample_base(*seed.native_fragment, sample, false);
+    rejects([&] { make_native_range_sample_base({}, sample, false); });
+    rejects([&] { make_native_range_sample_base(make_task_computation_base(mapped), sample, true); });
+    rejects([&] { make_native_range_sample_base(make_task_computation_base(sampled), sample, true); });
     const auto child = make_task_computation_base(*seed.native_fragment);
     rejects([&] { make_native_range_map_base({}, map, false); });
     rejects([&] { make_native_range_map_base(make_task_computation_base(sampled), map, true); });
@@ -186,13 +210,17 @@ void range_transform_roundtrip(const TaskSpec &seed) {
     auto bernoulli=sample;bernoulli.resample=true;bernoulli.sample_size=0;bernoulli.fraction=1;
     require(decode_native_range_sample(make_native_range_sample(*seed.native_fragment,bernoulli)).sample.fraction==1,
         "Bernoulli full sampling rate drift");
+    bernoulli.fraction = 0.12345678901234567;
+    check_range_sample_base(*seed.native_fragment, bernoulli, false);
     bernoulli.fraction=0;rejects([&]{make_native_range_sample(*seed.native_fragment,bernoulli);});
+    rejects([&] { make_native_range_sample_base(child, bernoulli, false); });
 }
 void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &input) {
     require(input.sources.size()==1,"external Range fixture requires one real source");
     NativeRangeSampleSpec sample;sample.partitions=7;sample.sample_size=3;sample.seed=31;sample.keys={{0,false,true}};
     NativeRangeMapSpec map;map.input_partitions=7;map.buckets=3;map.keys=sample.keys;map.bounds={std::string("a\0",2),"b"};
     check_range_map_base(input, map, false);
+    check_range_sample_base(input, sample, false);
     for(bool route:{false,true})for(bool mapped:{false,true}) {
         auto task=seed;task.native_fragment=route?make_native_range_map(input,map):make_native_range_sample(input,sample);
         task.input_partition=0;TaskInput empty;empty.empty=true;if(mapped)empty.parquet_read_schema=input.sources.front().schema;task.inputs={empty};task.input_ports={{input.sources[0].port,{0}}};
@@ -1075,6 +1103,44 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             expected.size() == 1 && expected[0].accumulator == 1 && !expected[0].empty_state &&
             expected[0].definition == marked_input.metrics.front().binding.definition.identity,
             "Tail lost the checked child metric or changed its canonical envelope");
+        const auto marked = make_task_computation_base(marked_input);
+        // An input accepted for direct embedding must also survive the
+        // bounded native_fragment reader inside the received envelope.
+        auto boundary = marked_input;
+        boundary.metrics.front().path = {128};
+        const auto edge = make_task_computation_base(boundary);
+        const auto edge_tail = make_native_tail_base(edge, 3, false);
+        EXPECT_EQ(protobuf::definition_from_wire(protobuf::definition_to_wire(*edge_tail))->metrics(),
+            edge->metrics());
+        NativeRangeSampleSpec sketch;
+        sketch.sample_size = 3;
+        sketch.keys = {{0, false, true}};
+        check_range_sample_base(boundary, sketch, true);
+        boundary.metrics.front().path = {129};
+        EXPECT_ANY_THROW(validate_native_task_fragment(boundary));
+        EXPECT_ANY_THROW(make_native_tail_base(make_task_computation_base(boundary), 3, false));
+        EXPECT_ANY_THROW(make_native_range_sample_base(make_task_computation_base(boundary), sketch, true));
+        auto legacy = input;
+        legacy.format_version = 2;
+        check_range_sample_base(legacy, sketch, true);
+        legacy.partitioning.scope = NativePartitionScope::RangeRoute;
+        EXPECT_ANY_THROW(validate_native_task_fragment(legacy));
+        EXPECT_ANY_THROW(make_native_range_sample_base(make_task_computation_base(legacy), sketch, true));
+        for (bool final : {false, true}) {
+            const auto direct = make_native_tail_base(marked, 3, final);
+            const auto raw = make_native_tail(marked_input, 3, final);
+            const auto received = protobuf::definition_from_wire(protobuf::definition_to_wire(*direct));
+            for (const auto &base : {direct, received}) {
+                require(base->children().empty() && base->encoded_fragment() == encode_native_task_fragment(raw) &&
+                    base->validation_class() == native_task_validation_class(raw) && native_fragment_requires_input_order(*base) &&
+                    base->metrics() == marked->metrics() && base->metric_expectations().size() == 1 &&
+                    base->metric_expectations().front().definition == expected.front().definition,
+                    "Tail changed phase, input ownership or metric expectations");
+            }
+        }
+        rejects([&] { make_native_tail_base({}, 3, false); });
+        rejects([&] { make_native_tail_base(checked_tail, 3, true); });
+        rejects([&] { make_native_tail_base(marked, uint64_t(INT32_MAX) + 1, true); });
         auto damaged = marked_tail;
         const auto digest_at = damaged.payload.find(expected.front().definition);
         require(digest_at != std::string::npos, "missing embedded Tail metric identity");
@@ -2249,6 +2315,9 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         map.buckets = 2;
         map.keys = sample.keys;
         map.bounds = {std::string("a\0b", 3)};
+        check_range_sample_base(explicit_region, sample, true);
+        check_range_sample_base(add_transport_metrics(explicit_region), sample, true);
+        rejects([&] { make_native_range_sample_base(make_task_computation_base(explicit_region), sample, false); });
         check_range_map_base(explicit_region, map, true);
         check_range_map_base(add_transport_metrics(explicit_region), map, true);
         rejects([&] { make_native_range_map_base(make_task_computation_base(explicit_region), map, false); });
@@ -2288,6 +2357,8 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             const auto parsed = route ? decode_native_range_map(noncanonical).input :
                 decode_native_range_sample(noncanonical).input;
             require(same_native_task_fragment(parsed, explicit_region), "whitespace changed child semantics");
+            rejects([&] { validate_native_task_fragment(noncanonical); });
+            rejects([&] { make_task_computation_base(noncanonical); });
             bad.set_payload(noncanonical.payload);
             rejects([&] { (void)protobuf::definition_from_wire(bad); });
         }

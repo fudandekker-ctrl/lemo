@@ -352,6 +352,11 @@ public:
             "Range preparation requires the actual complete child result computation");
         if(!general_)require_range(query_.stages.size()==1 && result->native_variants.empty(),
             "standalone Range preparation cannot acquire another computation domain");
+        // Sketch and resampling share the original computations. Match each
+        // variant once, including plans with missing or stale checked bases.
+        result->checked_computations.resize(1 + result->native_variants.size());
+        for (uint32_t i = 0; i < result->checked_computations.size(); ++i)
+            result->checked_computations[i] = checked_stage_computation(*result, i);
         // Sampling replaces only the Result. Dropping the entire read policy
         // would expose source-only producers to generic coalescing under the
         // same Stage IDs used by resampling and the final Job.
@@ -399,11 +404,12 @@ private:
         job.stages=query_.stages;
         auto selected_stage=std::find_if(job.stages.begin(),job.stages.end(),[&](const auto &stage){return stage.id==job.result_stage;});
         auto &stage=*selected_stage;
-        stage.native_fragment=make_native_range_sample(*stage.native_fragment,sample,general_);
-        for(auto &variant:stage.native_variants)variant=make_native_range_sample(variant,sample,general_);
-        stage.checked_computations.clear();
-        stage.checked_computations.push_back(make_task_computation_base(*stage.native_fragment));
-        for(const auto &variant:stage.native_variants)stage.checked_computations.push_back(make_task_computation_base(variant));
+        for (size_t i = 0; i < stage.checked_computations.size(); ++i) {
+            auto &base = stage.checked_computations[i];
+            base = make_native_range_sample_base(base, sample, general_);
+            auto &fragment = i ? stage.native_variants[i - 1] : *stage.native_fragment;
+            fragment = base->fragment();
+        }
         const auto original_tasks=std::move(stage.tasks);stage.tasks.clear();
         stage.shuffle_reads.clear();
         if(stage_ids_) {stage.id=stage_ids_->fresh_stage();job.result_stage=stage.id;}

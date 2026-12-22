@@ -796,9 +796,11 @@ EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真
 
 局部取尾由 DuckDB 原生输入序号、TopN 和 Order 组成，保留最后 N 行后按原输入序号恢复顺序，再移除内部序号。业务值、NULL、重复及零业务列的私有行数载体保持原样；没有 C++ 行缓冲或第二套窗口内核。顺序敏感设置只作用于当前 Task 连接并恢复原值。Single Shuffle 仍按已有受检 map/分区顺序读取，候选与 Final 各自保持其输入的迭代次序。
 
+Tail 编译直接用已校验输入的规范编码生成候选或最终计算。封装完成后只保留派生的指标绑定和预期，输入体由封装载荷保存。
+
 公共执行定义使用 `SliceSpec::from_end` 明确区分 takeRight；原生片段为 [format88 / Task98](protocols/task.md#native-collect-tail)，封装受检单输入及完整相位。普通 generic slice lowering 对未绑定 Tail 明确拒绝，旧 Worker 通过最低 Task 版本拒绝，不静默按普通 Limit 执行。通用 Coalesce 的同 Task 多父输入由既有 Region 的 V4 / Task99 组合，版本与分片证明见协议 owner。
 
-采用固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `limit.scala::CollectTailExec` 分区 takeRight、Single、最终 takeRight 机制；本地计算适配固定 DuckDB 2.0.0 的原生窗口及 TopN/Order，不迁入 JVM iterator。当前新增实现与测试源码尚未编译或运行；driver executeTail、完整取消恢复及真实跨 Worker 顺序仍无本轮运行证据。
+采用固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `limit.scala::CollectTailExec` 分区 takeRight、Single、最终 takeRight 机制；本地计算适配固定 DuckDB 2.0.0 的原生窗口及 TopN/Order，不迁入 JVM iterator。本节不承诺 driver executeTail、完整取消恢复或跨 Worker 顺序的验证覆盖。
 
 <a id="native-take-ordered-rdd"></a>
 ## TakeOrderedAndProject 的真实候选与最终投影
@@ -1403,7 +1405,7 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 2026-11-26 经确认扩展既有 Range 准备 Job 与版本化 Task 输入。绑定后终端作用域的真实下游不再只接受固定 Scan/P/F：`NativeReadConstruction::next` 消费 actual child 的 NativeBatchPlanningRDD，经原 lower_native_rdd_execution 编译其完整 Stage/Exchange 图，并导出仅在构造期持有的实际 Shuffle/Broadcast captures。普通 Join、聚合等仍须通过各自原 read/Planner/RDD/native 编译资格，不因 Range 接口通用就绕过算子认证。
 
-`NativeRangeSamplingInput` 保留全部上游 Stage、producer/port/input/variant，仅把实际 result Stage 的计算包为键采样。`NativeRangeSampleRDD` 保实际父 RDD 与分区；resample 沿原 PartitionPruningRDD 选择末端父分区，dense Task ID 与原 input_partition 分开。Job 捕获继续核实际 captures/依赖/parents 和完整 Stage 域；同一SQL可沿下述共享执行域复用同一OutputTracker的选中输出，不借另一SQL的selected handle；QueryService 只放宽准备 Job 内的受证 Shuffle，末端仍须是 checked Range sample、所有 stage 禁表写入。取消、FetchFailed、重试、迟到 Attempt 与选中输出/清理由原 Coordinator、Registry、OutputTracker 负责，没有新执行阶段或运行状态权威。
+`NativeRangeSamplingInput` 保留全部上游 Stage、producer/port/input/variant，仅把实际 result Stage 的计算包为键采样。构造时按变体匹配原始计算基座，缺失或不匹配时重新校验。sketch 和 resample 各自封装本次参数，复用同一份已校验的原始输入及其规范编码。`NativeRangeSampleRDD` 保实际父 RDD 与分区；resample 沿原 PartitionPruningRDD 选择末端父分区，dense Task ID 与原 input_partition 分开。Job 捕获继续核实际 captures/依赖/parents 和完整 Stage 域；同一SQL可沿下述共享执行域复用同一OutputTracker的选中输出，不借另一SQL的selected handle；QueryService 只放宽准备 Job 内的受证 Shuffle，末端仍须是 checked Range sample、所有 stage 禁表写入。取消、FetchFailed、重试、迟到 Attempt 与选中输出/清理由原 Coordinator、Registry、OutputTracker 负责，没有新执行阶段或运行状态权威。
 
 通用 sample/map 使用 [format90/91、Task101/102](protocols/task.md#general-range-actions)，旧无源/固定来源 format84–87 的拒绝边界不变。封装保原 child computation、来源 Schema、实际 port、storage layout 和 Sort 键 ordinal；Worker 用同一原生 child restore，再沿既有 DuckDB key projection/sample 或 Range route 执行。原 child 的 Tail/有序 Region 输入顺序要求继续传播，独立 offset/rank 的 Task 绑定使用实际父分区。允许单个完整 child 输出，拒绝嵌套 Range action 或借多输出 Shuffle sink 充作一份输入。main map 在原 child 完成后路由，不提前采样/路由源表，不强制 TopK 或 Gather。
 

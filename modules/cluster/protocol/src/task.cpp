@@ -24,6 +24,26 @@ namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 constexpr uint64_t max_entries = 10000;
+constexpr uint32_t max_metric_path_index = 128;
+
+// These are format-specific wire limits, not an ordering of capabilities.
+// Format 19 admits partial Range bounds even though formats 20–30 do not.
+constexpr uint32_t max_partition_scope(uint32_t format) {
+    if (format >= 46) return 19;
+    if (format >= 31) return 18;
+    if (format >= 30) return 17;
+    if (format >= 25) return 16;
+    if (format >= 24) return 15;
+    if (format >= 23) return 14;
+    if (format >= 22) return 13;
+    if (format >= 20) return 12;
+    if (format == 19) return 18;
+    if (format >= 17) return 8;
+    if (format >= 8) return 7;
+    if (format >= 7) return 6;
+    if (format >= 4) return 5;
+    return format == 3 ? 4 : 3;
+}
 
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("task protocol: " + message);
@@ -324,7 +344,8 @@ NativeTaskFragment native_fragment(FragmentInput &in, CheckedChildren *children 
     result.output_schema = schema(in, "native_output");
     if(is_native_sample(result)){field(in,"native_sample_codec");result.state_codec=number(in,1);}
     if (result.format_version >= 2) {
-        field(in, "native_partition"); result.partitioning.scope = static_cast<NativePartitionScope>(number(in, result.format_version>=46?19:result.format_version>=31?18:result.format_version>=30?17:result.format_version>=25?16:result.format_version>=24?15:result.format_version>=23?14:result.format_version>=22?13:result.format_version>=20?12:result.format_version>=19?18:result.format_version>=17?8:result.format_version>=8?7:result.format_version>=7?6:result.format_version>=4?5:result.format_version==3?4:3));
+        field(in, "native_partition");
+        result.partitioning.scope = static_cast<NativePartitionScope>(number(in, max_partition_scope(result.format_version)));
         const auto keys = number(in, max_entries);
         for (uint64_t i = 0; i < keys; ++i) {
             field(in, "native_key"); const auto port = number(in, UINT32_MAX), column = number(in, UINT32_MAX);
@@ -405,7 +426,7 @@ NativeTaskFragment native_fragment(FragmentInput &in, CheckedChildren *children 
             field(in, "native_metric"); NativeMetricsMarker metric;
             metric.binding.accumulator = static_cast<int64_t>(number(in, INT64_MAX));
             const auto depth = number(in, 256);
-            for (uint64_t j = 0; j < depth; ++j) metric.path.push_back(number(in, 128));
+            for (uint64_t j = 0; j < depth; ++j) metric.path.push_back(number(in, max_metric_path_index));
             metric.binding.definition = {quoted(in), quoted(in), quoted(in), quoted(in)};
             metric.binding.definition.input_columns = number(in, 10000);
             result.metrics.push_back(std::move(metric));
@@ -474,6 +495,11 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
 }
 static NativeSampleSpec check_sample(const NativeTaskFragment &fragment, CheckedChildren &children);
 static void check_tail(const NativeTaskFragment &fragment, CheckedChildren &children);
+struct RangeControls {
+    std::optional<NativeRangeSampleSpec> sample;
+    std::optional<NativeRangeMapSpec> map;
+};
+static RangeControls check_range(const NativeTaskFragment &fragment, CheckedChildren &children);
 static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
     if (is_native_sample(fragment)) {
         CheckedChildren children;
@@ -485,16 +511,9 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         check_tail(fragment, children);
         return;
     }
-    if(is_native_range_map(fragment)) {
-        const auto program=decode_native_range_map(fragment);
-        require(same_native_task_fragment(make_native_range_map(program.input,program.map,is_native_range_general(fragment)),fragment),
-            "Range map envelope has mixed capabilities or a changed schema");
-        return;
-    }
-    if (is_native_range_sample(fragment)) {
-        const auto program = decode_native_range_sample(fragment);
-        auto expected = make_native_range_sample(program.input, program.sample,is_native_range_general(fragment));
-        require(same_native_task_fragment(expected, fragment), "Range sample envelope has mixed capabilities or a changed schema");
+    if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
+        CheckedChildren children;
+        check_range(fragment, children);
         return;
     }
     require(((fragment.format_version==69 || fragment.format_version==71 || fragment.format_version==75 || fragment.format_version==79 || fragment.format_version==81))==bool(fragment.range_input),"Range input capability requires format69");
@@ -937,6 +956,8 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         else if(!route) require(!range.bounds_port,"native Range Sort has bounds source");
     }
     const auto &partition = fragment.partitioning;
+    require(static_cast<uint32_t>(partition.scope) <= max_partition_scope(fragment.format_version),
+        "native partition scope exceeds its format");
     require(partition.scope == NativePartitionScope::Single || partition.scope==NativePartitionScope::RangePartialBounds || partition.scope == NativePartitionScope::RowLocal ||
         partition.scope == NativePartitionScope::HashJoin || partition.scope == NativePartitionScope::HashAggregate || partition.scope == NativePartitionScope::PartialAggregate || partition.scope == NativePartitionScope::HashJoinAggregate || partition.scope == NativePartitionScope::HashDistinct || partition.scope == NativePartitionScope::HashWindow || partition.scope == NativePartitionScope::BroadcastJoin || partition.scope == NativePartitionScope::RangeRoute || partition.scope == NativePartitionScope::RangeSort || partition.scope == NativePartitionScope::PartitionedNestedLoopJoin || partition.scope == NativePartitionScope::MapPipeline || partition.scope == NativePartitionScope::UnionLocal || partition.scope == NativePartitionScope::GroupedUnionLocal || partition.scope == NativePartitionScope::PartialWindow || partition.scope == NativePartitionScope::HashSet || partition.scope==NativePartitionScope::PartialGroups, "unknown native partition scope");
     require((fragment.format_version==25 || fragment.format_version==89 || fragment.format_version==97)==(partition.scope==NativePartitionScope::PartialWindow),"Partial Window requires format25/89/97");
@@ -1046,7 +1067,9 @@ static void validate_fragment_metrics(const NativeTaskFragment &fragment,
     std::set<std::vector<uint32_t>> paths;
     size_t metric_bytes = 0;
     for (const auto &metric : fragment.metrics) {
-        require(metric.binding.accumulator >= 0 && metric.path.size() <= 256 && paths.insert(metric.path).second,
+        require(metric.binding.accumulator >= 0 && metric.path.size() <= 256 &&
+            std::all_of(metric.path.begin(), metric.path.end(), [](uint32_t index) { return index <= max_metric_path_index; }) &&
+            paths.insert(metric.path).second,
             "invalid or duplicate native metric marker");
         const auto &definition = metric.binding.definition;
         metric_bytes += definition.update.size() + definition.merge.size() + definition.result.size();
@@ -1208,7 +1231,8 @@ NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, ui
     return region.nodes.at(found->node-1).fragment;
 }
 
-static uint32_t native_validation_class_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
+static uint32_t native_validation_class_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region,
+        const CheckedChildren *children = nullptr) {
     if (fragment.state_codec && ordered_join_wide_payload_format(fragment.format_version))
         return ordered_join_wide_payload_validation_class;
     if(fragment.format_version==101)return 112;
@@ -1290,8 +1314,9 @@ static uint32_t native_validation_class_impl(const NativeTaskFragment &fragment,
         const auto decoded = region ? NativeTaskRegion{} : decode_native_region(fragment);
         const auto &program = region ? *region : decoded;
         if (program.version == 4) required = 99;
-        for (const auto &node : program.nodes)
-            required = std::max(required, native_task_validation_class(node.fragment));
+        for (size_t i = 0; i < program.nodes.size(); ++i)
+            required = std::max(required, children ? children->at(i)->validation_class() :
+                native_task_validation_class(program.nodes[i].fragment));
         return required;
     }
     if (nested_storage) return 41;
@@ -1368,12 +1393,11 @@ static void check_range_input(const NativeTaskFragment &input, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) &&
         (general || (!is_native_region(input) && !is_native_tail(input))), "nested Range input is not supported");
 }
-static std::string encode_range_child(const NativeTaskFragment &input, bool general) {
+static std::shared_ptr<const TaskComputationBase> checked_range_input(const NativeTaskFragment &input, bool general) {
     check_range_input(input, general);
-    auto encoded = encode_native_task_fragment(input);
-    const auto region = is_native_region(input) ? std::optional<NativeTaskRegion>(decode_native_region(input)) : std::nullopt;
-    check_range_child(native_task_validation_class(input), region ? &*region : nullptr, general);
-    return encoded;
+    auto child = make_task_computation_base(input);
+    check_range_child(child->validation_class(), child->region().get(), general);
+    return child;
 }
 
 static NativeTaskFragment build_range_sample(const NativeTaskFragment &input, const NativeRangeSampleSpec &sample, bool general,
@@ -1405,7 +1429,8 @@ static NativeTaskFragment build_range_sample(const NativeTaskFragment &input, co
     return result;
 }
 NativeTaskFragment make_native_range_sample(const NativeTaskFragment &input, const NativeRangeSampleSpec &sample, bool general) {
-    return build_range_sample(input, sample, general, encode_range_child(input, general));
+    const auto child = checked_range_input(input, general);
+    return build_range_sample(input, sample, general, child->encoded_fragment());
 }
 static NativeRangeSampleProgram read_range_sample(const NativeTaskFragment &fragment, CheckedChildren *children) {
     require(is_native_range_sample(fragment) && fragment.payload.size()<=native_fragment_payload_limit(fragment.format_version),"invalid Range sample envelope");
@@ -1528,7 +1553,8 @@ static NativeTaskFragment build_range_map(const NativeTaskFragment &input,const 
     return result;
 }
 NativeTaskFragment make_native_range_map(const NativeTaskFragment &input,const NativeRangeMapSpec &map, bool general) {
-    return build_range_map(input, map, general, encode_range_child(input, general));
+    const auto child = checked_range_input(input, general);
+    return build_range_map(input, map, general, child->encoded_fragment());
 }
 static NativeRangeMapProgram read_range_map(const NativeTaskFragment &fragment, CheckedChildren *children) {
     require(is_native_range_map(fragment) && fragment.payload.size()<=native_fragment_payload_limit(fragment.format_version),"invalid Range map envelope");
@@ -1594,83 +1620,117 @@ static std::string encode_checked_base(const NativeTaskFragment &fragment) {
     return encoded;
 }
 
-std::shared_ptr<const TaskComputationBase> make_native_sample_base(
-        const std::shared_ptr<const TaskComputationBase> &child, const NativeSampleSpec &sample) {
-    require(bool(child), "Sample requires a checked computation");
-    check_sample_input(child->fragment(), sample);
-    auto fragment = build_native_sample(child->fragment(), sample, child->encoded_fragment());
-    auto encoded = encode_checked_base(fragment);
-    const auto validation = native_validation_class_impl(fragment, nullptr);
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(
-        std::move(fragment), std::move(encoded), validation, {}, {child}, {}, {}, {}, {}, sample));
+static RangeControls check_range(const NativeTaskFragment &fragment, CheckedChildren &children) {
+    const bool general = is_native_range_general(fragment);
+    RangeControls controls;
+    if (is_native_range_sample(fragment)) controls.sample = read_range_sample(fragment, &children).sample;
+    else controls.map = read_range_map(fragment, &children).map;
+    require(children.size() == 1, "Range envelope requires one checked input");
+    const auto &child = *children.front();
+    check_range_child(child.validation_class(), child.region().get(), general);
+    // Compare against the canonical child encoding, never the incoming bytes.
+    auto expected = controls.sample ?
+        build_range_sample(child.fragment(), *controls.sample, general, child.encoded_fragment()) :
+        build_range_map(child.fragment(), *controls.map, general, child.encoded_fragment());
+    require(same_native_task_fragment(expected, fragment),
+        controls.sample ? "Range sample envelope has mixed capabilities or a changed schema" :
+                          "Range map envelope has mixed capabilities or a changed schema");
+    return controls;
 }
 
-std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
-        const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general) {
-    require(bool(child), "Range map requires a checked computation");
-    const auto &input = child->fragment();
-    check_range_input(input, general);
-    check_range_child(child->validation_class(), child->region().get(), general);
-    // Keep the embedded reader's size budget even though the child is already checked.
-    require(child->encoded_fragment().size() <= fragment_wire_limit(input.format_version),
-        "native envelope limit/NUL");
-    auto fragment = build_range_map(input, map, general, child->encoded_fragment());
+std::shared_ptr<const TaskComputationBase> TaskComputationBase::wrap(NativeTaskFragment fragment,
+        const std::shared_ptr<const TaskComputationBase> &child, std::optional<NativeRangeSampleSpec> sample,
+        std::optional<NativeRangeMapSpec> map, std::optional<NativeSampleSpec> bernoulli) {
+    // The canonical wrappers have no markers of their own. Tail only needs
+    // the derived metrics after embedding the input, never a second copy.
+    CheckedChildren children;
+    if (!is_native_tail(fragment)) children.push_back(child);
     auto encoded = encode_checked_base(fragment);
     const auto ordinary = native_validation_class_impl(fragment, nullptr);
     const auto validation = child->metrics().empty() ? ordinary : std::max(103u, ordinary);
     return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(
-        std::move(fragment), std::move(encoded), validation, {}, {child}, {}, map,
-        child->metrics(), child->metric_expectations()));
+        std::move(fragment), std::move(encoded), validation, {}, std::move(children), std::move(sample),
+        std::move(map), child->metrics(), child->metric_expectations(), bernoulli));
+}
+
+static const std::string &embedded_encoding(const TaskComputationBase &child) {
+    // Direct construction must enforce the same byte budget as read_fragment.
+    require(child.encoded_fragment().size() <= fragment_wire_limit(child.fragment().format_version),
+        "native envelope limit/NUL");
+    return child.encoded_fragment();
+}
+
+std::shared_ptr<const TaskComputationBase> make_native_sample_base(
+        const std::shared_ptr<const TaskComputationBase> &child, const NativeSampleSpec &sample) {
+    require(bool(child), "Sample requires a checked computation");
+    check_sample_input(child->fragment(), sample);
+    auto fragment = build_native_sample(child->fragment(), sample, embedded_encoding(*child));
+    return TaskComputationBase::wrap(std::move(fragment), child, {}, {}, sample);
+}
+
+std::shared_ptr<const TaskComputationBase> make_native_tail_base(
+        const std::shared_ptr<const TaskComputationBase> &child, uint64_t limit, bool final) {
+    require(bool(child), "Tail requires a checked computation");
+    check_tail_input(child->fragment());
+    auto fragment = build_native_tail(child->fragment(), limit, final, embedded_encoding(*child));
+    return TaskComputationBase::wrap(std::move(fragment), child);
+}
+
+static const std::string &checked_range_encoding(const std::shared_ptr<const TaskComputationBase> &child,
+        bool general) {
+    require(bool(child), "Range requires a checked computation");
+    check_range_input(child->fragment(), general);
+    check_range_child(child->validation_class(), child->region().get(), general);
+    return embedded_encoding(*child);
+}
+
+std::shared_ptr<const TaskComputationBase> make_native_range_sample_base(
+        const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeSampleSpec &sample, bool general) {
+    const auto &encoded = checked_range_encoding(child, general);
+    auto fragment = build_range_sample(child->fragment(), sample, general, encoded);
+    return TaskComputationBase::wrap(std::move(fragment), child, sample);
+}
+
+std::shared_ptr<const TaskComputationBase> make_native_range_map_base(
+        const std::shared_ptr<const TaskComputationBase> &child, const NativeRangeMapSpec &map, bool general) {
+    const auto &encoded = checked_range_encoding(child, general);
+    auto fragment = build_range_map(child->fragment(), map, general, encoded);
+    return TaskComputationBase::wrap(std::move(fragment), child, {}, map);
 }
 
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment) {
     std::vector<TaskMetricExpectation> expectations;
     validate_fragment_metrics(fragment, &expectations);
     CheckedChildren children;
-    std::shared_ptr<const NativeTaskRegion> region;
-    std::optional<NativeRangeSampleSpec> sample;
-    std::optional<NativeRangeMapSpec> map;
-    std::optional<NativeSampleSpec> bernoulli;
     if (is_native_sample(fragment)) {
-        bernoulli = check_sample(fragment, children);
-    } else if (is_native_tail(fragment)) {
-        check_tail(fragment, children);
-    } else if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
-        const bool general = is_native_range_general(fragment);
-        if (is_native_range_sample(fragment)) sample = read_range_sample(fragment, &children).sample;
-        else map = read_range_map(fragment, &children).map;
-        require(children.size() == 1, "Range envelope requires one checked input");
-        const auto &child = *children.front();
-        check_range_child(child.validation_class(), child.region().get(), general);
-        // Compare the complete canonical envelope, never the incoming bytes
-        // against themselves. The checked child owns its canonical encoding.
-        auto expected = sample ?
-            build_range_sample(child.fragment(), *sample, general, child.encoded_fragment()) :
-            build_range_map(child.fragment(), *map, general, child.encoded_fragment());
-        require(same_native_task_fragment(expected, fragment),
-            sample ? "Range sample envelope has mixed capabilities or a changed schema" :
-                     "Range map envelope has mixed capabilities or a changed schema");
-    } else {
-        validate_native_fragment_impl(fragment, false);
-        if (is_native_region(fragment))
-            region = std::make_shared<const NativeTaskRegion>(read_region(fragment, &children));
+        const auto spec = check_sample(fragment, children);
+        return TaskComputationBase::wrap(fragment, children.front(), {}, {}, spec);
     }
-    auto encoded = encode_checked_base(fragment);
-    const auto ordinary_class = native_validation_class_impl(fragment, region.get());
+    if (is_native_tail(fragment)) {
+        check_tail(fragment, children);
+        return TaskComputationBase::wrap(fragment, children.front());
+    }
+    if (is_native_range_sample(fragment) || is_native_range_map(fragment)) {
+        auto controls = check_range(fragment, children);
+        return TaskComputationBase::wrap(fragment, children.front(), std::move(controls.sample), std::move(controls.map));
+    }
+    validate_native_fragment_impl(fragment, false);
+    std::shared_ptr<const NativeTaskRegion> region;
     std::vector<TaskMetricsBinding> metrics;
-    if (region || sample || map || is_native_tail(fragment)) {
+    if (is_native_region(fragment)) {
+        region = std::make_shared<const NativeTaskRegion>(read_region(fragment, &children));
         for (const auto &marker : fragment.metrics) metrics.push_back(marker.binding);
         for (const auto &child : children) {
             metrics.insert(metrics.end(), child->metrics().begin(), child->metrics().end());
             require(metrics.size() <= 64, "native Task metric binding limit");
             expectations.insert(expectations.end(), child->metric_expectations().begin(), child->metric_expectations().end());
         }
-        // Tail embeds its input in the canonical payload. Keep only the
-        // derived bindings and expectations, not a second copy of the child.
-        if (is_native_tail(fragment)) children.clear();
     } else metrics = task_metrics_bindings(fragment);
+    auto encoded = encode_checked_base(fragment);
+    const auto ordinary_class = native_validation_class_impl(fragment, region.get(), &children);
     const auto validation_class = metrics.empty() ? ordinary_class : std::max(103u, ordinary_class);
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations),bernoulli));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded),
+        validation_class, std::move(region), std::move(children), {}, {}, std::move(metrics), std::move(expectations)));
 }
 
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion region,
