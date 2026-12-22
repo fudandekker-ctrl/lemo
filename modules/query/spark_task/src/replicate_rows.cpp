@@ -23,9 +23,10 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_replicate_rows(duckdb
     require(input->types.size() == attributes.size() && arguments.size() == output.size() + 1 && !output.empty(),
         "ReplicateRows input/payload width differs");
     const auto bindings = input->GetColumnBindings();
+    const catalyst::AttributeSeq input_index(attributes);
     const auto reference = [&](catalyst::Expression::Ptr expression) -> d::unique_ptr<d::Expression> {
         const auto attribute = catalyst::CurrentAccess::get().cast<const catalyst::AttributeReference>(expression);
-        const auto index = attribute ? catalyst::AttributeSeq(attributes).index_of(attribute->expr_id()) : -1;
+        const auto index = attribute ? input_index.index_of(attribute->expr_id()) : -1;
         require(index >= 0 && size_t(index) < bindings.size() &&
             input->types[size_t(index)].EqualsIncludingCollation(expression->data_type()),
             "ReplicateRows requires its actual typed input occurrence");

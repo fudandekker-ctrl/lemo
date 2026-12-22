@@ -87,9 +87,9 @@ e::SparkPlan::Ptr NativeSparkPlanRDDBackend::full_outer_broadcast_plan(e::Planni
     const auto tail=c::NodeFactory<j::BroadcastNestedLoopJoinExec>::make(a,numbered,matched_broadcast,c::BuildRight,
         c::NodeFactory<c::LeftAnti>::make(a),std::optional<c::Expression::Ptr>{match_key});
     e::ProjectExec::NamedList tail_fields;
-    const auto stream_output=stream->output();
+    const c::AttributeSeq stream_output(stream->output());
     for(auto attribute:join->output()) {
-        const auto position=c::AttributeSeq(stream_output).index_of(attribute->expr_id());
+        const auto position=stream_output.index_of(attribute->expr_id());
         if(position<0)tail_fields.push_back(attribute);
         else {
             const auto null_value=c::NodeFactory<c::Literal>::make(a,d::Value(attribute->data_type()),attribute->type_annotations());

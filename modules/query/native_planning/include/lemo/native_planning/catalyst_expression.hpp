@@ -11,6 +11,7 @@
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include "lemo/duckdb/semantic.hpp"
+#include <utility>
 
 namespace lemo::catalyst { class Stack; class InSubquery; class Literal; }
 namespace lemo {
@@ -20,9 +21,10 @@ class CatalystExpressionCompiler {
 public:
     // Filter compilation protects checked BIGINT offsets from native affine
     // comparison rewrites that could remove observable overflow errors.
-    CatalystExpressionCompiler(duckdb::Connection &connection, const catalyst::AttributeSeq &input,
+    CatalystExpressionCompiler(duckdb::Connection &connection, catalyst::AttributeSeq input,
         bool preserve_checked_arithmetic = false)
-        : connection_(connection), input_(input), preserve_checked_arithmetic_(preserve_checked_arithmetic) {}
+        : connection_(connection), input_(std::move(input)), preserve_checked_arithmetic_(preserve_checked_arithmetic) {}
+    int32_t input_ordinal(const catalyst::ExprId &id) const { return input_.index_of(id); }
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
     // Query-native evaluation services for Spark UnwrapCastInBinaryComparison.
     bool can_unwrap_numeric_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;

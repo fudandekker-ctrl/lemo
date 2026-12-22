@@ -46,11 +46,12 @@ bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, s
         if (const auto project = ::lemo::native_project_view(narrow->region())) {
             const auto projects = project->project_list();
             if (left >= projects.size() || right >= projects.size()) return false;
+            const c::AttributeSeq input(project->child()->output());
             const auto input_ordinal = [&](size_t position) {
                 c::Expression::Ptr expression = projects[position];
                 while (const auto alias = access.cast<const c::Alias>(expression)) expression = alias->child();
                 const auto reference = access.cast<const c::AttributeReference>(expression);
-                return reference ? c::AttributeSeq(project->child()->output()).index_of(reference->expr_id()) : -1;
+                return reference ? input.index_of(reference->expr_id()) : -1;
             };
             const auto first = input_ordinal(left);
             return first >= 0 && first == input_ordinal(right);

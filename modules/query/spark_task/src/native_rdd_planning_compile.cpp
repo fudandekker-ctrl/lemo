@@ -539,13 +539,12 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                     ordering = required;
                 }
                 require(!ordering.empty(),"ordered local computation has no actual input order");
-                const c::AttributeSeq input_index(attributes);
-                CatalystExpressionCompiler compiler(target, input_index);
+                CatalystExpressionCompiler compiler(target, c::AttributeSeq(attributes));
                 native->ResolveOperatorTypes();const auto columns=native->GetColumnBindings();
                 d::vector<d::BoundOrderByNode> orders;
                 for(const auto &key:ordering) {
                     const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
-                    const int32_t index=reference?input_index.index_of(reference->expr_id()):-1;
+                    const int32_t index=reference?compiler.input_ordinal(reference->expr_id()):-1;
                     require(reference && index>=0 && size_t(index)<attributes.size() && same_key_reference(*reference,*attributes[size_t(index)]),
                         "ordered local boundary requires an unchanged actual attribute occurrence");
                     auto bound=compiler.compile_order(*compiler.bind_order(key));
