@@ -73,6 +73,15 @@ TEST_F(MasterMetricInputs, ReusesFullOutputAndRestoresPathsBeforeCommit) {
     EXPECT_EQ(downloads, (std::vector<std::string>{key + "-metric-1", key + "-metric-2"}));
     expect_restored();
     EXPECT_TRUE(commit());
+    const auto *storage = candidate.outputs.data();
+    auto refreshed = prepare(&candidate, [&](const ResultManifest &local) {
+        EXPECT_EQ(local.outputs.data(), storage);
+        EXPECT_EQ(local.metrics[1].path, directory / "1.parquet");
+        EXPECT_EQ(local.metrics[2].path, directory / "2.parquet");
+    });
+    EXPECT_EQ(preparations, 2u);
+    expect_restored();
+    EXPECT_TRUE(refreshed());
 }
 TEST_F(MasterMetricInputs, CompactSelectionStillPreparesEveryOriginalOutput) {
     auto commit = prepare(nullptr, [&](const ResultManifest &local) {

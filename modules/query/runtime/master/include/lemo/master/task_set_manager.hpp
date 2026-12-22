@@ -69,7 +69,10 @@ public:
         // const views and may finish after cancellation drops this handle.
         std::shared_ptr<CandidateOutput> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
+        // Keep the selected-output preparation while a stale metrics action
+        // waits for its deadline and a free confirmation slot.
         std::optional<std::chrono::steady_clock::time_point> metrics_retry_at;
+        bool needs_confirmation() const { return !prepared_result || metrics_retry_at.has_value(); }
         std::future<RemoteStatus> retiring;
         bool work_queued = false, counted_active = false, counted_selected = false;
         size_t counted_node = 0;
@@ -79,7 +82,7 @@ public:
     TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     bool finished() const;
     bool in_flight() const;
-    std::vector<ResultManifest> results() const;
+    bool has_results() const { return selected_count_ != 0; }
 private:
     friend class TaskSchedulerQuery;
     friend class TaskSchedulerImpl;

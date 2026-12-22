@@ -243,7 +243,7 @@ struct ResultProgressProbe {
         EXPECT_EQ(receipt.outputs[0].bytes, 100u);
         EXPECT_FALSE(task.candidate);
     }
-    static void compact_handoff() {
+    static void compact_handoff(bool retry = false) {
         Fixture f(1, 1, "confirmed");
         auto &task = f.manager->tasks_[0];
         // Seed the already prepared, nonempty payload and the original
@@ -255,7 +255,39 @@ struct ResultProgressProbe {
         empty.partition = 1;
         empty.path = std::filesystem::path("/objects") / (remote_task_key(full.identity) + "-port-0-part-1");
         full.outputs.push_back(std::move(empty));
-        auto events = f.query->advance();
+        const auto *original = full.outputs.data();
+        std::atomic<unsigned> refreshes{0};
+        unsigned selections = 0;
+        task.prepared_result->selected = [&] { ++selections; };
+        if (retry) {
+            task.prepared_result->before_selected = [] { return false; };
+            task.prepared_result->prepare_metrics = [&](const RemoteTask &request, const ResultManifest &receipt) {
+                check(receipt.identity == request.spec.identity && receipt.outputs.size() == 2 &&
+                    receipt.outputs.data() == original, "metric retry lost the full candidate");
+                const auto version = ++refreshes;
+                return [version] { return version == 2; };
+            };
+            f.step();
+            ASSERT_TRUE(task.metrics_retry_at && task.prepared_result);
+            EXPECT_FALSE(f.manager->has_results());
+            // A busy serial confirmation must still register the retry as a
+            // waiter even though its output metadata is already prepared.
+            f.query->validation_busy_ = true;
+            await([&] { f.step(); return task.confirm_waiter.has_value(); });
+            EXPECT_EQ(refreshes.load(), 0u);
+            EXPECT_EQ(selections, 0u);
+            ASSERT_TRUE(task.prepared_result);
+            EXPECT_EQ(task.prepared_result->compact_receipt->outputs.data(), storage);
+            f.query->validation_busy_ = false;
+            f.query->wake_result_waiters();
+            ASSERT_TRUE(task.work_queued);
+        }
+        std::vector<TaskSetEvent> events;
+        await([&] { events = f.query->advance(); return !events.empty(); });
+        EXPECT_EQ(refreshes.load(), retry ? 2u : 0u);
+        EXPECT_EQ(f.confirms.load(), 0u);
+        EXPECT_EQ(selections, 1u);
+        EXPECT_TRUE(f.manager->has_results());
         ASSERT_EQ(events.size(), 1u);
         ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
         ASSERT_EQ(events.front().results.size(), 1u);
@@ -304,10 +336,14 @@ struct ResultProgressProbe {
     static void metrics_retry_deadline() {
         Fixture f(1,1,"confirmed");auto &task=f.manager->tasks_[0];
         task.prepared_result->before_selected=[] { return false; };
+        task.prepared_result->prepare_metrics = [](const RemoteTask &, const ResultManifest &) -> std::function<bool()> {
+            throw std::runtime_error("cancelled metric retry ran");
+        };
+        std::weak_ptr<PreparedTaskResult> retained = task.prepared_result;
         const auto *storage=task.candidate->manifest.outputs.data();
         f.step();
-        check(task.metrics_retry_at && task.wake_at==task.metrics_retry_at && !task.prepared_result &&
-            task.candidate && task.candidate->output_hashes && !task.confirm_waiter,
+        check(task.metrics_retry_at && task.wake_at==task.metrics_retry_at && task.prepared_result &&
+            !task.prepared_result->before_selected && !retained.expired() && task.candidate && task.candidate->output_hashes && !task.confirm_waiter,
             "metric contention did not retain its result with an explicit retry deadline");
         const auto retry=*task.metrics_retry_at;
         // Force an unrelated wake while the retry is still in the future.
@@ -318,7 +354,7 @@ struct ResultProgressProbe {
         task.metrics_retry_at=retry;
         // Cancellation must withdraw the same deadline without waiting for it.
         f.query->abandon(true);f.query->detach();
-        check(!task.metrics_retry_at && !task.wake_at && !task.selected && f.confirms==0 && f.query->task_sets_.empty(),
+        check(!task.metrics_retry_at && !task.wake_at && retained.expired() && !task.selected && f.confirms==0 && f.query->task_sets_.empty(),
             "cancelled metric retry retained a deadline or restarted confirmation");
     }
     static void cleanup_boundaries() {
@@ -674,6 +710,7 @@ TEST(ResultHandoff, StaleRegistration) { ResultProgressProbe::reject_snapshot(Re
 
 TEST(ResultHandoff, SharesManifestThroughRetryAndCompletion) { ResultProgressProbe::manifest_handoff(); }
 TEST(ResultHandoff, TransfersPreparedCompactReceipt) { ResultProgressProbe::compact_handoff(); }
+TEST(ResultHandoff, ReusesCompactReceiptAcrossQueuedMetricRetries) { ResultProgressProbe::compact_handoff(true); }
 TEST(ResultHandoff, FailureTransfersOnlySelectedResultsInOrder) { ResultProgressProbe::partial_failure_handoff(); }
 TEST(ResultHandoff, CancelledConfirmationRetainsCandidateUntilReturn) { ResultProgressProbe::cancelled_manifest(); }
 

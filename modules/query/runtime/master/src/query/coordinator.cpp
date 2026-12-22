@@ -304,17 +304,20 @@ struct NetworkCoordinator::Impl {
                 OutputTracker::prepare_selected(request.spec, result, worker, hashes));
             PreparedTaskResult prepared;
             if (!result.metrics.empty()) {
-                if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
-                std::optional<NetworkClient> client;
-                const auto cancelled = [this] { check_cancelled(); };
-                prepared.before_selected = master_detail::prepare_metric_inputs(job, remote_task_key(result.identity), result,
-                    selected->has_compact_empty_buckets() ? nullptr : &selected->local,
-                    [&](const std::string &key, uint64_t bytes, const fs::path &path) {
-                        if (!client) client.emplace(worker.endpoint, std::max(3000, options.rpc_timeout_ms));
-                        client->download(key, bytes, path, cancelled);
-                    }, cancelled, [&](const ResultManifest &local) {
-                        return native_job->prepare_task_metrics(request.spec, local);
-                    });
+                prepared.prepare_metrics = [this, selected](const RemoteTask &task, const ResultManifest &receipt) {
+                    check_cancelled();
+                    if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
+                    std::optional<NetworkClient> client;
+                    const auto cancelled = [this] { check_cancelled(); };
+                    return master_detail::prepare_metric_inputs(job, remote_task_key(receipt.identity), receipt,
+                        selected->has_compact_empty_buckets() ? nullptr : &selected->local,
+                        [&](const std::string &key, uint64_t bytes, const fs::path &path) {
+                            if (!client) client.emplace(selected->worker.endpoint, std::max(3000, options.rpc_timeout_ms));
+                            client->download(key, bytes, path, cancelled);
+                        }, cancelled, [&](const ResultManifest &local) {
+                            return native_job->prepare_task_metrics(task.spec, local);
+                        });
+                };
             }
 
             if (selected->has_compact_empty_buckets()) prepared.compact_receipt = selected->local;

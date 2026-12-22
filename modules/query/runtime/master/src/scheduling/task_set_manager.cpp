@@ -374,12 +374,6 @@ void TaskSetManager::finish_work(const std::vector<size_t> &work, TaskSchedulerQ
 bool TaskSetManager::has_work() {
     return !runnable_.empty() || inbox_->pending() || (!deadlines_.empty() && deadlines_.begin()->first.first <= Clock::now());
 }
-std::vector<ResultManifest> TaskSetManager::results() const {
-    std::vector<ResultManifest> result;
-    result.reserve(selected_count_);
-    for (const auto &task : tasks_) if (task.selected) result.push_back(*task.selected);
-    return result;
-}
 std::vector<ResultManifest> TaskSetManager::take_results() {
     // A single terminal event owns the payloads. Retiring a failed set
     // still needs the selected markers for accounting and Worker loss.
@@ -1058,7 +1052,6 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             CandidateOutput{std::move(*status.result), observation_sequence});
                     }
                     if (state.metrics_retry_at && Clock::now() < *state.metrics_retry_at) continue;
-                    state.metrics_retry_at.reset();
                     const auto &result = state.candidate->manifest;
                     if (!state.candidate->output_hashes) {
                         {
@@ -1085,7 +1078,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             state.candidate->output_hashes = state.reading_result.get();
                         }
                     }
-                    if (!state.prepared_result) {
+                    if (state.needs_confirmation()) {
                         if (!state.validating.valid()) {
                             if (scheduler.validation_busy_) {
                                 scheduler.wait_for_result(*this, i, true);
@@ -1094,13 +1087,17 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             scheduler.cancel_result_wait(*this, i, true);
                             const auto worker = nodes_[state.node].descriptor();
                             auto work = submit_result([confirm = callbacks_.confirm_result, worker,
+                                    retry = state.prepared_result,
                                     candidate = std::shared_ptr<const CandidateOutput>(state.candidate)](const RemoteTask &task) {
                                 const auto &result = candidate->manifest;
                                 const auto &hashes = *candidate->output_hashes;
                                 const auto begin = Clock::now();
-                                validate_memory_selection(task, result, hashes);
+                                if (!retry) validate_memory_selection(task, result, hashes);
                                 const auto validated = Clock::now();
-                                auto prepared = confirm(task, worker, result, hashes);
+                                auto prepared = retry ? retry :
+                                    std::make_shared<PreparedTaskResult>(confirm(task, worker, result, hashes));
+                                if (prepared->prepare_metrics)
+                                    prepared->before_selected = prepared->prepare_metrics(task, result);
                                 if (lemo_query_trace_enabled()) capture_log([&] {
                                     const auto finish = Clock::now();
                                     const auto ns = [](auto end, auto start) { return uint64_t(
@@ -1111,9 +1108,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                         .field("confirmation_ns",ns(finish,validated));
                                     emit_log(std::clog,std::move(record));
                                 });
-                                return std::make_shared<PreparedTaskResult>(std::move(prepared));
+                                return prepared;
                             });
                             if (work) {
+                                // Only an admitted pool job takes ownership. A full pool
+                                // or an occupied confirmation slot keeps the retry intact.
+                                state.prepared_result.reset();
+                                state.metrics_retry_at.reset();
                                 state.validating = std::move(*work); scheduler.validation_busy_ = true;
                                 scheduler.result_pool_blocked_ = false;
                             } else scheduler.result_pool_blocked_ = true;
@@ -1149,7 +1150,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
                     if (retry_metrics) {
-                        state.prepared_result.reset();
+                        if (prepared.prepare_metrics) prepared.before_selected = {};
+                        else state.prepared_result.reset();
                         // Contention or a stale prepared version needs fresh pool
                         // work, even when no other completion can wake this Query.
                         state.metrics_retry_at = Clock::now() + std::chrono::milliseconds(5);

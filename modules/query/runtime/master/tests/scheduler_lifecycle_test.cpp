@@ -66,7 +66,7 @@ protected:
     std::unique_ptr<TaskSchedulerImpl> owner;
     std::shared_ptr<TaskSchedulerQuery> query;
     LifecycleBackend *backend = nullptr;
-    std::atomic<unsigned> selected{0}, reads{0}, confirmations{0}, metrics_checks{0};
+    std::atomic<unsigned> selected{0}, reads{0}, confirmations{0}, metrics_preparations{0}, metrics_checks{0};
     bool retry_metrics_once = false;
     std::atomic<unsigned> released_initial{0}, released_retry{0};
     std::atomic<bool> allow_selection{true}, invalid_hashes{false}, cancelled{false};
@@ -109,7 +109,13 @@ protected:
         callbacks.confirm_result = [this](const auto &, const auto &, const auto &, const auto &) {
             if (++confirmations == 1) confirmed.set_value();
             PreparedTaskResult result{[this] { ++selected; }};
-            if (retry_metrics_once) result.before_selected = [this] { return ++metrics_checks > 1; };
+            if (retry_metrics_once) {
+                result.prepare_metrics = [this](const RemoteTask &task, const ResultManifest &receipt) {
+                    EXPECT_EQ(task.spec.identity, receipt.identity);
+                    const auto version = ++metrics_preparations;
+                    return [this, version] { ++metrics_checks; return version > 1; };
+                };
+            }
             return result;
         };
         NetworkOptions options; options.max_attempts = 2;
@@ -247,8 +253,9 @@ TEST_F(SchedulerLifecycleContracts, MetricsRetryKeepsCandidateAndHashesWithoutRe
     EXPECT_EQ(events[0].kind, TaskSetEventKind::Completed);
     ASSERT_EQ(events[0].results.size(), 1u);
     EXPECT_EQ(events[0].results[0].identity, request(0).spec.identity);
+    EXPECT_EQ(metrics_preparations, 2u);
     EXPECT_EQ(metrics_checks, 2u);
-    EXPECT_EQ(confirmations, 2u);
+    EXPECT_EQ(confirmations, 1u);
     EXPECT_EQ(selected, 1u);
     EXPECT_EQ(reads, 1u);
     EXPECT_EQ(backend->sends, 1u);

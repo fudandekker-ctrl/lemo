@@ -495,13 +495,13 @@ TEST_F(SchedulerAdmissionContracts, CheckedPreparationCanRebindOnlyAfterJobDrain
 
 TEST(TaskSetAdmissionContracts, EmptyAndPendingSetsExposeOnlySelectedResults) {
     TaskSetManager empty({3, 1}, {});
-    EXPECT_TRUE(empty.finished()); EXPECT_FALSE(empty.in_flight()); EXPECT_TRUE(empty.results().empty());
+    EXPECT_TRUE(empty.finished()); EXPECT_FALSE(empty.in_flight()); EXPECT_FALSE(empty.has_results());
     RemoteTask first; first.spec.identity = {"q", 3, 7, 0};
     RemoteTask second; second.spec.identity = {"q", 3, 99, 8};
     TaskSetManager pending({3, 1}, {first, second});
-    EXPECT_FALSE(pending.finished()); EXPECT_FALSE(pending.in_flight()); EXPECT_TRUE(pending.results().empty());
+    EXPECT_FALSE(pending.finished()); EXPECT_FALSE(pending.in_flight()); EXPECT_FALSE(pending.has_results());
     EXPECT_THROW((TaskSetManager({3, 1}, {first, first})), std::invalid_argument);
-    EXPECT_FALSE(pending.finished()); EXPECT_TRUE(pending.results().empty());
+    EXPECT_FALSE(pending.finished()); EXPECT_FALSE(pending.has_results());
 }
 } // namespace
 

@@ -440,6 +440,7 @@ void TaskSchedulerQuery::clear_result_waiters(TaskSetManager &manager) {
         cancel_result_wait(manager, i, true);
         auto &task = manager.tasks_[i];
         if (task.metrics_retry_at) {
+            task.prepared_result.reset();
             task.metrics_retry_at.reset();
             if (task.wake_at) {
                 manager.deadlines_.erase({*task.wake_at, i});
@@ -460,7 +461,7 @@ void TaskSchedulerQuery::wake_result_waiters() {
             const bool eligible = !manager.zombie_ && task.active && task.submitted && !task.selected && (task.candidate || task.result_waiting) &&
                 round != latest_round_.end() && round->second == manager.execution_.round &&
                 manager.requests_[it->index].spec.identity.attempt_id == it->attempt &&
-                (confirm ? has_hashes && !task.prepared_result && !task.validating.valid() :
+                (confirm ? has_hashes && task.needs_confirmation() && !task.validating.valid() :
                     !has_hashes && !task.reading_result.valid() && !task.reading_task_result.valid());
             if (!eligible) {
                 (confirm ? task.confirm_waiter : task.read_waiter).reset();
