@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -751,6 +751,31 @@
 | 50 | 27 | 117 | 3 | 7 |
 
 **重开条件。** 先在独立诊断请求中关联同一候选的统计可见性、生成、准入回执和广播注册。若确有左侧统计已可用但错过本次决策的情况，再评估不增加等待的做法。需保留失败、取消、失效和单一候选约束，并以相同制品验证稀疏收益和密集代价。本地 `runs/d10-07/report.html` 可调窗口并链接逐次原始报告。
+
+<a id="d10-visibility"></a>
+### D10-08 广播候选安装前的统计可见性 · 保留现状
+
+**安装前可以已有两侧物化结果，当前候选仍可能只用到一侧统计。** 当右侧先产生待准入的重规划候选，左侧随后完成时，左侧统计可随完成事件排队。安装校验会核对选中输出是否仍有效，不会为该候选重跑 Join 选择。保留 A03 和现有准入流程，不新增等待参数。
+
+| 时点 | 能看到的内容与约束 |
+|---|---|
+| 输入完成 | [Shuffle 观察者](../../modules/query/integration/src/aqe_observer/source_observer.cpp)认证来源和代次，`settle_source` 构造 Map 统计，`deliver` 将事件入队。[完成回调](../../modules/query/integration/src/native_adaptive_result_action.cpp)记录物化快照并推进规划。 |
+| 规则选型 | [DynamicJoinSelection](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)只读已物化 QueryStage 的统计。[AQE 控制器](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)在已有候选等待准入时暂停处理队列，后到的成功和失败事件都留待回执后处理。 |
+| 准备与安装 | [原生重规划](../../modules/query/integration/src/native_coalesced_revision.cpp)编译暂存的物理计划，把已完成来源加入校验集合。[执行上下文](../../modules/query/runtime/master/src/recovery/execution_context.cpp)核对当前快照和选中身份，[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)校验并尝试安装。拒绝时保留原计划，安装后发现输入不一致则报错。回执结清后恢复队列处理。 |
+
+[Spark 4.0.1](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L307-L355)处理同批完成事件，比较成本并采用候选后继续建阶段。Lemo 还需等原生计划准入回执。[上游左外连接测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L696-L716)覆盖统计顺序影响。[本地广播重规划用例](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)覆盖稀疏构建侧降级和候选拒绝。这些断言无法证明某次左侧完成事件在候选生成后才入队。本轮只读核对源码和既有报告。
+
+**诊断复核。** 取 [D10-07](#d10-wait) 对应的 29 个夹具，每个只取一次开启跟踪的独立诊断，未混入计时请求。按查询和 trace ID 关联，使用同一进程的单调时钟。间隔从第二个输入的 `stage.completed_callback` 结束算起，准备指最终阶段首次 `stage.prepare`，转换指其中的 [`spark_read.lower_source_replan`](../../modules/query/integration/src/native_source_replan.cpp)。单位 μs，表内为中位数。
+
+| 输入与实际决策 | 次数 | 第二个回调耗时 | 至准备开始 | 至原生 RDD 转换开始 |
+|---|---:|---:|---:|---:|
+| 稀疏，左先，保留 | 17 | 685.0 | 4.4 | 未出现 |
+| 稀疏，右先，广播 | 9 | 54.6 | 4.3 | 263.0 |
+| 密集，左先，广播 | 3 | 440.8 | 4.5 | 255.3 |
+
+9 次稀疏广播的转换均在左侧完成回调结束后 224–305 μs 开始。12 次广播均记录一次编译复用，复用数为 2，不能据此推断规则读过两侧统计。回调时长也无法证明事件是否排队。现存日志缺少同一候选的生成时刻、当时两侧已发布的统计和准入前队列状态。逐次关联见本地 `runs/d10-08/report.html`。
+
+**下一步。** 先在现有测试夹具中固定左右完成顺序，分别检查候选生成、另一侧完成、接受和拒绝回执后的统计可见性，并核对失效时旧快照无法安装。不要在安装回调中自行发布统计或启动第二次选型。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
