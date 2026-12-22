@@ -8,6 +8,8 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
+#include "lemo/cli/ndv_maintenance.hpp"
+#include <mutex>
 #include "lemo/client/cluster.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/registration.hpp"
@@ -122,7 +124,7 @@ bool run_cluster_cli(int argc,char **argv) {
 #endif
     if (command=="master" || compaction_child || standalone) {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE [--master-metadata-endpoint ENDPOINT | --master-legacy-catalog-endpoint ENDPOINT] [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE [--master-metadata-endpoint ENDPOINT | --master-legacy-catalog-endpoint ENDPOINT] [--master-frontend-role ROLE] [--master-auto-ndv-enabled on|off] [--master-auto-ndv-max-rows N] [--master-auto-ndv-max-files N] [--master-auto-ndv-window-ms N] [--master-auto-ndv-queue-capacity N] [--master-auto-ndv-retry-delay-ms N] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -140,6 +142,8 @@ bool run_cluster_cli(int argc,char **argv) {
         std::set<std::string> internal_tables;
         fs::path extensions=".deps/duckdb_extensions";lemo::QueryConsumptionOptions consumption;std::set<std::string> roles;
         lemo::MetadataMaintenanceOptions auto_rewrite;
+        bool auto_ndv = false;
+        lemo::NdvMaintenanceOptions ndv{"", 128, 1000000, 128, std::chrono::minutes(1), std::chrono::seconds(5)};
         bool embedded_rewrite = false;
         ParameterSpellings spellings("master");
         for(int i=4;i<argc;i+=2) {
@@ -151,7 +155,26 @@ bool run_cluster_cli(int argc,char **argv) {
             }
             if(option=="--master-advertise-host")advertise=value;
 
-            else if (option == "--master-auto-rewrite-enabled") {
+            else if (option == "--master-auto-ndv-enabled") {
+                require(value == "on" || value == "off", "--master-auto-ndv-enabled requires on|off");
+                auto_ndv = value == "on";
+            } else if (option.rfind("--master-auto-ndv-", 0) == 0) {
+                uint64_t number = 0;
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+                require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && number > 0,
+                        "invalid automatic NDV budget");
+                if (option == "--master-auto-ndv-max-rows") ndv.rows_per_window = number;
+                else if (option == "--master-auto-ndv-max-files") ndv.files_per_window = number;
+                else if (option == "--master-auto-ndv-queue-capacity") {
+                    require(number <= 4096, "automatic NDV queue capacity must be 1..4096");
+                    ndv.capacity = number;
+                } else {
+                    require(number <= 86400000, "automatic NDV interval must be 1..86400000 ms");
+                    if (option == "--master-auto-ndv-window-ms") ndv.window = std::chrono::milliseconds(number);
+                    else if (option == "--master-auto-ndv-retry-delay-ms") ndv.retry_delay = std::chrono::milliseconds(number);
+                    else throw std::invalid_argument("unknown automatic NDV option");
+                }
+            } else if (option == "--master-auto-rewrite-enabled") {
                 require(value == "on" || value == "off","--master-auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
             } else if (option == "--master-auto-rewrite-mode") {
@@ -498,12 +521,36 @@ bool run_cluster_cli(int argc,char **argv) {
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
         const bool source_coalesce_enabled = execution_options.aqe_rules.coalesce;
+        struct Inbox {
+            std::mutex mutex;
+            lemo::NdvMaintenance *owner = nullptr;
+        };
+        std::shared_ptr<Inbox> inbox;
+        lemo::ScopedQueryCompilerOptions::Observe observe;
+        if (auto_ndv) {
+            require(iceberg_metadata && state_aggregates, "automatic NDV requires managed metadata and state aggregates");
+            inbox = std::make_shared<Inbox>();
+            observe = [inbox, authorize, internal_tables, internal_target](const lemo::NativeQuery &query,
+                    const lemo::TableCatalog &fixed, const std::string &principal) -> std::function<void()> {
+                std::map<std::string, lemo::MetadataTable> bindings;
+                for (const auto &[name, source] : fixed)
+                    if (source.snapshot && (internal_tables.count(name) || name.rfind("managed:", 0) == 0))
+                        bindings.emplace(name, internal_target(name));
+                auto demands = lemo::ndv_demands(query, fixed, bindings);
+                if (demands.empty()) return {};
+                return [inbox, authorize, principal, demands = std::move(demands)]() mutable {
+                    authorize(principal);
+                    std::lock_guard<std::mutex> guard(inbox->mutex);
+                    if (inbox->owner) inbox->owner->offer(std::move(demands));
+                };
+            };
+        }
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
             planning_runtime, spark_read_application, fixed_sources,
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, exchange_reuse,
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
-             execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options});
+             execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options, std::move(observe)});
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
@@ -533,6 +580,25 @@ bool run_cluster_cli(int argc,char **argv) {
         if(read_manager)read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
             service.watch_query_drain(worker,query,std::move(closed));
         });
+        // Detach foreground callbacks before joining the consumer. The read
+        // manager and query registry must both outlive the final drain.
+        std::optional<lemo::NdvMaintenance> ndv_scheduler;
+        struct Detach {
+            std::shared_ptr<Inbox> inbox;
+            ~Detach() {
+                if (!inbox) return;
+                std::lock_guard<std::mutex> guard(inbox->mutex);
+                inbox->owner = nullptr;
+            }
+        } detach{inbox};
+        if (auto_ndv) {
+            ndv.version = lemo::ndv_engine_version();
+            ndv_scheduler.emplace(std::move(ndv), *catalog_endpoint, read_manager,
+                [&service] { return service.maintenance_available(); },
+                lemo::master_ndv_executor(service, spark_read_application));
+            std::lock_guard<std::mutex> guard(inbox->mutex);
+            inbox->owner = &*ndv_scheduler;
+        }
         std::optional<lemo::MetadataMaintenanceService> rewrite_scheduler;
         if (iceberg_metadata) {
             const bool observe_rewrite = !registered_rewrite_tables.empty() || !managed_namespaces.empty();

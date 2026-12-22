@@ -62,6 +62,8 @@ struct ScopedQueryCompilerOptions {
         uint64_t partition_bytes;
         uint64_t file_open_cost_bytes;
     } source;
+    using Observe = std::function<std::function<void()>(const NativeQuery &, const TableCatalog &, const std::string &)>;
+    Observe observe = {};
 };
 class ScopedQueryCompiler final {
 public:

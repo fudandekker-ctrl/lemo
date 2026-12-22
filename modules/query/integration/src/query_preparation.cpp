@@ -318,7 +318,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             source_exchange_reuse = options.source_exchange_reuse,
             reuse_hash_partitioning = options.reuse_hash_partitioning, exchange_reuse = options.exchange_reuse,
             state_aggregates = options.state_aggregates,
-            dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
+            observe = std::move(options.observe), dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan,
@@ -357,6 +357,11 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         !table_write && source_aqe_enabled ? &selectors : nullptr); }();
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
+                std::function<void()> published;
+                if (observe && !table_write && jobs) {
+                    try { published = observe(plan, fixed, principal); }
+                    catch (...) {} // Optional statistics cannot fail planning.
+                }
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
                 native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
@@ -445,6 +450,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(lowered.query));
                     return std::move(lowered.query);
                 }();
+                compiled.read_published = std::move(published);
                 if (!compiled.lifecycle) compiled.lifecycle = scope;
                 return compiled;
                 } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}

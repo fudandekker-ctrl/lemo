@@ -140,6 +140,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::vector<int64_t> overwrite_partitions;
         std::optional<StatementPlan::DeleteEquality> cow_delete;
         bool cow_update=false, maintenance=false;
+        std::shared_ptr<MaintenanceRead> internal_read;
         std::vector<std::string> rewrite_files;
         std::vector<std::string> import_files;
         bool preserve_import_file=false;
@@ -807,6 +808,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         catch(const ResultFetchError &e) {return std::make_shared<const FetchResult>(FetchResult{{},e});}
         catch(const Cancelled &e) {return std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014",e.what())});}
     }
+    // Internal maintenance may appear in diagnostics but has no client
+    // consumer. Reject its ID before any lease renewal or wait admission.
+    auto consumer_query(const std::string &id) {
+        const auto found = queries.find(id);
+        return found != queries.end() && found->second->internal_read ? queries.end() : found;
+    }
+
     Response handle(const std::string &command,const Request &call, FetchReply fetch_reply = {}, const PlanningCheck &check = {}) {
         Response response;
         if(command=="read_context") {
@@ -859,7 +867,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if(command=="write_result") {
             const auto id=call.id;identity(id);
-            std::lock_guard<std::mutex> guard(mutex);auto found=queries.find(id);
+            std::lock_guard<std::mutex> guard(mutex);auto found=consumer_query(id);
             require(found!=queries.end(),"unknown write query");renew(*found->second);
             require(found->second->state=="succeeded" && found->second->write_result,"write not committed");
             response.write=protobuf::to_wire(*found->second->write_result);return response;
@@ -939,7 +947,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 require(!stopping,"Coordinator stopping");
-                auto found=queries.find(id);require(found!=queries.end(),"unknown query");auto &q=*found->second;
+                auto found=consumer_query(id);require(found!=queries.end(),"unknown query");auto &q=*found->second;
                 if(command!="close_result" || !q.archive_committed)renew(q);
                 if(command=="open_result") {
                     require(q.state=="succeeded" && !q.result_schema.empty(),"typed result not ready");
@@ -1051,7 +1059,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             if(command=="open_result"){response.descriptor=protobuf::to_wire(cursor->descriptor());return response;}
             cursor->close();
-            {std::lock_guard<std::mutex> lock(mutex);const auto found=queries.find(id);
+            {std::lock_guard<std::mutex> lock(mutex);const auto found=consumer_query(id);
                 if(found!=queries.end() && found->second->cursor==cursor) {
                     if(found->second->archive_committed) {
                         found->second->fetching.reset();found->second->cursor_closing=false;
@@ -1072,7 +1080,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             // terminal state or a successful consumer renewal.
             if(!guard.try_lock())throw WorkerBusy("query status registry busy; retry the same query");
         } else guard.lock();
-        const auto found=queries.find(id);
+        const auto found=consumer_query(id);
         require(found!=queries.end(),"unknown query (released or expired)"); auto &q=*found->second;
         if(command=="status" || command=="query_status")renew(q);
         if (command=="release") {
@@ -1334,7 +1342,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 const auto now=std::chrono::steady_clock::now();
                 for(auto it=query_waits.begin();it!=query_waits.end();) {
                     auto *wait=*it;grpc::Status status;bool ready=true;
-                    const auto found=queries.find(wait->id);
+                    const auto found=consumer_query(wait->id);
                     if(wait->context->IsCancelled())status={grpc::StatusCode::CANCELLED,"query wait cancelled"};
                     else if(stop)status={grpc::StatusCode::UNAVAILABLE,"query service stopping"};
                     else if(found==queries.end() || found->second->expired || found->second->release_requested)
@@ -1365,7 +1373,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"query wait cancelled"};
             else if(stopping)status={grpc::StatusCode::UNAVAILABLE,"query service stopping"};
             else {
-                const auto found=queries.find(request->request_id());
+                const auto found=consumer_query(request->request_id());
                 require(found!=queries.end(),"unknown query (released or expired)");
                 auto &q=*found->second;
                 const auto peers=std::count_if(query_waits.begin(),query_waits.end(),[&](const auto *wait){return wait->id==q.id;});
@@ -1835,9 +1843,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 StartupTrace timing("master","query.compile");
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope,q->import_files,q->preserve_import_file},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
                 if (writing) return CompiledQuery(std::move(writing->plan));
+                if (q->internal_read) return q->internal_read->compile(check_cancelled);
                 if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
                 return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
+            auto published = std::move(compiled.read_published);
+            const auto observe_success = [&]() noexcept {
+                if (published) try { published(); } catch (...) { note_log_capture_failure(); }
+            };
             auto cache_fallback = std::move(compiled.cache_read_fallback);
             struct LifecycleGuard {
                 std::shared_ptr<ExecutionLifecycle> lifecycle;
@@ -1863,7 +1876,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             };
             execution = make_execution(root/q->id,compiled.native_job ? preparation_jobs.domain : nullptr);
 
-            execution->attach_lifecycle(lifecycle_guard.lifecycle);
+            execution->attach_lifecycle(q->internal_read ? q->internal_read->lifecycle : lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
             if (writing && writing->prepare) {
                 writing->prepare(execution->query_id());
@@ -2019,6 +2032,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }();
 
             if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
+            if (q->internal_read) {
+                check_cancelled();
+                require(!delivered.sealed_empty && !delivered.artifact.empty(), "empty maintenance result");
+                q->internal_read->consume(delivered.artifact);
+                std::lock_guard<std::mutex> guard(mutex);
+                q->state = "succeeded";
+                finish_execution(*q);
+                return;
+            }
             StartupTrace publish_timing("master", "result.publish");
             auto remote_files = std::move(delivered.remote_files);
             { std::lock_guard<std::mutex> guard(mutex); q->sealed_empty_result=delivered.sealed_empty; }
@@ -2045,13 +2067,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 catch(...) {
                     std::lock_guard<std::mutex> guard(mutex);q->remote_files=std::move(snapshot.remote_files);q->archive_committed=snapshot.archive_committed;throw;
                 }
-                std::lock_guard<std::mutex> guard(mutex);
+                std::unique_lock<std::mutex> guard(mutex);
                 q->remote_files=std::move(snapshot.remote_files);q->archive_committed=true;
-                q->state="succeeded";q->phase=QueryPhase::Result;finish_execution(*q);return;
+                q->state="succeeded";q->phase=QueryPhase::Result;finish_execution(*q);
+                guard.unlock();
+                observe_success();
+                return;
             }
             auto result_key="result-"+token();
             if(!q->partitioned_result && !delivered.sealed_empty)server->publish(result_key,result,std::make_shared<const LogContext>(query_context(*q)));
-            std::lock_guard<std::mutex> guard(mutex);
+            std::unique_lock<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.
             q->remote_files=std::move(remote_files);
@@ -2063,6 +2088,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->key=std::move(result_key);q->bytes=delivered.bytes;q->sha256=std::move(delivered.sha256);
             q->result_schema=std::move(result_schema);q->state="succeeded";
             finish_execution(*q);
+            guard.unlock();
+            observe_success();
         } catch (const std::exception &e) {
             if (write_prepared && !publication_started && writing->abort_unpublished) {
                 try {
@@ -2100,6 +2127,46 @@ void ClusterQueryService::configure_compaction_monitor(std::string mode, bool en
 }
 bool ClusterQueryService::maintenance_available() {
     return impl_->registry.maintenance_available(impl_->options.automatic_rewrite_percent);
+}
+void ClusterQueryService::run_maintenance_read(MaintenanceRead read, const CancellationContext &cancel) {
+    require(read.lifecycle && read.compile && read.consume, "incomplete maintenance read");
+    cancel();
+    auto q = std::make_shared<Impl::Query>();
+    q->internal_read = std::make_shared<MaintenanceRead>(std::move(read));
+    q->maintenance = true;
+    q->principal = "maintenance";
+    std::unique_lock<std::mutex> guard(impl_->mutex);
+    require(!impl_->stopping && impl_->queue.size() < 64 && impl_->queries.size() < 1024,
+            "maintenance query admission unavailable");
+    require(impl_->next_query_id < UINT64_MAX, "query identity exhausted");
+    q->id = "q-" + impl_->query_namespace + "-" + std::to_string(++impl_->next_query_id);
+    impl_->renew(*q);
+    q->ticket = impl_->scheduling_queue.admit(q->id);
+    impl_->queries.emplace(q->id, q);
+    impl_->queue.push_back(q);
+    impl_->query_state(*q);
+    impl_->wake.notify_all();
+    // Signal cancellation through the ordinary dispatcher and wait for its
+    // terminal transition before the catalog owner can finish the pin.
+    std::exception_ptr stopped;
+    while (q->state == "queued" || q->state == "running") {
+        impl_->wake.wait_for(guard, std::chrono::milliseconds(50));
+        if (!stopped) {
+            guard.unlock();
+            try { cancel(); } catch (...) { stopped = std::current_exception(); }
+            guard.lock();
+        }
+        if (stopped && !q->cancel_accepted) {
+            // A transient failure to signal an active coordinator does not
+            // establish drain. Keep the owner and retry until terminal.
+            try { impl_->cancel_execution(*q, guard); }
+            catch (const std::exception &) { impl_->query_event(*q, "maintenance_cancel_retry"); }
+        }
+    }
+    const auto found = impl_->queries.find(q->id);
+    if (found != impl_->queries.end() && !q->releasing) impl_->release(found, guard);
+    if (stopped) std::rethrow_exception(stopped);
+    if (q->state != "succeeded") throw std::runtime_error("maintenance read failed: " + q->detail);
 }
 bool ClusterQueryService::maintenance_query_running(const std::string &query) {
     std::unique_lock<std::mutex> guard(impl_->mutex);

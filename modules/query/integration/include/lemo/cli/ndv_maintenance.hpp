@@ -8,6 +8,8 @@
 
 namespace lemo {
 class MetadataReadManager;
+class ClusterQueryService;
+class NativeReadPlanningApplication;
 class ExecutionLifecycle;
 struct Endpoint;
 
@@ -46,9 +48,12 @@ public:
     NdvMaintenance(NdvMaintenanceOptions, const Endpoint &, std::shared_ptr<MetadataReadManager>, Available, Execute);
     ~NdvMaintenance();
     void observe(const NativeQuery &, const TableCatalog &, const std::map<std::string, MetadataTable> &) noexcept;
+    void offer(std::vector<NdvDemand>) noexcept;
     NdvMaintenanceStats stats() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &, std::shared_ptr<NativeReadPlanningApplication>);
+std::string ndv_engine_version();
 } // namespace lemo

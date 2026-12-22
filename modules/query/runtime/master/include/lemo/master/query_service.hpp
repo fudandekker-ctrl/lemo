@@ -38,6 +38,13 @@ public:
     ~ClusterQueryService();
     Endpoint endpoint() const;
     bool maintenance_available();
+    // In-process only. The owner keeps its read pin through catalog publication.
+    struct MaintenanceRead {
+        std::shared_ptr<ExecutionLifecycle> lifecycle;
+        std::function<CompiledQuery(const PlanningCheck &)> compile;
+        std::function<void(const std::filesystem::path &)> consume;
+    };
+    void run_maintenance_read(MaintenanceRead, const CancellationContext &);
     void configure_compaction_monitor(std::string mode, bool enabled, std::function<uint64_t()> selector_pid = {},
                                       std::function<std::optional<uint64_t>()> pending_tables = {});
     bool maintenance_query_running(const std::string &query);

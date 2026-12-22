@@ -14,6 +14,7 @@
 #include <fstream>
 #include <signal.h>
 #include <spawn.h>
+#include <sqlite3.h>
 #include <sys/wait.h>
 #include <thread>
 #include <duckdb/common/types/data_chunk.hpp>
@@ -46,6 +47,9 @@
 #include "lemo/rdd/dynamic_variable.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
+#include "lemo/client/cluster.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/worker/registration.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -59,7 +63,7 @@
 extern char **environ;
 namespace {
 using namespace lemo;
-std::string metadata_binary;
+std::string metadata_binary, master_binary;
 namespace c = catalyst;
 namespace e = execution;
 namespace p = physical;
@@ -137,6 +141,15 @@ NativeRDDExecution compile(const TableDefinition &fixed, Layout layout, size_t o
     return std::move(out.value());
 }
 
+// Production placement may legally reuse a free Worker. Require both
+// endpoints for this fixture's initial map attempts, leaving the registry
+// responsible for capacity, and keep recovery placement unconstrained.
+bool initial_map_worker(const std::vector<Endpoint> &endpoints, const SchedulingWorker &worker,
+                        const TaskIdentity &id, uint32_t result_stage) {
+    return id.stage_id == result_stage || id.attempt_id ||
+           worker.endpoint.str() == endpoints.at(id.task_id % endpoints.size()).str();
+}
+
 void verify(Layout layout, bool retry = false, bool all_null = false) {
     Directory directory;
     DuckDBExecutor oracle((directory.path / "oracle").string());
@@ -170,7 +183,9 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     fs::path victim_root;
     bool removed = false;
     const auto victim = maps.tasks.front().id;
-    if (retry) hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
+    hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
+        if (!initial_map_worker(endpoints, worker, id, plan.result_stage)) return false;
+        if (!retry) return true;
         if (id.stage_id == maps.id && id.task_id == victim && !id.attempt_id) {
             const auto root = directory.path / (worker.endpoint.str() == endpoints.front().str() ? "worker-a" : "worker-b");
             victim_root = root / ("session-" + worker.incarnation) / "tasks" / remote_task_key(id);
@@ -249,40 +264,48 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
 }
 
 // Keep the C++23 service out of the query binary and exercise both wire codecs.
-struct MetadataProcess {
+struct ServiceProcess {
     pid_t pid = -1;
     Endpoint start(const fs::path &root) {
-        auto warehouse = (root / "warehouse").string();
-        const auto log = root / "metadata.log";
-        std::string bind = "127.0.0.1:0";
-        char *args[] = {metadata_binary.data(), bind.data(), warehouse.data(), nullptr};
+        return launch(root / "metadata.log", "metadata=", {metadata_binary, "127.0.0.1:0", (root / "warehouse").string()});
+    }
+    Endpoint launch(const fs::path &log, const std::string &prefix, std::vector<std::string> command) {
+        std::vector<char *> args;
+        for (auto &arg : command) args.push_back(arg.data());
+        args.push_back(nullptr);
         posix_spawn_file_actions_t actions;
         if (posix_spawn_file_actions_init(&actions)) throw std::runtime_error("NDV spawn initialization");
         const auto failed = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
                                                              O_CREAT | O_WRONLY | O_TRUNC, 0600) ||
-                            posix_spawn(&pid, args[0], &actions, nullptr, args, environ);
+                            posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) ||
+                            posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ);
         posix_spawn_file_actions_destroy(&actions);
         if (failed) {
             pid = -1;
-            throw std::runtime_error("NDV metadata spawn failed");
+            throw std::runtime_error("NDV service spawn failed");
         }
         for (int i = 0; i < 500; ++i) {
             std::ifstream lines(log);
             for (std::string line; std::getline(lines, line);)
-                if (!lines.eof() && line.rfind("metadata=", 0) == 0) return Endpoint::parse(line.substr(9));
+                if (!lines.eof() && line.rfind(prefix, 0) == 0) return Endpoint::parse(line.substr(prefix.size()));
             if (waitpid(pid, nullptr, WNOHANG) == pid) {
                 pid = -1;
-                throw std::runtime_error("NDV metadata exited during startup");
+                throw std::runtime_error("NDV service exited during startup");
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        throw std::runtime_error("NDV metadata startup timeout");
+        throw std::runtime_error("NDV service startup timeout");
     }
-    ~MetadataProcess() {
-        if (pid <= 0) return;
+    bool stop() {
+        if (pid <= 0) return true;
         kill(pid, SIGTERM);
-        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        int status = 0;
+        pid_t result;
+        do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+        pid = -1;
+        return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
+    ~ServiceProcess() { stop(); }
 };
 
 template<class Check>
@@ -404,18 +427,12 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
     EXPECT_FALSE(budget.charge(start + 1101ms, 1, 1));
 }
 
-TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
-    Directory directory;
-    MetadataProcess process;
-    const auto endpoint = process.start(directory.path);
-    MetadataClient client(endpoint);
-    const MetadataTable table{"local", "default", "ndv"};
+MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle) {
     const auto base = client.create(table, "create-ndv", {{1, "other", {TypeKind::BigInt}, true},
                                                          {2, "k", {TypeKind::BigInt}, true}});
     const MetadataWrite write{table, "append-ndv", "append-ndv", base.table_id, base.metadata,
                               false, base.schema_id, base.schema};
     client.begin(write);
-    DuckDBExecutor oracle((directory.path / "oracle").string());
     const auto folder = fs::path(client.describe_table_v2(table).table.location) / "data" / write.operation;
     std::vector<MetadataFile> files;
     for (uint32_t task = 0; task < 2; ++task) {
@@ -435,7 +452,165 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         files.push_back(file);
     }
     client.seal(write, files);
-    const auto head = client.commit(write);
+    return client.commit(write);
+}
+
+TEST(DistributedNdv, MasterCancellationDrainsPlanningBeforeReturningPin) {
+    Directory directory;
+    ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory.path, {}, 60000,
+        [](const auto &, uint32_t, const auto &, const auto &) -> CompiledQuery {
+            throw std::logic_error("unexpected foreground compilation");
+        });
+    struct Pin : ExecutionLifecycle {
+        void bind(const std::string &) override {}
+        void before_dispatch(const SchedulingWorker &) override {}
+        void execution_started() override {}
+        void local_drained() override {}
+        void finish(bool) override { finished = true; }
+        std::atomic<bool> finished{false};
+    };
+    auto pin = std::make_shared<Pin>();
+    CancellationSource stop;
+    std::atomic<bool> drained{false}, consumed{false};
+    ClusterQueryService::MaintenanceRead read{pin,
+        [&](const PlanningCheck &check) -> CompiledQuery {
+            ClusterClient frontend(service.endpoint(), 3000);
+            const auto live = frontend.observe();
+            EXPECT_EQ(live.queries_size(), 1);
+            if (live.queries_size() == 1) {
+                const auto &id = live.queries(0).id();
+                EXPECT_THROW(frontend.wait_query(id, 100), std::exception);
+                EXPECT_THROW(frontend.query_status(id), std::exception);
+                EXPECT_THROW(frontend.query_artifact(id), std::exception);
+                EXPECT_THROW(frontend.cancel_query(id), std::exception);
+                EXPECT_THROW(frontend.release_query(id), std::exception);
+            }
+            stop.cancel();
+            try {
+                if (!eventually([&] { check(); return false; }))
+                    throw std::runtime_error("planning did not observe cancellation");
+            } catch (const Cancelled &) {
+                drained = true;
+                throw;
+            }
+            throw std::logic_error("unexpected completion");
+        }, [&](const auto &) { consumed = true; }};
+    EXPECT_THROW(service.run_maintenance_read(std::move(read), CancellationContext{}.with(stop.token())), Cancelled);
+    EXPECT_TRUE(drained);
+    EXPECT_FALSE(consumed);
+    EXPECT_FALSE(pin->finished);
+    directory.success = !testing::Test::HasFailure();
+}
+
+TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_table(client, table, oracle);
+    const auto read = client.begin_read_transaction(table, "ndv-proof", 0, head.table_id);
+    const auto decision = [&] {
+        return client.plan_ndv(read, ndv_engine_version(), {true, 16, 2, {2}, {}}).reason;
+    };
+    for (const std::string mode : {"default", "busy", "enabled"}) {
+        const auto root = directory.path / mode;
+        fs::create_directories(root);
+        const auto log = root / "master.log";
+        std::vector<std::string> command{master_binary, "master", "127.0.0.1:0", (root / "master").string(),
+            "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+            "--master-auto-rewrite-enabled", "off", "--master-auto-rewrite-resource-percent", mode == "busy" ? "0" : "100"};
+        if (mode != "default") command.insert(command.end(), {"--master-auto-ndv-enabled", "on",
+            "--master-auto-ndv-max-rows", "16", "--master-auto-ndv-max-files", "2",
+            "--master-auto-ndv-window-ms", "500", "--master-auto-ndv-queue-capacity", "1",
+            "--master-auto-ndv-retry-delay-ms", "100"});
+        ServiceProcess master;
+        const auto address = master.launch(log, "coordinator=", command);
+        ClusterClient frontend(address, 5000);
+        WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", root / "a"), second({"127.0.0.1", 0}, "127.0.0.1", root / "b");
+        for (auto *worker : {&first, &second}) {
+            worker->set_cluster_registration("");
+            worker->start();
+        }
+        WorkerRegistration a(address, first, 100), b(address, second, 100);
+        ASSERT_TRUE(eventually([&] {
+            const auto members = frontend.call<wire::MembersResponse>(wire::Empty{}, &wire::Cluster::Stub::Members);
+            return members.members_size() == 2 && members.members(0).state() == "alive" && members.members(1).state() == "alive";
+        }));
+        const auto source = frontend.read_context("postgres", {"data"}).at(0);
+        auto query = rewrite_files_query(source);
+        test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
+        const auto run = [&](const std::string &name) {
+            const auto started = std::chrono::steady_clock::now();
+            const auto id = frontend.submit_plan(2, "postgres", query);
+            ASSERT_TRUE(eventually([&] {
+                auto status = frontend.wait_query(id, 500);
+                return status.state != "queued" && status.state != "running";
+            }));
+            const auto result = frontend.query_artifact(id);
+            ASSERT_EQ(result.state(), "succeeded") << result.detail();
+            std::cout << mode << " foreground_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started).count() << std::endl;
+            const auto output = root / name;
+            NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
+            frontend.release_query(id);
+            const auto actual = "SELECT * FROM read_parquet(" + sql_string(output.string()) + ")";
+            const auto expected = "SELECT k FROM read_parquet([" + sql_string(read.files.at(0)) + "," +
+                                  sql_string(read.files.at(1)) + "])";
+            EXPECT_EQ(oracle.query(actual).rows, 16u);
+            EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
+        };
+        const auto logged = [&](const std::string &reason) {
+            std::ifstream lines(log);
+            for (std::string line; std::getline(lines, line);)
+                if (line.find("ndv_decision") != line.npos && line.find(reason) != line.npos) return true;
+            return false;
+        };
+        ASSERT_EQ(decision(), metadata::NdvReason::Collect);
+        ASSERT_NO_FATAL_FAILURE(run("first.parquet"));
+        if (mode == "enabled") {
+            ASSERT_TRUE(eventually([&] { return decision() == metadata::NdvReason::Cached && logged("published"); }));
+            ASSERT_NO_FATAL_FAILURE(run("again.parquet"));
+            EXPECT_TRUE(eventually([&] { return logged("cached"); }));
+        } else {
+            if (mode == "busy") EXPECT_TRUE(eventually([&] { return logged("no_maintenance_slot"); }));
+        }
+        ASSERT_TRUE(master.stop());
+        if (mode == "default") EXPECT_FALSE(logged(""));
+        if (mode != "enabled") EXPECT_EQ(decision(), metadata::NdvReason::Collect);
+    }
+    client.commit_read_transaction(table, read.transaction_id);
+    // Read only committed catalog state after all Master processes have drained.
+    sqlite3 *raw = nullptr;
+    const auto status = sqlite3_open_v2((directory.path / "warehouse" / "catalog.db").c_str(),
+                                        &raw, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    ASSERT_EQ(status, SQLITE_OK);
+    sqlite3_stmt *statement = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(raw, "SELECT field_id,rows,nulls,ndv FROM ice_ndv", -1,
+                                 &statement, nullptr), SQLITE_OK);
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(statement, sqlite3_finalize);
+    ASSERT_EQ(sqlite3_step(statement), SQLITE_ROW);
+    EXPECT_EQ(sqlite3_column_int(statement, 0), 2);
+    EXPECT_EQ(sqlite3_column_int64(statement, 1), 16);
+    EXPECT_EQ(sqlite3_column_int64(statement, 2), 4);
+    const auto stored = sqlite3_column_int64(statement, 3);
+    EXPECT_EQ(sqlite3_step(statement), SQLITE_DONE);
+    const auto sql = "SELECT approx_count_distinct(k) FROM read_parquet([" + sql_string(read.files.at(0)) +
+                     "," + sql_string(read.files.at(1)) + "]) HAVING approx_count_distinct(k) = " + std::to_string(stored);
+    EXPECT_EQ(oracle.query(sql).rows, 1u);
+    directory.success = !testing::Test::HasFailure();
+}
+
+TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
+    Directory directory;
+    ServiceProcess process;
+    const auto endpoint = process.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_table(client, table, oracle);
     const auto read = client.begin_read_transaction(table, "ndv-collect", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 2u);
     const std::string version = d::DuckDB::LibraryVersion();
@@ -507,7 +682,12 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.files.size() != 2)
             throw std::runtime_error("lost NDV input identity");
         auto built = compile(fixed, Layout::Whole, ordinal);
-        test::RegisteredCoordinator coordinator(directory.path / "job", workers.endpoints());
+        const auto endpoints = workers.endpoints();
+        SchedulingHooks hooks;
+        hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
+            return initial_map_worker(endpoints, worker, id, built.query.result_stage);
+        };
+        test::RegisteredCoordinator coordinator(directory.path / "job", endpoints, {}, hooks);
         coordinator.attach_lifecycle(scope);
         cancel();
         const auto result = coordinator.execute(built.query);
@@ -647,7 +827,8 @@ TEST(DistributedNdv, RejectMissingOccurrence) {
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
-    if (argc != 2) throw std::invalid_argument("expected metadata binary");
+    if (argc != 3) throw std::invalid_argument("expected metadata and Master binaries");
+    master_binary = argv[2];
     metadata_binary = argv[1];
     install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
         return internal::config::EnvProvider{}.get(key);

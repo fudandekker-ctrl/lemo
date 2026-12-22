@@ -1,9 +1,15 @@
 #include "lemo/cli/ndv_maintenance.hpp"
 #include "lemo/plan/native_block_expressions.hpp"
 #include "ndv_scan_budget.hpp"
+#include "lemo/common/log_record.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/executor/executor.hpp"
+#include <duckdb/main/database.hpp>
+#include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <condition_variable>
 #include <list>
@@ -93,6 +99,7 @@ struct NdvMaintenance::Impl {
         NdvDemand demand;
         Clock::time_point due{};
         unsigned failures = 0;
+        Clock::time_point queued = Clock::now();
     };
     struct WindowExhausted {};
     enum class Outcome { Published, Skip, Busy, Defer, Failed };
@@ -151,7 +158,29 @@ struct NdvMaintenance::Impl {
         wake.notify_one();
     }
 
-    Outcome attempt(const NdvDemand &demand, const CancellationContext &cancel) {
+    struct Attempt {
+        const char *reason = "failure";
+        uint64_t rows = 0, files = 0;
+    };
+
+    static const char *reason_name(metadata::NdvReason reason) {
+        using Reason = metadata::NdvReason;
+        switch (reason) {
+        case Reason::Disabled: return "disabled";
+        case Reason::Cancelled: return "cancelled";
+        case Reason::InvalidInput: return "invalid_input";
+        case Reason::Empty: return "empty";
+        case Reason::RowBudget: return "row_budget";
+        case Reason::FileBudget: return "file_budget";
+        case Reason::NoEligibleField: return "no_eligible_field";
+        case Reason::Cached: return "cached";
+        case Reason::UnusableCache: return "unusable_cache";
+        case Reason::Collect: return "published";
+        }
+        return "unknown";
+    }
+
+    Outcome attempt(const NdvDemand &demand, const CancellationContext &cancel, Attempt &info) {
         if (!available()) return Outcome::Busy;
         cancel();
         auto scope = reads->create();
@@ -161,6 +190,7 @@ struct NdvMaintenance::Impl {
             if (read.revision != expected.catalog_revision || read.metadata != expected.metadata_uri ||
                 read.snapshot != expected.snapshot_id) {
                 scope->finish(false);
+                info.reason = "stale";
                 return Outcome::Skip;
             }
             metadata::NdvPolicy policy{true, options.rows_per_window, options.files_per_window, {demand.field}, {}};
@@ -168,9 +198,12 @@ struct NdvMaintenance::Impl {
                 [&](const TableDefinition &fixed, size_t ordinal, const CancellationContext &check) {
                     if (!budget.charge(Clock::now(), *read.selected_file_rows, read.files.size()))
                         throw WindowExhausted{};
+                    info.rows = *read.selected_file_rows;
+                    info.files = read.files.size();
                     return execute(fixed, ordinal, scope, check);
                 }, cancel);
             scope->finish(true);
+            info.reason = reason_name(decision.reason);
             return decision.reason == metadata::NdvReason::Collect ? Outcome::Published : Outcome::Skip;
         } catch (const WindowExhausted &) {
             scope->finish(false);
@@ -203,13 +236,34 @@ struct NdvMaintenance::Impl {
                 continue;
             }
             const auto demand = selected->demand;
+            const auto queued = selected->queued;
+            const auto failures = selected->failures;
+            const auto pending = jobs.size();
+            const auto dropped = counters.dropped;
+            const auto merged = counters.merged;
             lock.unlock();
             Outcome outcome;
+            Attempt info;
             try {
-                outcome = attempt(demand, cancel);
+                outcome = attempt(demand, cancel, info);
             } catch (...) {
+                if (stop.cancelled()) info.reason = "cancelled";
                 outcome = Outcome::Failed;
             }
+            if (outcome == Outcome::Busy) info.reason = "no_maintenance_slot";
+            if (outcome == Outcome::Defer) info.reason = "window_exhausted";
+            capture_log([&] {
+                const auto ms = [](Clock::duration duration) {
+                    return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
+                };
+                log_stderr("master", "ndv_maintenance", outcome == Outcome::Failed ? "WARN" : "INFO",
+                    "ndv_decision", info.reason, {{"table_id", demand.snapshot.table_id},
+                    {"field_id", std::to_string(demand.field)}, {"age_ms", ms(now - queued)},
+                    {"attempt_ms", ms(Clock::now() - now)}, {"charged_rows", std::to_string(info.rows)},
+                    {"charged_files", std::to_string(info.files)}, {"prior_failures", std::to_string(failures)},
+                    {"pending", std::to_string(pending)}, {"dropped", std::to_string(dropped)},
+                    {"merged", std::to_string(merged)}});
+            });
             lock.lock();
             if (outcome == Outcome::Busy) {
                 ++counters.busy;
@@ -239,12 +293,49 @@ NdvMaintenance::~NdvMaintenance() = default;
 void NdvMaintenance::observe(const NativeQuery &query, const TableCatalog &fixed,
                              const std::map<std::string, MetadataTable> &bindings) noexcept {
     try {
-        for (auto &demand : ndv_demands(query, fixed, bindings)) impl_->offer(std::move(demand));
+        offer(ndv_demands(query, fixed, bindings));
     } catch (...) {
         // Optional observations must not affect the query result.
         std::lock_guard<std::mutex> guard(impl_->mutex);
         ++impl_->counters.dropped;
     }
+}
+
+void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
+    try {
+        for (auto &demand : demands) impl_->offer(std::move(demand));
+    } catch (...) {
+        std::lock_guard<std::mutex> guard(impl_->mutex);
+        ++impl_->counters.dropped;
+    }
+}
+
+std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
+
+NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &service,
+        std::shared_ptr<NativeReadPlanningApplication> application) {
+    return [&service, application = std::move(application)](const TableDefinition &fixed, size_t ordinal,
+            const std::shared_ptr<ExecutionLifecycle> &scope, const CancellationContext &cancel) {
+        auto sample = std::make_shared<metadata::NdvSample>();
+        service.run_maintenance_read({scope,
+            [application, fixed, ordinal](const PlanningCheck &check) {
+                return application->compile_ndv(fixed, ordinal, check);
+            },
+            [sample](const std::filesystem::path &path) {
+                DuckDBExecutor reader((path.parent_path() / "ndv-reader").string());
+                const auto result = reader.query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")",
+                    [&](duckdb_data_chunk raw) {
+                        auto &chunk = *reinterpret_cast<duckdb::DataChunk *>(raw);
+                        if (chunk.ColumnCount() != 3 || chunk.size() != 1)
+                            throw std::runtime_error("unexpected NDV result shape");
+                        *sample = {chunk.GetValue(2, 0).GetValue<uint64_t>(), chunk.GetValue(1, 0).GetValue<uint64_t>(),
+                                   chunk.GetValue(0, 0).GetValue<uint64_t>()};
+                        return true;
+                    });
+                if (result.rows != 1) throw std::runtime_error("expected one NDV result");
+            }}, cancel);
+        return *sample;
+    };
 }
 
 NdvMaintenanceStats NdvMaintenance::stats() const {

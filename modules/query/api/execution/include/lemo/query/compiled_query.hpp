@@ -90,6 +90,9 @@ public:
 // Execution bytes remain a value. This query-local compilation attachment is
 // never encoded in a Task, diagnostic plan or selected-output definition.
 struct CompiledQuery : ExecutionPlan {
+    // Optional foreground observation. Only the service publishing a successful
+    // read may consume this callback. Never transfer it into task definitions.
+    std::function<void()> read_published;
     std::shared_ptr<const AdaptivePhysicalPlan> adaptive;
     std::shared_ptr<const ExecutionPlanValidation> validation;
     ExecutionPreparationFactory preparation;

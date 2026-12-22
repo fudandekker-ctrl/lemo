@@ -33,6 +33,8 @@
 #include "merge_count_branches.hpp"
 #include "native_disk_cache_runtime.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/plan/statement.hpp"
 #include "lemo/cli/native_result_stage.hpp"
 #include "native_result_recipe.hpp"
 #include "lemo/cli/planning_request_context.hpp"
@@ -1638,11 +1640,22 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         identity, session, check_cancelled, storage_output_schema, jobs, table_write, bypass_cache, nullptr);
 }
 
+CompiledQuery NativeReadPlanningApplication::compile_ndv(const TableDefinition &fixed, size_t ordinal,
+        const PlanningCheck &check) const {
+    const auto scan = rewrite_files_query({"ndv_input", fixed.schema, fixed.snapshot});
+    NativePlanningOptions options;
+    options.runtime = runtime_;
+    options.adaptive_coalesce = options.adaptive_broadcast = options.adaptive_skew = false;
+    auto prep = prepare_native_read_query(scan, LEMO_QUERY_PARTITIONS_DEFAULT, options, false, false, false);
+    return compile_with_recipe(scan, {{"ndv_input", fixed}}, std::move(prep.conf), std::move(prep.configure),
+        prep.identity, prep.session, check, {}, nullptr, false, true, nullptr, ordinal).query;
+}
+
 NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache,
-        const NativeResultRecipe *recipe) const {
+        const NativeResultRecipe *recipe, std::optional<size_t> ndv_ordinal) const {
 
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
@@ -1745,6 +1758,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                     logical = build_catalyst_query(connection, planning_query, std::move(builder));
                     check_cancelled();
                 }
+                if (ndv_ordinal) logical = build_native_ndv_aggregate(*connection.get(), logical, *ndv_ordinal);
                 auto execution=native_session->execute_plan(logical);
                 if (bypass_cache || table_write) execution=execution->without_cache_substitution();
                 validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);

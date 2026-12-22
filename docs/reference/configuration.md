@@ -168,6 +168,21 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 | `--broadcast-metadata-reuse` | `task_broadcast_metadata_reuse_enabled` | on/off；默认 on | Broadcast 输入元信息复用，依赖定义复用/节点能力 |
 | `--result-retain-concurrency` | `query_result_retain_concurrency` | 4；1..4 | 远端结果发布前的保留与续租窗口，同一所有者串行 |
 
+## Master 自动 NDV 采集
+
+[常驻 Master](../../modules/application/src/cluster.cpp) 的启动参数。启用需要 Metadata 模式和启用状态聚合。只观察已授权的受管表，支持范围与日志见 [N06](optimizer-statistics.md#ndv-maintenance)。
+
+| 参数 | 默认值 | 范围和行为 |
+|---|---|---|
+| `--master-auto-ndv-enabled` | off | on/off。关闭时不安装观察回调，不创建采集线程 |
+| `--master-auto-ndv-max-rows` | 1000000 | 1..UINT64_MAX，每个窗口允许扫描的总行数 |
+| `--master-auto-ndv-max-files` | 128 | 1..UINT64_MAX，按文件出现次数累计 |
+| `--master-auto-ndv-window-ms` | 60000 | 1..86400000，固定计费窗口，单位毫秒 |
+| `--master-auto-ndv-queue-capacity` | 128 | 1..4096，含执行中的列需求，队满丢弃新需求 |
+| `--master-auto-ndv-retry-delay-ms` | 5000 | 1..86400000，无资源时重新检查的间隔，也是失败退避的基数 |
+
+两种维护共享 `--master-auto-rewrite-resource-percent`。默认 10%，按存活 Worker 的总槽位乘比例向下取整。少于 10 个槽位时默认没有维护额度。关闭文件整理仍可单独启用 NDV。设置比例为 0 会让两种维护都等待。
+
 ## Master 自动文件整理
 
 高级启动配置；Metadata 模式下自动发现候选。资源比例按现有调度合同计算，不改变表提交权威。来源：[AutoRewriteConfig](../../modules/application/src/cluster.cpp)、[改写限制](../../modules/catalog/metastore/include/lemo/catalog/metadata_client.hpp)。
