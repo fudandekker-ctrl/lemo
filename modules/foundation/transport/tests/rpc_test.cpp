@@ -833,6 +833,7 @@ int main(int argc,char **argv) {
         server->publish("payload", source,payload_context);
         FixtureClient(endpoint, 3000).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact changed");
+        check(!has_download_staging(root), "successful download leaked its staging file");
         const auto competing=root/"competing-download";
         bool created=false,publication_rejected=false;
         try {

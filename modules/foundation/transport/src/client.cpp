@@ -159,7 +159,11 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     if(out.fd<0)throw file_error("cannot create download destination");
     struct Cleanup {
         const fs::path &path;
-        ~Cleanup() {try {std::error_code ignored;fs::remove(path,ignored);}catch(...) {}}
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove(path,error);
+            if(error)fs::remove(path,error);
+        }
     } cleanup{temporary};
     read_artifact(key,bytes,[&](const char *data,size_t size) {
         size_t offset=0;
@@ -175,8 +179,9 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     if(::close(fd)<0)throw file_error("cannot finish download");
     // Both names are in the destination directory. link atomically refuses any
     // existing entry, including one created after the initial fast rejection.
+    // Once linked, the caller owns the destination. Staging cleanup must
+    // never turn a successful publication into a failed download.
     fs::create_hard_link(temporary,destination);
-    fs::remove(temporary);
 }
 
 } // namespace lemo

@@ -3,6 +3,7 @@
 #include "lemo/query/query_error.hpp"
 #include "lemo/common/environment.hpp"
 #include "table_attempt_observation.hpp"
+#include "metric_inputs.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/storage/uri.hpp"
 #include "lemo/common/log_record.hpp"
@@ -298,39 +299,29 @@ struct NetworkCoordinator::Impl {
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
             const std::vector<std::string> &hashes) {
-            auto output = select_output(request, worker, result);
-            output.sha256 = hashes;
+            check_cancelled();
+            const auto task_key = master_detail::validate_result_locations(request.spec, result);
+            Selected output{result, {}, worker, hashes};
+            output.sources.reserve(result.outputs.size());
+            for (const auto &file : result.outputs) {
+                output.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
+                    {}, "", InputOrigin::ExchangeOutput, file.parquet_parts, file.format});
+            }
             auto selected = std::make_shared<Selected>(
                 OutputTracker::prepare_selected(request.spec, std::move(output)));
             PreparedTaskResult prepared;
             if (!result.metrics.empty()) {
                 if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
-                auto local = result;
-                std::vector<fs::path> temporary_metrics;
-                struct CleanupMetrics {
-                    std::vector<fs::path> &paths;
-                    ~CleanupMetrics() {
-                        for (const auto &path : paths) { std::error_code error; fs::remove(path, error); }
-                        for (const auto &path : paths) {
-                            std::error_code error;
-                            fs::remove(path.parent_path(), error); // Only an empty, Task-owned directory.
-                            fs::remove(path.parent_path().parent_path(), error);
-                        }
-                    }
-                } cleanup{temporary_metrics};
-                for (size_t i = 0; i < local.metrics.size(); ++i) {
-                    auto &metric = local.metrics[i]; if (metric.path.empty()) continue;
-                    const auto key = remote_task_key(result.identity) + "-metric-" + std::to_string(i);
-                    if (metric.path != fs::path("/objects") / key) throw std::logic_error("foreign Task metric object key");
-                    auto path = job / "metric-input" / remote_task_key(result.identity) / (std::to_string(i) + ".parquet");
-                    fs::create_directories(path.parent_path()); temporary_metrics.push_back(path);
-                    NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, metric.bytes, path,
-                        [this] { check_cancelled(); });
-                    const auto actual = fingerprint_local_file(path, [this] { check_cancelled(); });
-                    if (actual.bytes != metric.bytes || actual.sha256 != metric.sha256) throw std::logic_error("Task metric state fingerprint differs");
-                    metric.path = std::move(path);
-                }
-                prepared.before_selected = native_job->prepare_task_metrics(request.spec, local);
+                std::optional<NetworkClient> client;
+                const auto cancelled = [this] { check_cancelled(); };
+                prepared.before_selected = master_detail::prepare_metric_inputs(job, task_key, result,
+                    selected->has_compact_empty_buckets() ? nullptr : &selected->local,
+                    [&](const std::string &key, uint64_t bytes, const fs::path &path) {
+                        if (!client) client.emplace(worker.endpoint, std::max(3000, options.rpc_timeout_ms));
+                        client->download(key, bytes, path, cancelled);
+                    }, cancelled, [&](const ResultManifest &local) {
+                        return native_job->prepare_task_metrics(request.spec, local);
+                    });
             }
 
             if (selected->has_compact_empty_buckets()) prepared.compact_receipt = selected->local;
@@ -421,20 +412,6 @@ struct NetworkCoordinator::Impl {
         diagnostics->events.append(message);
         if(terminal || state=="invalidated") history.append(message);
     });}
-
-    void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
-        check_cancelled();
-        master_detail::validate_result_locations(request.spec,result);
-    }
-    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
-        validate_output_candidate(request, result);
-        Selected selected{result, {}, worker, {}};
-        for (const auto &file : result.outputs) {
-            selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
-                {}, "", InputOrigin::ExchangeOutput, file.parquet_parts, file.format});
-        }
-        return selected;
-    }
 
     fs::path execute(const ExecutionPlan &original_plan, std::shared_ptr<const ExecutionPlanSnapshot> definition) {
 

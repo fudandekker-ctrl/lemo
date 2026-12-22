@@ -68,9 +68,10 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
     validate_result_receipt(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
     check(hashes.size() == result.outputs.size(), "missing output hashes");
+    const auto task_key = remote_task_key(result.identity);
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         const auto &file = result.outputs[i];
-        check(file.path == std::filesystem::path("/objects") / (remote_task_key(result.identity) +
+        check(file.path == std::filesystem::path("/objects") / (task_key +
             output_suffix(file.port, file.partition)), "unexpected selected artifact");
         check(digest(hashes[i]), "invalid output hash");
     }

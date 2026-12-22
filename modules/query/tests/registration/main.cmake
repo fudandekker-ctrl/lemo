@@ -2247,9 +2247,10 @@ macro(lemo_register_query_tests_part_080)
   add_executable(scheduler_lifecycle_contract_test
     modules/query/runtime/master/tests/scheduler_lifecycle_test.cpp
     modules/query/runtime/master/tests/broadcast_budget_contract_test.cpp
+    modules/query/runtime/master/tests/metric_inputs_test.cpp
     modules/query/runtime/master/tests/result_retention_contract_test.cpp)
   target_link_libraries(scheduler_lifecycle_contract_test PRIVATE lemo_task_wire lemo_worker_client lemo_master lemo_test_expression_builders lemo_native_query_analysis)
-  add_test(NAME scheduler_lifecycle_contract COMMAND scheduler_lifecycle_contract_test --gtest_filter=SchedulerLifecycleContracts.*:BroadcastBudgetContracts.*:ResultRetentionContracts.*)
+  add_test(NAME scheduler_lifecycle_contract COMMAND scheduler_lifecycle_contract_test --gtest_filter=SchedulerLifecycleContracts.*:BroadcastBudgetContracts.*:MasterMetricInputs.*:ResultRetentionContracts.*)
   lemo_use_googletest(scheduler_lifecycle_contract_test scheduler_lifecycle_contract)
   set_tests_properties(scheduler_lifecycle_contract PROPERTIES TIMEOUT 30)
   add_test(NAME scheduler_retirement_contract COMMAND scheduler_lifecycle_contract_test --gtest_filter=SchedulerRetirementContracts.*)
