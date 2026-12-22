@@ -518,6 +518,13 @@ std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
     source.clear();
     return losses;
 }
+std::vector<uint32_t> TaskSchedulerQuery::active_occupancy() const {
+    // Retired TaskSets still own resources until terminal status is confirmed.
+    std::vector<uint32_t> occupied(backend_->workers().size(), 0);
+    for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
+        occupied.at(active.first) += active.second;
+    return occupied;
+}
 std::vector<SchedulingCandidate> TaskSchedulerQuery::resource_candidates(const std::vector<uint32_t> &occupied) const {
     std::vector<SchedulingCandidate> candidates;
     candidates.reserve(backend_->workers().size());
@@ -537,30 +544,32 @@ bool TaskSchedulerQuery::can_place() const {
 void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     if (stopped_ || detached_ || failure_ || !can_place()) return;
 
-    std::vector<uint32_t> occupied(backend_->workers().size(), 0);
-    for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
-        occupied.at(active.first) += active.second;
+    auto occupied = active_occupancy();
     std::optional<SharedResourceOffers> snapshot;
     if (!shared && scheduling_.offers) { snapshot.emplace(scheduling_.offers()); shared = &*snapshot; }
     auto candidates = resource_candidates(occupied);
     // An index is always less than its vector size, so SIZE_MAX cannot match.
     constexpr size_t unmatched = std::numeric_limits<size_t>::max();
-    std::vector<size_t> shared_indices(candidates.size(), unmatched);
-    for (size_t n = 0; n < candidates.size(); ++n) {
-        auto &candidate = candidates[n];
-        if (shared) {
+    std::vector<size_t> shared_indices;
+    std::vector<uint32_t> before;
+    if (shared) {
+        shared_indices.resize(candidates.size(), unmatched);
+        for (size_t n = 0; n < candidates.size(); ++n) {
+            auto &candidate = candidates[n];
             const auto found = shared->indexed.find(SharedResourceOffers::key(candidate.worker));
-            candidate.available = candidate.available && found != shared->indexed.end() && shared->candidates[found->second].available;
-            if (found != shared->indexed.end()) {
-                candidate.occupied = std::max(candidate.occupied, shared->candidates[found->second].occupied);
-                shared_indices[n] = found->second;
+            if (found == shared->indexed.end()) {
+                candidate.available = false;
+                continue;
             }
+            const auto &offer = shared->candidates[found->second];
+            candidate.available = candidate.available && offer.available;
+            // Include reservations from other queries so a local update cannot reopen their slots.
+            occupied[n] = std::max(occupied[n], offer.occupied);
+            candidate.occupied = occupied[n];
+            shared_indices[n] = found->second;
         }
+        before = occupied;
     }
-    // The local occupied counters also include other queries' reservations for
-    // this offer round, so updates cannot accidentally reopen their slots.
-    for (size_t n = 0; n < candidates.size(); ++n) occupied[n] = candidates[n].occupied;
-    const auto before = occupied;
     SchedulingOfferBatch offers(std::move(candidates));
     diagnostic_offers_ = OfferSample{offers.candidates().size(),offers.available_workers(),offers.free_workers(),
         std::chrono::steady_clock::now()};
@@ -671,10 +680,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             }
         }
     }
-    std::vector<uint32_t> occupied(nodes.size(), 0);
-    // Retired TaskSets still own resources until terminal status is confirmed.
-    for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
-        occupied.at(active.first) += active.second;
+    auto occupied = active_occupancy();
     SchedulingOfferBatch offers(std::vector<SchedulingCandidate>{});
     const auto before_steps = work_stats_.task_steps;
     turn_budget_ = 256;

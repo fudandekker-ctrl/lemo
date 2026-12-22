@@ -166,6 +166,7 @@ private:
 
     std::vector<TaskSetEvent> advance();
     void drain_work();
+    std::vector<uint32_t> active_occupancy() const;
     std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
     bool has_pending() const;
     bool can_place() const;
