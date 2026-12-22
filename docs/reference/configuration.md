@@ -133,11 +133,11 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | Master 扫描总开关，关闭会跳过静态值域和动态文件选择器 |
 | `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | 总开关开启时控制 Join 等值传播及动态文件选择器。单独关闭仍保留直接过滤 |
 
-以下[固定扫描](scan-planning.md#数据流与接口)参数仅在 Master 启动时设置，按次传入查询规划。两个字节值均为无符号 64 位十进制整数，不带单位后缀。默认保持现有扫描策略。默认受管表读取只拿到文件列表时，这四项不会改变任务数。按文件大小合并需要固定大小，按行组切分还需要固定行组信息。
+以下[固定扫描](scan-planning.md#数据流与接口)参数仅在 Master 启动时设置，按次传入查询规划。两个字节值均为无符号 64 位十进制整数，不带单位后缀。受管表按清单大小合并整文件。默认开启切分时，超过目标的本地文件可能产生额外页脚读取和更多扫描任务，见[受管本地文件切分](scan-planning.md#managed-row-groups)。
 
 | Master 参数 | 默认值 | 作用 |
 |---|---|---|
-| `--query-source-row-group-splitting-enabled` | on | on/off。按完整 Parquet 行组切分，缺少可靠范围时保留整文件 |
+| `--query-source-row-group-splitting-enabled` | on | on/off。按完整 Parquet 行组切分，缺少可靠范围时保留整文件。关闭时跳过受管页脚采集 |
 | `--query-source-small-file-packing-enabled` | on | on/off。只合并大小已知且没有行范围的整文件，包括清单提供完整大小的受管 Iceberg 文件。独立于 NDV 开关 |
 | `--query-source-partition-bytes` | 134217728 | 必须大于零。行组切分目标与小文件合并目标上限 |
 | `--query-source-file-open-cost-bytes` | 4194304 | 可为零。仅在合并小文件时计入每个文件的打开成本 |

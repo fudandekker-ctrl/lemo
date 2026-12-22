@@ -126,6 +126,113 @@ struct Temporary {
     }
     ~Temporary() { std::error_code error; fs::remove_all(path, error); }
 };
+void validate_parquet_fields(DuckDBExecutor &executor, const std::string &file,
+                             const Schema &schema, const Schema &storage_schema,
+                             const CancellationContext &check_cancelled) {
+    size_t column = 0;
+    executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
+        for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+            check_cancelled();
+            require(column < schema.size() && text(chunk, 0, row) == schema[column].name &&
+                    text(chunk, 1, row) == type_sql(storage_schema[column].type), "schema evolution requires field mapping");
+            ++column;
+        }
+        return true;
+    });
+    require(column == schema.size(), "schema evolution requires field mapping");
+    size_t ordinal = 0;
+    executor.query("SELECT name, CAST(field_id AS VARCHAR) FROM parquet_schema(" + sql_string(file) +
+                   ") WHERE type IS NOT NULL", [&](duckdb_data_chunk chunk) {
+        for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+            check_cancelled();
+            require(ordinal < schema.size() && text(chunk, 0, row) == schema[ordinal].name &&
+                    integer(text(chunk, 1, row)) == schema[ordinal].id, "Parquet field ID mapping mismatch");
+            ++ordinal;
+        }
+        return true;
+    });
+    require(ordinal == schema.size(), "Parquet field count mismatch");
+}
+
+struct FooterReader {
+    Temporary temporary;
+    DuckDBExecutor executor{(temporary.path / "spill").string()};
+    std::shared_ptr<void> subscription;
+    explicit FooterReader(const CancellationContext &cancel)
+        : subscription(cancel.subscribe([this] { executor.request_stop(); })) {}
+};
+}
+
+void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
+                                const CancellationContext &check_cancelled) {
+    // Bound attempts across all sources, including failures. Avoid starting a
+    // DuckDB instance at all when the manifest has no eligible local files.
+    constexpr uint64_t file_limit = 64, entry_limit = 10000;
+    uint64_t attempts = 0, remaining = entry_limit, attached = 0, failed = 0;
+    std::unique_ptr<FooterReader> reader;
+    for (auto &entry : tables) {
+        auto &table = entry.second;
+        if (!table.snapshot || table.empty_source || table.schema.empty() || table.schema.size() > 256 ||
+            !table.object_uris.empty() || !table.file_row_groups.empty() ||
+            (!table.parquet_read_schema.empty() && table.parquet_read_schema != table.schema)) continue;
+        for (const auto &path : table.files) {
+            if (attempts == file_limit || remaining < 2 * table.schema.size()) break;
+            check_cancelled();
+            const auto file = path.string();
+            const auto it = table.file_statistics.find(file);
+            if (it == table.file_statistics.end() || !it->second.data_bytes_known ||
+                it->second.data_bytes <= target_bytes || !path.is_absolute() ||
+                file.find_first_of("*?[") != std::string::npos || table.file_row_groups.count(file)) continue;
+            auto &fixed = it->second;
+            ++attempts;
+            try {
+                if (!fs::is_regular_file(fs::symlink_status(path)) || fs::file_size(path) != fixed.data_bytes) {
+                    ++failed;
+                    continue;
+                }
+                if (!reader) reader = std::make_unique<FooterReader>(check_cancelled);
+                auto &executor = reader->executor;
+                check_cancelled();
+                uint64_t group_count = 0;
+                auto footer = parquet_statistics(executor, file, &group_count);
+                if (footer.data_bytes != fixed.data_bytes || (fixed.rows_known && fixed.rows != footer.rows) ||
+                    (table.files.size() == 1 && table.selected_file_rows && *table.selected_file_rows != footer.rows)) {
+                    ++failed;
+                    continue;
+                }
+                if (!footer.rows || group_count < 2 || group_count > remaining / table.schema.size()) continue;
+                uint64_t columns = group_count * table.schema.size();
+                remaining -= columns;
+                check_cancelled();
+                validate_parquet_fields(executor, file, table.schema, table.schema, check_cancelled);
+                check_cancelled();
+                auto groups = parquet_row_groups(executor, file, footer.rows, group_count);
+                if (groups.size() != group_count) { ++failed; continue; }
+                check_cancelled();
+                collect_parquet_file_columns(executor, file, table.schema, footer, columns, &groups);
+                check_cancelled();
+                if (columns || footer.column_evidence.unavailable != StatisticsUnavailable::None) {
+                    ++failed;
+                    continue;
+                }
+                // Never promote the optional footer to whole-table optimizer facts.
+                table.file_row_groups.emplace(file, std::move(groups));
+                fixed.rows = footer.rows;
+                fixed.rows_known = true;
+                ++attached;
+            } catch (const Cancelled &) {
+                throw;
+            } catch (...) {
+                check_cancelled();
+                ++failed;
+            }
+        }
+    }
+    check_cancelled();
+    log_planning_decision("planning", "managed_row_groups", [&](LogRecord &record) {
+        record.field("attempted_files", attempts).field("attached_files", attached)
+            .field("failed_files", failed).field("charged_columns", entry_limit - remaining);
+    });
 }
 bool IcebergPartitionDomain::overlaps(__int128 lower, __int128 upper) const {
     const auto first = std::lower_bound(intervals.begin(), intervals.end(), lower,
@@ -529,29 +636,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             }
         }
         add_statistics(*result.table.statistics, statistics);
-        size_t column = 0;
-        executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
-            for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-                check_cancelled();
-                require(column < schema.size() && text(chunk, 0, row) == schema[column].name &&
-                        text(chunk, 1, row) == type_sql(storage_schema[column].type), "schema evolution requires field mapping");
-                ++column;
-            }
-            return true;
-        });
-        require(column == schema.size(), "schema evolution requires field mapping");
-        size_t ordinal = 0;
-        executor.query("SELECT name, CAST(field_id AS VARCHAR) FROM parquet_schema(" + sql_string(file) +
-                       ") WHERE type IS NOT NULL", [&](duckdb_data_chunk chunk) {
-            for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-                check_cancelled();
-                require(ordinal < schema.size() && text(chunk, 0, row) == schema[ordinal].name &&
-                        integer(text(chunk, 1, row)) == schema[ordinal].id, "Parquet field ID mapping mismatch");
-                ++ordinal;
-            }
-            return true;
-        });
-        require(ordinal == schema.size(), "Parquet field count mismatch");
+        validate_parquet_fields(executor, file, schema, storage_schema, check_cancelled);
         // Keep file-local observations separate from full-table optimizer
         // facts. Only collect after name, type, order and Iceberg ID checks.
         if (local_columns) {

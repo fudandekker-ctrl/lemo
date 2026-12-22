@@ -12,6 +12,9 @@
 
 namespace lemo {
 class CatalogClient;
+// Optional hints for an already pinned managed read. No new file discovery.
+void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
+                                const CancellationContext &check_cancelled);
 struct PlannedScan {
     CatalogSnapshot catalog_snapshot;
     int64_t table_snapshot_id = 0;

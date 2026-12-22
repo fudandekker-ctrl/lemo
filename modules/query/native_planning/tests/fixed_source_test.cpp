@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include "../src/shared/fixed_source.hpp"
 #include "lemo/table/parquet.hpp"
+#include "lemo/table/scan.hpp"
 #include "lemo/plan/rdd.hpp"
 #include <cstdlib>
 #include "lemo/executor/executor.hpp"
@@ -29,20 +30,21 @@ template<class Function> void range_error(Function function, const std::string &
     throw std::runtime_error("expected fixed footer error: " + message);
 }
 Schema columns() { return {{17, "key", {}, true}}; }
+struct Temporary {
+    std::filesystem::path path;
+    bool success = false;
+    Temporary() {
+        auto pattern = (std::filesystem::temp_directory_path() / "lemo-fixed-domain-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create fixed-domain fixture directory");
+        path = pattern;
+    }
+    ~Temporary() {
+        if (success) { std::error_code error; std::filesystem::remove_all(path, error); }
+        else std::cerr << "fixed-domain fixture retained: " << path << '\n';
+    }
+};
 void real_parquet_range_contract() {
-    struct Temporary {
-        std::filesystem::path path;
-        bool success = false;
-        Temporary() {
-            auto pattern = (std::filesystem::temp_directory_path() / "lemo-fixed-domain-XXXXXX").string();
-            if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create fixed-domain fixture directory");
-            path = pattern;
-        }
-        ~Temporary() {
-            if (success) { std::error_code error; std::filesystem::remove_all(path, error); }
-            else std::cerr << "fixed-domain fixture retained: " << path << '\n';
-        }
-    } temporary;
+    Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
     const auto file = temporary.path / "groups.parquet";
     executor.query("COPY (SELECT i AS key FROM range(5000) t(i)) TO " + sql_string(file.string()) +
@@ -252,6 +254,70 @@ void fixed_range_facts() {
     check(budget_ranges[0].row_groups.size() == 60000 && budget_ranges[1].row_groups.empty(),
         "range extraction reset or expanded the original shared row-group metadata budget");
 }
+}
+
+TEST(NativeFixedSourceContract, ManagedFootersRequireMatchingPinnedLocalFiles) {
+    Temporary temporary;
+    DuckDBExecutor db((temporary.path / "spill").string());
+    const auto file = temporary.path / "managed.parquet";
+    db.query("COPY (SELECT i%7 AS k FROM range(4096) t(i)) TO " + sql_string(file.string()) +
+             " (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {k:37})");
+    TableDefinition source({file}, {{37, "k", {TypeKind::BigInt}, true}});
+    source.snapshot = SourceSnapshot{"table", 1, "metadata", 17};
+    auto &stats = source.file_statistics[file.string()];
+    stats.rows_known = false;
+    stats.data_bytes = std::filesystem::file_size(file);
+    const auto probe = [&](TableDefinition input, uint64_t target = 1) {
+        TableCatalog tables{{"source", std::move(input)}};
+        collect_managed_row_groups(tables, target, {});
+        return tables.at("source");
+    };
+    const auto result = probe(source);
+    ASSERT_EQ(result.file_row_groups.at(file.string()).size(), 2u);
+    EXPECT_EQ(result.file_statistics.at(file.string()).rows, 4096u);
+    EXPECT_TRUE(result.file_statistics.at(file.string()).rows_known);
+    EXPECT_TRUE(result.file_statistics.at(file.string()).columns.empty());
+    EXPECT_FALSE(result.statistics);
+    EXPECT_TRUE(probe(source, stats.data_bytes).file_row_groups.empty());
+    auto invalid = source;
+    ++invalid.schema.front().id;
+    EXPECT_TRUE(probe(invalid).file_row_groups.empty());
+    invalid = source;
+    invalid.selected_file_rows = 4095;
+    EXPECT_TRUE(probe(invalid).file_row_groups.empty());
+    invalid = source;
+    ++invalid.file_statistics.at(file.string()).data_bytes;
+    EXPECT_FALSE(probe(invalid).file_statistics.at(file.string()).rows_known);
+    invalid = source;
+    invalid.file_statistics.at(file.string()).rows_known = true;
+    invalid.file_statistics.at(file.string()).rows = 3;
+    EXPECT_TRUE(probe(invalid).file_row_groups.empty());
+    invalid = source;
+    invalid.snapshot.reset();
+    EXPECT_TRUE(probe(invalid).file_row_groups.empty());
+    invalid = source;
+    invalid.object_uris = {"s3://bucket/file.parquet"};
+    EXPECT_TRUE(probe(invalid).file_row_groups.empty());
+    TableCatalog tables{{"source", source}};
+    CancellationSource stop;
+    stop.cancel();
+    EXPECT_THROW(collect_managed_row_groups(tables, 1, CancellationContext{}.with(stop.token())), Cancelled);
+    EXPECT_TRUE(tables.at("source").file_row_groups.empty());
+    unsigned checks = 0;
+    EXPECT_THROW(collect_managed_row_groups(tables, 1, [&] {
+        if (++checks == 3) throw Cancelled();
+    }), Cancelled);
+    EXPECT_TRUE(tables.at("source").file_row_groups.empty());
+    // Failed attempts count against the same budget as a successful footer.
+    for (size_t n = 0; n < 64; ++n) {
+        const auto absent = temporary.path / std::to_string(n);
+        source.files.insert(source.files.begin(), absent);
+        source.file_statistics[absent.string()] = stats;
+    }
+    EXPECT_TRUE(probe(source).file_row_groups.empty());
+    source.files.erase(source.files.begin());
+    EXPECT_EQ(probe(source).file_row_groups.size(), 1u);
+    temporary.success = true;
 }
 
 TEST(NativeFixedSourceContract, FixedBindingContracts) {

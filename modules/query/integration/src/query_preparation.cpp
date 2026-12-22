@@ -360,6 +360,9 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     }
                     return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
                         !table_write && source_aqe_enabled ? &selectors : nullptr, sample_stats ? &reads : nullptr); }();
+                if (scope && source_options.row_group_splitting && !table_write && !plan.native_analysis_only &&
+                    import_files.empty() && rewrite_files.empty() && !delete_equality)
+                    collect_managed_row_groups(fixed, source_options.partition_bytes, check_cancelled);
                 std::map<std::string, FileGroupObservation> file_groups;
                 if (sample_stats) {
                     check_cancelled();

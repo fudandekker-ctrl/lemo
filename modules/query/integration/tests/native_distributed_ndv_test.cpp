@@ -857,7 +857,7 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
             std::to_string(n * 2048) + " AND " + std::to_string((n + 1) * 2048 - 1) + " GROUP BY k").rows);
     ASSERT_EQ(counts, (std::vector<uint64_t>{4, 17, 1, 1}));
     // Read the same pinned immutable metadata through the local Catalog
-    // scan (with footers) and both managed scan planners (manifest only).
+    // scan (with footers) and both managed scan planners.
     const auto pin = client.begin_read_transaction(table, "manifest", 0, head.table_id, {}, true);
     ASSERT_FALSE(pin.pinned_iceberg_uuid.empty());
     ASSERT_EQ(pin.metadata, read.metadata);
@@ -866,8 +866,11 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         master_binary, "catalog-serve", "127.0.0.1:0", (directory.path / "catalog.sqlite").string(),
         (directory.path / "catalog").string()});
     CatalogClient(legacy).commit({"initial", pin.pinned_iceberg_uuid, "sales.ndv", 0, pin.metadata, pin.schema});
-    for (const std::string mode : {"split", "whole", "metadata", "pinned"}) {
-        const bool managed = mode == "metadata" || mode == "pinned";
+    for (const std::string mode : {"split", "whole", "metadata", "pinned", "metadata-off", "pinned-off", "at-target"}) {
+        const bool managed = mode != "split" && mode != "whole";
+        const bool enabled = mode != "whole" && mode.find("-off") == mode.npos;
+        const bool sliced = enabled && mode != "at-target";
+        const auto target = mode == "at-target" ? std::to_string(fs::file_size(read.files.front())) : "1";
         SCOPED_TRACE(mode);
         const auto root = directory.path / mode;
         fs::create_directories(root);
@@ -880,9 +883,9 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
             managed ? "--master-internal-table" : "--master-catalog-table",
             managed ? "data=local.default.ndv" : "data=sales.ndv",
             "--master-extension-directory", extension_directory,
-            "--query-iceberg-scan-planner", mode == "pinned" ? "master" : "metadata",
-            "--query-source-partition-bytes", "1", "--query-aqe-enabled", "off",
-            "--query-source-row-group-splitting-enabled", mode == "whole" ? "off" : "on"});
+            "--query-iceberg-scan-planner", mode.rfind("pinned", 0) == 0 ? "master" : "metadata",
+            "--query-source-partition-bytes", target, "--query-aqe-enabled", "off",
+            "--query-source-row-group-splitting-enabled", enabled ? "on" : "off"});
         ClusterClient frontend(address, 5000);
         RegisteredPair workers(root, address);
         ASSERT_TRUE(workers.ready(frontend));
@@ -901,20 +904,28 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         ASSERT_TRUE(master.stop());
         std::ifstream logs(log);
         std::set<size_t> seen;
-        size_t scan_stages = 0, observations = 0;
-        const size_t tasks = mode == "split" ? counts.size() : 1;
+        size_t scan_stages = 0, observations = 0, probes = 0;
+        const size_t tasks = sliced ? counts.size() : 1;
         for (std::string line; std::getline(logs, line);) {
+            if (line.find("\"event\":\"managed_row_groups\"") != line.npos) {
+                ++probes;
+                std::cout << "ndv_footer " << mode << " " << line << std::endl;
+                const auto files = std::to_string(unsigned(sliced));
+                EXPECT_NE(line.find("\"attempted_files\":" + files + ","), line.npos);
+                EXPECT_NE(line.find("\"attached_files\":" + files + ","), line.npos);
+                EXPECT_NE(line.find("\"failed_files\":0,"), line.npos);
+            }
             if (line.find("\"event\":\"stage_state\"") != line.npos &&
                 line.find("\"request_id\":\"" + id + "\"") != line.npos &&
                 line.find("\"stage_id\":1,") != line.npos && line.find("\"state\":\"completed\"") != line.npos) {
                 ++scan_stages;
                 EXPECT_NE(line.find("\"round_selected_tasks\":" + std::to_string(tasks) + ","), line.npos);
-                if (mode == "split") EXPECT_NE(line.find("\"round_output_rows\":23,"), line.npos);
+                if (sliced) EXPECT_NE(line.find("\"round_output_rows\":23,"), line.npos);
             }
             if (line.find("\"event\":\"partial_task_estimate\"") == line.npos) continue;
             ++observations;
             std::cout << "ndv_slice " << mode << " " << line << std::endl;
-            if (mode != "split") {
+            if (!sliced) {
                 EXPECT_EQ(line.find("row-group-ndv"), line.npos);
                 continue;
             }
@@ -926,9 +937,10 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
                 EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * counts[n]) + "}"), line.npos);
             }
         }
+        EXPECT_EQ(probes, unsigned(managed && enabled));
         EXPECT_EQ(scan_stages, 1u);
         EXPECT_EQ(observations, tasks);
-        if (mode == "split") EXPECT_EQ(seen.size(), tasks);
+        if (sliced) EXPECT_EQ(seen.size(), tasks);
     }
     // catalog-serve waits directly in NetworkServer::wait without a signal handler.
     ASSERT_TRUE(catalog.stop(ServiceProcess::Exit::Terminated));

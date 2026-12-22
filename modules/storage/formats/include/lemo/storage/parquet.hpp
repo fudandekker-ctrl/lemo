@@ -6,7 +6,7 @@ namespace lemo {
 class DuckDBExecutor;
 class FileIO;
 // One footer, with exact file row/byte facts; no business-data scan.
-TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location);
+TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location, uint64_t *group_count = nullptr);
 // Enrich one validated file only. The caller owns the executor and the
 // remaining column-chunk budget shared by the entire fixed scan.
 void collect_parquet_file_columns(DuckDBExecutor &, const std::string &location, const Schema &,

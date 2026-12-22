@@ -79,10 +79,11 @@
 | N09 单文件任务 | [D06 估计对照已完成（本地）](#ndv-task) | 完整单文件按路径绑定，切片另见 N11，未启用自动选型 |
 | N10 装箱任务 | [D06 多文件并集观测已完成（本地）](#ndv-packed) | 完整文件合并 DuckDB HLL，单独验证小文件合并开关 |
 | N11 行组切片 | [D06 切片观测已完成（本地）](#ndv-slice) | 已有 Parquet 页脚统计按任务范围对齐，无法证明键域并集时回退 |
+| N12 受管本地行组 | [两种读取路径已完成（本地）](#ndv-managed-slice) | 超过目标的本地文件限量补充页脚，沿用已有切分开关 |
 
 N02 本地 Release 验证覆盖统计、Parquet、固定扫描、来源桥接及局部聚合（`20261221T144845Z-43689e5c`），以及运行时裁剪和双 Worker PG（`20261221T145221Z-3dcc9557`）。与 E04 相同 SQL、文件内容及 Worker 资源下，18 个场景的 72 份计划去除来源路径和快照标识后相同，432 次执行的分区数、扫描任务数、局部聚合行数及 Shuffle 字节数一致。此对照只验证已有路径，未测近似算法误差或提速。
 
-N02 只涉及统计语义和验证。新增公共字段、持久化格式、执行阶段或后台任务须另行评估。N01–N11 不增加自适应决策总数。
+N02 只涉及统计语义和验证。新增公共字段、持久化格式、执行阶段或后台任务须另行评估。N01–N12 不增加自适应决策总数。
 
 ### N03 本地采集验证
 
@@ -303,7 +304,7 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 **来源。** 对照 DuckDB 2.0.0 的 `primitive_column_writer.cpp`，字典编码列块写入字典大小作为 distinct_count。[Parquet 元数据函数](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_metadata.cpp) 按行组和列返回可选统计，源码测试见 `test/sql/copy/parquet/parquet_metadata.test` 和 `parquet_column_statistics_option.test`。本项目复用[现有页脚读取](../../modules/storage/formats/src/parquet.cpp)，不重新扫描数据，也不使用整文件 HLL 估算切片。只保留有符号整数直接列的有效非空去重数、NULL 数和可用的精确端点。全 NULL、仅一行非空和精确常量域可直接推导。沿用 10,000 个列块预算，按文件校验列序号、类型映射、行组编号和范围。预算不足或列块不完整时不发布部分覆盖。
 
-**执行边界。** 固定 Parquet 来源及[本地 Iceberg 清单规划](../../modules/query/table_access/src/scan.cpp)可提供行组统计。受管表的 Metadata 枚举及 Master 固定快照两种路径都只读清单，均无行组明细，保持原来的整文件估算。切分沿用 `--query-source-row-group-splitting-enabled` 和原字节目标，观测沿用 D06 的查询 trace。无需开启后台 NDV 或文件缓存观测，不改持久化、任务分配和 PG 协议。
+**执行边界。** 固定 Parquet 来源及[本地 Iceberg 清单规划](../../modules/query/table_access/src/scan.cpp)可提供行组统计。N11 验证时受管表两条路径都只读清单。后续本地文件支持见 [N12](#ndv-managed-slice)。切分沿用 `--query-source-row-group-splitting-enabled` 和原字节目标，观测沿用 D06 的查询 trace。无需开启后台 NDV 或文件缓存观测，不改持久化、任务分配和 PG 协议。
 
 **合并与回退。** [任务估算](../../modules/query/spark_task/src/partial_group_rows.hpp)按路径、字段 ID、类型及连续的半开行范围匹配。只接受完整行组。多个非空行组须能按精确端点证明键域互斥，重复常量只计一次。沿用 [Spark 单键分组规则](#ndv-single-group)，任一行组含 NULL 时统一补一组。部分切片、跨组重叠无法判定、字段不符、缺失或与原上界冲突时保留原估算。日志 `partial_task_estimate.reason=row-group-ndv` 只补点估计和可用的状态列字节，不改变硬上界或自动选型。
 
@@ -317,6 +318,23 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 | 受管 Master 固定快照 | 1 | 未知 | 仅行数上界 8,192 |
 
 第四个行组全为 NULL。跨任务有重复键，23 是局部输出总数，不能用作整表组数。该轮仅验证本地观测与结果，未运行上游测试，未量化收益。
+
+<a id="ndv-managed-slice"></a>
+### N12 受管 Iceberg 本地文件的行组统计
+
+[受管本地文件切分](scan-planning.md#managed-row-groups)定义入口、预算和回退。沿用 N11 的统计语义和 D06 的观测范围。分片由既有开关和字节目标控制，与 NDV 后台采集及缓存观测无关。没有新增 RPC、持久化或执行阶段。
+
+对照 N08 固定的 iceberg-cpp `table_scan.cc` 中 FileScanTask 的文件大小、范围和估计行数，以及 `test/table_scan_test.cc` 的 PlanFilesWithDataManifests。保留清单的文件选择，切片使用物理页脚的连续行范围。DuckDB 2.0.0 对照 `extension/parquet/parquet_metadata.cpp`、`parquet_reader.cpp`、`test/parquet/test_parquet_schema.test`、`parquet_virtual_file_row_number.test` 和 `parquet_row_group_row_count.test`，复用原生元数据函数、行号及字段校验。Master 只采集页脚，业务数据和执行期校验仍由 Worker 读取。未运行上游测试。
+
+**本地验收。** Release `20261222T052517Z-43c1517b` 的 5 个入口共 81 项通过。原始观测和制品摘要见该报告目录 `ndv-slices.log`、`ndv.sha256`。[固定来源测试](../../modules/query/native_planning/tests/fixed_source_test.cpp)覆盖字段 ID、文件大小、行数冲突、远端跳过、缺失文件、64 个文件预算及取消。[双 Worker 对照](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)复用 N11 数据和独立分组核验，七种模式均与 DuckDB 双向 EXCEPT ALL 一致，最终 19 组。
+
+| 受管读取 | 切分与目标 | 额外页脚尝试 | 实际任务数 | 每任务估计组数 |
+|---|---|---:|---:|---|
+| Metadata 枚举、Master 固定快照 | 开，1 字节 | 各 1 | 各 4 | 4、17、1、1 |
+| Metadata 枚举、Master 固定快照 | 关，1 字节 | 0 | 各 1 | 无切片估计 |
+| Metadata 枚举 | 开，目标等于文件大小 | 0 | 1 | 无切片估计 |
+
+另两组为原 Catalog 开关基线。两条受管切片路径均按行组计入 4 个列块，实测局部输出合计各 23 行。未量化额外规划耗时和并发影响，尚未启用 D06 自动选型。
 
 ## 固定来源到 DuckDB 的列范围交接
 

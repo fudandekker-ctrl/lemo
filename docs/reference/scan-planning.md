@@ -6,7 +6,12 @@
 
 ## 数据流与接口
 
-策略是否生效取决于固定快照包含哪些信息。[默认受管读取](../../modules/query/integration/src/read/fixed_sources.cpp)从 MetadataRead 获得文件列表，缺少文件大小和行组时逐文件读取。选择 Master 解析 Iceberg 清单后，[固定清单](../../modules/query/table_access/src/scan.cpp)提供文件大小与行数，可用于合并整文件，但不提供行组边界。原有 Catalog 路径在取得 Parquet 页脚后可同时使用两项策略。设置更小的目标不会补充缺失的元信息，也不会重新取得最新快照。
+策略取决于固定快照可用的元信息。[默认受管读取](../../modules/query/integration/src/read/fixed_sources.cpp)从 MetadataRead 获取文件列表和可选的有序文件大小。Master 解析清单时还能取得逐文件行数。两条路径都可用固定大小合并整文件。原有 Catalog 路径继续使用自己的 Parquet 页脚读取。
+
+<a id="managed-row-groups"></a>
+**受管本地文件切分。** [查询准备](../../modules/query/integration/src/query_preparation.cpp)在读取事务固定文件后、生成物理计划前调用[页脚采集](../../modules/query/table_access/src/scan.cpp)。仅在行组切分开启时尝试清单大小严格大于字节目标的本地绝对路径。跳过对象存储、符号链接文件、需要存储类型转换的来源、超过 256 列的 Schema、纯分析和写入。每次规划跨来源最多尝试 64 个文件，失败也计次。共享 10,000 个列块预算，按行组数乘列数扣费，因而行组数也不超过 10,000。大文件可能增加规划 I/O 和任务数，带行组的来源沿用原有计划复用限制。
+
+只读不可变文件的元信息。先比较清单与本地文件大小，再核对 DuckDB 页脚大小、已有逐文件行数或单文件总行数，以及字段 ID、顺序、名称、类型和连续行组覆盖。已知行数冲突、不可读、预算不足或单行组文件保留整文件；原 Worker 读取和报错规则不变。取消会中止采集。只附加切分所需的文件行数、行组边界和 [N11 统计](optimizer-statistics.md#ndv-slice)，不更新整表统计、不重新选快照、不写入缓存。trace 中 `managed_row_groups` 按规划记录尝试、成功附加、失败的文件数和列块扣费，实际任务数查看 `source_partitions`。
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 先将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，再保持该文件原切片数、按累计压缩字节的均分位置选择最近合法行组边界；仅在最大切片减小，或最大值不变而最小值增大时采用新边界。新最大值不超过原最大值，单个超目标行组仍不可分；累计字节溢出、无改善或容量超限保持原切法/既有回退。不跨文件合并行范围，不改变扫描并行度参考或资源配额。随后 `pack_source_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿现有 SourceSplitProvider、RDD、Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
 

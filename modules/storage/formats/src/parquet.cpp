@@ -82,10 +82,10 @@ struct Temporary {
     ~Temporary() { std::error_code error; fs::remove_all(path, error); }
 };
 }
-TableStatistics parquet_statistics(DuckDBExecutor &executor, const std::string &location) {
+TableStatistics parquet_statistics(DuckDBExecutor &executor, const std::string &location, uint64_t *group_count) {
     TableStatistics result;
     size_t records = 0;
-    executor.query("SELECT CAST(num_rows AS VARCHAR), CAST(file_size_bytes AS VARCHAR) FROM parquet_file_metadata(" +
+    executor.query("SELECT CAST(num_rows AS VARCHAR), CAST(file_size_bytes AS VARCHAR), CAST(num_row_groups AS VARCHAR) FROM parquet_file_metadata(" +
         sql_string(location) + ")", [&](duckdb_data_chunk chunk) {
         for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
             if (++records != 1) throw std::runtime_error("expected one Parquet footer");
@@ -97,6 +97,7 @@ TableStatistics parquet_statistics(DuckDBExecutor &executor, const std::string &
                 return number;
             };
             result.rows = value(0); result.data_bytes = value(1);
+            if (group_count) *group_count = value(2);
         }
         return true;
     });
