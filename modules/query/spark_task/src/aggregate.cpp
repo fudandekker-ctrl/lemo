@@ -19,6 +19,7 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <functional>
 namespace lemo {
 namespace {
@@ -241,11 +242,17 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
     require(bindings.size()==attributes.size(),"Native aggregate input bindings differ from planned child width");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attributes));
     d::vector<d::unique_ptr<d::Expression>> calls;
+    // Only the private NDV maintenance projection requests DuckDB's exported sketch.
+    const auto exports_registers = [](const auto &function) {
+        return function->definition()->name() == "approx_count_distinct" &&
+               function->data_type() == d::LogicalType::VARCHAR;
+    };
     size_t state_offset=static_cast<size_t>(request.initial_input_buffer_offset);
     for (const auto &aggregate:request.aggregate_expressions) {
         auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         require(bool(function),"Native aggregate phase requires a bound native function definition");
-        auto restored=restore_native_aggregate_function(connection,*function,intermediate(aggregate->mode()) && !merging(aggregate->mode()));
+        auto restored=restore_native_aggregate_function(connection,*function,
+            (intermediate(aggregate->mode()) || exports_registers(function)) && !merging(aggregate->mode()));
         if (merging(aggregate->mode())) {
             require(state_offset<input->types.size() && input->types[state_offset].EqualsIncludingCollation(function->definition()->state_type()),
                 "Native aggregate input state identity or buffer offset differs from its definition");
@@ -291,7 +298,16 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto position=grouping.size()+i;
             d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(root->types[position],output_bindings[position]);
-            if (request.aggregate_expressions[i]->mode()==c::AggregateMode::Final) {
+            auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(
+                request.aggregate_expressions[i]->aggregate_function());
+            if (exports_registers(function)) {
+                const auto sketch = d::LogicalType::STRUCT({
+                    {"precision", d::LogicalType::UTINYINT},
+                    {"registers", d::LogicalType::LIST(d::LogicalType::UTINYINT)}});
+                value=d::BoundCastExpression::AddCastToType(*connection.context, std::move(value), sketch);
+                // Only the final maintenance result needs a supported scalar carrier.
+                value=d::BoundCastExpression::AddCastToType(*connection.context, std::move(value), d::LogicalType::VARCHAR);
+            } else if (request.aggregate_expressions[i]->mode()==c::AggregateMode::Final) {
                 d::vector<d::unique_ptr<d::Expression>> state; state.push_back(std::move(value));
                 value=bind_native_scalar(connection,"main","finalize",std::move(state));
             }

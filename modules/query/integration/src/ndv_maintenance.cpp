@@ -12,6 +12,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/executor/executor.hpp"
 #include <duckdb/main/database.hpp>
+#include <duckdb/common/types/hyperloglog.hpp>
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <condition_variable>
@@ -229,7 +230,7 @@ struct NdvMaintenance::Impl {
                 info.reason = "file_unusable_cache";
                 continue;
             }
-            if (file.sample || !file.rows) continue;
+            if ((file.sample && !file.refill_hll_p10) || !file.rows) continue;
             if (file.rows > options.rows_per_window) {
                 info.reason = "file_row_budget";
                 continue;
@@ -241,11 +242,12 @@ struct NdvMaintenance::Impl {
             // Restrict only the execution source. Publication still needs the full pin.
             auto input = read;
             input.files = {read.files[index]};
+            if (!read.file_bytes.empty()) input.file_bytes = {read.file_bytes.at(index)};
             input.selected_file_rows = file.rows;
             info.reason = "file_failure";
             const auto sample = execute(fixed_metadata_source(input), size_t(field - read.schema.begin()), scope, cancel);
             cancel();
-            if (sample.rows != file.rows || sample.non_null > sample.rows || sample.estimate > sample.non_null ||
+            if (sample.hll_p10.size() != 1024 || sample.rows != file.rows || sample.non_null > sample.rows || sample.estimate > sample.non_null ||
                 (sample.non_null == 0) != (sample.estimate == 0))
                 throw std::runtime_error("incomplete file NDV scan");
             client.publish_file_ndv(read, options.version, demand.field, uint32_t(index), sample, cancel);
@@ -472,7 +474,7 @@ std::map<std::string, FileGroupObservation> observe_ndv(
                 NdvIdentity identity{read.table_id, read.metadata, path, files.field, {TypeKind::BigInt},
                                      "approx_count_distinct", version};
                 observations.emplace(path, FileGroupObservation{{std::move(identity), sample->estimate},
-                                                                sample->rows, sample->rows - sample->non_null});
+                                                                sample->rows, sample->rows - sample->non_null, sample->hll_p10});
             }
         }
         for (size_t index = 0; index < files.files.size(); ++index) {
@@ -534,13 +536,31 @@ NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &service,
             },
             [sample](const std::filesystem::path &path) {
                 DuckDBExecutor reader((path.parent_path() / "ndv-reader").string());
-                const auto result = reader.query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")",
+                const auto result = reader.query("SELECT h::STRUCT(precision UTINYINT, registers UTINYINT[]), "
+                    "nn, n FROM read_parquet(" +
+                    sql_string(path.string()) + ") AS t(h, nn, n)",
                     [&](duckdb_data_chunk raw) {
                         auto &chunk = *reinterpret_cast<duckdb::DataChunk *>(raw);
                         if (chunk.ColumnCount() != 3 || chunk.size() != 1)
                             throw std::runtime_error("unexpected NDV result shape");
                         *sample = {chunk.GetValue(2, 0).GetValue<uint64_t>(), chunk.GetValue(1, 0).GetValue<uint64_t>(),
-                                   chunk.GetValue(0, 0).GetValue<uint64_t>()};
+                                   0, {}};
+                        const auto state = chunk.GetValue(0, 0);
+                        if (state.IsNull()) throw std::runtime_error("missing NDV sketch");
+                        const auto &fields = duckdb::StructValue::GetChildren(state);
+                        if (fields.at(0).IsNull() || fields.at(0).GetValue<uint8_t>() != 10 || fields.at(1).IsNull())
+                            throw std::runtime_error("invalid NDV sketch");
+                        const auto &registers = duckdb::ListValue::GetChildren(fields.at(1));
+                        duckdb::HyperLogLogP<10> sketch;
+                        if (registers.size() != sketch.M) throw std::runtime_error("invalid NDV precision");
+                        for (size_t i = 0; i < registers.size(); ++i) {
+                            if (registers[i].IsNull()) throw std::runtime_error("missing NDV register");
+                            const auto rank = registers[i].GetValue<uint8_t>();
+                            if (rank > 55) throw std::runtime_error("invalid NDV register");
+                            sketch.SetRegister(i, rank);
+                            sample->hll_p10.push_back(static_cast<char>(rank));
+                        }
+                        sample->estimate = sketch.Count();
                         return true;
                     });
                 if (result.rows != 1) throw std::runtime_error("expected one NDV result");

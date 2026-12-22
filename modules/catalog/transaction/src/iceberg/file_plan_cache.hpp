@@ -122,6 +122,7 @@ class FilePlanCache {
         std::vector<std::pair<std::string, std::string>> inputs;
         std::vector<std::string> files;
         std::optional<uint64_t> selected_file_rows;
+        std::vector<uint64_t> file_bytes;
         bool matches(const MetadataRead &r, Predicate p) const {
             return table_id == r.table_id && revision == r.revision && snapshot == r.snapshot &&
                    predicate == p && inputs.front().first == r.metadata;
@@ -166,6 +167,7 @@ public:
         }
         r.files = plan->files;
         r.selected_file_rows = plan->selected_file_rows;
+        r.file_bytes = plan->file_bytes;
         return true;
     }
 
@@ -176,11 +178,13 @@ public:
         size_t remaining = io.available_;
         if (r.table_id.size() > remaining) return;
         remaining -= r.table_id.size();
+        if (r.file_bytes.size() > remaining / sizeof(uint64_t)) return;
+        remaining -= r.file_bytes.size() * sizeof(uint64_t);
         for (auto &path : r.files) {
             if (remaining < sizeof(path) || path.size() > remaining - sizeof(path)) return;
             remaining -= path.size() + sizeof(path);
         }
-        auto plan = std::make_shared<Entry>(Entry{r.table_id, r.revision, r.snapshot, predicate(filter), {}, {}, r.selected_file_rows});
+        auto plan = std::make_shared<Entry>(Entry{r.table_id, r.revision, r.snapshot, predicate(filter), {}, {}, r.selected_file_rows, r.file_bytes});
         for (const auto &file : io.inputs_) {
             if (!file->complete()) return;
             plan->inputs.emplace_back(file->uri, file->bytes);

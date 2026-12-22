@@ -1,4 +1,5 @@
 #include "sqlite_store.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "lemo/catalog/metadata_seal_limits.hpp"
 #include <stdexcept>
 #include <iceberg/util/macros.h>
@@ -26,6 +27,11 @@ struct Statement {
         int status = sqlite3_bind_text(stmt, i, data, static_cast<int>(s.size()), SQLITE_TRANSIENT);
         if (status != SQLITE_OK)
             throw SqlError(db, status);
+    }
+    void bind_sketch(int index, const std::string &registers) {
+        const int status = sqlite3_bind_blob(stmt, index, registers.data(), int(registers.size()), SQLITE_TRANSIENT);
+        if (status != SQLITE_OK) throw SqlError(db, status);
+        bind(index + 1, fingerprint_bytes(registers).sha256);
     }
     void bind_number(int i, int64_t value) {
         int status = sqlite3_bind_int64(stmt, i, value);
@@ -121,6 +127,14 @@ Status SqliteStore::InitializeSchema() {
             "file TEXT NOT NULL CHECK(length(file)>0),PRIMARY KEY(catalog,table_id,field_id,version,file),"
             "CHECK(rows>=0 AND nulls BETWEEN 0 AND rows AND ndv BETWEEN 0 AND rows-nulls "
             "AND (ndv=0)=(rows=nulls))) WITHOUT ROWID"));
+        {
+            Statement column(db_, "SELECT 1 FROM pragma_table_info('ice_file_ndv') WHERE name='hll_p10'");
+            if (!column.next()) ICEBERG_RETURN_UNEXPECTED(exec("ALTER TABLE ice_file_ndv ADD COLUMN hll_p10 BLOB"));
+        }
+        {
+            Statement column(db_, "SELECT 1 FROM pragma_table_info('ice_file_ndv') WHERE name='hll_digest'");
+            if (!column.next()) ICEBERG_RETURN_UNEXPECTED(exec("ALTER TABLE ice_file_ndv ADD COLUMN hll_digest TEXT"));
+        }
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TRIGGER IF NOT EXISTS ice_file_ndv_advance AFTER UPDATE OF metadata ON ice_tables "
             "WHEN OLD.metadata<>NEW.metadata BEGIN DELETE FROM ice_file_ndv "
@@ -1865,7 +1879,16 @@ bool valid_ndv_key(const SqliteStore::NdvKey &key) {
         valid(key.version) && key.version.size() <= 128 && key.snapshot >= 0 && key.rows >= 0 &&
         (key.snapshot || !key.rows) && key.schema_id >= 0 && key.field_id > 0;
 }
-bool valid_counts(int64_t rows, SqliteStore::NdvCounts counts) {
+bool valid_registers(const std::string &registers, bool empty) {
+    if (registers.size() != 1024) return false;
+    bool any = false;
+    for (unsigned char rank : registers) {
+        if (rank > 55) return false;
+        any |= rank != 0;
+    }
+    return any != empty;
+}
+bool valid_counts(int64_t rows, const SqliteStore::NdvCounts &counts) {
     return counts.nulls >= 0 && counts.nulls <= rows && counts.value >= 0 &&
         counts.value <= rows - counts.nulls && (counts.value == 0) == (rows == counts.nulls);
 }
@@ -1874,7 +1897,8 @@ bool valid_counts(int64_t rows, SqliteStore::NdvCounts counts) {
 // Join by the publication key so an unusable row is not scheduled forever.
 SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, const SqliteStore::NdvKey &key) {
     const std::string sql =
-        "SELECT n.nulls,n.ndv,n.field_id,n.metadata=h.metadata AND n.snapshot=? AND n.schema_id=? AND n.rows=? "
+        "SELECT n.nulls,n.ndv,n.field_id,n.metadata=h.metadata AND n.snapshot=? AND n.schema_id=? AND n.rows=? " +
+        std::string(key.file.empty() ? "" : ", n.hll_p10, n.hll_digest ") +
         "FROM ice_tables h "
         "JOIN ice_read_identity i ON i.catalog=h.catalog AND i.table_id=h.table_id AND i.metadata=h.metadata "
         "JOIN ice_read_transactions t ON t.catalog=i.catalog AND t.transaction_id=i.transaction_id "
@@ -1903,6 +1927,16 @@ SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, cons
         sqlite3_column_type(q.stmt, 1) != SQLITE_INTEGER) return result;
     const SqliteStore::NdvCounts counts{q.integer(0), q.integer(1)};
     if (valid_counts(key.rows, counts)) result.counts = counts;
+    if (result.counts && !key.file.empty() && sqlite3_column_type(q.stmt, 4) == SQLITE_BLOB &&
+        sqlite3_column_bytes(q.stmt, 4) == 1024 && sqlite3_column_type(q.stmt, 5) == SQLITE_TEXT &&
+        sqlite3_column_bytes(q.stmt, 5) == 64) {
+        const auto *bytes = static_cast<const char *>(sqlite3_column_blob(q.stmt, 4));
+        if (bytes) {
+            std::string registers(bytes, 1024);
+            if (valid_registers(registers, !counts.value) && fingerprint_bytes(registers).sha256 == q.bytes(5))
+                result.counts->hll_p10 = std::move(registers);
+        }
+    }
     return result;
 }
 } // namespace
@@ -1922,7 +1956,9 @@ Result<std::optional<SqliteStore::NdvCounts>> SqliteStore::lookup_ndv(const NdvK
 }
 
 Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {
-    if (!valid_ndv_key(key) || !valid_counts(key.rows, counts)) return InvalidArgument("invalid NDV evidence");
+    if (!valid_ndv_key(key) || !valid_counts(key.rows, counts) ||
+        (!counts.hll_p10.empty() && (key.file.empty() || !valid_registers(counts.hll_p10, !counts.value))))
+        return InvalidArgument("invalid NDV evidence");
     return RunInTransaction([&]() -> Status {
         try {
             const auto existing = lookup_current(db_, catalog_, key);
@@ -1930,26 +1966,43 @@ Status SqliteStore::publish_ndv(const NdvKey &key, NdvCounts counts) {
             if (existing.counts) {
                 if (existing.counts->nulls != counts.nulls || existing.counts->value != counts.value)
                     return CommitFailed("conflicting NDV for the same input");
-                return {};
+                if (!counts.hll_p10.empty() && !existing.counts->hll_p10.empty() &&
+                    counts.hll_p10 != existing.counts->hll_p10)
+                    return CommitFailed("conflicting NDV sketch for the same input");
             }
-            Statement insert(db_, !key.file.empty() ?
-                "INSERT INTO ice_file_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
-                "version,rows,nulls,ndv,file) VALUES(?,?,?,?,?,?,?,?,?,?,?)" :
-                "INSERT INTO ice_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
-                "version,rows,nulls,ndv) VALUES(?,?,?,?,?,?,?,?,?,?)");
-            insert.bind(1, catalog_);
-            insert.bind(2, key.table_id);
-            insert.bind(3, key.metadata);
-            insert.bind_number(4, key.snapshot);
-            insert.bind_number(5, key.schema_id);
-            insert.bind_number(6, key.field_id);
-            insert.bind(7, key.version);
-            insert.bind_number(8, key.rows);
-            insert.bind_number(9, counts.nulls);
-            insert.bind_number(10, counts.value);
-            if (!key.file.empty()) insert.bind(11, key.file);
-            insert.next();
-            if (sqlite3_changes64(db_) != 1) return CommitFailed("NDV insert did not publish one row");
+            if (existing.occupied && !existing.counts) return CommitFailed("unusable NDV evidence");
+            if (!existing.occupied) {
+                Statement insert(db_, !key.file.empty() ?
+                    "INSERT INTO ice_file_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
+                    "version,rows,nulls,ndv,file) VALUES(?,?,?,?,?,?,?,?,?,?,?)" :
+                    "INSERT INTO ice_ndv(catalog,table_id,metadata,snapshot,schema_id,field_id,"
+                    "version,rows,nulls,ndv) VALUES(?,?,?,?,?,?,?,?,?,?)");
+                insert.bind(1, catalog_);
+                insert.bind(2, key.table_id);
+                insert.bind(3, key.metadata);
+                insert.bind_number(4, key.snapshot);
+                insert.bind_number(5, key.schema_id);
+                insert.bind_number(6, key.field_id);
+                insert.bind(7, key.version);
+                insert.bind_number(8, key.rows);
+                insert.bind_number(9, counts.nulls);
+                insert.bind_number(10, counts.value);
+                if (!key.file.empty()) insert.bind(11, key.file);
+                insert.next();
+                if (sqlite3_changes64(db_) != 1) return CommitFailed("NDV insert did not publish one row");
+            }
+            if (!counts.hll_p10.empty() && (!existing.counts || existing.counts->hll_p10.empty())) {
+                Statement update(db_, "UPDATE ice_file_ndv SET hll_p10=?,hll_digest=? "
+                    "WHERE catalog=? AND table_id=? AND field_id=? AND version=? AND file=?");
+                update.bind_sketch(1, counts.hll_p10);
+                update.bind(3, catalog_);
+                update.bind(4, key.table_id);
+                update.bind_number(5, key.field_id);
+                update.bind(6, key.version);
+                update.bind(7, key.file);
+                update.next();
+                if (sqlite3_changes64(db_) != 1) return CommitFailed("NDV sketch not published");
+            }
             return {};
         } catch (const SqlError &e) { return error(e); }
     });

@@ -138,7 +138,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | Master 参数 | 默认值 | 作用 |
 |---|---|---|
 | `--query-source-row-group-splitting-enabled` | on | on/off。按完整 Parquet 行组切分，缺少可靠范围时保留整文件 |
-| `--query-source-small-file-packing-enabled` | on | on/off。只合并大小已知且没有行范围的整文件 |
+| `--query-source-small-file-packing-enabled` | on | on/off。只合并大小已知且没有行范围的整文件，包括清单提供完整大小的受管 Iceberg 文件。独立于 NDV 开关 |
 | `--query-source-partition-bytes` | 134217728 | 必须大于零。行组切分目标与小文件合并目标上限 |
 | `--query-source-file-open-cost-bytes` | 4194304 | 可为零。仅在合并小文件时计入每个文件的打开成本 |
 
@@ -170,7 +170,7 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 
 ## Master 自动 NDV 采集
 
-[常驻 Master](../../modules/application/src/cluster.cpp) 的启动参数。后台采集和规划观测可独立开关，均需要 Metadata 模式。采集还需要状态聚合。只处理已授权的受管表，详见 [N06](optimizer-statistics.md#ndv-maintenance) 和 [N07](optimizer-statistics.md#ndv-observation)。[N08 单键分组文件统计](optimizer-statistics.md#ndv-files)沿用相同开关和扫描预算。首次采集整表和单文件会分别扣费。
+[常驻 Master](../../modules/application/src/cluster.cpp) 的启动参数。后台采集和规划观测可独立开关，均需要 Metadata 模式。采集还需要状态聚合。只处理已授权的受管表，详见 [N06](optimizer-statistics.md#ndv-maintenance) 和 [N07](optimizer-statistics.md#ndv-observation)。[N08 单键分组文件统计](optimizer-statistics.md#ndv-files)沿用相同开关和扫描预算。首次采集整表和单文件会分别扣费。[N10 装箱任务](optimizer-statistics.md#ndv-packed) 的文件状态缺失时，按相同预算补采。
 
 | 参数 | 默认值 | 范围和行为 |
 |---|---|---|

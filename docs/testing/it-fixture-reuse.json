@@ -16848,7 +16848,7 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "758e00936322c372ffd698a64b1a8279ab19f537307c39fa9f5a758402b0542d"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "f986b806e191fb3675bd57f340034541d4e2b26d458452abd6900078e6368b6d"
       },
       "admission_sha256": null,
       "correctness_review": {
@@ -20234,14 +20234,14 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "7d52dcb8e738d6e87388d6096ea0b07e5e0d008a0b80a3ac8cc1ac1d5ba7a2c7"
+        "modules/query/integration/tests/native_distributed_ndv_test.cpp": "1419bd14f3fdf95d6d6cb1ef91452f830fe217b8e59ea6a9a1552d4c92d89b92"
       },
       "review_state": "pending",
       "decision": null,
       "reason": null,
       "evidence": [],
       "implementation_state": "unchanged",
-      "validation": "Release 20261222T042120Z-00c583bc, 18 cases passed",
+      "validation": "Release 20261222T045103Z-de280c9a, 19 cases passed",
       "correctness_review": {
         "state": "pending",
         "scenarios": []

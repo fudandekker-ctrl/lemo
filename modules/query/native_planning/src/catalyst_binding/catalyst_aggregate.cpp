@@ -527,7 +527,7 @@ std::string definition_identity(const Definition &definition) {
     identity_number(out,facts.has_combine);identity_number(out,facts.distinct);identity_number(out,facts.has_filter);identity_number(out,facts.has_order_by);
     return out;
 }
-enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType, CollectCollection };
+enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType, CollectCollection, NdvRegisters };
 c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection &connection, c::Expression::Children children,
     const std::string &name, ResultPolicy policy, bool discover_default = false, bool last_ignore_nulls = false,
     bool regression_count = false) {
@@ -565,7 +565,8 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
         annotations = c::TypeAnnotations::collection(facts.expression.type, false,
             c::merge_common_type_annotations(element, {arguments[0]}));
     }
-    const c::AnnotatedType result_type(facts.expression.type, annotations);
+    const c::AnnotatedType result_type(policy == ResultPolicy::NdvRegisters
+        ? d::LogicalType::VARCHAR : facts.expression.type, annotations);
     c::PlanningBorrow<const c::Literal> default_result;
     if (policy == ResultPolicy::Count || policy == ResultPolicy::CollectCollection || discover_default) {
         auto empty_value = evaluate_native_empty_aggregate(connection,*expression,input_types);
@@ -840,10 +841,12 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
     return bind_native_count(connection, std::move(counted));
 }
 catalyst::LogicalPlan::Ptr build_native_ndv_aggregate(duckdb::Connection &connection,
-                                                       catalyst::LogicalPlan::Ptr input, size_t ordinal) {
+                                                       catalyst::LogicalPlan::Ptr input, size_t ordinal, bool export_registers) {
     auto access = c::CurrentAccess::get();
     auto key = input->output().at(ordinal);
-    auto ndv = bind_native_catalyst_aggregate(connection, "approx_count_distinct", {key});
+    auto ndv = export_registers
+        ? bind_function(connection, {key}, "approx_count_distinct", ResultPolicy::NdvRegisters)
+        : bind_native_catalyst_aggregate(connection, "approx_count_distinct", {key});
     auto count = bind_native_catalyst_aggregate(connection, "count", {key});
     return c::NodeFactory<c::Aggregate>::make(access, c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
         c::NodeFactory<c::Alias>::make(access, ndv->to_aggregate_expression(), "ndv"),

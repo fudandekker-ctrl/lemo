@@ -113,15 +113,16 @@ std::optional<MetadataClient::NdvBatch> MetadataClient::lookup_ndv(const Metadat
         if (!result.current() || size_t(result.files_size()) != read.files.size())
             throw MetadataError(MetadataErrorCode::IO, "incomplete file NDV response");
         for (const auto &file : result.files()) {
-            if ((file.unusable() && file.has_estimate()) ||
+            if ((!file.hll_p10().empty() && (!file.has_estimate() || file.hll_p10().size() != 1024)) ||
+                (file.unusable() && file.has_estimate()) ||
                 !file.has_rows() || file.rows() > remaining || file.has_estimate() != file.has_non_null() ||
                 file.non_null() > file.rows() || file.estimate() > file.non_null() ||
                 (file.non_null() == 0) != (file.estimate() == 0))
                 throw MetadataError(MetadataErrorCode::IO, "invalid file NDV result");
             remaining -= file.rows();
-            checked.push_back({file.rows(), {}, file.unusable()});
+            checked.push_back({file.rows(), {}, file.unusable(), file.refill_hll_p10()});
             if (file.has_estimate())
-                checked.back().sample = metadata::NdvSample{file.rows(), file.non_null(), file.estimate()};
+                checked.back().sample = metadata::NdvSample{file.rows(), file.non_null(), file.estimate(), file.hll_p10()};
         }
         if (remaining) throw MetadataError(MetadataErrorCode::IO, "file NDV row total mismatch");
         files->files = std::move(checked);
@@ -158,6 +159,7 @@ void MetadataClient::publish_file_ndv(const MetadataRead &read, const std::strin
     cancel();
     wire::MetadataFileNdvPublication request;
     request.set_file_index(file_index);
+    request.set_hll_p10(sample.hll_p10);
     auto &q = *request.mutable_sample();
     *q.mutable_input() = protobuf::to_wire(read);
     q.set_version(version);

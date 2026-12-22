@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <limits>
 #include <duckdb.h>
+#include <duckdb/common/types/hyperloglog.hpp>
+#include <set>
 
 namespace lemo::partial_group_detail {
 // Diagnostic only. A point estimate must never be used as a cardinality cap.
@@ -51,30 +53,73 @@ inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
     return {upper, {}, false, whole ? "bound" : "slice"};
 }
 
-inline Rows observed_file_rows(const TableDefinition &table, const std::string &location,
+inline const FileGroupObservation *matching_file(const TableDefinition &table, const std::string &location,
                                const ColumnField &key, const TableStatistics *stats) {
-    const auto baseline = stats ? file_rows(*stats, key, {}) : Rows{};
-    if (baseline.point || !table.snapshot || key.type.kind != TypeKind::BigInt) return baseline;
+    if (!table.snapshot || key.type.kind != TypeKind::BigInt) return nullptr;
     const auto found = table.observed_file_groups.find(location);
-    if (found == table.observed_file_groups.end()) return baseline;
+    if (found == table.observed_file_groups.end()) return nullptr;
     const auto &file = found->second;
     const auto &snapshot = *table.snapshot;
     const NdvIdentity expected{snapshot.table_id, snapshot.metadata_uri, location, key.id, key.type,
                                "approx_count_distinct", duckdb_library_version()};
     const auto value = Ndv::estimate(file.ndv, expected, file.rows, file.nulls).for_cost();
-    if (!value || (stats && stats->rows_known && stats->rows != file.rows)) return baseline;
+    if (!value || (stats && stats->rows_known && stats->rows != file.rows)) return nullptr;
     if (stats) {
         const auto column = stats->columns.find(key.id);
         if (column != stats->columns.end()) {
             const auto &facts = column->second;
             if (facts.type != key.type || (statistics_value_known(facts.null_evidence) && facts.null_count &&
-                *facts.null_count != file.nulls)) return baseline;
+                *facts.null_count != file.nulls)) return nullptr;
         }
     }
+    return &file;
+}
+
+inline Rows observed_file_rows(const TableDefinition &table, const std::string &location,
+                               const ColumnField &key, const TableStatistics *stats) {
+    const auto baseline = stats ? file_rows(*stats, key, {}) : Rows{};
+    if (baseline.point) return baseline;
+    const auto *sample = matching_file(table, location, key, stats);
+    if (!sample) return baseline;
+    const auto &file = *sample;
     // Only the manifest count and pre-existing domain facts can cap cardinality.
     // The estimate is bounded by non-null rows, leaving room for the NULL group.
     const auto upper = baseline.upper.value_or(file.rows);
-    return {upper, std::min(upper, *value + uint64_t(file.nulls != 0)), false, "file-ndv"};
+    return {upper, std::min(upper, file.ndv.value + uint64_t(file.nulls != 0)), false, "file-ndv"};
+}
+
+inline Rows packed_file_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
+                             const physical::PhysicalSourcePartition &partition, const ColumnField &key) {
+    duckdb::HyperLogLogP<10> merged;
+    uint64_t upper = 0, non_null = 0;
+    bool any_null = false;
+    std::set<std::string> seen;
+    for (const auto &slice : partition.slices) {
+        if (slice.rows || slice.range >= ranges.size()) return {};
+        const auto &range = ranges[slice.range];
+        if (range.rows || !seen.insert(range.location).second) return {};
+        const auto it = table.file_statistics.find(range.location);
+        const auto *stats = it == table.file_statistics.end() ? nullptr : &it->second;
+        const auto *file = matching_file(table, range.location, key, stats);
+        if (!file || file->hll_p10.size() != merged.M) return {};
+        duckdb::HyperLogLogP<10> sketch;
+        for (size_t i = 0; i < sketch.M; ++i) {
+            const auto rank = static_cast<uint8_t>(file->hll_p10[i]);
+            if (rank > 55) return {};
+            sketch.SetRegister(i, rank);
+        }
+        const auto count = file->rows - file->nulls;
+        if (std::min<uint64_t>(count, sketch.Count()) != file->ndv.value ||
+            (count == 0 && sketch.Count() != 0)) return {};
+        const auto limit = stats ? file_rows(*stats, key, {}).upper.value_or(file->rows) : file->rows;
+        if (limit > UINT64_MAX - upper || count > UINT64_MAX - non_null) return {};
+        upper += limit;
+        non_null += count;
+        any_null |= file->nulls != 0;
+        merged.Merge(sketch);
+    }
+    const auto groups = std::min<uint64_t>(non_null, merged.Count());
+    return {upper, groups >= upper ? upper : groups + uint64_t(any_null), false, "packed-file-ndv"};
 }
 
 inline Rows task_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
@@ -82,6 +127,10 @@ inline Rows task_rows(const TableDefinition &table, const std::vector<physical::
     if (key.type.kind != TypeKind::Integer && key.type.kind != TypeKind::BigInt &&
         key.type.kind != TypeKind::SmallInt && key.type.kind != TypeKind::TinyInt)
         return {{}, {}, false, "unsupported-type"};
+    if (partition.slices.size() > 1 && !table.observed_file_groups.empty()) {
+        const auto packed = packed_file_rows(table, ranges, partition, key);
+        if (packed.point) return packed;
+    }
     Rows total{0, 0, true, "empty"};
     for (const auto &slice : partition.slices) {
         if (slice.range >= ranges.size()) return {};

@@ -125,6 +125,8 @@ struct MetadataRead {
     Schema storage_schema = {}; // Actual versioned native Schema before logical annotations.
     // Only for an enumerated read. Counts file occurrences before residual predicates.
     std::optional<uint64_t> selected_file_rows = {};
+    // Empty when unavailable, otherwise one manifest size per file occurrence.
+    std::vector<uint64_t> file_bytes = {};
 };
 namespace metadata {
 // Per attempt, at most one full column. The caller supplies observed demand.
@@ -145,6 +147,7 @@ struct NdvDecision {
 };
 struct NdvSample {
     uint64_t rows, non_null, estimate;
+    std::string hll_p10 = {};
 };
 } // namespace metadata
 struct MetadataDataRewriteCheck {

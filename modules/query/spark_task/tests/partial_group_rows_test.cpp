@@ -139,6 +139,47 @@ TEST_F(PartialGroupRows, FileObservationNeedsExactlyOneCompleteMatchingInput) {
     EXPECT_FALSE(rows().point);
 }
 
+TEST_F(PartialGroupRows, PackedRegistersRequireCompleteConsistentFiles) {
+    table.snapshot = SourceSnapshot{"table", 1, "v1", 2};
+    table.file_statistics.clear();
+    task.slices.push_back({1, {}});
+    ranges.push_back({"b", {}});
+    for (auto path : {"a", "b"}) {
+        table.observed_file_groups[path] = {{{"table", "v1", path, key.id, key.type,
+            "approx_count_distinct", duckdb_library_version()}, 1}, 10, 2, std::string(1024, 0)};
+        table.observed_file_groups[path].hll_p10[0] = 1;
+    }
+    EXPECT_EQ(rows().point, 2u);
+    EXPECT_EQ(rows().upper, 20u);
+    EXPECT_FALSE(rows().exact);
+    auto &b = table.observed_file_groups.at("b");
+    b.ndv.value = 2;
+    EXPECT_FALSE(rows().point);
+    b.ndv.value = 1;
+    b.hll_p10[0] = 56;
+    EXPECT_FALSE(rows().point);
+    b.hll_p10[0] = 0;
+    EXPECT_FALSE(rows().point);
+    b.hll_p10[1] = 1;
+    EXPECT_EQ(rows().point, 3u);
+    task.slices[1].rows = physical::ReadRange{0, 5};
+    EXPECT_FALSE(rows().point);
+    task.slices[1].rows.reset();
+    for (auto &entry : table.observed_file_groups) {
+        entry.second.hll_p10.assign(1024, 0);
+        entry.second.ndv.value = 0;
+        entry.second.nulls = 10;
+    }
+    EXPECT_EQ(rows().point, 1u);
+    b.hll_p10.pop_back();
+    EXPECT_FALSE(rows().point);
+    b.hll_p10.push_back(0);
+    b.ndv.identity.revision += "-old";
+    EXPECT_FALSE(rows().point);
+    table.observed_file_groups.erase("b");
+    EXPECT_FALSE(rows().point);
+}
+
 TEST_F(PartialGroupRows, FullSignedRangeAndPackedOverflow) {
     column.minimum = INT64_MIN;
     column.maximum = INT64_MAX;

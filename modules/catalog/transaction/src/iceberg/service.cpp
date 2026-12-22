@@ -343,6 +343,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         "delete files require a scan implementation; refusing direct Parquet read");
                 require(task->data_file()->file_format == ice::FileFormatType::kParquet,
                         "only Parquet data supported");
+                if (r.file_bytes.size() == r.files.size() && task->data_file()->file_size_in_bytes > 0)
+                    r.file_bytes.push_back(uint64_t(task->data_file()->file_size_in_bytes));
+                else r.file_bytes.clear();
                 r.files.push_back(task->data_file()->file_path);
                 add_file_rows(r.selected_file_rows, task->data_file()->record_count);
                 if (file_rows) file_rows->push_back(task->data_file()->record_count);
@@ -2736,6 +2739,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 if (probe.counts) {
                     file->set_non_null(key.rows - probe.counts->nulls);
                     file->set_estimate(probe.counts->value);
+                    file->set_hll_p10(probe.counts->hll_p10);
+                    file->set_refill_hll_p10(probe.counts->hll_p10.empty());
                 }
             }
             batch.set_current(true);
@@ -2777,7 +2782,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (context->IsCancelled())
                 throw RpcStatusError({grpc::StatusCode::CANCELLED, "file NDV publication cancelled"});
             take(scope->store->publish_ndv(scope->key, {int64_t(sample.rows() - sample.non_null()),
-                                                        int64_t(sample.estimate())}));
+                                                        int64_t(sample.estimate()), request->hll_p10()}));
         }); }, RpcDispatch::Control);
     }
 

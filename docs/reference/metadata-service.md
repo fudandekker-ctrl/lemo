@@ -11,6 +11,8 @@
 
 `BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id、revision 和必需的 expected_table_id，并可携带整数等值约束或 snapshot_only，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
 
+文件列表响应的 `MetadataRead.file_bytes` 按文件顺序传递清单记录的存储字节。任一大小非正时省略整组，客户端遇到长度不匹配时忽略。文件计划缓存按相同顺序保留并计费，供已有小文件合并独立使用。
+
 文件列表响应的可选字段 `MetadataRead.selected_file_rows` 为本次 `PlanFiles` 选中的数据文件按出现次数累计的记录数，未扣除残余过滤。枚举时沿用原有格式及删除文件检查。命中文件计划缓存时，文件列表和记录数使用同一版本、谓词及校验后的输入。已知空集返回零，负数、累加溢出、仅固定快照、未枚举文件的版本描述和旧服务响应均保持未知。该字段不进入写回执或事务持久化身份。规划侧的使用范围见[固定扫描统计](optimizer-statistics.md#catalyst-v2-source-statistics)。
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
@@ -26,18 +28,19 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 [Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 的内部方法 `publish_ndv` 和 `lookup_ndv` 仅供受管 Iceberg 表使用。调用方须持有活动读取事务，提供完成的、无过滤的整表 BIGINT 统计。来源用表 ID，版本用不可变 metadata 路径，覆盖标识为 `whole-table`，算法为 `approx_count_distinct`，另需提供匹配的算法版本。服务重新枚举当前表头对应的完整读取，可走已有文件计划复用。它核对快照、修订、Schema、字段 ID 与类型、文件出现顺序及记录数。只固定快照、行数未知、删减文件或历史版本均不能命中。文件与行数证据无法证明表达式未过滤数据，采集方仍负责核对有效任务和无残余过滤。
 
-[SqliteStore](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时在现有目录库创建整表缓存 `ice_ndv`、文件缓存 `ice_file_ndv` 以及各自的表头变更、删除触发器。只存当前版本的近似数、NULL 数及校验身份，不写入 Iceberg 元数据或数据文件。持久记录按目录、表 ID、字段 ID 和算法版本区分，文件缓存还包括清单内的完整路径。新读取事务能复用相同表头的记录，已结束的事务不能读取或发布。
+[SqliteStore](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时在现有目录库创建整表缓存 `ice_ndv`、文件缓存 `ice_file_ndv` 以及各自的表头变更、删除触发器。整表存当前版本的近似数、NULL 数及校验身份。文件另存可选的 DuckDB HLL 寄存器和摘要，不写入 Iceberg 元数据或数据文件。持久记录按目录、表 ID、字段 ID 和算法版本区分，文件缓存还包括清单内的完整路径。新读取事务能复用相同表头的记录，已结束的事务不能读取或发布。
 
 - 发布沿用 `BEGIN IMMEDIATE`，在同一事务核对活动读取、未释放的 pin 和当前表头。相同结果可以重放，同一输入的冲突结果被拒绝。只有提交成功的记录对其他连接可见。提交结果不确定时按原身份重读或重放。
 - 表头变更和删表在原事务内删除对应表的缓存。提交回滚同时恢复旧统计。仅变更 Schema 或维护元数据也会失效。空操作未变更表头时保留统计。仍可读取历史快照的数据，但不复用旧缓存。
 - 缺失、类型错误或超界计数返回未命中。底层 I/O 错误沿现有元信息错误路径上报。返回的数值仅供成本估算，不能当作精确值、分区上界或剪枝依据。
 
-内部 `Service::plan_ndv` 接收同一份读取、算法版本、列需求和单次预算。默认关闭。只有 `Collect` 携带待采集的字段 ID。SQLite 按发布唯一键探测，同时校验活动读取和缓存内容。已结束的读取不能触发采集。占键但内容不可用时跳过该列，避免重新计算后无法插入。未自动修复损坏记录。决策只读，不预留任务，也不替代发布时的事务校验。
+内部 `Service::plan_ndv` 接收同一份读取、算法版本、列需求和单次预算。默认关闭。只有 `Collect` 携带待采集的字段 ID。SQLite 按发布唯一键探测，同时校验活动读取和缓存内容。已结束的读取不能触发采集。占键但内容不可用时跳过该列，避免重新计算后无法插入。不自动修复损坏的计数。决策只读，不预留任务，也不替代发布时的事务校验。
 
 [Metadata 协议](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)在内部控制通道提供四个 NDV 调用。各自传递原 `MetadataRead`，包含完整有序文件列表，请求上限 8 MiB。超限失败，不截断文件，不能拆成多次局部发布。调用方负责维护读事务和退出时的参与者排空，四个调用都不创建或结束 pin。
 
 - `LookupNdv` 按算法版本与 1–64 个不重复 BIGINT 字段 ID 批量读取。一次重建完整输入，逐列复查活动事务、当前表头和字段证据。读取失效时整批返回 `current=false`，不保留部分命中。有效输入仅返回命中列的非空数和估计值，显式零与缺失分开。未命中、版本不匹配或损坏不返回该列。客户端拒绝身份越界、重复列、缺失计数和不一致计数。该调用只读。
-- `LookupNdv.file_field` 可指定本批的一个字段，额外返回按清单顺序排列的逐文件行数、可选非空数与估计值，或占键不可用标记。文件模式限定 1–64 个不重复文件。服务从当前 Iceberg 快照重建完整列表，绕过只保留总行数的文件计划缓存。客户端核对文件数量、行数总和和各项计数。旧服务缺少明细时本次观测回退。
+- `LookupNdv.file_field` 可指定本批的一个字段，额外返回按清单顺序排列的逐文件行数、可选非空数与估计值，或占键不可用标记。文件模式限定 1–64 个不重复文件。服务从当前 Iceberg 快照重建完整列表，绕过不含逐文件行数的文件计划缓存。客户端核对文件数量、行数总和和各项计数。旧服务缺少明细时本次观测回退。
+- `LookupNdv` 与 `PublishFileNdv` 的文件项使用可选 `hll_p10`，最多 64 份各 1,024 字节的寄存器。[SQLite](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时为旧表增加可空的 BLOB 和 SHA-256 摘要列。采集端用同一份状态计算标量。Metadata 不加载 DuckDB，只校验形状、空值语义、摘要和原始计数。消费端重新计算并核对标量，不一致时回退且不覆盖冲突记录。状态缺失或摘要校验失败只撤销合并资格，标量仍可用于单文件。支持状态的服务用 `refill_hll_p10` 标记需补采的旧值，旧服务未标记时不反复扫描。按需补采与原值的计数必须相同，状态冲突拒绝，补写和版本校验共用原事务。算法与回退见 [N10](optimizer-statistics.md#ndv-packed)。
 - `PublishFileNdv` 使用独立方法，避免旧服务忽略文件标识而误写整表缓存。携带完整读取、单列统计及从零起算的文件下标。服务只按重新验证的清单取路径、按该文件的记录数验收。空路径、重复路径、越界下标、删减清单或过期读取均拒绝。每个文件独立提交，已完成的其他文件在同一版本下可继续复用。
 - `PlanNdv` 接收读取、版本、启用标记、行数和文件数预算、两组字段 ID，返回原因枚举和单一字段 ID。客户端拒绝未知原因和未请求的选列。
 - `PublishNdv` 仅供受信任的整表采集器提交单列 BIGINT 的 `approx_count_distinct`。请求携带同一读取、版本和字段 ID。总数、非空数和估计值均要求显式出现，包括零。服务用前两项求 NULL 数，恢复固定算法与覆盖身份，再执行 N05 校验。读取证据来自目录，统计值来自受信任的执行方。服务不重跑聚合，也不根据之前的决策授权写入。取消在进入存储事务前复核，已进入提交的完整结果可能与取消或响应丢失并发，按原版本重新探测或重放。

@@ -6,7 +6,8 @@ namespace lemo::catalyst { class UnscaledValue; }
 namespace lemo {
 // The maintenance caller supplies a complete unfiltered scan in schema order.
 // Final row slots are estimate, non-NULL count, total count.
-catalyst::LogicalPlan::Ptr build_native_ndv_aggregate(duckdb::Connection &, catalyst::LogicalPlan::Ptr, size_t ordinal);
+catalyst::LogicalPlan::Ptr build_native_ndv_aggregate(duckdb::Connection &, catalyst::LogicalPlan::Ptr, size_t ordinal,
+                                                    bool export_registers = false);
 // Exact definition identity is issued only by the actual private native owner.
 // Restores function and exported state in this environment; no IO codec role.
 std::string native_aggregate_definition_identity(

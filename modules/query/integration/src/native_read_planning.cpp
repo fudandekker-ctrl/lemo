@@ -1758,7 +1758,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                     logical = build_catalyst_query(connection, planning_query, std::move(builder));
                     check_cancelled();
                 }
-                if (ndv_ordinal) logical = build_native_ndv_aggregate(*connection.get(), logical, *ndv_ordinal);
+                if (ndv_ordinal) logical = build_native_ndv_aggregate(*connection.get(), logical, *ndv_ordinal, true);
                 auto execution=native_session->execute_plan(logical);
                 if (bypass_cache || table_write) execution=execution->without_cache_substitution();
                 validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);

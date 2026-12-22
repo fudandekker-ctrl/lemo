@@ -482,6 +482,14 @@ TableDefinition fixed_metadata_source(const MetadataRead &read) {
         if (file.rfind("hdfs://", 0) == 0 || file.rfind("s3://", 0) == 0) result.object_uris.push_back(file);
         else result.files.emplace_back(file);
     }
+    if (read.file_bytes.size() == read.files.size()) {
+        for (size_t n = 0; n < read.files.size(); ++n) {
+            auto &stats = result.file_statistics[read.files[n]];
+            stats.rows_known = false;
+            stats.data_bytes = read.file_bytes[n];
+            stats.data_bytes_known = stats.data_bytes > 0;
+        }
+    }
     result.selected_file_rows = read.selected_file_rows;
     result.snapshot = SourceSnapshot{read.table_id, read.revision, read.metadata, read.snapshot};
     return result;

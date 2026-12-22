@@ -117,6 +117,7 @@ message MetadataRead {
   repeated ColumnField storage_schema = 12;
   // Optional sum of record counts for exactly the returned file occurrences.
   optional uint64 selected_file_rows = 13;
+  repeated uint64 file_bytes = 14;
 }
 // Trusted whole-table BIGINT approx_count_distinct on a pinned managed read.
 message MetadataNdvPlan {
@@ -166,6 +167,8 @@ message MetadataNdvBatch {
     optional uint64 non_null = 2;
     optional uint64 estimate = 3;
     bool unusable = 4;
+    bool refill_hll_p10 = 6; // Only a sketch-aware service can request a refill.
+    bytes hll_p10 = 5; // DuckDB precision 10, 1024 registers or absent.
   }
   repeated File files = 3; // Same order as input.files, all or none.
 }
@@ -180,6 +183,7 @@ message MetadataNdvPublication {
 message MetadataFileNdvPublication {
   MetadataNdvPublication sample = 1;
   optional uint32 file_index = 2;
+  bytes hll_p10 = 3;
 }
 message MetadataFile {
   string query = 1;

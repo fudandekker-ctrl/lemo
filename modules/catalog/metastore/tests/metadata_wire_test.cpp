@@ -118,6 +118,12 @@ TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdenti
 TEST(MetadataWire, SelectedFileRowsPreservesUnknownEmptyAndLargeCounts) {
     MetadataRead read;
     EXPECT_FALSE(codec::to_wire(read).has_selected_file_rows());
+    read.files = {"one", "two"};
+    read.file_bytes = {57, 4294967301ULL};
+    EXPECT_EQ(codec::from_wire(codec::to_wire(read)).file_bytes, read.file_bytes);
+    auto wrong = codec::to_wire(read);
+    wrong.add_file_bytes(7);
+    EXPECT_TRUE(codec::from_wire(wrong).file_bytes.empty());
     EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).selected_file_rows);
     for (auto rows : {uint64_t{0}, std::numeric_limits<uint64_t>::max()}) {
         read.selected_file_rows = rows;

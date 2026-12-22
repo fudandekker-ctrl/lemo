@@ -165,6 +165,8 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
     for(const auto &item:value.files)result.add_files(item);
     if (value.deleted_rows) result.set_deleted_rows(*value.deleted_rows);
     if (value.selected_file_rows) result.set_selected_file_rows(*value.selected_file_rows);
+    if (value.file_bytes.size() == value.files.size())
+        for (auto size : value.file_bytes) result.add_file_bytes(size);
     if (!value.pinned_iceberg_uuid.empty()) result.set_pinned_iceberg_uuid(value.pinned_iceberg_uuid);
     for (const auto &field : value.storage_schema) *result.add_storage_schema() = to_wire(field);
     return result;
@@ -183,6 +185,8 @@ MetadataRead from_wire(const wire::MetadataRead &value) {
     if (value.has_deleted_rows()) result.deleted_rows=value.deleted_rows();
     result.pinned_iceberg_uuid=value.pinned_iceberg_uuid();
     if (value.has_selected_file_rows()) result.selected_file_rows = value.selected_file_rows();
+    if (value.file_bytes_size() == value.files_size())
+        result.file_bytes.assign(value.file_bytes().begin(), value.file_bytes().end());
     for (const auto &field : value.storage_schema()) result.storage_schema.push_back(from_wire(field));
     return result;
 }

@@ -16,6 +16,7 @@ namespace lemo {
 struct FileGroupObservation {
     NdvEstimate ndv;
     uint64_t rows, nulls;
+    std::string hll_p10 = {};
 };
 struct TableDefinition {
     std::vector<std::filesystem::path> files;

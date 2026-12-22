@@ -1405,6 +1405,8 @@ void partition_overwrite_contract(const fs::path &root) {
         c.abort(conflicted);
         const auto original = c.begin_read_transaction(table,"original",base.revision,base.table_id);
         auto current = c.begin_read_transaction(table,"after-replace",0,base.table_id);
+        check(original.file_bytes.size() == 1 && current.file_bytes.size() == 2 &&
+              current.file_bytes[0] > 0 && current.file_bytes[1] > 0, "missing manifest file sizes");
         check(original.selected_file_rows == 1 && current.selected_file_rows == 2,
               "file row counts must follow the pinned version");
         check(original.files.size()==1 && current.files.size()==2 &&

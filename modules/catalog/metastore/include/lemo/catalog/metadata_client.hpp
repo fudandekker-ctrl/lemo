@@ -64,6 +64,7 @@ class MetadataClient {
         uint64_t rows;
         std::optional<metadata::NdvSample> sample;
         bool unusable = false;
+        bool refill_hll_p10 = false;
     };
     struct FileNdvBatch {
         uint32_t field;
