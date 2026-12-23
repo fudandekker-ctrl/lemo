@@ -2108,6 +2108,8 @@ struct BroadcastInputOrder {
     std::atomic<bool> first_completed{false};
     e::PlanningObjectIdentity candidate;
     std::optional<e::adaptive::BroadcastReview> review;
+    std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
+    bool closed_pending=false, released=false;
     bool pending=false, checked_prepare=false, checked_stale=false, checked_receipt=false, checked_result=false;
     BroadcastInputOrder(uint32_t left,uint32_t right,bool right_first)
         : probe(left),build(right),build_first(right_first) {}
@@ -2163,7 +2165,13 @@ public:
     bool needs_result_admission() const override { return next_->needs_result_admission(); }
     void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
     void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override {
-        if (auto order=facts_->order; order && (stage==order->probe || stage==order->build)) {
+        auto order=facts_->order;
+        if (order && order->checked_receipt && (stage==order->probe || stage==order->build)) {
+            check(stage==order->probe && facts_->submitted==1 && !order->pending &&
+                facts_->invalidated.size()==1 && facts_->invalidated.front().stage_id==stage &&
+                order->reviewed_graph.lock()==facts_->admitted,
+                "only a repaired probe may complete again after the broadcast receipt");
+        } else if (order && (stage==order->probe || stage==order->build)) {
             auto access=e::CurrentAccess::get();
             auto plan=access.borrow(controller_);
             const auto &partitions=source->statistics.port_partitions;
@@ -2310,6 +2318,7 @@ public:
                 *receipt==!facts_->reject_broadcast,"broadcast receipt did not settle the original candidate");
             check_visibility(false,true);
             order->checked_receipt=true;
+            clear_candidate(*order);
         }
         return receipt;
     }
@@ -2511,6 +2520,7 @@ public:
             const auto published=access.borrow(build_)->map_stats();
             check(build.bytes_by_partition_id()==published->bytes_by_partition_id() &&
                 build.shuffle_id()==published->shuffle_id(),"review changed the published build domain");
+            order->reviewed_graph=proposed;
             order->review=e::adaptive::review_late_probe(evidence_,&probe,&build,
                 controller->context()->session()->sql_conf()->non_empty_partition_ratio_for_broadcast_join());
             check_visibility(false,true);
@@ -2549,9 +2559,25 @@ public:
         ++facts_->results; next_->validate_result_plan(access,plan);
     }
     void close(std::exception_ptr error) override {
-        ++facts_->closed;facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
+        ++facts_->closed;
+        facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();
+        facts_->error=error;
+        next_->close(error);
+        if (auto order=facts_->order) {
+            order->closed_pending=order->pending && pending_graph_ && order->reviewed_graph.lock()==pending_graph_;
+            clear_candidate(*order);
+            pending_graph_.reset();
+            probe_={};
+            build_={};
+            order->released=true;
+        }
     }
 private:
+    void clear_candidate(BroadcastInputOrder &order) {
+        order.pending=false;
+        order.candidate={};
+        evidence_={};
+    }
     e::adaptive::LateProbeEvidence evidence_;
     e::PlanningRoot<const e::adaptive::ShuffleQueryStageExec> probe_, build_;
     void check_visibility(bool probe,bool build) const {
@@ -4363,7 +4389,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, RejectBuild };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, RejectBuild, CancelBuild, ProbeLoss };
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
@@ -4377,10 +4403,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23;
+    constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23, cancel_build = 24, probe_loss = 25;
     const auto sparse_file=directory.path/"ordered-probe.parquet";
     const bool ordered=selection==BroadcastReplanSelection::ProbeFirst ||
-        selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild;
+        selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild ||
+        selection==BroadcastReplanSelection::CancelBuild || selection==BroadcastReplanSelection::ProbeLoss;
     if (ordered)
         oracle.query("COPY (SELECT 100::BIGINT AS key,range AS value FROM range(4096)) TO "+
             sql_string(sparse_file.string())+" (FORMAT PARQUET)");
@@ -4391,11 +4418,16 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         selection==BroadcastReplanSelection::ProbeFirst ? std::vector<int>{probe_first} :
         selection==BroadcastReplanSelection::BuildFirst ? std::vector<int>{build_first} :
         selection==BroadcastReplanSelection::RejectBuild ? std::vector<int>{reject_build} :
+        selection==BroadcastReplanSelection::CancelBuild ? std::vector<int>{cancel_build} :
+        selection==BroadcastReplanSelection::ProbeLoss ? std::vector<int>{probe_loss} :
         std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,rule_off,rule_on};
+    // Each ordered selector owns one compilation. The planning heap and
+    // coordinator can still retain snapshots while their owners are alive.
+    std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
     for(int mode : modes) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
-        const bool installed=ordered ? mode==build_first : !demote && mode!=rule_off && (mode==1 || mode>=3);
+        const bool installed=ordered ? (mode==build_first || mode==probe_loss) : !demote && mode!=rule_off && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
         // Both fixture inputs fit the production adaptive threshold. A left
         // outer join makes the right side the sole legal broadcast build.
@@ -4516,8 +4548,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if (ordered) return facts->order->ready(consumer.stage_id);
-            if((mode!=3 && !lose_probe) || removed || consumer.stage_id!=execution.query.result_stage) return true;
+            if (ordered && !facts->order->ready(consumer.stage_id)) return false;
+            if((mode!=3 && !lose_probe && mode!=probe_loss) || removed || consumer.stage_id!=execution.query.result_stage) return true;
             check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
             if (lose_probe) {
                 const auto &plan=facts->admitted->plan();
@@ -4560,7 +4592,13 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 throw std::runtime_error("no consumed local probe block at Result dispatch");
             }
             for(const auto &stage : facts->admitted->plan().stages) {
-                if(stage.exchanges.size()!=1 || stage.exchanges.front().kind!=ExchangeKind::Broadcast) continue;
+                if(stage.exchanges.size()!=1) continue;
+                if(mode==probe_loss) {
+                    if(stage.id!=facts->order->probe) continue;
+                    check(stage.exchanges.front().kind==ExchangeKind::Hash && facts->order->checked_receipt &&
+                        !facts->order->pending && facts->order->checked_result,
+                        "probe loss must follow admission and Result submission");
+                } else if(stage.exchanges.front().kind!=ExchangeKind::Broadcast) continue;
                 for(const auto &generation : facts->generations) {
                     if(generation->statistics.stage_id!=stage.id) continue;
                     for(const auto &manifest : generation->blocks.producers) {
@@ -4583,6 +4621,32 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             throw std::runtime_error("no selected Broadcast file at Result dispatch");
         };
         test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers,{},hooks);
+        if (mode==cancel_build) {
+            bool requested=false;
+            const auto &order=*facts->order;
+            coordinator.attach_graph_install_abort_check([&](const ValidatedAdaptivePlan &proof) {
+                check(!requested && proof.graph_replacement() && order.reviewed_graph.lock()==proof.snapshot() &&
+                    order.pending && !order.checked_receipt &&
+                    order.review==e::adaptive::BroadcastReview::WouldReject,
+                    "cancellation must intercept the reviewed broadcast before installation");
+                requested=coordinator.request_cancel();
+                return false; // Only cancellation may stop the write.
+            });
+            bool cancelled=false, closed_cancelled=false;
+            try { (void)execute_source_action(coordinator,execution.query); }
+            catch (const Cancelled &) { cancelled=true; }
+            try { if (facts->error) std::rethrow_exception(facts->error); }
+            catch (const Cancelled &) { closed_cancelled=true; }
+            check(requested && cancelled && closed_cancelled && facts->closed==1 && order.closed_pending &&
+                order.released && !order.pending && !order.checked_receipt && !order.checked_result &&
+                !facts->submitted && !facts->installed && !facts->rejected && !facts->final,
+                "cancelled broadcast must close once without a receipt, installation or Result");
+            reviewed_graph=order.reviewed_graph;
+            for (const auto &attempt : coordinator.attempts())
+                check(attempt.identity.stage_id==order.probe || attempt.identity.stage_id==order.build,
+                    "cancelled broadcast dispatched a downstream task");
+            continue;
+        }
         const auto result=execute_source_action(coordinator,execution.query);
         if (second) {
             const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string((live_broadcast?probe_file:miss_file).string())+
@@ -4702,6 +4766,13 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 }),"newly completed Stage must be an installed Broadcast cut");
         }
         if (ordered) {
+            check(facts->closed==1 && !facts->error && facts->order->released && !facts->order->pending &&
+                !facts->order->closed_pending,"ordered broadcast did not settle before normal close");
+            if (installed)
+                check(facts->graph_installations.size()==1 &&
+                    facts->order->reviewed_graph.lock()==facts->graph_installations.front(),
+                    "installed graph differs from the reviewed broadcast");
+            reviewed_graph=facts->order->reviewed_graph;
             check(mode==probe_first ? !facts->order->review :
                 facts->order->review==e::adaptive::BroadcastReview::WouldReject,
                 "late sparse probe must give the same advice for accepted and rejected broadcasts");
@@ -4741,7 +4812,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     return same.id==build.id && plan_comparison_detail::Comparison::same(same,build);
                 }),"probe layout revised the selected Broadcast build");
         }
-        if(mode==3 || lose_probe) {
+        if(mode==3 || lose_probe || mode==probe_loss) {
             check(bool(removed),"Broadcast Join loss fixture did not remove a selected output");
             size_t repairs=0;
             bool fetched=false;
@@ -4757,6 +4828,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 ++repairs;
             }
             check(fetched && repairs==1,"Broadcast Join loss must trigger one exact producer repair");
+            if (mode==probe_loss)
+                check(facts->invalidated==std::vector<TaskIdentity>{*removed} && facts->graph_installations.size()==1 &&
+                    facts->submitted==1,"probe recovery must revoke the lost Attempt without resubmitting the Join");
             std::vector<std::shared_ptr<const Materialization>> builds;
             for(const auto &generation : facts->generations)
                 if(generation->statistics.stage_id==removed->stage_id) builds.push_back(generation);
@@ -4772,6 +4846,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 "runtime Broadcast candidate must respect AQE, the broadcast rule and sparse-build demotion");
         });
     }
+    if (ordered) check(reviewed_graph.expired(),"broadcast proposal survived query owner teardown");
 }
 
 void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -6037,6 +6112,14 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-build-first") {
             run(directory,true,false,false,BroadcastReplanSelection::BuildFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-cancel-build") {
+            run(directory,true,false,false,BroadcastReplanSelection::CancelBuild);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-probe-loss") {
+            run(directory,true,false,false,BroadcastReplanSelection::ProbeLoss);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-reject-build") {

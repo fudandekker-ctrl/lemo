@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -786,7 +786,7 @@
 | `native_aqe_broadcast_build_first` | 仅右侧统计已发布，已有广播候选 | 原候选获准，追加广播构建阶段，最终使用广播 |
 | `native_aqe_broadcast_reject_build` | 同样已有广播候选 | 测试驱动拒绝广播，原候选收到拒绝回执，最终保留 Shuffle |
 
-**核对边界。** 右先两例在原生提案中核对两侧物化快照，到取出回执、交给规划器前仍只有右侧统计可见。结果提交时，三个场景均已发布两侧统计。另对右先提案副本替换当前左侧快照并增加代次，[生产准入检查](../../modules/query/runtime/master/src/recovery/execution_context.cpp)在调用许可回调前拒绝过期来源。真实查询继续使用原始快照。未模拟真实丢块或安装中失效。
+**核对边界。** 右先两例在原生提案中核对两侧物化快照，到取出回执、交给规划器前仍只有右侧统计可见。结果提交时，三个场景均已发布两侧统计。另对右先提案副本替换当前左侧快照并增加代次，[生产准入检查](../../modules/query/runtime/master/src/recovery/execution_context.cpp)在调用许可回调前拒绝过期来源。该组查询继续使用原始快照。真实丢块见 [D10-14](#d10-lifecycle)，安装写入中的失效未覆盖。
 
 [上游依据和差异](#d10-wait)沿用 Spark 4.0.1 的已发布统计语义，本地额外验证原生准入回执。与 D10-08 的历史请求分开，受控样本不能反推其候选生成时刻。Release 共享运行 `20261222T144658Z-c16ac3c3` 覆盖三个新入口及原降级和投影场景。按表中顺序独立运行 `20261222T144819Z-282c4ead`、`20261222T144823Z-446d7bdf`、`20261222T144826Z-ab411467` 均通过。保留 A03、重规划和执行路径，无新增参数。
 
@@ -813,7 +813,7 @@
 
 **验证与停止条件。**
 
-- [D10-11](#d10-review-test) 已完成固定顺序的只读验证。[D10-12](#d10-policy) 已核对规划条件与输入校验异常。运行观测前还需证明生产候选资格，核对真实取消、失败事件及拒绝后不会反复提出同一候选。若无法可靠绑定两侧或区分可选广播，到此停止。
+- [D10-11](#d10-review-test) 已完成固定顺序的只读验证。[D10-12](#d10-policy) 已核对规划条件与输入校验异常。[D10-14](#d10-lifecycle) 已覆盖写入前取消和安装后丢块。运行观测前还需证明生产候选资格，区分观测和实际准入。若无法可靠绑定两侧或区分可选广播，到此停止。
 - 若进入运行观测，用现有诊断链路关联候选生成、准入、建议和实际回执。分开记录策略建议、Worker 能力拒绝和版本失效。不能将策略拒绝归入当前通用的 `worker-capability-rejected`。统计可复核次数、错判和额外处理时间。此处已发生原生编译，不把编译成本计入可节省量。
 - 只有观测成立且另行确认改变准入后，才做行为对照。保持 A03 开启，比较仅复核行为不同的版本。使用[本地双 Worker 入口](../testing/runner.md#物化后广播-join-对照)，分别测试固定 16 桶稀疏、密集小表和大表、默认分区及合并，交换版本顺序。核对完整结果、广播构建、读取、回退和尾延迟。沿用 D10 初筛，稀疏组请求中位数至少下降 10% 且四次至少三次更快，再反序复核。建议密集及默认组中位数回退不超过 5%。未达标、未实际改变选型、出现重复候选或恢复异常，均保留现状。不能以减少广播次数替代请求收益。
 
@@ -856,7 +856,25 @@
 
 本地 Release `20261223T082224Z-2a6614a8` 通过 53 个单测及 5 个双 Worker 场景。[单测](../../modules/query/execution/tests/query_stage_test.cpp)覆盖匹配、输入调换、替代、复用、读改写及排序和投影边界。真实构建侧的 `IS NOT NULL` 使 Stage 键变为非空，投影恢复为可空。定向验证据此沿用[原生重规划](../../modules/query/integration/src/native_source_replan.cpp)的单向空值约束。构建侧先完成的接受和拒绝两例均仅建议拒绝一次，探测侧先完成时未触发。
 
-**下一步**核对候选生命周期，重点验证真实取消或选中输入失效时待审候选的清理，以及安装后不重复观察。绑定函数依赖规划器和原生准入检查，不独立验证 Hash 分区表达式与 Join 键的兼容性或广播模式。当前没有跨阶段共享分析或生产诊断，尚无性能结论。
+绑定函数依赖规划器和原生准入检查，不独立验证 Hash 分区表达式与 Join 键的兼容性或广播模式。当前没有跨阶段共享分析或生产诊断，尚无性能结论。
+
+<a id="d10-lifecycle"></a>
+### D10-14 广播候选生命周期 · 受控验证通过
+
+[双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)用弱引用关联复核、安装及查询结束时的同一份执行图。收到安装或拒绝回执时清除待审身份和判断依据，保留建议供断言。取消未收到回执时，由关闭回调清理观察状态。每个场景单独创建查询和 Worker，仅共享固定输入文件。
+
+| 场景 | 注入时机 | 验证结果 |
+|---|---|---|
+| `native_aqe_broadcast_cancel_build` | 已建议拒绝，[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)即将写入新图时调用 `request_cancel()` | 执行和关闭均收到 `Cancelled`，关闭一次，无安装或拒绝回执，无广播或结果任务派发。 |
+| `native_aqe_broadcast_probe_loss` | 广播已安装，Result 已提交，在派发结果任务前删除选中探测侧的非空 Shuffle 块 | 触发 FetchFailed，仅失效并替换丢块的生产 Attempt，物化代次递增。图只安装一次，Result 只提交一次，无重复建议。与 DuckDB 双向 `EXCEPT ALL` 一致。 |
+
+[原三种顺序](#d10-order-test)及两个新场景均在查询所有者退出后检查受审快照已释放。首次合跑 `20261223T083346Z-7741ddbd` 在拒绝场景过早要求查询返回即销毁快照，当时[编译所有者](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp)仍存活。最终检查分别覆盖回执结算和资源销毁，未证明关闭回调返回时所有生产引用均已消失。
+
+参考 Spark 4.0.1 [AQE 失败清理](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L876-L894)、[取消测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L912-L960)及 [FetchFailed](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2042-L2100) 和[重试测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1000-L1020)。Lemo 沿用已有的安装前取消检查与选中 Attempt 恢复。未改变生产重试、执行图提交或选型。
+
+本地 Release `20261223T083523Z-f711b5c7` 通过 7 个广播场景。取消和丢块分别独立运行 `20261223T083625Z-172460c7`、`20261223T083629Z-145e0a0c` 通过。未覆盖写图期间并发失效、任意故障时序或生产观测开销。
+
+**下一步**核查现有诊断链路能否在不影响准入的情况下区分复核建议、真实回执和取消。接入生产观测前明确开关、成本和回退边界。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
