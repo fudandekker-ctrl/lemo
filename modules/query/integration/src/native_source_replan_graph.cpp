@@ -2,7 +2,6 @@
 #include "lemo/plan/comparison.hpp"
 #include "lemo/query/detail/native_metric_targets.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
-#include "lemo/protocol/metrics.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
 #include <functional>
@@ -279,11 +278,10 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
     result->definition_ = make_plan_snapshot_from_validation(std::move(merged),base_->query(),validation);
 
     auto job = std::make_shared<NativeJobCompilation>(installed_job);
-    bool has_metrics=false;
-    for (const auto &stage : result->definition_->plan().stages) {
-        has_metrics|=stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
-        for (const auto &fragment : stage.native_variants) has_metrics|=!task_metrics_bindings(fragment).empty();
-    }
+    const auto &stages = result->definition_->plan().stages;
+    const bool has_metrics = std::any_of(stages.begin(), stages.end(), [&](const auto &stage) {
+        return native_job_detail::stage_has_metrics(*result->definition_, stage);
+    });
     require(!has_metrics || (job->make_metrics_completion && lowered_.query.native_job->make_metrics_completion),
         "source metric suffix requires the original completion adapter and compiled target ownership");
     if (has_metrics) native_job_detail::retain_metric_targets(*job, *lowered_.query.native_job);

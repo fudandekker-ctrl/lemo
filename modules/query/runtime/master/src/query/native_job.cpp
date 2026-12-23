@@ -79,18 +79,15 @@ void trace_single_hash_output(const ExecutionPlan &plan, const NativeJobCompilat
         record.field("rows", rows).field("stored_bytes", bytes).field("reason", "selected");
     });
 }
-bool stage_has_metrics(const ExecutionPlanSnapshot &snapshot, const PlanStage &stage) {
-    bool metrics = stage.native_fragment && !snapshot.task_base(stage.id,0)->computation()->metrics().empty();
-    for (uint32_t variant = 1; variant <= stage.native_variants.size(); ++variant)
-        metrics |= !snapshot.task_base(stage.id,variant)->computation()->metrics().empty();
-    return metrics;
-}
 int32_t count(size_t value) {
     require(value <= size_t(std::numeric_limits<int32_t>::max()), "native Job exceeds source Int domain");
     return static_cast<int32_t>(value);
 }
-const PlanStage &stage_definition(const ExecutionPlanSnapshot &snapshot, uint32_t id) {
+const PlanStage &stage_definition(const ExecutionPlanSnapshot &snapshot, uint32_t id,
+        size_t position = std::numeric_limits<size_t>::max()) {
     const auto &stages = snapshot.plan().stages;
+    // A read revision keeps its source index but may reorder the plan.
+    if (position < stages.size() && stages[position].id == id) return stages[position];
     const auto found = std::find_if(stages.begin(), stages.end(), [&](const auto &stage) { return stage.id == id; });
     require(found != stages.end(), "native Job execution Stage missing");
     return *found;
@@ -99,20 +96,20 @@ const PlanStage &stage_definition(const ExecutionPlanSnapshot &snapshot, uint32_
 // optional partition_id is provenance only; it never certifies read coverage.
 class Domain final : public s::NativeStageDomain {
 public:
-    Domain(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage)
-        : snapshot_(std::move(snapshot)), stage_(stage) {
+    Domain(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, const PlanStage &planned)
+        : snapshot_(std::move(snapshot)), planned_(planned) {
         require(bool(snapshot_), "native Stage domain missing snapshot");
-        for (const auto &task : stage_definition(*snapshot_, stage_).tasks)
+        for (const auto &task : planned_.tasks)
             partitions_.push_back({task.id, task.partition_id});
         validate_binding();
     }
     void validate_binding() const override {
         require(!snapshot_->query().empty(), "native Stage domain missing query");
-        const auto &tasks = stage_definition(*snapshot_, stage_).tasks;
+        const auto &tasks = planned_.tasks;
         require(tasks.size() == partitions_.size(), "native Stage domain changed");
         std::set<uint32_t> ids;
         for (size_t i = 0; i < tasks.size(); ++i) {
-            const auto certified = snapshot_->find_task(stage_, tasks[i].id);
+            const auto certified = snapshot_->find_task(planned_.id, tasks[i].id);
             require(ids.insert(tasks[i].id).second && tasks[i].id == partitions_[i].task_id &&
                 tasks[i].partition_id == partitions_[i].original_partition &&
                 certified && plan_comparison_detail::Comparison::same(*certified, tasks[i]),
@@ -122,13 +119,14 @@ public:
     const std::vector<s::NativeExecutionPartition> &partitions() const override { return partitions_; }
     void matches(const ExecutionPlanSnapshot &snapshot) const {
         validate_binding();
+        if (&snapshot == snapshot_.get()) return;
         require(snapshot.query() == snapshot_->query() &&
-            plan_comparison_detail::Comparison::same(stage_definition(snapshot, stage_),
-                stage_definition(*snapshot_, stage_)), "native Stage frozen domain differs from current snapshot");
+            plan_comparison_detail::Comparison::same(stage_definition(snapshot, planned_.id), planned_),
+            "native Stage frozen domain differs from current snapshot");
     }
 private:
     const std::shared_ptr<const ExecutionPlanSnapshot> snapshot_;
-    const uint32_t stage_;
+    const PlanStage &planned_; // Borrowed from the retained snapshot.
     std::vector<s::NativeExecutionPartition> partitions_;
 };
 class Availability final : public s::NativeStageOutputAvailability {
@@ -239,27 +237,44 @@ int64_t now_ms() {
 // together. A result worker can finish on the previous graph during a replan.
 struct NativeJobExecution::StageIndex {
     enum class Role { Map, Result, Ambiguous };
-    explicit StageIndex(std::shared_ptr<const NativeJobCompilation> compilation) : job(std::move(compilation)) {}
-
+    struct Group {
+        size_t position = 0;
+        Role role = Role::Ambiguous;
+        bool preparation = false;
+        std::vector<const NativeCompiledStage *> sources;
+    };
+    StageIndex(std::shared_ptr<const NativeJobCompilation> compilation, const ExecutionPlan &plan)
+        : job(std::move(compilation)) {
+        for (size_t i = 0; i < plan.stages.size(); ++i) groups[plan.stages[i].id].position = i;
+        for (auto id : job->preparation_stages) {
+            auto it = groups.find(id);
+            require(it != groups.end() && !it->second.preparation, "native Exchange action has a foreign or repeated producer");
+            it->second.preparation = true;
+        }
+    }
     bool is_result(const NativeCompiledStage &stage) const {
         return stage.broadcast || stage.id == job->result_stage;
     }
     bool add(const NativeCompiledStage &stage) {
         if (!definitions.emplace(stage.id, &stage).second) return false;
         const auto kind = is_result(stage) ? Role::Result : Role::Map;
-        auto [it, inserted] = roles.emplace(stage.execution_stage, kind);
-        if (!inserted && it->second != kind) it->second = Role::Ambiguous;
+        auto it = groups.find(stage.execution_stage);
+        require(it != groups.end(), "native Job execution Stage missing");
+        auto &group = it->second;
+        if (group.sources.empty()) group.role = kind;
+        else if (group.role != kind) group.role = Role::Ambiguous;
+        group.sources.push_back(&stage);
         return true;
     }
     Role role(uint32_t execution_stage) const {
-        const auto found = roles.find(execution_stage);
-        return found == roles.end() ? Role::Ambiguous : found->second;
+        const auto found = groups.find(execution_stage);
+        return found == groups.end() ? Role::Ambiguous : found->second.role;
     }
     bool validate_metrics(const ExecutionPlanSnapshot &snapshot,
             const NativeJobCompilation::MetricsPreparation &prepare, const char *error) const {
         bool has_metrics = false;
         for (const auto &stage : snapshot.plan().stages) {
-            if (!stage_has_metrics(snapshot, stage)) continue;
+            if (!native_job_detail::stage_has_metrics(snapshot, stage)) continue;
             require(prepare && role(stage.id) != Role::Ambiguous, error);
             has_metrics = true;
         }
@@ -268,7 +283,7 @@ struct NativeJobExecution::StageIndex {
 
     std::shared_ptr<const NativeJobCompilation> job;
     std::map<int32_t, const NativeCompiledStage *> definitions;
-    std::map<uint32_t, Role> roles;
+    std::map<uint32_t, Group> groups;
 };
 
 struct NativeJobExecution::Impl {
@@ -320,7 +335,7 @@ struct NativeJobExecution::Impl {
         catch (...) { action_failed(std::current_exception()); }
     }
     s::Stage::Ptr ensure_stage(int32_t id, const std::shared_ptr<const ExecutionPlanSnapshot> &snapshot,
-        uint32_t execution_stage, std::set<int32_t> &visiting) {
+        const PlanStage &planned, std::set<int32_t> &visiting) {
         const auto existing = stages.find(id);
         if (existing != stages.end()) {
             domains.at(id)->matches(*snapshot);
@@ -329,10 +344,10 @@ struct NativeJobExecution::Impl {
         const auto found = index->definitions.find(id);
         require(found != index->definitions.end() && visiting.insert(id).second, "native Stage parent missing or cyclic");
         const auto &definition = *found->second;
-        require(definition.execution_stage == execution_stage, "native Stage parent must begin before its consumer");
+        require(definition.execution_stage == planned.id, "native Stage parent must begin before its consumer");
         std::vector<s::Stage::Ptr> parents;
-        for (auto parent : definition.parents) parents.push_back(ensure_stage(parent, snapshot, execution_stage, visiting));
-        auto domain = std::make_shared<Domain>(snapshot, definition.execution_stage);
+        for (auto parent : definition.parents) parents.push_back(ensure_stage(parent, snapshot, planned, visiting));
+        auto domain = std::make_shared<Domain>(snapshot, planned);
         auto input = std::make_shared<s::NativeStageInput>(*definition.provenance, domain);
         s::Stage::Ptr stage;
         if (index->is_result(definition)) {
@@ -340,7 +355,6 @@ struct NativeJobExecution::Impl {
                 require((id!=index->job->result_stage || index->job->action==NativeJobCompilation::Action::ExchangePreparation) &&
                     definition.exchange && !definition.shuffle_id,
                     "native broadcast ResultStage has a result/Shuffle role collision");
-                const auto &planned=stage_definition(*snapshot,definition.execution_stage);
                 const auto exchange=std::find_if(planned.exchanges.begin(),planned.exchanges.end(),[&](const auto &entry) {
                     return entry.id==*definition.exchange && entry.port==definition.output_port;
                 });
@@ -353,7 +367,6 @@ struct NativeJobExecution::Impl {
                 definition.broadcast ? next_broadcast_job_id : 0);
         } else {
             require(definition.exchange && definition.shuffle_id, "native map Stage missing actual Shuffle mapping");
-            const auto &planned = stage_definition(*snapshot, definition.execution_stage);
             const auto exchange = std::find_if(planned.exchanges.begin(), planned.exchanges.end(),
                 [&](const auto &entry) { return entry.id == *definition.exchange && entry.port == definition.output_port; });
             require(exchange != planned.exchanges.end(), "native source Shuffle differs from execution Exchange/port");
@@ -401,32 +414,28 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     const bool preparing = compilation->action == NativeJobCompilation::Action::ExchangePreparation;
     require(preparing == !compilation->preparation_stages.empty(), "native Exchange action has no exact target domain");
     require(!preparing || !compilation->make_result_observer, "Exchange preparation cannot publish a Result receipt");
-    if (preparing) {
-        std::set<uint32_t> targets;
-        for (auto id : compilation->preparation_stages) {
-            const auto &stage = stage_definition(*snapshot, id);
-            require(!stage.table_output && !stage.exchanges.empty() &&
-                targets.insert(id).second, "native Exchange action has a foreign or repeated producer");
-            require(std::any_of(compilation->stages.begin(), compilation->stages.end(), [&](const auto &source) {
-                return source.execution_stage == id && source.exchange.has_value();
-            }), "native Exchange target has no source Stage witness");
-        }
-    }
     require(is_table_output(stage_definition(*snapshot,snapshot->plan().result_stage)) == table_write,
         "native Job action differs from its terminal output contract");
     require(!table_write || !compilation->make_result_observer,
         "native table Job cannot publish a query-result receipt");
-    auto index = std::make_shared<StageIndex>(std::move(compilation));
+    auto index = std::make_shared<StageIndex>(std::move(compilation), snapshot->plan());
+    for (const auto &definition : index->job->stages) {
+        require(definition.provenance && index->add(definition),
+            "native Job source Stage missing provenance or duplicate identity");
+    }
+    for (auto id : index->job->preparation_stages) {
+        const auto &group = index->groups.at(id);
+        const auto &stage = snapshot->plan().stages.at(group.position);
+        require(!stage.table_output && !stage.exchanges.empty(), "native Exchange action has a foreign or repeated producer");
+        require(std::any_of(group.sources.begin(), group.sources.end(), [](const auto *source) {
+            return source->exchange.has_value();
+        }), "native Exchange target has no source Stage witness");
+    }
     impl_->initial = std::move(snapshot);
     impl_->installed = impl_->initial;
     if (index->job->make_metrics_completion) impl_->prepare_metrics = index->job->make_metrics_completion();
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
-    for (const auto &definition : index->job->stages) {
-        require(definition.provenance && index->add(definition),
-            "native Job source Stage missing provenance or duplicate identity");
-        (void)stage_definition(*impl_->initial, definition.execution_stage);
-    }
     require(index->definitions.count(index->job->result_stage), "native Job missing final source Stage");
     index->validate_metrics(*impl_->initial, impl_->prepare_metrics,
         "native metrics require an unambiguous source Task role and completion adapter");
@@ -499,13 +508,13 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
     auto compilation = std::make_shared<NativeJobCompilation>(*impl_->index->job);
     compilation->stages = replacement->stages;
     compilation->definition = replacement->definition;
-    auto index = std::make_shared<StageIndex>(compilation);
+    auto index = std::make_shared<StageIndex>(compilation, next->plan());
     const auto &definitions = index->definitions;
     for (const auto &definition : compilation->stages) {
         require(definition.provenance && !impl_->retired_stage_ids.count(definition.id) &&
             index->add(definition),
             "native graph has duplicate, retired or unsigned source Stage witnesses");
-        const auto &planned = stage_definition(*next,definition.execution_stage);
+        const auto &planned = next->plan().stages.at(index->groups.at(definition.execution_stage).position);
         if (definition.id == compilation->result_stage) {
             require(!definition.broadcast && !definition.exchange && !definition.shuffle_id &&
                 definition.execution_stage == next->plan().result_stage && definition.output_port == next->plan().result_port,
@@ -523,7 +532,8 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
                 "native replacement Stage differs from its actual Exchange kind or retained domain");
         }
     }
-    require(definitions.count(compilation->result_stage) && index->roles.size() == next->plan().stages.size(),
+    require(definitions.count(compilation->result_stage) &&
+        std::all_of(index->groups.begin(), index->groups.end(), [](const auto &entry) { return !entry.second.sources.empty(); }),
         "native replacement has incomplete execution Stage coverage");
     const bool has_metric_targets = index->validate_metrics(*next, impl_->prepare_metrics,
         "native replacement metrics lack an unambiguous source Task role or original completion adapter");
@@ -583,7 +593,9 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         snapshot->query() == impl_->initial->query() && next_round,
         "native Job invalid before-begin scope");
     impl_->outputs->require_active();
-    const auto &planned = stage_definition(*snapshot, stage);
+    const auto group = impl_->index->groups.find(stage);
+    require(group != impl_->index->groups.end(), "native Job execution Stage missing");
+    const auto &planned = stage_definition(*snapshot, stage, group->second.position);
     const auto &compilation = *impl_->index->job;
     if (stage == impl_->index->definitions.at(compilation.result_stage)->execution_stage) {
         // A new original DAG round invalidates only our borrowed preparation
@@ -594,13 +606,12 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
     for (auto task : missing) require(snapshot->find_task(stage, task) && missing_ids.insert(task).second,
         "native Stage missing subset outside current Task domain");
     std::set<int32_t> visiting;
-    for (const auto &definition : compilation.stages) if (definition.execution_stage == stage) {
-        auto source = impl_->ensure_stage(definition.id, snapshot, stage, visiting);
+    for (const auto *mapped : group->second.sources) {
+        const auto &definition = *mapped;
+        auto source = impl_->ensure_stage(definition.id, snapshot, planned, visiting);
         source->observe_native_attempt(next_round, count(missing.size()));
         source->latest_info()->submission_time = now_ms();
-        if (compilation.action == NativeJobCompilation::Action::ExchangePreparation && !definition.broadcast &&
-                std::find(compilation.preparation_stages.begin(), compilation.preparation_stages.end(), stage) !=
-                    compilation.preparation_stages.end() && !impl_->preparation_jobs.count(definition.id)) {
+        if (group->second.preparation && !definition.broadcast && !impl_->preparation_jobs.count(definition.id)) {
             require(impl_->next_broadcast_job_id < std::numeric_limits<int32_t>::max(), "native preparation Job id capacity");
             auto job = std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++, source, source->call_site,
                 std::make_shared<LoggingListener>(impl_->log, impl_->initial->query()), nullptr,
@@ -640,19 +651,24 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
 }
 void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
     require(!impl_->closed && round, "native Stage completion outside accepted round");
-    const auto &compilation = *impl_->index->job;
-    for (const auto &definition : compilation.stages) if (definition.execution_stage == stage) {
-        const auto found = impl_->stages.find(definition.id);
+    const auto group = impl_->index->groups.find(stage);
+    if (group == impl_->index->groups.end()) return;
+    const auto &sources = group->second.sources;
+    // Check the entire round before recording any completion. Preserve the
+    // original compilation order within the ordinary and broadcast passes.
+    for (const auto *source : sources) {
+        const auto found = impl_->stages.find(source->id);
         require(found != impl_->stages.end(), "native Stage completed before registration");
         require(found->second->native_round() && *found->second->native_round() == round,
             "native Stage completion differs from actual accepted DAG round");
     }
     // All mapped source identities observe this same accepted execution round.
-    for (const auto &definition : compilation.stages) if (definition.execution_stage == stage && !definition.broadcast)
-        impl_->stages.at(definition.id)->latest_info()->completion_time = now_ms();
+    for (const auto *source : sources) if (!source->broadcast)
+        impl_->stages.at(source->id)->latest_info()->completion_time = now_ms();
     // This is a receipt of the original DAG's complete selected materialization,
     // not another readiness flag. No row/hash payload is delivered to Master.
-    for(const auto &definition:compilation.stages)if(definition.execution_stage==stage && definition.broadcast) {
+    for (const auto *source : sources) if (source->broadcast) {
+        const auto &definition = *source;
         const auto found=impl_->broadcast_jobs.find(definition.id);
         require(found!=impl_->broadcast_jobs.end(),"native broadcast completed without its collection Job");
         const auto job=found->second;

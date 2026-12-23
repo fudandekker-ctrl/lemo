@@ -979,6 +979,49 @@ TEST(NativeJob, AdaptiveAdmissionLooksUpEachVariantOnceAndChecksEveryTask) {
     }
 }
 
+TEST(NativeJob, SharedStagePreservesSourceOrderAndFencesTheWholeRound) {
+    std::vector<int32_t> attempts;
+    Fixture f(false);
+    f.owner->close({});
+    auto &sources = f.compilation->stages;
+    // Interleave the result with two maps in reverse ID order.
+    auto second = sources.front();
+    second.id = 7;
+    second.shuffle_id = 80;
+    sources.back().parents.push_back(second.id);
+    sources.push_back(second);
+    for (auto &source : sources) {
+        auto provenance = std::make_shared<s::NativeStageProvenance>(*source.provenance);
+        provenance->make_registered_metrics = [&, id = source.id, make = provenance->make_registered_metrics] {
+            attempts.push_back(id);
+            return make();
+        };
+        source.provenance = std::move(provenance);
+    }
+    f.owner = std::make_unique<NativeJobExecution>(f.compilation, f.snapshot, f.outputs, AsyncLogFile{});
+    const auto job = f.begin();
+    EXPECT_EQ(attempts, (std::vector<int32_t>{10, 7, 11}));
+    const auto &parents = job->final_stage->parents;
+    ASSERT_EQ(parents.size(), 2u);
+    EXPECT_TRUE(parents.front()->latest_info()->completion_time);
+    EXPECT_TRUE(parents.back()->latest_info()->completion_time);
+    EXPECT_FALSE(job->final_stage->latest_info()->completion_time);
+
+    // Simulate a late completion while only the second source advanced.
+    f.owner->before_begin(f.snapshot, 0, 2, {2});
+    parents.back()->observe_native_attempt(3, 1);
+    EXPECT_THROW(f.owner->stage_completed(0, 2), std::invalid_argument);
+    EXPECT_FALSE(parents.front()->latest_info()->completion_time);
+    EXPECT_FALSE(parents.back()->latest_info()->completion_time);
+    attempts.clear();
+    f.owner->before_begin(f.snapshot, 0, 4, {2});
+    f.owner->stage_completed(0, 4);
+    EXPECT_EQ(attempts, (std::vector<int32_t>{10, 7}));
+    EXPECT_TRUE(parents.front()->latest_info()->completion_time);
+    EXPECT_TRUE(parents.back()->latest_info()->completion_time);
+    EXPECT_FALSE(job->final_stage->latest_info()->completion_time);
+}
+
 TEST(NativeJob, MetricRolesFollowSourceStages) {
     Fixture f(false);
     // Exercise routing before execution. The adapter records the role and

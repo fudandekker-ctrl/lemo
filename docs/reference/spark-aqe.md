@@ -1701,6 +1701,8 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp) 在首次安装和换图时按执行 Stage 汇总来源角色，广播构建与最终结果使用 Result 规则，其余使用 Map 规则。多个同类来源可共享一个执行 Stage。带指标的 Stage 若缺少来源或混合两种角色，在安装校验时拒绝。来源定义、角色索引与编译结果作为同一不可变版本原子交接。只调整读取规格时沿用原版本。结果池每次准备指标只查该版本的角色索引，仍拒绝缺失或混合的映射。
 
+同一索引按编译顺序保存每个执行 Stage 的所有来源。启动时复核计划位置对应的 Stage ID，位置变化时按 ID 查找当前定义。完成时先校验组内全部来源的轮次，再记录普通来源完成时间，最后按原顺序交接广播结果。重规划前缀合并和 Master 的指标检测均使用最终计划快照已校验的主定义与变体，任一含指标即需保留指标目标。
+
 merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重算 historical_stages，保留恢复前缀可继续持有但不再参与 Result 的域；不将 source Job 父域当作行输入。最终普通规格重放和 registry 绑定仍沿原流程，mapper/split、特殊输入布局及两条生产/候选 lowering 的完整合流没有由本次自动完成。
 
 实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的原 observation、TaskCompletionListener/setState/merge/最终 collect，以及 AggregatingAccumulatorSuite.scala:56–88 的 copyAndReset、setState 和重复 merge 断言；本项目原 registered accumulator capture、MetricsCompletion 的原账本与动态 ID/definition 查找、NativeJob prepare/install 和 prefix typed 定义/历史域合同。采用源贡献及观测身份；native factory 保活是 C++ 资源生命周期适配，没有改变源重复成功 attempt 的 append 语义。未核读全部上游指标取消 suite。

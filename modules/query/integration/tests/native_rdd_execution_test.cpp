@@ -63,6 +63,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/query/native_job.hpp"
+#include "lemo/query/detail/native_metric_targets.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <duckdb/main/config.hpp>
 #include <algorithm>
@@ -1307,6 +1308,13 @@ void metrics_completion(const Directory &directory) {
         }
         PlanValidationReuse reuse;
         validate_plan_reusing(variant_query, compiled->query.validation, variant_query.validation, reuse);
+        const auto checked = make_plan_snapshot_from_validation(variant_query, "variant-metrics", variant_query.validation);
+        for (const auto &stage : checked->plan().stages) {
+            check(checked->task_base(stage.id, 0)->computation()->metrics().empty() &&
+                !checked->task_base(stage.id, 1)->computation()->metrics().empty() &&
+                native_job_detail::stage_has_metrics(*checked, stage),
+                "validated variant-only metrics were hidden by the template or stale hints");
+        }
         const auto recaptured = capture_native_job_compilation(wrapper->sql_core(), variant_query, {}, {});
         captured_metrics = recaptured->make_metrics_completion();
         variant_query.native_job = recaptured;
