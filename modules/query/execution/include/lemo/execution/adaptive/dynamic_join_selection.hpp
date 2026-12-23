@@ -34,7 +34,12 @@ struct LateProbeEvidence {
     bool alternative_strategy = false;
     bool probe_published = false;
     bool build_published = false;
+    bool inputs_bound = false;
 };
+class ShuffleQueryStageExec;
+// Match occurrences in the installed and pending trees, not just shuffle ids.
+bool late_probe_inputs_match(PlanningBorrow<const SparkPlan> installed, PlanningBorrow<const SparkPlan> candidate,
+    PlanningBorrow<const ShuffleQueryStageExec> probe, PlanningBorrow<const ShuffleQueryStageExec> build);
 // Derive only the planner facts. Stage visibility and selected generations
 // must still be checked by the owner of the pending proposal.
 LateProbeEvidence late_probe_policy(const SparkPlan &original, const SparkPlan &candidate,

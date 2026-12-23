@@ -2201,6 +2201,11 @@ public:
                 // The second event is queued but has not advanced the planning owner.
                 evidence_=e::adaptive::late_probe_policy(*plan->input_plan(),*candidate,
                     *plan->context()->session()->sql_conf());
+                evidence_.inputs_bound=e::adaptive::late_probe_inputs_match(plan->executed_plan(),candidate,
+                    access.borrow(probe_),access.borrow(build_));
+                if (!evidence_.inputs_bound)
+                    throw std::runtime_error("unmatched broadcast inputs: "+plan->executed_plan()->tree_string()+
+                        " pending: "+candidate->tree_string());
                 evidence_.probe_published=access.borrow(probe_)->is_materialized();
                 evidence_.build_published=access.borrow(build_)->is_materialized();
             }

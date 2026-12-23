@@ -2879,6 +2879,80 @@ void adaptive_stage_creation() {
         "generic parent visits all siblings and preserves child/new Stage order");
 }
 
+void late_probe_inputs() {
+    lemo::test::initialize_planner_conf();
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    auto a = attribute(), b = attribute();
+    auto shuffle = [](c::AttributePtr key, int buckets = 4) {
+        return make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{key}, buckets),
+            make<Input>(e::SparkPlan::Attributes{key}), e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, 64);
+    };
+    auto left = shuffle(a), right = shuffle(b);
+    ShuffleSource probe(1, left, left->canonicalized()), build(2, right, right->canonicalized());
+    auto outer = make<c::LeftOuter>();
+    auto original = [&](PP l, PP r, bool skew = false) {
+        return make<e::joins::ShuffledHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+            c::BuildRight, std::nullopt, l, r, skew);
+    };
+    auto bound = c::BindReferences::bind_references(Expressions{b}, c::AttributeSeq(build.stage->output()));
+    auto mode = make<e::joins::HashedRelationBroadcastMode>(bound);
+    auto proposed = [&](PP l, PP r) {
+        return make<e::joins::BroadcastHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+            c::BuildRight, std::nullopt, l, make<e::exchange::BroadcastExchangeExec>(mode, r));
+    };
+    auto matches = [&](PP before, PP after) {
+        return aq::late_probe_inputs_match(before, after, probe.stage, build.stage);
+    };
+    auto base = original(probe.stage, build.stage);
+    auto candidate = proposed(probe.stage, build.stage);
+    ASSERT_TRUE(matches(base, candidate));
+    ShuffleSource replacement(2, right, right->canonicalized());
+    EXPECT_FALSE(matches(base, proposed(probe.stage, replacement.stage)));
+    auto smaller = shuffle(b, 2);
+    ShuffleSource mismatch(5, smaller, smaller->canonicalized());
+    EXPECT_FALSE(aq::late_probe_inputs_match(original(probe.stage, mismatch.stage),
+        proposed(probe.stage, mismatch.stage), probe.stage, mismatch.stage));
+    EXPECT_FALSE(matches(original(build.stage, probe.stage), candidate));
+    EXPECT_FALSE(matches(base, proposed(build.stage, probe.stage)));
+    EXPECT_FALSE(matches(original(probe.stage, build.stage, true), candidate));
+    EXPECT_FALSE(aq::late_probe_inputs_match(original(probe.stage, probe.stage),
+        proposed(probe.stage, probe.stage), probe.stage, probe.stage));
+    auto reused = cast<aq::ShuffleQueryStageExec>(build.stage->new_reuse_instance(3, build.stage->output()));
+    EXPECT_FALSE(aq::late_probe_inputs_match(original(probe.stage, reused),
+        proposed(probe.stage, reused), probe.stage, reused));
+    auto read = [](PP stage) {
+        return make<aq::AQEShuffleReadExec>(stage, e::PartitionSpecs{
+            std::make_shared<const e::CoalescedPartitionSpec>(0, 4, 10)});
+    };
+    EXPECT_FALSE(matches(original(read(probe.stage), build.stage), candidate));
+    EXPECT_FALSE(matches(base, proposed(read(probe.stage), build.stage)));
+    EXPECT_FALSE(matches(base, proposed(probe.stage, read(build.stage))));
+    auto project = [&](PP plan, c::AttributePtr key) {
+        return make<e::ProjectExec>(e::ProjectExec::NamedList{key}, plan);
+    };
+    EXPECT_TRUE(matches(project(base, a), project(candidate, a)));
+    EXPECT_FALSE(matches(project(base, a), project(candidate, b)));
+    EXPECT_FALSE(matches(base, project(candidate, a)));
+    EXPECT_TRUE(matches(base, proposed(probe.stage, project(build.stage, b))));
+    EXPECT_FALSE(matches(base, proposed(probe.stage, project(build.stage, a))));
+    ASSERT_TRUE(b->nullable());
+    auto required = b->with_nullability(false);
+    EXPECT_FALSE(matches(base, proposed(probe.stage, project(build.stage, required))));
+    auto filtered = shuffle(required);
+    ShuffleSource non_null(4, filtered, filtered->canonicalized());
+    EXPECT_TRUE(aq::late_probe_inputs_match(original(probe.stage, non_null.stage),
+        proposed(probe.stage, project(non_null.stage, b)), probe.stage, non_null.stage));
+    auto merge = [&](bool global, c::SortDirection direction) {
+        auto order = c::SortOrder::Ordering{make<c::SortOrder>(a, direction)};
+        return make<e::joins::SortMergeJoinExec>(Expressions{a}, Expressions{b}, outer, std::nullopt,
+            make<e::SortExec>(order, global, probe.stage), build.stage);
+    };
+    EXPECT_TRUE(matches(merge(false, c::SortDirection::ascending()), candidate));
+    EXPECT_FALSE(matches(merge(true, c::SortDirection::ascending()), candidate));
+    EXPECT_FALSE(matches(merge(false, c::SortDirection::descending()), candidate));
+}
+
 void late_probe_policy() {
     lemo::test::initialize_planner_conf();
     auto conf = lemo::sql::internal::SQLConf::create_native_safe();
@@ -3582,7 +3656,7 @@ TEST_P(LateProbeReview, Decision) {
     const auto &test = GetParam();
     Evidence evidence;
     evidence.optional_left_outer_build_right = evidence.adaptive_broadcast = true;
-    evidence.dynamic_selection = evidence.build_published = true;
+    evidence.dynamic_selection = evidence.build_published = evidence.inputs_bound = true;
     if (test.change) test.change(evidence);
     lemo::MapOutputStatistics probe(1, test.probe), build(2, test.build);
     EXPECT_EQ(review_late_probe(evidence, &probe, &build, 0.5), test.expected);
@@ -3599,17 +3673,29 @@ INSTANTIATE_TEST_SUITE_P(Adaptive, LateProbeReview, ::testing::Values(
     LateProbeCase{"RuleExcluded", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.dynamic_selection=false; }},
     LateProbeCase{"Hint", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.explicit_strategy=true; }},
     LateProbeCase{"OtherStrategy", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.alternative_strategy=true; }},
+    LateProbeCase{"UnboundInputs", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.inputs_bound=false; }},
     LateProbeCase{"OtherPlan", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.optional_left_outer_build_right=false; }},
     LateProbeCase{"Published", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.probe_published=true; }},
     LateProbeCase{"BuildPending", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.build_published=false; }}
 ), [](const ::testing::TestParamInfo<LateProbeCase> &info){ return info.param.name; });
 TEST(QueryStage, MissingOrSharedBroadcastInput) {
-    Evidence eligible{true,true,true,false,false,false,true};
+    Evidence eligible;
+    eligible.optional_left_outer_build_right = eligible.adaptive_broadcast = true;
+    eligible.dynamic_selection = eligible.build_published = eligible.inputs_bound = true;
     lemo::MapOutputStatistics probe(1,{0,0,1}), alias(1,{1});
     EXPECT_EQ(review_late_probe(eligible,nullptr,&alias,0.5),Review::Skip);
     EXPECT_EQ(review_late_probe(eligible,&probe,nullptr,0.5),Review::Skip);
     EXPECT_EQ(review_late_probe(eligible,&probe,&alias,0.5),Review::Skip);
 }
+}
+
+TEST(QueryStage, LateProbeInputBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::late_probe_inputs();
+    });
+    host.collect();
+    host.close();
 }
 
 TEST(QueryStage, LateProbePlannerPolicy) {
