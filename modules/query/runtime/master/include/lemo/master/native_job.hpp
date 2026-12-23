@@ -15,6 +15,7 @@ namespace lemo {
 // Query-owned registration and source object cleanup. Stage transitions,
 // Attempts, selected outputs and publication remain with their current owners.
 class NativeJobExecution {
+    struct StageIndex;
 public:
     // Prepared on the existing query control turn. Keeps the exact graph and
     // compilation versions together; it cannot dispatch or select outputs.
@@ -26,10 +27,8 @@ public:
         PlanInstallation() = default;
         const NativeJobExecution *owner_ = nullptr;
         std::shared_ptr<const ExecutionPlanSnapshot> base_, next_;
-        std::shared_ptr<const NativeJobCompilation> base_compilation_, next_compilation_;
-        std::map<int32_t,const NativeCompiledStage *> definitions_;
+        std::shared_ptr<const StageIndex> base_index_, next_index_;
         std::set<int32_t> retired_stage_ids_;
-        bool graph_ = false;
     };
     NativeJobExecution(std::shared_ptr<const NativeJobCompilation>,
         std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<StageOutputTracker>, AsyncLogFile);

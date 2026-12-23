@@ -6,6 +6,7 @@
 #include "../../../../../tests/selected_output_fixture.hpp"
 #include "../../../rdd/tests/context_fixture.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/query/detail/native_metric_targets.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cluster/registry.hpp"
 #include "../../../../../tests/scheduler_backend_fixture.hpp"
@@ -162,7 +163,7 @@ struct Fixture {
     std::unique_ptr<NativeJobExecution> owner;
     explicit Fixture(bool observe_result = true,
             std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false,
-            bool table_write = false) {
+            bool table_write = false, decltype(NativeJobCompilation::make_metrics_completion) metrics_factory = {}) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
@@ -182,6 +183,7 @@ struct Fixture {
                 metrics->register_with_context(*context); return metrics;
             }});
         compilation = std::make_shared<NativeJobCompilation>();
+        compilation->make_metrics_completion = std::move(metrics_factory);
         if(table_write)compilation->action=NativeJobCompilation::Action::TableWrite;
         PlanValidationReuse reuse;
         validate_plan_reusing(plan, {}, compilation->definition, reuse);
@@ -196,6 +198,14 @@ struct Fixture {
         owner = std::make_unique<NativeJobExecution>(compilation, snapshot, outputs, AsyncLogFile{});
     }
     ~Fixture() { owner->close({}); outputs->retire(); outputs->release(); }
+    std::function<bool()> prepare_metrics(const NativeJobExecution &execution, uint32_t stage) const {
+        TaskSpec spec;
+        spec.identity = {snapshot->query(), stage, 2, 0};
+        ResultManifest receipt;
+        receipt.identity = spec.identity;
+        receipt.metrics.emplace_back();
+        return execution.prepare_task_metrics(spec, receipt);
+    }
     void select(uint32_t stage, uint32_t task, uint32_t attempt = 0) {
         ResultManifest manifest;
         manifest.identity = {snapshot->query(), stage, task, attempt};
@@ -775,7 +785,23 @@ void partitioned_saved_plan_contract(bool counted, bool stored = false) {
 
 void source_graph_installation() {
     for (const bool empty : {false,true}) {
-        Fixture f;
+        auto gate = std::make_shared<InstallationGate>();
+        unsigned factories = 0;
+        // Keep a prefix preparation in flight while installing the suffix.
+        // The adapter models one ledger per factory, without executing payloads.
+        Fixture f(true, {}, false, false, [&] {
+            ++factories;
+            return [gate, map_committed = std::make_shared<bool>(false)](
+                    const TaskSpec &task, const ResultManifest &, bool result_task) {
+                const auto stage = task.identity.stage_id;
+                if (stage == 0) gate->enter();
+                return [stage, result_task, map_committed] {
+                    if (stage == 1) return result_task && *map_committed;
+                    *map_committed = true;
+                    return !result_task;
+                };
+            };
+        });
         f.owner->before_begin(f.snapshot,0,1,{2,5});
         f.select(0,2);
         const auto *partial=f.outputs->find(0,2);
@@ -885,11 +911,18 @@ void source_graph_installation() {
         rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
         auto token=f.owner->prepare_plan(prepared->proof(),compilation);
         auto stale=f.owner->prepare_plan(prepared->proof(),compilation);
+        auto prefix = std::async(std::launch::async, [&] { return f.prepare_metrics(*f.owner, 0); });
+        OpenInstallationGate release{gate};
+        gate->await();
         state.commit_revision(std::move(*prepared),[&](const auto &installation) {
             f.outputs->replace_unstarted_graph(installation.proof(),installation.revision().revised_stages);
             f.owner->install_plan(std::move(token));
         },lookup);
         rejects([&] { f.owner->install_plan(std::move(stale)); });
+        gate->open();
+        check(prefix.get()(), "in-flight map lost its original completion adapter");
+        if (!empty) check(f.prepare_metrics(*f.owner, 1)(), "installed result lost the prefix completion history or role");
+        check(factories == 1, "graph preparation or installation recreated the completion ledger");
         check(f.outputs->materialization_snapshot(0)==selected && f.outputs->find(0,2)==selected_attempt &&
             f.outputs->materialization_snapshot(0)->generation==selected->generation &&
             !f.owner->job() && f.state->registrations==0,
@@ -944,6 +977,79 @@ TEST(NativeJob, AdaptiveAdmissionLooksUpEachVariantOnceAndChecksEveryTask) {
         EXPECT_EQ(lookups, (std::vector<uint32_t>{0, 1}));
         EXPECT_EQ(checked, (std::vector<uint32_t>{0, 1, 2, 3}));
     }
+}
+
+TEST(NativeJob, MetricRolesFollowSourceStages) {
+    Fixture f(false);
+    // Exercise routing before execution. The adapter records the role and
+    // deliberately does no payload work for these synthetic receipts.
+    std::vector<bool> roles;
+    auto job = std::make_shared<NativeJobCompilation>(*f.compilation);
+    job->make_metrics_completion = [&] {
+        return [&](const TaskSpec &, const ResultManifest &, bool result_task) {
+            roles.push_back(result_task);
+            return [] { return true; };
+        };
+    };
+    auto second = job->stages.front();
+    second.id = 12;
+    second.shuffle_id = 80;
+    job->stages.push_back(second);
+    {
+        NativeJobExecution owner(job, f.snapshot, f.outputs, AsyncLogFile{});
+        EXPECT_TRUE(f.prepare_metrics(owner, 0)());
+        EXPECT_TRUE(f.prepare_metrics(owner, 1)());
+        EXPECT_THROW(f.prepare_metrics(owner, 99), std::logic_error);
+        owner.close({});
+    }
+    // One execution Stage may host multiple maps. A mix of map and
+    // broadcast cannot give an incoming metric a unique completion rule.
+    job->stages.back().broadcast = true;
+    job->stages.back().shuffle_id.reset();
+    {
+        NativeJobExecution owner(job, f.snapshot, f.outputs, AsyncLogFile{});
+        EXPECT_THROW(f.prepare_metrics(owner, 0), std::logic_error);
+        owner.close({});
+    }
+    job->stages.erase(job->stages.begin());
+    {
+        NativeJobExecution owner(job, f.snapshot, f.outputs, AsyncLogFile{});
+        EXPECT_TRUE(f.prepare_metrics(owner, 0)());
+        owner.close({});
+    }
+    EXPECT_EQ(roles, (std::vector<bool>{false, true, true}));
+}
+
+TEST(NativeJob, ReplannedMetricTargetsLiveThroughPreparationOnly) {
+    unsigned factories = 0, preparations = 0;
+    std::weak_ptr<int> target;
+    NativeJobCompilation::MetricsPreparation prepare;
+    {
+        NativeJobCompilation job, fresh;
+        job.make_metrics_completion = [&] {
+            ++factories;
+            return [&](const TaskSpec &, const ResultManifest &, bool result_task) {
+                ++preparations;
+                return [result_task] { return result_task; };
+            };
+        };
+        auto retained = std::make_shared<int>(1);
+        target = retained;
+        fresh.make_metrics_completion = [retained]() -> NativeJobCompilation::MetricsPreparation {
+            (void)retained;
+            throw std::logic_error("replanning created another metric ledger");
+        };
+        native_job_detail::retain_metric_targets(job, fresh);
+        EXPECT_EQ(factories, 0u);
+        prepare = job.make_metrics_completion();
+    }
+    EXPECT_FALSE(target.expired());
+    EXPECT_TRUE(prepare(TaskSpec{}, ResultManifest{}, true)());
+    EXPECT_FALSE(prepare(TaskSpec{}, ResultManifest{}, false)());
+    EXPECT_EQ(factories, 1u);
+    EXPECT_EQ(preparations, 2u);
+    prepare = {};
+    EXPECT_TRUE(target.expired());
 }
 
 TEST(NativeJob, SourceGraphInstallation) {

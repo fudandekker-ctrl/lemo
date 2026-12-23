@@ -222,7 +222,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 ### 共享执行交接与读写适配
 
-`modules/query/api/execution` 的 `lemo_query_execution_contracts` 是进程内交接声明目标：`compiled_query.hpp` 拥有原 CompiledQuery / QueryExecutionDefinition、结果动作接口和子查询准备凭证；`execution_lifecycle.hpp` 拥有原生命周期回调；`native_job.hpp` 拥有编译 Stage/Job 描述、原 observer 工厂与 publication/partition receipt；`query_result.hpp` 拥有本地/远程结果描述；`write_execution.hpp` 拥有原 TableAttemptObserver / PreparedClusterWrite；`query_error.hpp` 保留原异常身份。字段顺序、类型、继承、工厂、私有凭证签发和移动交接正文保持原实现，不将带工厂/回调的进程内描述称为纯 wire 值。
+`modules/query/api/execution` 的 `lemo_query_execution_contracts` 是进程内交接声明目标：`compiled_query.hpp` 拥有原 CompiledQuery / QueryExecutionDefinition、结果动作接口和子查询准备凭证；`execution_lifecycle.hpp` 拥有原生命周期回调；`native_job.hpp` 拥有编译 Stage/Job 描述、原 observer 工厂与 publication/partition receipt。`detail/native_metric_targets.hpp` 供前缀合并和 Master 安装共用，负责组合保留指标目标的工厂，指标提交及去重仍归原完成适配器。`query_result.hpp` 拥有本地/远程结果描述；`write_execution.hpp` 拥有原 TableAttemptObserver / PreparedClusterWrite；`query_error.hpp` 保留原异常身份。字段顺序、类型、继承、工厂、私有凭证签发和移动交接正文保持原实现，不将带工厂/回调的进程内描述称为纯 wire 值。
 
 `NetworkCoordinator`、`NativeJobExecution`、`ClusterQueryService` 和 OptionalPreparation 状态仍由 runtime/master 拥有。准备接口直接使用 `PreparationClock` / `PreparationTime`（原 steady_clock / time_point），期限状态继续用同一类型；runtime_filter 只消费窄接口，不再导入期限状态或 Master 头。旧 compiled_query/execution_preparation 头保留转发，旧 native_job/coordinator/query_service 头导入新声明并保留原运行类。普通编译、公开结果、读取/写入准备不再公开传播 `lemo_master_headers`；实际执行的源码继续显式消费 Master 实现。
 

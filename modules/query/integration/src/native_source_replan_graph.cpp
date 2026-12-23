@@ -1,5 +1,6 @@
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/plan/comparison.hpp"
+#include "lemo/query/detail/native_metric_targets.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/protocol/metrics.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -285,22 +286,7 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
     }
     require(!has_metrics || (job->make_metrics_completion && lowered_.query.native_job->make_metrics_completion),
         "source metric suffix requires the original completion adapter and compiled target ownership");
-    if (has_metrics && job->make_metrics_completion && lowered_.query.native_job->make_metrics_completion) {
-        // Retain newly compiled graph-free targets even if this compilation's
-        // PP roots are released. Do not instantiate a second completion ledger.
-        using MetricsFactory=std::function<NativeJobCompilation::MetricsPreparation()>;
-        const auto original=std::make_shared<const MetricsFactory>(job->make_metrics_completion);
-        const auto additional=std::make_shared<const MetricsFactory>(lowered_.query.native_job->make_metrics_completion);
-        job->make_metrics_completion=[original,additional] {
-            auto prepare=(*original)();
-            if (!prepare) return NativeJobCompilation::MetricsPreparation{};
-            return NativeJobCompilation::MetricsPreparation{
-                [prepare=std::move(prepare),additional](const TaskSpec &task,const ResultManifest &result,bool result_task) {
-                    (void)additional; // Own the new targets; the original ledger merges their receipts.
-                    return prepare(task,result,result_task);
-                }};
-        };
-    }
+    if (has_metrics) native_job_detail::retain_metric_targets(*job, *lowered_.query.native_job);
     job->definition = std::move(validation); job->stages.clear();
     for (const auto &entry : old_jobs) if (prefix.count(entry.second->execution_stage)) job->stages.push_back(*entry.second);
     for (const auto &entry : fresh_jobs) if (suffix.count(entry.second->execution_stage)) {

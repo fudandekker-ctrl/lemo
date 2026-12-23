@@ -1697,7 +1697,9 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 2026-11-26 基于 `7df8a9ab7`，NativeSourceReplanCompilation 的 CollectMetrics 旧拒绝分支已移除。归一化使用 with_native_input 保留原 source observation，在同一 Session/backend 下构造 Task 视图；compiler 通过显式 Roots 记录 source/normalized 两侧，在 compile、prefix/read replay/registry binding 的原输入复核入口核它们仍共享同一个 accumulator。源物理节点和指标表达式未被替换为另一个用户观测。实际 recipe 仍由原 native lowerer 与 capture_native_job_compilation 签发，Task 指标 ID/definition 仍指向真实登记的 sealed handle，不在 entry 复制状态或执行聚合。
 
-前缀产物必须独立于 compiler 的 PP Roots 保活新指标目标：存在指标 Task 时，原 completion adapter 与 fresh lowering 的目标持有工厂都必须存在；合并 Job metadata 以共享的不可变 factory 持有双方原生目标，返回原 adapter 的 preparation，不调用 fresh factory 创建第二账本。NativeJobExecution::prepare_plan 同样在原 graph 安装证明中保留 replacement 的目标持有工厂，并通过原 immutable compilation/atomic publication 生命周期交接；正在运行的 impl_->prepare_metrics、Attempt completed/Result output 去重、原选中输出与回滚/失败合同都不替换。MetricsCompletion 沿既有登记查找认证新 ID/definition；工厂保活只持既有 graph-free handles，不将 PP、Root 或任意行值带入 Task/NativeJob。共享 factory 节点避免逐版本深复制回调树，历史指标随原查询 owner 结束释放。
+前缀产物必须独立于 compiler 的 PP Roots 保活新指标目标：存在指标 Task 时，原 completion adapter 与 fresh lowering 的目标持有工厂都必须存在；合并 Job metadata 以共享的不可变 factory 持有双方原生目标，返回原 adapter 的 preparation，不调用 fresh factory 创建第二账本。前缀合并和 NativeJobExecution::prepare_plan 通过同一[工厂包装](../../modules/query/api/execution/include/lemo/query/detail/native_metric_targets.hpp)保留新增目标。正在运行的 impl_->prepare_metrics、Attempt completed/Result output 去重、原选中输出与回滚/失败合同都不替换。MetricsCompletion 沿既有登记查找认证新 ID/definition；工厂保活只持既有 graph-free handles，不将 PP、Root 或任意行值带入 Task/NativeJob。共享 factory 节点避免逐版本深复制回调树，历史指标随原查询 owner 结束释放。
+
+[NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp) 在首次安装和换图时按执行 Stage 汇总来源角色，广播构建与最终结果使用 Result 规则，其余使用 Map 规则。多个同类来源可共享一个执行 Stage。带指标的 Stage 若缺少来源或混合两种角色，在安装校验时拒绝。来源定义、角色索引与编译结果作为同一不可变版本原子交接。只调整读取规格时沿用原版本。结果池每次准备指标只查该版本的角色索引，仍拒绝缺失或混合的映射。
 
 merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重算 historical_stages，保留恢复前缀可继续持有但不再参与 Result 的域；不将 source Job 父域当作行输入。最终普通规格重放和 registry 绑定仍沿原流程，mapper/split、特殊输入布局及两条生产/候选 lowering 的完整合流没有由本次自动完成。
 
