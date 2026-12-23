@@ -2879,6 +2879,62 @@ void adaptive_stage_creation() {
         "generic parent visits all siblings and preserves child/new Stage order");
 }
 
+void late_probe_policy() {
+    lemo::test::initialize_planner_conf();
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+    conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold", "4096");
+    auto a = attribute(), b = attribute();
+    auto left = make<Input>(e::SparkPlan::Attributes{a});
+    auto right = make<Input>(e::SparkPlan::Attributes{b});
+    auto outer = make<c::LeftOuter>();
+    auto original = make<e::joins::ShuffledHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+        c::BuildRight, std::nullopt, left, right);
+    auto candidate = make<e::joins::BroadcastHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+        c::BuildRight, std::nullopt, left, right);
+    auto policy = [&] { return aq::late_probe_policy(*original, *candidate, *conf); };
+    EXPECT_FALSE(policy().optional_left_outer_build_right);
+    auto link = [&](c::JoinHint hint) {
+        original->set_logical_link(make<c::Join>(make<c::LocalRelation>(c::LogicalPlan::Attributes{a}),
+            make<c::LocalRelation>(c::LogicalPlan::Attributes{b}), outer, std::nullopt, hint));
+    };
+    link(c::JoinHint::NONE);
+    EXPECT_TRUE(policy().optional_left_outer_build_right);
+    EXPECT_TRUE(policy().adaptive_broadcast);
+    EXPECT_TRUE(policy().dynamic_selection);
+    EXPECT_FALSE(policy().explicit_strategy);
+    EXPECT_FALSE(aq::late_probe_policy(*candidate, *candidate, *conf).optional_left_outer_build_right);
+    EXPECT_FALSE(aq::late_probe_policy(*original, *original, *conf).optional_left_outer_build_right);
+    auto other_key = make<e::joins::BroadcastHashJoinExec>(Expressions{a}, Expressions{attribute()}, outer,
+        c::BuildRight, std::nullopt, left, right);
+    EXPECT_FALSE(aq::late_probe_policy(*original, *other_key, *conf).optional_left_outer_build_right);
+    auto filtered = make<e::joins::BroadcastHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+        c::BuildRight, std::optional<c::Expression::Ptr>{make<c::IsNotNull>(a)}, left, right);
+    EXPECT_FALSE(aq::late_probe_policy(*original, *filtered, *conf).optional_left_outer_build_right);
+    auto nested = make<e::joins::BroadcastHashJoinExec>(Expressions{a}, Expressions{b}, outer,
+        c::BuildRight, std::nullopt, original, right);
+    EXPECT_FALSE(aq::late_probe_policy(*original, *nested, *conf).optional_left_outer_build_right);
+    c::JoinHint hint;
+    hint.left_hint = c::HintInfo{};
+    hint.left_hint->strategy = c::SHUFFLE_MERGE;
+    link(hint);
+    EXPECT_TRUE(policy().explicit_strategy);
+    std::swap(hint.left_hint, hint.right_hint);
+    link(hint);
+    EXPECT_TRUE(policy().explicit_strategy);
+    link(c::JoinHint::NONE);
+    conf->set_conf_string("spark.sql.adaptive.optimizer.excludedRules", "DynamicJoinSelection");
+    EXPECT_TRUE(policy().dynamic_selection);
+    conf->set_conf_string("spark.sql.adaptive.optimizer.excludedRules",
+        "other, org.apache.spark.sql.execution.adaptive.DynamicJoinSelection ");
+    EXPECT_FALSE(policy().dynamic_selection);
+    conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold", "-1");
+    EXPECT_FALSE(policy().adaptive_broadcast);
+    conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold", "4096");
+    EXPECT_TRUE(policy().alternative_strategy);
+}
+
 // Upstream AdaptiveQueryExecSuite: empty-partition broadcast, SPARK-37753,
 // SPARK-35264. These are rule-level fixtures, not an adaptive execution oracle.
 void dynamic_join_selection() {
@@ -3554,6 +3610,15 @@ TEST(QueryStage, MissingOrSharedBroadcastInput) {
     EXPECT_EQ(review_late_probe(eligible,&probe,nullptr,0.5),Review::Skip);
     EXPECT_EQ(review_late_probe(eligible,&probe,&alias,0.5),Review::Skip);
 }
+}
+
+TEST(QueryStage, LateProbePlannerPolicy) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::late_probe_policy();
+    });
+    host.collect();
+    host.close();
 }
 
 TEST(QueryStage, DynamicJoinSelection) {

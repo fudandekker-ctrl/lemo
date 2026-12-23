@@ -2199,18 +2199,10 @@ public:
             check_visibility(!first && !order->build_first,!first && order->build_first);
             if (broadcast) {
                 // The second event is queued but has not advanced the planning owner.
-                // These fixtures issue a single unhinted join with dynamic selection enabled.
-                const auto conf=plan->context()->session()->sql_conf();
-                evidence_.adaptive_broadcast=conf->adaptive_auto_broadcast_join_threshold().value_or(
-                    conf->auto_broadcast_join_threshold())>=0;
-                evidence_.dynamic_selection=true;
-                evidence_.alternative_strategy=conf->adaptive_max_shuffled_hash_join_local_map_threshold()>0;
+                evidence_=e::adaptive::late_probe_policy(*plan->input_plan(),*candidate,
+                    *plan->context()->session()->sql_conf());
                 evidence_.probe_published=access.borrow(probe_)->is_materialized();
                 evidence_.build_published=access.borrow(build_)->is_materialized();
-                evidence_.optional_left_outer_build_right=candidate->exists([&](const auto &node) {
-                    auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
-                    return join && join->build_side()==c::BuildRight && access.cast<const c::LeftOuter>(join->join_type());
-                });
             }
         }
         if(stage!=facts_->result_stage)facts_->generations.push_back(source);
@@ -2363,7 +2355,17 @@ public:
                         if (std::string(error.what()).find("stale or foreign materialization")==std::string::npos) throw;
                         order->checked_stale=true;
                     }
-                    check(order->checked_stale && !admitted,"stale probe reached broadcast admission");
+                    check(order->checked_stale && !admitted && !order->review,"stale probe reached broadcast admission");
+                    // Interrupt validation of a copy before observer admission.
+                    bool cancelled=false;
+                    try {
+                        (void)admission.prepare_source_revision(*result,[&](uint32_t) -> std::shared_ptr<const Materialization> {
+                            throw Cancelled();
+                        },[&](const auto &) { admitted=true;return true; });
+                    } catch (const Cancelled &) {
+                        cancelled=true;
+                    }
+                    check(cancelled && !admitted && !order->review,"cancelled selection reached broadcast admission");
                 }
                 pending_graph_=result->decision.snapshot;
                 return result;

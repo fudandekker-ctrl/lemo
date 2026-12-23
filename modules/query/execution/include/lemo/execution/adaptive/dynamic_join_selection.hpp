@@ -21,6 +21,7 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
+namespace lemo::execution { class SparkPlan; }
 namespace lemo::execution::adaptive {
 // Observation only. The caller must prove the candidate and selected input
 // identities before supplying the original per-bucket byte vectors.
@@ -34,6 +35,10 @@ struct LateProbeEvidence {
     bool probe_published = false;
     bool build_published = false;
 };
+// Derive only the planner facts. Stage visibility and selected generations
+// must still be checked by the owner of the pending proposal.
+LateProbeEvidence late_probe_policy(const SparkPlan &original, const SparkPlan &candidate,
+    const sql::internal::SQLConf &conf);
 BroadcastReview review_late_probe(const LateProbeEvidence &, const MapOutputStatistics *probe,
     const MapOutputStatistics *build, double threshold);
 
@@ -43,10 +48,11 @@ class DynamicJoinSelection final : public catalyst::Rule<catalyst::LogicalPlan> 
     struct GCArgs { std::string name; std::tuple<StoredDefaults> fields; };
     friend struct catalyst::NodeFactory<DynamicJoinSelection>;
     static GCArgs prepare(PlanningOwnerAccess &access, Defaults defaults = {}) {
-        return {"org.apache.spark.sql.execution.adaptive.DynamicJoinSelection",
+        return {rule_identifier,
             {catalyst::FieldCodec<Defaults>::store(access, std::move(defaults))}};
     }
 public:
+    static constexpr const char *rule_identifier = "org.apache.spark.sql.execution.adaptive.DynamicJoinSelection";
     DynamicJoinSelection(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }

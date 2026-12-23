@@ -20,6 +20,8 @@
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
 #include <algorithm>
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
@@ -39,6 +41,48 @@ size_t nonempty_buckets(const MapOutputStatistics &stats) {
 bool sparse(size_t nonempty, size_t total, double threshold) {
     return total && nonempty && static_cast<double>(nonempty) / total < threshold;
 }
+}
+LateProbeEvidence late_probe_policy(const SparkPlan &original, const SparkPlan &candidate,
+        const sql::internal::SQLConf &conf) {
+    auto access = c::CurrentAccess::get();
+    const auto single_join = [&](const SparkPlan &plan) {
+        PlanningBorrow<const joins::BaseJoinExec> join;
+        size_t count = 0;
+        plan.foreach([&](const auto &node) {
+            if (auto found = access.cast<const joins::BaseJoinExec>(node)) {
+                join = found;
+                ++count;
+            }
+        });
+        return count == 1 ? join : PlanningBorrow<const joins::BaseJoinExec>{};
+    };
+    LateProbeEvidence result;
+    const auto before = access.cast<const joins::ShuffledJoin>(single_join(original));
+    const auto after = access.cast<const joins::BroadcastHashJoinExec>(single_join(candidate));
+    if (!before || !after || !access.cast<const c::LeftOuter>(before->join_type()) ||
+        !access.cast<const c::LeftOuter>(after->join_type()) || !(after->build_side() == c::BuildRight)) return result;
+    const auto same_keys = [](const auto &left, const auto &right) {
+        return !left.empty() && std::equal(left.begin(), left.end(), right.begin(), right.end(),
+            [](const auto &a, const auto &b) { return a->semantic_equals(*b); });
+    };
+    const auto previous = before->condition(), proposed = after->condition();
+    if (!same_keys(before->left_keys(), after->left_keys()) ||
+        !same_keys(before->right_keys(), after->right_keys()) ||
+        previous.has_value() != proposed.has_value() ||
+        (previous && !(*previous)->semantic_equals(**proposed))) return result;
+    // The reoptimized logical plan can already carry inferred strategy hints.
+    const auto logical = access.cast<const c::Join>(before->logical_link());
+    if (!logical || !access.cast<const c::LeftOuter>(logical->join_type())) return result;
+    const auto &hint = logical->hint();
+    result.explicit_strategy = (hint.left_hint && hint.left_hint->strategy) ||
+        (hint.right_hint && hint.right_hint->strategy);
+    const auto excluded = conf.adaptive_optimizer_excluded_rule_names();
+    result.dynamic_selection = std::find(excluded.begin(), excluded.end(), DynamicJoinSelection::rule_identifier) == excluded.end();
+    result.adaptive_broadcast = conf.adaptive_auto_broadcast_join_threshold().value_or(
+        conf.auto_broadcast_join_threshold()) >= 0;
+    result.alternative_strategy = conf.adaptive_max_shuffled_hash_join_local_map_threshold() > 0;
+    result.optional_left_outer_build_right = true;
+    return result;
 }
 BroadcastReview review_late_probe(const LateProbeEvidence &evidence, const MapOutputStatistics *probe,
         const MapOutputStatistics *build, double threshold) {

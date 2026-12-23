@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -813,7 +813,7 @@
 
 **验证与停止条件。**
 
-- [D10-11](#d10-review-test) 已完成固定顺序的只读验证。运行观测前还需证明生产候选资格，并单独核对失败事件、取消及拒绝后不会反复提出同一候选。若无法可靠绑定两侧或区分可选广播，到此停止。
+- [D10-11](#d10-review-test) 已完成固定顺序的只读验证。[D10-12](#d10-policy) 已核对规划条件与输入校验异常。运行观测前还需证明生产候选资格，核对真实取消、失败事件及拒绝后不会反复提出同一候选。若无法可靠绑定两侧或区分可选广播，到此停止。
 - 若进入运行观测，用现有诊断链路关联候选生成、准入、建议和实际回执。分开记录策略建议、Worker 能力拒绝和版本失效。不能将策略拒绝归入当前通用的 `worker-capability-rejected`。统计可复核次数、错判和额外处理时间。此处已发生原生编译，不把编译成本计入可节省量。
 - 只有观测成立且另行确认改变准入后，才做行为对照。保持 A03 开启，比较仅复核行为不同的版本。使用[本地双 Worker 入口](../testing/runner.md#物化后广播-join-对照)，分别测试固定 16 桶稀疏、密集小表和大表、默认分区及合并，交换版本顺序。核对完整结果、广播构建、读取、回退和尾延迟。沿用 D10 初筛，稀疏组请求中位数至少下降 10% 且四次至少三次更快，再反序复核。建议密集及默认组中位数回退不超过 5%。未达标、未实际改变选型、出现重复候选或恢复异常，均保留现状。不能以减少广播次数替代请求收益。
 
@@ -832,7 +832,16 @@
 
 本地 Release `20261223T075606Z-135da02b` 通过 49 个单测和 5 个双 Worker 场景，含广播降级及投影探测侧对照。三种固定顺序均与 DuckDB 双向 `EXCEPT ALL` 对齐。首轮 `20261223T074638Z-3777d5ed` 在拒绝后误检查后续修订，收紧到新增广播后通过。
 
-**下一步**是核实如何从规划器证明单个可选左外连接、规则状态和无显式提示。当前这些前提部分来自固定夹具。尚未验证生产资格识别、取消或强制过期，也未接入线上诊断或改变准入，不能据此推断性能收益。
+<a id="d10-policy"></a>
+### D10-12 从规划器读取广播复核条件 · 受控验证通过
+
+[规划条件判断](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)由[双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)调用。对原始输入计划和待安装候选分别查找唯一可见的物理 Join，要求从 Shuffle 左外连接改为右侧构建的广播 Hash 左外连接。两侧键和附加条件必须语义相同。缺少原始逻辑 Join 关联时跳过。提示读原始关联，避免把重优化推导的策略当成用户输入。
+
+- 按查询配置读取广播门槛、A17 和 AQE 排除名单。与 Spark 4.0.1 [AQEOptimizer](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AQEOptimizer.scala#L45-L67) 及 [SPARK-32717](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L1468-L1482) 一致，排除规则按完整名称匹配。上游 [DynamicJoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala#L90-L117) 逐侧保留提示。这里任一侧有策略提示便跳过整次只读复核。
+- [LateProbePlannerPolicy](../../modules/query/execution/tests/query_stage_test.cpp) 对照原始关联缺失、既有广播、无改写、多 Join、键或条件变化、左右提示、规则排除、关闭广播及其他策略。构建侧先完成时，复制真实提案，分别替换探测侧代次、在读取选中输入时抛出 `Cancelled`。两者都在[准入回调](../../modules/query/runtime/master/src/recovery/execution_context.cpp)之前终止，原提案仍按 D10-11 验证。
+- 本地 Release `20261223T080919Z-a1f13c38` 通过 51 个单测和 5 个双 Worker 场景。仅覆盖选中输入校验期间的取消异常，未模拟真实查询取消与安装并发。生产未调用复核，无选型变化或收益结论。
+
+**下一步**核对候选两侧与原 Shuffle 的唯一映射，排除共享、读分区改写及其他同时变化的节点。当前可见 Join 数及键相同不足以单独证明这些条件。完成资格验证后再评估生产观测。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
