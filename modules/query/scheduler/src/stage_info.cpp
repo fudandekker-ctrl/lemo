@@ -43,6 +43,9 @@ std::string StageInfo::get_status_string() const {
 }
 StageInfo::Ptr StageInfo::from_stage(const Stage &stage, int32_t attempt, std::optional<int32_t> tasks,
     std::shared_ptr<executor::TaskMetrics> metrics, LocalityPreferences preferences, int32_t profile) {
+    // The private construction path just checked the input in Stage. Public
+    // observations may follow a metrics callback that invalidated the binding.
+    if (const auto *input = stage.native_input()) input->domain()->validate_binding();
     const auto *map = dynamic_cast<const ShuffleMapStage *>(&stage);
     return from_stage_impl(stage, attempt, tasks, std::move(metrics), std::move(preferences), profile,
         map && !stage.native_input() ? map->shuffle_dep() : std::shared_ptr<const rdd::ShuffleDependencyNode>{},
@@ -53,7 +56,6 @@ StageInfo::Ptr StageInfo::from_stage_impl(const Stage &stage, int32_t attempt, s
     const std::shared_ptr<const rdd::ShuffleDependencyNode> &dependency, std::optional<int32_t> native_shuffle_id) {
     std::vector<storage::RDDInfo::Ptr> infos;
     if (const auto *input = stage.native_input()) {
-        input->domain()->validate_binding();
         if (profile != input->provenance().profile_id || (tasks && (*tasks < 0 || *tasks > stage.num_tasks)))
             throw std::invalid_argument("Native StageInfo metadata differs from bound Stage");
         for (const auto &info : input->provenance().rdd_infos) infos.push_back(std::make_shared<storage::RDDInfo>(*info));

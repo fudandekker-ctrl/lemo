@@ -21,6 +21,8 @@ struct NativeExecutionPartition {
 class NativeStageDomain {
 public:
     virtual ~NativeStageDomain() = default;
+    // The dense partition mapping is immutable. A binding can still be
+    // refused at an observation boundary, including after metrics registration.
     virtual void validate_binding() const = 0;
     virtual const std::vector<NativeExecutionPartition> &partitions() const = 0;
 };
@@ -42,8 +44,12 @@ public:
     int32_t num_partitions() const;
     std::shared_ptr<executor::TaskMetrics> make_registered_metrics() const;
 private:
+    // ShuffleMapStage supplies the full count to Stage, whose constructor
+    // checks the binding before publishing its initial StageInfo.
+    friend class ShuffleMapStage;
     const NativeStageProvenance provenance_;
     const std::shared_ptr<const NativeStageDomain> domain_;
+    const int32_t partition_count_;
 };
 // A view of the existing output authority, never an output-status cache. Missing
 // indices refer to dense execution partitions, not potentially sparse Task IDs.

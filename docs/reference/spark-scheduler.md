@@ -105,6 +105,8 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 
 当前源码落点：scheduler/native_stage_input.hpp及Stage/StageInfo双typed输入保留actual RDD旧路径，native路径只接受immutable provenance＋current snapshot Domain，source native attempt只观察原DAG round；entry/native_job_compilation沿actual Shuffle依赖和最终EP exchange owner建立独立source Stage图，不保RDD/services/planningDB，Source LocalProperties在SQLExecutionRDD构造时深快照。master/native_job.cpp按原源对象登记/共享membership/解绑，Source Map availability委托原OutputTracker/Shuffle scope；现DAG在prepare/factory后begin前认证注册，accepted commit传原round，Coordinator持图至detach后关闭。CompiledQuery与QueryExecutionDefinition同传private附件，不编码进Task/EP/wire。local receipt在staged文件上发布前求摘要，原terminal mutex内rename/保存receipt/提交，listener在锁外结算，错误单独交action failure且不逆publication。
 
+同一执行 Stage 的多个来源共享一个冻结的 Domain。master 在首次构造 Domain 时对照保留的计划快照核对任务和读取范围，换图时仍对照新快照检查已冻结的 Stage。各来源的 NativeStageInput 在构造时检查任务 ID 唯一性并保存分区数，读取分区数时只检查绑定是否仍有效。来源各自保留 Stage、轮次和指标。创建 Stage 时检查一次绑定，观察新轮次时在注册指标前和生成 StageInfo 时分别检查，避免为已失效的绑定注册指标，也避免在注册期间失效后发布新轮次。输出是否可用仍由原输出跟踪器判断。
+
 本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；此前交接时测试未运行；用户现已恢复推进，当前运行证据与剩余边界见本节末尾。原交接记录见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
 
 ### Native 表 action 的完成边界

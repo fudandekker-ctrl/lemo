@@ -99,22 +99,20 @@ public:
     Domain(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, const PlanStage &planned)
         : snapshot_(std::move(snapshot)), planned_(planned) {
         require(bool(snapshot_), "native Stage domain missing snapshot");
-        for (const auto &task : planned_.tasks)
+        validate_query();
+        // Verify the complete read binding once against the retained immutable
+        // snapshot. NativeStageInput checks uniqueness of the projected IDs.
+        partitions_.reserve(planned_.tasks.size());
+        for (const auto &task : planned_.tasks) {
+            const auto *certified = snapshot_->find_task(planned_.id, task.id);
+            require(certified && plan_comparison_detail::Comparison::same(*certified, task),
+                "native Stage Task binding changed");
             partitions_.push_back({task.id, task.partition_id});
-        validate_binding();
+        }
     }
     void validate_binding() const override {
-        require(!snapshot_->query().empty(), "native Stage domain missing query");
-        const auto &tasks = planned_.tasks;
-        require(tasks.size() == partitions_.size(), "native Stage domain changed");
-        std::set<uint32_t> ids;
-        for (size_t i = 0; i < tasks.size(); ++i) {
-            const auto certified = snapshot_->find_task(planned_.id, tasks[i].id);
-            require(ids.insert(tasks[i].id).second && tasks[i].id == partitions_[i].task_id &&
-                tasks[i].partition_id == partitions_[i].original_partition &&
-                certified && plan_comparison_detail::Comparison::same(*certified, tasks[i]),
-                "native Stage Task binding changed");
-        }
+        validate_query();
+        require(planned_.tasks.size() == partitions_.size(), "native Stage domain changed");
     }
     const std::vector<s::NativeExecutionPartition> &partitions() const override { return partitions_; }
     void matches(const ExecutionPlanSnapshot &snapshot) const {
@@ -125,6 +123,9 @@ public:
             "native Stage frozen domain differs from current snapshot");
     }
 private:
+    void validate_query() const {
+        require(!snapshot_->query().empty(), "native Stage domain missing query");
+    }
     const std::shared_ptr<const ExecutionPlanSnapshot> snapshot_;
     const PlanStage &planned_; // Borrowed from the retained snapshot.
     std::vector<s::NativeExecutionPartition> partitions_;
@@ -295,7 +296,9 @@ struct NativeJobExecution::Impl {
     std::shared_ptr<StageOutputTracker> outputs;
     AsyncLogFile log;
     std::map<int32_t, s::Stage::Ptr> stages;
-    std::map<int32_t, std::shared_ptr<const Domain>> domains;
+    // Sources sharing an execution Stage have one frozen Task domain.
+    // Their Stage objects, provenance and observed rounds remain independent.
+    std::map<uint32_t, std::shared_ptr<const Domain>> domains;
     std::map<int32_t, std::set<int32_t>> job_stages;
     std::map<int32_t, s::ActiveJob::Ptr> jobs;
     s::ActiveJob::Ptr result_job;
@@ -338,7 +341,7 @@ struct NativeJobExecution::Impl {
         const PlanStage &planned, std::set<int32_t> &visiting) {
         const auto existing = stages.find(id);
         if (existing != stages.end()) {
-            domains.at(id)->matches(*snapshot);
+            domains.at(index->definitions.at(id)->execution_stage)->matches(*snapshot);
             return existing->second;
         }
         const auto found = index->definitions.find(id);
@@ -347,7 +350,9 @@ struct NativeJobExecution::Impl {
         require(definition.execution_stage == planned.id, "native Stage parent must begin before its consumer");
         std::vector<s::Stage::Ptr> parents;
         for (auto parent : definition.parents) parents.push_back(ensure_stage(parent, snapshot, planned, visiting));
-        auto domain = std::make_shared<Domain>(snapshot, planned);
+        const auto prior = domains.find(planned.id);
+        if (prior != domains.end()) prior->second->matches(*snapshot);
+        const auto domain = prior == domains.end() ? std::make_shared<const Domain>(snapshot, planned) : prior->second;
         auto input = std::make_shared<s::NativeStageInput>(*definition.provenance, domain);
         s::Stage::Ptr stage;
         if (index->is_result(definition)) {
@@ -373,7 +378,7 @@ struct NativeJobExecution::Impl {
             stage = std::make_shared<s::ShuffleMapStage>(id, input, std::move(parents), 0,
                 *definition.shuffle_id, std::make_shared<Availability>(outputs, definition.execution_stage, domain));
         }
-        domains.emplace(id, std::move(domain));
+        if (prior == domains.end()) domains.emplace(planned.id, domain);
         stages.emplace(id, stage);
         visiting.erase(id);
         return stage;
@@ -686,7 +691,7 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
             const auto current=impl_->outputs->find(stage,manifest->identity.task_id);
             require(current && current->local.identity==manifest->identity,"native broadcast selection is no longer current");
         }
-        const auto &parts=impl_->domains.at(definition.id)->partitions();
+        const auto &parts=impl_->domains.at(definition.execution_stage)->partitions();
         std::vector<BroadcastBuildReceipt> receipts;
         for(size_t i=0;i<parts.size();++i) {
             const auto manifest=selected.find(parts[i].task_id);
@@ -730,7 +735,7 @@ const NativeCompiledStage &NativeJobExecution::Impl::result_for_preparation(
         index->job->action == action, "native Job result preparation outside active scope");
     outputs->require_active();
     const auto &definition = *index->definitions.at(index->job->result_stage);
-    domains.at(definition.id)->matches(*snapshot);
+    domains.at(definition.execution_stage)->matches(*snapshot);
     const auto source = stages.at(definition.id);
     require(source->native_round() && source->latest_info()->completion_time &&
         !source->latest_info()->failure_reason, "native Result Stage has no accepted completed round");

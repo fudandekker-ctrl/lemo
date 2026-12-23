@@ -165,8 +165,16 @@ void attempts() {
 class Domain final : public s::NativeStageDomain {
 public:
     explicit Domain(std::vector<s::NativeExecutionPartition> parts) : parts_(std::move(parts)) {}
-    void validate_binding() const override { if (invalid) throw std::logic_error("snapshot mismatch"); }
-    const std::vector<s::NativeExecutionPartition> &partitions() const override { return parts_; }
+    void validate_binding() const override {
+        ++binding_checks;
+        if (invalid) throw std::logic_error("snapshot mismatch");
+    }
+    const std::vector<s::NativeExecutionPartition> &partitions() const override {
+        ++partition_reads;
+        return parts_;
+    }
+    mutable size_t binding_checks = 0;
+    mutable size_t partition_reads = 0;
     bool invalid = false;
 private:
     const std::vector<s::NativeExecutionPartition> parts_;
@@ -291,6 +299,56 @@ TEST(StageCore, Attempts) {
 
 TEST(StageCore, NativeNodes) {
     native_nodes();
+}
+
+TEST(StageCore, NativeBindingChecksSurviveMetricsRegistration) {
+    auto context = std::make_shared<Context>();
+    auto actual = std::make_shared<Input>(context, 4);
+    auto p = provenance(actual, context);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}, {42, 0}});
+    bool invalidate = false;
+    unsigned registrations = 0;
+    p.make_registered_metrics = [&, make = p.make_registered_metrics] {
+        ++registrations;
+        auto metrics = make();
+        if (invalidate) domain->invalid = true;
+        return metrics;
+    };
+    auto input = std::make_shared<s::NativeStageInput>(p, domain);
+    EXPECT_EQ(input->num_partitions(), 2);
+    EXPECT_EQ(input->num_partitions(), 2);
+    const auto checks = domain->binding_checks;
+    auto map = std::make_shared<s::ShuffleMapStage>(41, input, std::vector<s::Stage::Ptr>{},
+        9, 79, std::make_shared<Availability>());
+    EXPECT_EQ(map->num_tasks, 2);
+    EXPECT_EQ(domain->binding_checks, checks + 1);
+    const auto initial = map->latest_info();
+    domain->invalid = true;
+    rejects([&] { input->num_partitions(); }, "snapshot mismatch");
+    rejects([&] { map->observe_native_attempt(1, 2); }, "snapshot mismatch");
+    rejects([&] { s::StageInfo::from_stage(*map, 0, 2, {}, {}, 7); }, "snapshot mismatch");
+    EXPECT_EQ(registrations, 0u);
+    EXPECT_FALSE(map->native_round());
+    EXPECT_EQ(map->latest_info(), initial);
+
+    domain->invalid = false;
+    map->observe_native_attempt(1, 2);
+    const auto first = map->latest_info();
+    invalidate = true;
+    rejects([&] { map->observe_native_attempt(2, 1); }, "snapshot mismatch");
+    EXPECT_EQ(registrations, 2u);
+    EXPECT_EQ(map->native_round(), 1u);
+    EXPECT_EQ(map->latest_info(), first);
+
+    domain->invalid = false;
+    invalidate = false;
+    map->observe_native_attempt(2, 1);
+    EXPECT_EQ(registrations, 3u);
+    EXPECT_EQ(map->native_round(), 2u);
+    EXPECT_NE(map->latest_info()->task_metrics, first->task_metrics);
+    EXPECT_EQ(map->latest_info()->num_tasks, 1);
+    EXPECT_EQ(map->latest_info()->shuffle_dep_id, 79);
+    EXPECT_EQ(domain->partition_reads, 1u);
 }
 
 int main(int argc, char **argv) {

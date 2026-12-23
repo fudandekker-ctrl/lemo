@@ -53,6 +53,17 @@ NativeStageProvenance freeze_provenance(NativeStageProvenance value) {
         throw std::invalid_argument("Native Stage root provenance mismatch");
     return value;
 }
+int32_t checked_partition_count(const std::shared_ptr<const NativeStageDomain> &domain) {
+    if (!domain) throw std::invalid_argument("Native Stage has null domain");
+    domain->validate_binding();
+    const auto &parts = domain->partitions();
+    const auto size = count(parts.size());
+    std::unordered_set<uint32_t> ids;
+    ids.reserve(parts.size());
+    for (const auto &part : parts) if (!ids.insert(part.task_id).second)
+        throw std::invalid_argument("Native Stage has duplicate Task identity");
+    return size;
+}
 const NativeStageInput &native(const std::shared_ptr<const NativeStageInput> &input) {
     if (!input) throw std::invalid_argument("Native Stage has null input");
     return *input;
@@ -64,15 +75,11 @@ void validate_indices(const std::vector<int32_t> &indices, int32_t size) {
 }
 }
 NativeStageInput::NativeStageInput(NativeStageProvenance provenance, std::shared_ptr<const NativeStageDomain> domain)
-    : provenance_(freeze_provenance(std::move(provenance))), domain_(std::move(domain)) { num_partitions(); }
+    : provenance_(freeze_provenance(std::move(provenance))), domain_(std::move(domain)),
+      partition_count_(checked_partition_count(domain_)) {}
 int32_t NativeStageInput::num_partitions() const {
-    if (!domain_) throw std::invalid_argument("Native Stage has null domain");
     domain_->validate_binding();
-    const auto &parts = domain_->partitions();
-    std::unordered_set<uint32_t> ids;
-    for (const auto &part : parts) if (!ids.insert(part.task_id).second)
-        throw std::invalid_argument("Native Stage has duplicate Task identity");
-    return count(parts.size());
+    return partition_count_;
 }
 std::shared_ptr<executor::TaskMetrics> NativeStageInput::make_registered_metrics() const {
     auto metrics = provenance_.make_registered_metrics();
@@ -111,7 +118,8 @@ int32_t Stage::get_next_attempt_id() const {
 void Stage::observe_native_attempt(uint64_t round, int32_t compute, StageInfo::LocalityPreferences preferences) {
     const auto *input = native_input();
     if (!input) throw std::logic_error("RDD Stage cannot observe native attempts");
-    input->num_partitions();
+    // Reject a stale domain before creating any new accumulator registrations.
+    input->domain()->validate_binding();
     if (!round || (native_round_ && round <= *native_round_)) throw std::invalid_argument("Native Stage round must advance");
     if (compute < 0 || compute > num_tasks) throw std::invalid_argument("Native Stage compute count outside task domain");
     auto metrics = input->make_registered_metrics();
@@ -160,7 +168,7 @@ ShuffleMapStage::ShuffleMapStage(int32_t id, std::shared_ptr<rdd::RDDNode> rdd, 
 ShuffleMapStage::ShuffleMapStage(int32_t id, std::shared_ptr<const NativeStageInput> input,
     std::vector<Ptr> parents, int32_t first_job_id, int32_t shuffle_id,
     std::shared_ptr<const NativeStageOutputAvailability> availability)
-    : Stage(id, input, native(input).num_partitions(), std::move(parents), first_job_id, shuffle_id),
+    : Stage(id, input, native(input).partition_count_, std::move(parents), first_job_id, shuffle_id),
       outputs_(NativeOutputs{shuffle_id, std::move(availability)}) {
     if (shuffle_id < 0 || !std::get<NativeOutputs>(outputs_).availability)
         throw std::invalid_argument("Native ShuffleMapStage requires source shuffle and output view");
