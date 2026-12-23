@@ -1,3 +1,4 @@
+#include "allocation_fault.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/task_metrics.hpp"
@@ -6,39 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
-#include <cstdlib>
-#include <new>
 #include <iostream>
 #include <set>
 #include <thread>
 #include <vector>
-// Test-only allocation faults exercise the real initialization/clone failure
-// boundary without adding injectable behavior to the production property type.
-namespace allocation_fault {
-thread_local int remaining = -1;
-class Scope {
-public:
-    explicit Scope(int successful_allocations) : previous_(remaining) { remaining = successful_allocations; }
-    ~Scope() { remaining = previous_; }
-private:
-    int previous_;
-};
-}
-void *operator new(std::size_t bytes) {
-    if (allocation_fault::remaining == 0) {
-        allocation_fault::remaining = -1;
-        throw std::bad_alloc();
-    }
-    if (allocation_fault::remaining > 0) --allocation_fault::remaining;
-    if (auto *value = std::malloc(bytes ? bytes : 1)) return value;
-    throw std::bad_alloc();
-}
-void *operator new[](std::size_t bytes) { return ::operator new(bytes); }
-void operator delete(void *value) noexcept { std::free(value); }
-void operator delete[](void *value) noexcept { std::free(value); }
-void operator delete(void *value, std::size_t) noexcept { std::free(value); }
-void operator delete[](void *value, std::size_t) noexcept { std::free(value); }
-
 namespace {
 using namespace lemo;
 namespace u = lemo::util;

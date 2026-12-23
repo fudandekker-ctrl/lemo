@@ -299,11 +299,17 @@ struct NativeJobExecution::Impl {
     // Sources sharing an execution Stage have one frozen Task domain.
     // Their Stage objects, provenance and observed rounds remain independent.
     std::map<uint32_t, std::shared_ptr<const Domain>> domains;
-    std::map<int32_t, std::set<int32_t>> job_stages;
-    std::map<int32_t, s::ActiveJob::Ptr> jobs;
+    struct Registration {
+        explicit Registration(const s::ActiveJob::Ptr &value) : job(value) {}
+        s::ActiveJob::Ptr job;
+        // job owns the final Stage and its immutable chain of parents.
+        std::vector<s::Stage *> members;
+    };
+    std::map<int32_t, Registration> jobs;
     s::ActiveJob::Ptr result_job;
-    std::map<int32_t,s::ActiveJob::Ptr> broadcast_jobs;
-    std::map<int32_t,s::ActiveJob::Ptr> preparation_jobs;
+    using JobsByStage = std::map<int32_t, s::ActiveJob::Ptr>;
+    JobsByStage broadcast_jobs;
+    JobsByStage preparation_jobs;
     int32_t next_broadcast_job_id = 1;
     std::shared_ptr<const Materialization> prepared;
     std::shared_ptr<const ExecutionPlanSnapshot> prepared_definition;
@@ -383,29 +389,37 @@ struct NativeJobExecution::Impl {
         visiting.erase(id);
         return stage;
     }
-    void register_job(const s::ActiveJob::Ptr &job) {
-        // Spark DAGScheduler.updateJobIdStageIdMaps: visit actual parents once
-        // per Job, retaining the original Stage identity and shared membership.
-        std::vector<s::Stage::Ptr> pending{job->final_stage};
-        while (!pending.empty()) {
-            auto stage = std::move(pending.back()); pending.pop_back();
-            if (!stage->job_ids.insert(job->job_id).second) continue;
-            job_stages[job->job_id].insert(stage->id);
-            pending.insert(pending.end(), stage->parents.begin(), stage->parents.end());
+    void register_job(const s::ActiveJob::Ptr &job, JobsByStage *by_stage = nullptr) {
+        const auto [entry, inserted] = jobs.try_emplace(job->job_id, job);
+        require(inserted, "native Job already registered");
+        auto &members = entry->second.members;
+        try {
+            // Spark updateJobIdStageIdMaps: visit each original Stage once per Job.
+            // Record it before mutating job_ids so rollback never needs to allocate.
+            const auto add = [&](s::Stage *stage) {
+                members.push_back(stage);
+                if (!stage->job_ids.insert(job->job_id).second) members.pop_back();
+            };
+            add(job->final_stage.get());
+            for (size_t i = 0; i < members.size(); ++i)
+                for (const auto &parent : members[i]->parents) add(parent.get());
+            if (auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)) result->set_active_job(job);
+            else if (auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage)) map->add_active_job(job);
+            else throw std::logic_error("native Job has an unsupported final Stage");
+            if (by_stage) require(by_stage->emplace(job->final_stage->id, job).second,
+                "native Stage already has a registered Job");
+        } catch (...) {
+            unlink(job);
+            throw;
         }
-        jobs.emplace(job->job_id, job);
-        if (auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)) result->set_active_job(job);
-        else if (auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage)) map->add_active_job(job);
-        else throw std::logic_error("native Job has an unsupported final Stage");
     }
     void unlink(const s::ActiveJob::Ptr &job) noexcept {
-        // Also covers an allocation failure between inserting a membership and
-        // recording it in job_stages. Never erase another Job's membership.
-        for (auto &entry : stages) entry.second->job_ids.erase(job->job_id);
-        job_stages.erase(job->job_id);
-        jobs.erase(job->job_id);
+        const auto entry = jobs.find(job->job_id);
+        if (entry == jobs.end() || entry->second.job != job) return;
+        for (auto *stage : entry->second.members) stage->job_ids.erase(job->job_id);
         if (auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)) result->remove_active_job();
         else if (auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage)) map->remove_active_job(job);
+        jobs.erase(entry);
     }
 };
 
@@ -496,7 +510,7 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         const auto &job = entry.second;
         const auto registered = impl_->jobs.find(job->job_id);
         const auto stage = impl_->stages.find(entry.first);
-        require(registered != impl_->jobs.end() && registered->second == job &&
+        require(registered != impl_->jobs.end() && registered->second.job == job &&
             stage != impl_->stages.end() && stage->second == job->final_stage &&
             impl_->index->definitions.at(entry.first)->broadcast,
             "native graph replacement has a foreign active Broadcast Job");
@@ -621,8 +635,7 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
             auto job = std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++, source, source->call_site,
                 std::make_shared<LoggingListener>(impl_->log, impl_->initial->query()), nullptr,
                 compilation.properties ? compilation.properties->clone() : nullptr);
-            try { impl_->register_job(job); impl_->preparation_jobs.emplace(definition.id, job); }
-            catch (...) { impl_->unlink(job); throw; }
+            impl_->register_job(job, &impl_->preparation_jobs);
             impl_->event("native_exchange_job_registered");
         }
         if(definition.broadcast && !impl_->broadcast_jobs.count(definition.id)) {
@@ -630,8 +643,7 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
             auto job=std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++,source,source->call_site,
                 std::make_shared<BroadcastBuildListener>(impl_->log,impl_->initial->query()),nullptr,
                 compilation.properties?compilation.properties->clone():nullptr);
-            try { impl_->register_job(job);impl_->broadcast_jobs.emplace(definition.id,job); }
-            catch (...) { impl_->unlink(job);throw; }
+            impl_->register_job(job, &impl_->broadcast_jobs);
             impl_->event("native_broadcast_job_registered");
         }
     }
@@ -645,8 +657,7 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
     auto final = impl_->stages.at(result.id);
     auto job = std::make_shared<s::ActiveJob>(0, final, final->call_site, std::move(listener), nullptr,
         compilation.properties ? compilation.properties->clone() : nullptr);
-    try { impl_->register_job(job); }
-    catch (...) { impl_->unlink(job); throw; }
+    impl_->register_job(job);
     impl_->result_job = job;
     impl_->event("native_job_registered");
     if (compilation.registered) {
@@ -884,7 +895,7 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     // The owner has detached the scheduler. Unlink every remaining Job before
     // calling arbitrary failure observers, including after partial registration.
     while (!impl_->jobs.empty()) {
-        auto job = impl_->jobs.begin()->second;
+        auto job = impl_->jobs.begin()->second.job;
         impl_->unlink(job);
         if (error && !impl_->publication) {
             try { job->listener->job_failed(error); }
@@ -898,7 +909,6 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     impl_->result_observer.reset();
     impl_->broadcast_jobs.clear();
     impl_->preparation_jobs.clear();
-    impl_->job_stages.clear();
     impl_->prepared_results.clear(); impl_->prepared.reset(); impl_->prepared_definition.reset();
     impl_->event(error ? "native_job_closed_failure" : "native_job_closed");
     // External Job/Stage references retain their immutable provenance/parents.

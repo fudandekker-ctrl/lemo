@@ -1,5 +1,6 @@
 #include "../src/query/adaptive_installation.hpp"
 #include <tuple>
+#include "allocation_fault.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
@@ -12,6 +13,8 @@
 #include "../../../../../tests/scheduler_backend_fixture.hpp"
 #include <atomic>
 #include <future>
+#include <optional>
+#include <unordered_set>
 #include <thread>
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/master/dag_scheduler.hpp"
@@ -977,6 +980,78 @@ TEST(NativeJob, AdaptiveAdmissionLooksUpEachVariantOnceAndChecksEveryTask) {
         EXPECT_EQ(lookups, (std::vector<uint32_t>{0, 1}));
         EXPECT_EQ(checked, (std::vector<uint32_t>{0, 1, 2, 3}));
     }
+}
+
+TEST(NativeJob, RegistrationRollsBackPartialMembershipAndPreservesSharedAncestors) {
+    // Sweep allocations after listener construction through registration. Each
+    // failure gets a fresh graph so container capacity never masks a boundary.
+    for (int budget = 0; budget < 128; ++budget) {
+        SCOPED_TRACE(budget);
+        std::optional<allocation_fault::Scope> fault;
+        Fixture f(false);
+        f.owner->close({});
+        auto &sources = f.compilation->stages;
+        auto branch = sources.front();
+        branch.id = 12;
+        branch.shuffle_id = 80;
+        branch.parents = {10};
+        sources.back().parents.push_back(branch.id);
+        sources.push_back(branch);
+        bool inject = true;
+        f.compilation->make_listener = [&, make = f.compilation->make_listener] {
+            auto listener = make();
+            if (inject) fault.emplace(budget);
+            return listener;
+        };
+        f.compilation->registered = [&, registered = f.compilation->registered](const auto &job) {
+            fault.reset();
+            registered(job);
+        };
+        f.owner = std::make_unique<NativeJobExecution>(f.compilation, f.snapshot, f.outputs, AsyncLogFile{});
+        f.owner->before_begin(f.snapshot, 0, 1, {2, 5});
+        f.select(0, 2);
+        f.select(0, 5);
+        f.outputs->commit(0, 1);
+        f.owner->stage_completed(0, 1);
+        bool failed = false;
+        try {
+            f.owner->before_begin(f.snapshot, 1, 1, {2, 5});
+        } catch (const std::bad_alloc &) {
+            fault.reset();
+            failed = true;
+            ASSERT_FALSE(f.owner->job());
+            ASSERT_EQ(f.state->registrations, 0u);
+            inject = false;
+            f.owner->before_begin(f.snapshot, 1, 2, {2, 5});
+        }
+        ASSERT_FALSE(fault);
+        const auto job = f.owner->job();
+        ASSERT_TRUE(job);
+        ASSERT_EQ(f.state->registrations, 1u);
+        const auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->active_job(), job);
+        ASSERT_EQ(result->parents.size(), 2u);
+        const auto &ancestor = result->parents.front();
+        const auto &other = result->parents.back();
+        ASSERT_EQ(other->parents.size(), 1u);
+        ASSERT_EQ(other->parents.front(), ancestor);
+        EXPECT_EQ(result->job_ids.count(job->job_id), 1u);
+        EXPECT_EQ(ancestor->job_ids.count(job->job_id), 1u);
+        EXPECT_EQ(other->job_ids.count(job->job_id), 1u);
+        // Stand in for a second Job retaining only the common ancestor.
+        ancestor->job_ids.insert(73);
+        f.owner->close({});
+        EXPECT_FALSE(result->active_job());
+        EXPECT_TRUE(result->job_ids.empty());
+        EXPECT_TRUE(other->job_ids.empty());
+        EXPECT_EQ(ancestor->job_ids, std::unordered_set<int32_t>{73});
+        if (!failed) {
+            EXPECT_GT(budget, 0);
+            return;
+        }
+    }
+    FAIL() << "registration never completed within the allocation sweep";
 }
 
 TEST(NativeJob, SharedStagePreservesSourceOrderAndFencesTheWholeRound) {
