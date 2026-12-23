@@ -3512,6 +3512,50 @@ TEST(QueryStage, LogicalStageStrategy) {
     host.close();
 }
 
+namespace {
+using Review = lemo::execution::adaptive::BroadcastReview;
+using Evidence = lemo::execution::adaptive::LateProbeEvidence;
+struct LateProbeCase {
+    const char *name;
+    std::vector<uint64_t> probe, build;
+    Review expected;
+    void (*change)(Evidence &) = nullptr;
+};
+class LateProbeReview : public ::testing::TestWithParam<LateProbeCase> {};
+TEST_P(LateProbeReview, Decision) {
+    const auto &test = GetParam();
+    Evidence evidence;
+    evidence.optional_left_outer_build_right = evidence.adaptive_broadcast = true;
+    evidence.dynamic_selection = evidence.build_published = true;
+    if (test.change) test.change(evidence);
+    lemo::MapOutputStatistics probe(1, test.probe), build(2, test.build);
+    EXPECT_EQ(review_late_probe(evidence, &probe, &build, 0.5), test.expected);
+}
+INSTANTIATE_TEST_SUITE_P(Adaptive, LateProbeReview, ::testing::Values(
+    LateProbeCase{"Sparse", {0,0,1}, {1,0}, Review::WouldReject},
+    LateProbeCase{"EqualThreshold", {0,1}, {1,1}, Review::Keep},
+    LateProbeCase{"Dense", {1,1}, {1,1}, Review::Keep},
+    LateProbeCase{"BothSparse", {0,0,1}, {0,1,0}, Review::Keep},
+    LateProbeCase{"Empty", {}, {1}, Review::Keep},
+    LateProbeCase{"ZeroProbe", {0,0,0}, {1}, Review::Keep},
+    LateProbeCase{"ZeroBuild", {0,0,1}, {0}, Review::Keep},
+    LateProbeCase{"Disabled", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.adaptive_broadcast=false; }},
+    LateProbeCase{"RuleExcluded", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.dynamic_selection=false; }},
+    LateProbeCase{"Hint", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.explicit_strategy=true; }},
+    LateProbeCase{"OtherStrategy", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.alternative_strategy=true; }},
+    LateProbeCase{"OtherPlan", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.optional_left_outer_build_right=false; }},
+    LateProbeCase{"Published", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.probe_published=true; }},
+    LateProbeCase{"BuildPending", {0,0,1}, {1}, Review::Skip, [](Evidence &e){ e.build_published=false; }}
+), [](const ::testing::TestParamInfo<LateProbeCase> &info){ return info.param.name; });
+TEST(QueryStage, MissingOrSharedBroadcastInput) {
+    Evidence eligible{true,true,true,false,false,false,true};
+    lemo::MapOutputStatistics probe(1,{0,0,1}), alias(1,{1});
+    EXPECT_EQ(review_late_probe(eligible,nullptr,&alias,0.5),Review::Skip);
+    EXPECT_EQ(review_late_probe(eligible,&probe,nullptr,0.5),Review::Skip);
+    EXPECT_EQ(review_late_probe(eligible,&probe,&alias,0.5),Review::Skip);
+}
+}
+
 TEST(QueryStage, DynamicJoinSelection) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](lemo::execution::PlanningOwnerAccess &) {

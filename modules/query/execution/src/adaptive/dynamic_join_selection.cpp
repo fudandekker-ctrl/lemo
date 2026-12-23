@@ -32,12 +32,30 @@ std::shared_ptr<const MapOutputStatistics> published_map_stats(const c::LogicalP
         : PlanningBorrow<const ShuffleQueryStageExec>{};
     return stage && stage->is_materialized() ? stage->map_stats() : nullptr;
 }
+size_t nonempty_buckets(const MapOutputStatistics &stats) {
+    const auto &bytes = stats.bytes_by_partition_id();
+    return std::count_if(bytes.begin(), bytes.end(), [](uint64_t size) { return size > 0; });
+}
+bool sparse(size_t nonempty, size_t total, double threshold) {
+    return total && nonempty && static_cast<double>(nonempty) / total < threshold;
+}
+}
+BroadcastReview review_late_probe(const LateProbeEvidence &evidence, const MapOutputStatistics *probe,
+        const MapOutputStatistics *build, double threshold) {
+    if (!evidence.optional_left_outer_build_right || !evidence.adaptive_broadcast ||
+        !evidence.dynamic_selection || evidence.explicit_strategy || evidence.alternative_strategy ||
+        evidence.probe_published || !evidence.build_published || !probe || !build ||
+        probe->shuffle_id() == build->shuffle_id()) return BroadcastReview::Skip;
+    const auto left = nonempty_buckets(*probe), right = nonempty_buckets(*build);
+    // For LeftOuter the sparse build branch takes precedence over the probe.
+    if (!right || sparse(right, build->bytes_by_partition_id().size(), threshold))
+        return BroadcastReview::Keep;
+    return sparse(left, probe->bytes_by_partition_id().size(), threshold)
+        ? BroadcastReview::WouldReject : BroadcastReview::Keep;
 }
 bool DynamicJoinSelection::has_many_empty_partitions(const MapOutputStatistics &stats) const {
-    const auto &bytes = stats.bytes_by_partition_id();
-    const auto non_zero = std::count_if(bytes.begin(), bytes.end(), [](uint64_t size) { return size > 0; });
-    return !bytes.empty() && non_zero > 0 &&
-        static_cast<double>(non_zero) / bytes.size() < conf()->non_empty_partition_ratio_for_broadcast_join();
+    return sparse(nonempty_buckets(stats), stats.bytes_by_partition_id().size(),
+        conf()->non_empty_partition_ratio_for_broadcast_join());
 }
 bool DynamicJoinSelection::prefer_shuffled_hash_join(const MapOutputStatistics &stats) const {
     const auto maximum = conf()->adaptive_max_shuffled_hash_join_local_map_threshold();

@@ -22,6 +22,21 @@
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
 namespace lemo::execution::adaptive {
+// Observation only. The caller must prove the candidate and selected input
+// identities before supplying the original per-bucket byte vectors.
+enum class BroadcastReview { Skip, Keep, WouldReject };
+struct LateProbeEvidence {
+    bool optional_left_outer_build_right = false;
+    bool adaptive_broadcast = false;
+    bool dynamic_selection = false;
+    bool explicit_strategy = false;
+    bool alternative_strategy = false;
+    bool probe_published = false;
+    bool build_published = false;
+};
+BroadcastReview review_late_probe(const LateProbeEvidence &, const MapOutputStatistics *probe,
+    const MapOutputStatistics *build, double threshold);
+
 class DynamicJoinSelection final : public catalyst::Rule<catalyst::LogicalPlan> {
     using Defaults = catalyst::ExtractEquiJoinKeys::DefaultLiteralFactory;
     using StoredDefaults = catalyst::FieldCodec<Defaults>::Stored;

@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -789,6 +789,50 @@
 **核对边界。** 右先两例在原生提案中核对两侧物化快照，到取出回执、交给规划器前仍只有右侧统计可见。结果提交时，三个场景均已发布两侧统计。另对右先提案副本替换当前左侧快照并增加代次，[生产准入检查](../../modules/query/runtime/master/src/recovery/execution_context.cpp)在调用许可回调前拒绝过期来源。真实查询继续使用原始快照。未模拟真实丢块或安装中失效。
 
 [上游依据和差异](#d10-wait)沿用 Spark 4.0.1 的已发布统计语义，本地额外验证原生准入回执。与 D10-08 的历史请求分开，受控样本不能反推其候选生成时刻。Release 共享运行 `20261222T144658Z-c16ac3c3` 覆盖三个新入口及原降级和投影场景。按表中顺序独立运行 `20261222T144819Z-282c4ead`、`20261222T144823Z-446d7bdf`、`20261222T144826Z-ab411467` 均通过。保留 A03、重规划和执行路径，无新增参数。
+
+<a id="d10-precommit"></a>
+### D10-10 广播候选安装前复核 · 设计与验证边界
+
+**建议先只记录复核判断，保持现有准入结果。** [D10-09](#d10-order-test) 已证明原生输入快照和规划器可见统计存在时间差，尚未证明拒绝这类广播能加速查询。目标是在不等待、不发布排队事件、不新增用户参数的前提下，识别因探测侧统计晚到而可能多做的广播。目前仅在[受控测试](#d10-review-test)中调用只读判断，生产未启用，A03、A11、A15、A17 与默认行为均不变。
+
+**最小范围。** 仅考虑 A03 开启、动态 Join 规则生效、无显式策略提示的单个等值左外连接。已安装计划必须能继续使用原有的双 Hash Shuffle，新候选只增加可选的右侧广播并改变该 Join 的消费方式。两侧必须各自唯一对应原始 Shuffle，且能证明生成候选时右侧统计已发布、左侧未发布。初始或必要广播、复用或共享输入、倾斜拆分、读分区改写、其他同时发生的计划变化，以及无法确认来源或规则状态的情况均走现有路径。不得只凭计划中出现 Broadcast 节点或阶段编号推断资格。
+
+**复核位置与状态。**
+
+1. 生成候选时，仅为当前候选保留规则实际看到的两侧统计可见性与输入绑定。关联查询、原计划版本、候选身份、Exchange、生产阶段和输出端口。不能从安装时的完成顺序倒推。拒绝、安装、失效或查询结束时随候选释放。
+2. [协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)调用 `prepare_source_revision` 时，[原生准入](../../modules/query/runtime/master/src/recovery/execution_context.cpp)已提供选中快照一致性检查。建议在提交前的 `validate_source_revision` 路径内，原有校验通过后只读复核一次。使用同一提案的两侧快照，核对代次、选中 Attempt、端口和原始桶域，沿用[按桶统计口径](../../modules/query/integration/src/aqe_observer/common.cpp)。不得另取最新快照拼接，不读文件、不发 RPC、不消费规划事件。
+3. [原生驱动](../../modules/query/integration/src/native_coalesced_revision.cpp)在安装后的 `finish` 也调用 `validate_prepared`。必须把策略判断与该共用函数分开，提交后不再改变决定。复核不构造新计划，也不调用第二次优化器。后续若允许实际拒绝，只能在提交前走现有拒绝回执，保留原计划，交还规划器处理队列。正常校验失败、过期、取消和执行错误仍走原处理，不能当成可忽略的统计缺失。
+
+| 已通过原校验时的输入 | 观测结论 | 若后续获准启用 |
+|---|---|---|
+| 左侧统计晚到且稀疏，右侧有非空桶且不稀疏，其余资格均满足 | 记录建议拒绝及两侧桶数 | 仅拒绝当前可选广播 |
+| 左侧不稀疏、两侧都稀疏、等于门槛、空桶域或任一侧全零 | 不建议拒绝 | 维持原准入 |
+| 未到齐、无法唯一绑定、无选中 Map 或超出支持范围 | 跳过并记录原因 | 不等待，维持原准入 |
+
+稀疏沿用 [DynamicJoinSelection](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp) 的严格条件，非零字节桶数大于零且占比小于本次查询的 A15。提取共用判定，保留右侧自身稀疏时外连接的优先分支。若会触发其他策略偏好则跳过。与 [Spark 4.0.1](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala#L51-L86) 的差异是拟在 Lemo 原生安装前多看一次已选中、尚未发布的输入统计。上游的[完成事件处理](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L307-L355)和[顺序测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L696-L716)没有提供这一准入步骤。
+
+**验证与停止条件。**
+
+- [D10-11](#d10-review-test) 已完成固定顺序的只读验证。运行观测前还需证明生产候选资格，并单独核对失败事件、取消及拒绝后不会反复提出同一候选。若无法可靠绑定两侧或区分可选广播，到此停止。
+- 若进入运行观测，用现有诊断链路关联候选生成、准入、建议和实际回执。分开记录策略建议、Worker 能力拒绝和版本失效。不能将策略拒绝归入当前通用的 `worker-capability-rejected`。统计可复核次数、错判和额外处理时间。此处已发生原生编译，不把编译成本计入可节省量。
+- 只有观测成立且另行确认改变准入后，才做行为对照。保持 A03 开启，比较仅复核行为不同的版本。使用[本地双 Worker 入口](../testing/runner.md#物化后广播-join-对照)，分别测试固定 16 桶稀疏、密集小表和大表、默认分区及合并，交换版本顺序。核对完整结果、广播构建、读取、回退和尾延迟。沿用 D10 初筛，稀疏组请求中位数至少下降 10% 且四次至少三次更快，再反序复核。建议密集及默认组中位数回退不超过 5%。未达标、未实际改变选型、出现重复候选或恢复异常，均保留现状。不能以减少广播次数替代请求收益。
+
+<a id="d10-review-test"></a>
+### D10-11 广播安装前只读复核 · 受控验证通过
+
+[只读函数](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)与现有规则共用 [Spark 4.0.1 的稀疏判定](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala#L35-L86)。[单测](../../modules/query/execution/tests/query_stage_test.cpp)覆盖稀疏、密集、等于门槛、双稀疏、空域和全零，并验证缺失或相同 Shuffle、规则关闭、提示、其他策略及发布顺序不符时跳过。
+
+[D10-09 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)仅在原计划无广播、待安装提案新增广播且原校验通过时复核。按提案绑定的两份快照和生产端口还原原始桶，核对右侧已发布统计，确认左侧在复核前后均未发布。建议只用于测试断言，不参与回执。
+
+| 双 Worker 固定顺序 | 只读建议 | 实际结果 |
+|---|---|---|
+| 探测侧先完成 | 无广播提案，未调用 | 保留 Shuffle |
+| 构建侧先完成，接受 | 建议拒绝一次 | 安装广播 |
+| 构建侧先完成，注入拒绝 | 建议拒绝一次 | 拒绝后保留 Shuffle，后续非广播修订不再复核 |
+
+本地 Release `20261223T075606Z-135da02b` 通过 49 个单测和 5 个双 Worker 场景，含广播降级及投影探测侧对照。三种固定顺序均与 DuckDB 双向 `EXCEPT ALL` 对齐。首轮 `20261223T074638Z-3777d5ed` 在拒绝后误检查后续修订，收紧到新增广播后通过。
+
+**下一步**是核实如何从规划器证明单个可选左外连接、规则状态和无显式提示。当前这些前提部分来自固定夹具。尚未验证生产资格识别、取消或强制过期，也未接入线上诊断或改变准入，不能据此推断性能收益。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

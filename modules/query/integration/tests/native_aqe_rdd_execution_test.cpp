@@ -33,6 +33,7 @@
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/dynamic_join_selection.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/planning_heap.hpp"
@@ -2106,6 +2107,7 @@ struct BroadcastInputOrder {
     bool build_first;
     std::atomic<bool> first_completed{false};
     e::PlanningObjectIdentity candidate;
+    std::optional<e::adaptive::BroadcastReview> review;
     bool pending=false, checked_prepare=false, checked_stale=false, checked_receipt=false, checked_result=false;
     BroadcastInputOrder(uint32_t left,uint32_t right,bool right_first)
         : probe(left),build(right),build_first(right_first) {}
@@ -2195,6 +2197,21 @@ public:
                 order->first_completed.store(true);
             }
             check_visibility(!first && !order->build_first,!first && order->build_first);
+            if (broadcast) {
+                // The second event is queued but has not advanced the planning owner.
+                // These fixtures issue a single unhinted join with dynamic selection enabled.
+                const auto conf=plan->context()->session()->sql_conf();
+                evidence_.adaptive_broadcast=conf->adaptive_auto_broadcast_join_threshold().value_or(
+                    conf->auto_broadcast_join_threshold())>=0;
+                evidence_.dynamic_selection=true;
+                evidence_.alternative_strategy=conf->adaptive_max_shuffled_hash_join_local_map_threshold()>0;
+                evidence_.probe_published=access.borrow(probe_)->is_materialized();
+                evidence_.build_published=access.borrow(build_)->is_materialized();
+                evidence_.optional_left_outer_build_right=candidate->exists([&](const auto &node) {
+                    auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+                    return join && join->build_side()==c::BuildRight && access.cast<const c::LeftOuter>(join->join_type());
+                });
+            }
         }
         if(stage!=facts_->result_stage)facts_->generations.push_back(source);
         if(facts_->submitted) {
@@ -2453,6 +2470,44 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        const auto has_broadcast=[](const auto &snapshot) {
+            for (const auto &stage:snapshot->plan().stages)
+                for (const auto &exchange:stage.exchanges)
+                    if (exchange.kind==ExchangeKind::Broadcast) return true;
+            return false;
+        };
+        const bool review=facts_->order && facts_->order->build_first &&
+            pending_graph_==proposed && !has_broadcast(base) && has_broadcast(proposed);
+        if (review) {
+            const auto &order=facts_->order;
+            if (!next_->validate_prepared(access,controller,base,proposed)) return false;
+            // Observe only after the production admission checks and before the
+            // fixture injects rejection. Never use the observation as a receipt.
+            check(!order->review && order->checked_stale &&
+                access.matches_identity(order->candidate,controller->provisional_replan_plan()),
+                "late probe review must run once on the original proposal");
+            check_visibility(false,true);
+            const auto stats=[&](const auto &root,const auto &snapshot) {
+                const auto binding=controller->registry()->binding_for(access.borrow(root)->shuffle());
+                const auto &source=snapshot->statistics;
+                check(source.query_id==base->query() && source.plan_sha256==base->sha256() &&
+                    source.stage_id==binding.producer_stage && snapshot->generation && !source.selected.empty(),
+                    "review lost selected shuffle identity");
+                std::vector<uint64_t> bytes;
+                for (uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                    bytes.push_back(source.port_partitions.at({binding.output_port,bucket}).stored_bytes);
+                return MapOutputStatistics(binding.shuffle_id,std::move(bytes));
+            };
+            // prepare() verified both snapshots against the exact proposal.
+            const auto probe=stats(probe_,facts_->generations.back());
+            const auto build=stats(build_,facts_->generations.front());
+            const auto published=access.borrow(build_)->map_stats();
+            check(build.bytes_by_partition_id()==published->bytes_by_partition_id() &&
+                build.shuffle_id()==published->shuffle_id(),"review changed the published build domain");
+            order->review=e::adaptive::review_late_probe(evidence_,&probe,&build,
+                controller->context()->session()->sql_conf()->non_empty_partition_ratio_for_broadcast_join());
+            check_visibility(false,true);
+        }
         if (facts_->reject_skew_join && std::any_of(proposed->plan().stages.begin(),proposed->plan().stages.end(),
                 [](const auto &stage) { return stage.native_fragment && stage.native_fragment->format_version==27; })) {
             ++facts_->skew_rejections;
@@ -2476,11 +2531,11 @@ public:
                     return false;
                 }
         }
-        if (facts_->reject_broadcast) for (const auto &stage : proposed->plan().stages)
-            for (const auto &exchange : stage.exchanges) if (exchange.kind==ExchangeKind::Broadcast) {
-                ++facts_->broadcast_rejections;
-                return false;
-            }
+        if (facts_->reject_broadcast && has_broadcast(proposed)) {
+            ++facts_->broadcast_rejections;
+            return false;
+        }
+        if (review) return true; // Already validated before the observation.
         return next_->validate_prepared(access,controller,std::move(base),std::move(proposed));
     }
     void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
@@ -2490,6 +2545,7 @@ public:
         ++facts_->closed;facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
     }
 private:
+    e::adaptive::LateProbeEvidence evidence_;
     e::PlanningRoot<const e::adaptive::ShuffleQueryStageExec> probe_, build_;
     void check_visibility(bool probe,bool build) const {
         auto access=e::CurrentAccess::get();
@@ -4639,6 +4695,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 }),"newly completed Stage must be an installed Broadcast cut");
         }
         if (ordered) {
+            check(mode==probe_first ? !facts->order->review :
+                facts->order->review==e::adaptive::BroadcastReview::WouldReject,
+                "late sparse probe must give the same advice for accepted and rejected broadcasts");
             check(facts->order->checked_prepare && facts->order->checked_result &&
                 facts->order->checked_stale==(mode!=probe_first) &&
                 facts->order->checked_receipt==(mode!=probe_first),"missing ordered broadcast observations");
