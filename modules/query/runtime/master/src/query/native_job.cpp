@@ -115,6 +115,7 @@ public:
         require(planned_.tasks.size() == partitions_.size(), "native Stage domain changed");
     }
     const std::vector<s::NativeExecutionPartition> &partitions() const override { return partitions_; }
+    const PlanStage &planned() const { return planned_; }
     void matches(const ExecutionPlanSnapshot &snapshot) const {
         validate_binding();
         if (&snapshot == snapshot_.get()) return;
@@ -132,34 +133,31 @@ private:
 };
 class Availability final : public s::NativeStageOutputAvailability {
 public:
-    Availability(std::shared_ptr<StageOutputTracker> outputs, uint32_t stage,
-        std::shared_ptr<const Domain> domain) : outputs_(std::move(outputs)), stage_(stage), domain_(std::move(domain)) {}
+    Availability(std::shared_ptr<StageOutputTracker> outputs, std::shared_ptr<const Domain> domain)
+        : outputs_(std::move(outputs)), domain_(std::move(domain)) {}
     void require_active() const override {
-        // Enter the original Shuffle scope, which rejects retirement.
-        // No private liveness flag or cached availability can bypass that owner.
         outputs_->require_active();
         domain_->validate_binding();
     }
     int32_t num_available_outputs() const override {
-        require_active();
-        size_t available = 0;
-        for (const auto &partition : domain_->partitions())
-            if (outputs_->find(stage_, partition.task_id)) ++available;
-        return count(available);
+        return count(outputs_->selected_count(domain_->planned()));
     }
     std::optional<std::vector<int32_t>> find_missing_partitions() const override {
-        require_active();
-        const auto missing = outputs_->missing(stage_);
-        const std::set<uint32_t> ids(missing.begin(), missing.end());
+        const auto &parts = domain_->partitions();
+        const auto available = outputs_->selected_count(domain_->planned());
+        require(available <= parts.size(), "native Shuffle output count outside frozen domain");
+        const auto missing = parts.size() - available;
         std::vector<int32_t> result;
-        for (size_t i = 0; i < domain_->partitions().size(); ++i)
-            if (ids.count(domain_->partitions()[i].task_id)) result.push_back(count(i));
-        require(result.size() == ids.size(), "native Shuffle missing Task outside frozen domain");
+        if (!missing) return result;
+        result.reserve(missing);
+        const auto stage = domain_->planned().id;
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (!available || !outputs_->find(stage, parts[i].task_id)) result.push_back(count(i));
+        require(result.size() == missing, "native Shuffle missing Task outside frozen domain");
         return result;
     }
 private:
     std::shared_ptr<StageOutputTracker> outputs_;
-    uint32_t stage_;
     std::shared_ptr<const Domain> domain_;
 };
 struct BroadcastBuildReceipt {
@@ -390,7 +388,7 @@ struct NativeJobExecution::Impl {
                 [&](const auto &entry) { return entry.id == *definition.exchange && entry.port == definition.output_port; });
             require(exchange != planned.exchanges.end(), "native source Shuffle differs from execution Exchange/port");
             stage = std::make_shared<s::ShuffleMapStage>(id, input, std::move(parents), 0,
-                *definition.shuffle_id, std::make_shared<Availability>(outputs, definition.execution_stage, domain));
+                *definition.shuffle_id, std::make_shared<Availability>(outputs, domain));
         }
         if (prior == domains.end()) domains.emplace(planned.id, domain);
         stages.emplace(id, stage);

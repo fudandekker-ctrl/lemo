@@ -99,6 +99,16 @@ void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifes
 const SelectedStageOutput *StageOutputTracker::find(uint32_t stage, uint32_t task) const {
     return tracker_.selected(stage, task);
 }
+size_t StageOutputTracker::selected_count(const PlanStage &frozen) const {
+    const auto &current = tracker_.stage_definition(frozen.id);
+    // A retained Stage may live in another snapshot. Its dense indices must
+    // still refer to the same ordered Task IDs before using the tracker count.
+    if (&current != &frozen)
+        require(std::equal(current.tasks.begin(), current.tasks.end(), frozen.tasks.begin(), frozen.tasks.end(),
+            [](const PlanTask &a, const PlanTask &b) { return a.id == b.id; }),
+            "native Shuffle output domain differs from frozen Stage");
+    return tracker_.selected_count(frozen.id);
+}
 std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     std::vector<uint32_t> result;
     for (const auto &task : tracker_.stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);

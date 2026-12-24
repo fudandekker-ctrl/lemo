@@ -23,6 +23,7 @@ public:
     void register_selected(SelectedStageOutput output);
     void collect(uint32_t stage, const std::vector<ResultManifest> &results);
     std::vector<uint32_t> missing(uint32_t stage) const;
+    size_t selected_count(const PlanStage &frozen) const;
     void commit(uint32_t stage, uint64_t stage_round = 0);
     bool invalidate(const TaskIdentity &identity);
     std::vector<TaskIdentity> stage_identities(uint32_t stage) const;

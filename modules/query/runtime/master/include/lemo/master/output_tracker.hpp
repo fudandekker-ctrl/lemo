@@ -90,10 +90,12 @@ private:
         const ResultManifest &receipt, const std::vector<std::string> &hashes,
         const std::vector<RemoteFile> *sources, std::vector<size_t> &payload);
     struct StageOutputs {
+        // Only needed for a retained Exchange absent from the current Job.
         std::shared_ptr<const ExecutionPlanSnapshot> definition;
         std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> tasks;
         bool ready = false;
     };
+    const StageOutputs &selections(uint32_t stage) const;
     std::string query_;
     MaterializationState materializations_;
     std::map<uint32_t, StageOutputs> stages_;

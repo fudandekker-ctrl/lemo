@@ -69,6 +69,12 @@ const NativeStageInput &native(const std::shared_ptr<const NativeStageInput> &in
     return *input;
 }
 void validate_indices(const std::vector<int32_t> &indices, int32_t size) {
+    // Strictly increasing indices need no auxiliary set. Arbitrary orders
+    // are also legal, provided every index is unique and in range.
+    if (indices.empty()) return;
+    if (indices.front() >= 0 && indices.back() < size &&
+        std::adjacent_find(indices.begin(), indices.end(), [](int32_t a, int32_t b) { return a >= b; }) == indices.end())
+        return;
     std::unordered_set<int32_t> seen;
     for (auto index : indices) if (index < 0 || index >= size || !seen.insert(index).second)
         throw std::invalid_argument("Native Stage execution partition outside unique dense domain");
@@ -209,7 +215,7 @@ std::vector<int32_t> ShuffleMapStage::find_missing_partitions() const {
         if (!rdd_output.tracker || !rdd_output.dependency) throw std::logic_error("ShuffleMapStage needs real tracker and dependency");
         missing = rdd_output.tracker->find_missing_partitions(rdd_output.dependency->shuffle_id());
     }
-    if (missing) return *missing;
+    if (missing) return std::move(*missing);
     std::vector<int32_t> all(num_partitions);std::iota(all.begin(), all.end(), 0);return all;
 }
 ActiveJob::ActiveJob(int32_t id, Stage::Ptr stage, util::CallSite site, std::shared_ptr<JobListener> listener,

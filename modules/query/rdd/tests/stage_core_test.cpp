@@ -184,9 +184,13 @@ public:
     bool retired = false;
     int32_t available = 0;
     std::optional<std::vector<int32_t>> missing;
-    void require_active() const override { if (retired) throw std::logic_error("retired output view"); }
-    int32_t num_available_outputs() const override { require_active(); return available; }
-    std::optional<std::vector<int32_t>> find_missing_partitions() const override { require_active(); return missing; }
+    mutable size_t active_checks = 0;
+    void require_active() const override {
+        ++active_checks;
+        if (retired) throw std::logic_error("retired output view");
+    }
+    int32_t num_available_outputs() const override { return available; }
+    std::optional<std::vector<int32_t>> find_missing_partitions() const override { return missing; }
 };
 s::NativeStageProvenance provenance(const std::shared_ptr<Input> &input, const std::shared_ptr<Context> &context) {
     s::NativeStageProvenance p{input->id(), {"native result", "compiled actual RDD"},
@@ -299,6 +303,32 @@ TEST(StageCore, Attempts) {
 
 TEST(StageCore, NativeNodes) {
     native_nodes();
+}
+
+TEST(StageCore, NativeShuffleGuardsEachReadAndAcceptsUnorderedUniqueIndices) {
+    auto context = std::make_shared<Context>();
+    auto actual = std::make_shared<Input>(context, 4);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}, {42, 0}, {11, 1}});
+    auto input = std::make_shared<s::NativeStageInput>(provenance(actual, context), domain);
+    auto view = std::make_shared<Availability>();
+    auto map = std::make_shared<s::ShuffleMapStage>(41, input, std::vector<s::Stage::Ptr>{}, 9, 79, view);
+    view->available = 1;
+    view->missing = std::vector<int32_t>{2, 0};
+    EXPECT_EQ(map->num_available_outputs(), 1);
+    EXPECT_EQ(view->active_checks, 1u);
+    EXPECT_EQ(map->find_missing_partitions(), *view->missing);
+    EXPECT_EQ(view->active_checks, 2u);
+    view->missing = std::vector<int32_t>{0, 2, 0};
+    rejects([&] { map->find_missing_partitions(); }, "outside unique dense domain");
+    view->missing = std::vector<int32_t>{-1, 1};
+    rejects([&] { map->find_missing_partitions(); }, "outside unique dense domain");
+    view->missing = std::vector<int32_t>{0, 3};
+    rejects([&] { map->find_missing_partitions(); }, "outside unique dense domain");
+    view->retired = true;
+    view->missing = std::vector<int32_t>{};
+    rejects([&] { map->find_missing_partitions(); }, "retired output view");
+    rejects([&] { map->num_available_outputs(); }, "retired output view");
+    EXPECT_EQ(view->active_checks, 7u);
 }
 
 TEST(StageCore, NativeBindingChecksSurviveMetricsRegistration) {

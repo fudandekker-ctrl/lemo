@@ -56,6 +56,8 @@ private:
 class NativeStageOutputAvailability {
 public:
     virtual ~NativeStageOutputAvailability() = default;
+    // ShuffleMapStage checks the binding and Shuffle lifetime once immediately
+    // before each read, including when every output is available.
     virtual void require_active() const = 0;
     virtual int32_t num_available_outputs() const = 0;
     virtual std::optional<std::vector<int32_t>> find_missing_partitions() const = 0;

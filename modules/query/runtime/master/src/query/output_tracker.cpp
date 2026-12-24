@@ -12,8 +12,11 @@ void OutputTracker::begin_job(std::shared_ptr<const ExecutionPlanSnapshot> next)
     if(!next || next->query()!=query_ || !materializations_.plan_)
         throw std::invalid_argument("SQL Job changed its execution domain");
     auto retained=stages_;
-    for(auto it=retained.begin();it!=retained.end();) {
-        if(stage_definition(it->first).exchanges.empty())it=retained.erase(it);else ++it;
+    // Save the installed definition, including any AQE revisions, before the
+    // next Job can omit this Exchange. Older absent Exchanges stay untouched.
+    for (const auto &stage : materializations_.plan().stages) {
+        if (stage.exchanges.empty()) retained.erase(stage.id);
+        else retained.at(stage.id).definition = materializations_.plan_;
     }
     for(const auto &stage:next->plan().stages) {
         StageOutputs value;
@@ -24,7 +27,6 @@ void OutputTracker::begin_job(std::shared_ptr<const ExecutionPlanSnapshot> next)
                 throw std::invalid_argument("SQL Job reused a Stage identity with another definition");
             value.tasks=prior->second.tasks;
         }
-        value.definition=next;
         retained[stage.id]=std::move(value);
     }
     auto digest=next->sha256();
@@ -224,12 +226,12 @@ SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, const R
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(plan,query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
-    for (const auto &s:materializations_.plan().stages) {auto &entry=stages_[s.id];entry.definition=materializations_.plan_;}
+    for (const auto &stage : materializations_.plan().stages) stages_.try_emplace(stage.id);
 }
 OutputTracker::OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(std::move(plan),query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
-    for (const auto &s:materializations_.plan().stages) {auto &entry=stages_[s.id];entry.definition=materializations_.plan_;}
+    for (const auto &stage : materializations_.plan().stages) stages_.try_emplace(stage.id);
 }
 const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
     require(bool(materializations_.plan_), "query outputs released");
@@ -267,11 +269,21 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     latest_[key]=id.attempt_id;outputs.tasks.emplace(id.task_id,std::make_shared<const SelectedTaskOutput>(std::move(value)));++epoch_;
     return true;
 }
-const SelectedTaskOutput *OutputTracker::selected(uint32_t id,uint32_t task) const {
-    stage_definition(id);const auto &tasks=stages_.at(id).tasks;const auto found=tasks.find(task);
-    return found==tasks.end()?nullptr:found->second.get();
+const OutputTracker::StageOutputs &OutputTracker::selections(uint32_t id) const {
+    // The index follows graph adoption and retains Exchange stages across Jobs.
+    require(bool(materializations_.plan_), "query outputs released");
+    const auto stage = stages_.find(id);
+    require(stage != stages_.end(), "unknown stage");
+    return stage->second;
 }
-size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);return stages_.at(id).tasks.size();}
+const SelectedTaskOutput *OutputTracker::selected(uint32_t id, uint32_t task) const {
+    const auto &tasks = selections(id).tasks;
+    const auto found = tasks.find(task);
+    return found == tasks.end() ? nullptr : found->second.get();
+}
+size_t OutputTracker::selected_count(uint32_t id) const {
+    return selections(id).tasks.size();
+}
 const Materialization *OutputTracker::complete(uint32_t id) {
     const auto &planned=stage_definition(id);auto &outputs=stages_.at(id);
     require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");

@@ -1067,6 +1067,75 @@ TEST(NativeJob, RegistrationRollsBackPartialMembershipAndPreservesSharedAncestor
     FAIL() << "registration never completed within the allocation sweep";
 }
 
+TEST(NativeJob, ShuffleAvailabilityTracksSparseSelectionsAcrossLossAndJobReuse) {
+    Fixture f(false);
+    const auto job = f.begin();
+    const auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage->parents.at(0));
+    ASSERT_TRUE(map);
+    const auto expect = [&](int32_t available, const std::vector<int32_t> &missing) {
+        EXPECT_EQ(map->num_available_outputs(), available);
+        EXPECT_EQ(map->find_missing_partitions(), missing);
+        EXPECT_EQ(map->is_available(), missing.empty());
+    };
+    expect(2, {});
+    const TaskIdentity first{f.snapshot->query(), 0, 2, 0};
+    const TaskIdentity second{f.snapshot->query(), 0, 5, 0};
+    ASSERT_TRUE(f.outputs->invalidate(second));
+    expect(1, {1});
+    ASSERT_TRUE(f.outputs->invalidate(first));
+    expect(0, {0, 1});
+    f.select(0, 5, 1);
+    expect(1, {0});
+    f.select(0, 2, 1);
+    ASSERT_FALSE(f.outputs->invalidate(first));
+    ASSERT_FALSE(f.outputs->ready(0));
+    expect(2, {});
+    f.outputs->commit(0, 2);
+    f.owner->close({});
+
+    // A new result Job retains this exact Exchange with another snapshot.
+    auto next = f.plan;
+    ++next.stages.back().id;
+    next.result_stage = next.stages.back().id;
+    f.outputs->begin_job(make_plan_snapshot(next, f.snapshot->query()));
+    ASSERT_FALSE(f.outputs->ready(0));
+    expect(2, {});
+    ASSERT_TRUE(f.outputs->invalidate({f.snapshot->query(), 0, 2, 1}));
+    expect(1, {0});
+    auto foreign = next.stages.front();
+    foreign.tasks.front().id = 99;
+    EXPECT_THROW(f.outputs->selected_count(foreign), std::runtime_error);
+    f.outputs->retire();
+    rejects([&] { map->num_available_outputs(); });
+    rejects([&] { map->find_missing_partitions(); });
+}
+
+TEST(NativeJob, RevisedShuffleSelectionsSurviveAnInterveningJob) {
+    Fixture f(false);
+    auto revised = f.plan;
+    revised.stages.front().tasks.back().id = 9;
+    for (auto &task : revised.stages.back().tasks) for (auto &input : task.inputs)
+        if (input.producer && input.producer->task_id == 5) input.producer->task_id = 9;
+    f.outputs->replace_unstarted_tasks(revised, {0, 1});
+    f.select(0, 2);
+    f.select(0, 9);
+    f.outputs->commit(0, 1);
+
+    auto unrelated = f.plan;
+    unrelated.stages.front().id = 10;
+    unrelated.stages.back().id = unrelated.result_stage = 11;
+    for (auto &task : unrelated.stages.back().tasks) for (auto &input : task.inputs)
+        if (input.producer) input.producer->stage_id = 10;
+    f.outputs->begin_job(make_plan_snapshot(unrelated, f.snapshot->query()));
+    const auto &producer = revised.stages.front();
+    EXPECT_EQ(f.outputs->selected_count(producer), 2u);
+    EXPECT_THROW(f.outputs->selected_count(f.plan.stages.front()), std::runtime_error);
+    ASSERT_TRUE(f.outputs->invalidate({f.snapshot->query(), 0, 9, 0}));
+    EXPECT_EQ(f.outputs->selected_count(producer), 1u);
+    f.outputs->begin_job(make_plan_snapshot(revised, f.snapshot->query()));
+    EXPECT_EQ(f.outputs->missing(0), std::vector<uint32_t>{9});
+}
+
 TEST(NativeJob, SharedStagePreservesSourceOrderAndFencesTheWholeRound) {
     std::vector<int32_t> attempts;
     Fixture f(false);

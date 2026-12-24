@@ -261,7 +261,12 @@ void tracker_job_rebinding(const ExecutionPlan &plan, const std::vector<ResultMa
     check(!tracker.ready(stage) && tracker.selected_count(stage) == manifests.size() && tracker.epoch() == epoch);
     check(tracker.complete(stage)->generation == snapshot->generation + 1);
     check(snapshot->blocks.size() == 8 && snapshot->generation == 1);
+    // The old non-Exchange result Stage was dropped by begin_job.
+    rejects([&]{tracker.selected_count(plan.result_stage);});
+    rejects([&]{tracker.selected(plan.result_stage, 0);});
     tracker.release();
+    rejects([&]{tracker.selected_count(stage);});
+    rejects([&]{tracker.selected(stage, manifests.front().identity.task_id);});
     rejects([&]{tracker.begin_job(make_plan_snapshot(plan, "q"));});
 }
 
