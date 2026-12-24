@@ -878,7 +878,8 @@ TEST(TaskProtocol, RangeTransformRoundTrip) {
 
 TEST(TaskProtocol, SampleReusesCheckedInputAndRejectsForeignControls) {
     TaskProtocolFixture fixture("sample-checked");
-    const auto definition = TableDefinition({fixture.root / "sample.parquet"}, fixture.task.native_fragment->output_schema);
+    const auto definition = TableDefinition({fixture.root / "sample.parquet"},
+        logical_scalar_schema(fixture.task.native_fragment->output_schema));
     const auto query = test::scan_query_fixture("sample_input", definition);
     const auto input = test::fixed_task_fragment(query, {{"sample_input", definition}});
     const auto child = make_task_computation_base(input);
