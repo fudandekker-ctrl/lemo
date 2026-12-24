@@ -2118,7 +2118,13 @@ struct BroadcastInputOrder {
         return stage!=(build_first ? probe : build) || first_completed.load();
     }
 };
+struct NaturalBroadcastObservation {
+    uint32_t probe_stage, build_stage;
+    std::string digest;
+    bool bound=false, probe_published=false, build_published=false;
+};
 struct CoalescedDriverFacts {
+    std::optional<NaturalBroadcastObservation> natural;
     bool check_trace_disabled=false;
     bool omit_review=false;
     bool dense_probe=false;
@@ -2385,6 +2391,11 @@ public:
                     }
                     check(cancelled && !admitted && !order->review,"cancelled selection reached broadcast admission");
                 }
+                if (facts_->natural) {
+                    check(result->sources.size()==2 && facts_->generations.size()==2 &&
+                        std::is_permutation(result->sources.begin(),result->sources.end(),facts_->generations.begin()),
+                        "natural proposal changed the selected inputs");
+                }
                 pending_graph_=result->decision.snapshot;
                 return result;
             }
@@ -2569,6 +2580,13 @@ public:
             ++facts_->broadcast_rejections;
             return false;
         }
+        if (facts_->natural && pending_graph_==proposed && !has_broadcast(base) && has_broadcast(proposed)) {
+            if (!next_->validate_prepared(access,controller,base,proposed,summary)) return false;
+            check(summary && facts_->natural->digest.empty(),"missing or repeated natural broadcast validation");
+            observe_natural_inputs(access,controller,*facts_->natural);
+            facts_->natural->digest=proposed->sha256();
+            return true;
+        }
         if (review) return true; // Already validated before the observation.
         return next_->validate_prepared(access,controller,std::move(base),std::move(proposed),summary);
     }
@@ -2590,6 +2608,42 @@ public:
         }
     }
 private:
+    // Inspect the pending inputs even when the installed join cannot be
+    // matched. Callback order alone says nothing about published statistics.
+    void observe_natural_inputs(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            NaturalBroadcastObservation &observation) const {
+        auto candidate=controller->provisional_replan_plan();
+        check(bool(candidate),"natural broadcast validation lost its candidate");
+        e::PlanningBorrow<const e::adaptive::ShuffleQueryStageExec> probe,build;
+        candidate->foreach([&](const auto &node) {
+            const auto input=access.cast<const e::adaptive::ShuffleQueryStageExec>(node);
+            if (!input) return;
+            const auto binding=controller->registry()->binding_for(input->shuffle());
+            const auto producer=binding.producer_stage;
+            check(producer==observation.probe_stage || producer==observation.build_stage,
+                "unexpected natural broadcast producer");
+            auto &side=producer==observation.probe_stage?probe:build;
+            check(!side,"ambiguous natural broadcast producer");
+            side=input;
+            if (!input->is_materialized()) return;
+            const auto stats=input->map_stats();
+            const auto &sources=facts_->generations;
+            const auto selected=std::find_if(sources.begin(),sources.end(),[&](const auto &source) {
+                return source->statistics.stage_id==producer;
+            });
+            check(selected!=sources.end() && stats && stats->shuffle_id()==binding.shuffle_id &&
+                stats->bytes_by_partition_id().size()==binding.buckets && binding.buckets==4,
+                "natural broadcast published the wrong shuffle");
+            const auto &parts=(*selected)->statistics.port_partitions;
+            for (uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                check(parts.at({binding.output_port,bucket}).stored_bytes==stats->bytes_by_partition_id()[bucket],
+                    "published bucket differs from the selected natural input");
+        });
+        check(probe && build,"natural broadcast needs both input stages");
+        observation.probe_published=probe->is_materialized();
+        observation.build_published=build->is_materialized();
+        observation.bound=e::adaptive::late_probe_inputs_match(controller->executed_plan(),candidate,probe,build);
+    }
     void clear_candidate(BroadcastInputOrder &order) {
         order.pending=false;
         order.candidate={};
@@ -4592,7 +4646,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             check(left.size()==1 && right.size()==1 && left!=right,"tracked join requires two distinct scan stages");
             probe_stage=*left.begin();
             build_stage=*right.begin();
-            if (!natural) facts->order=std::make_shared<BroadcastInputOrder>(probe_stage,build_stage,mode!=probe_first);
+            if (natural) facts->natural=NaturalBroadcastObservation{probe_stage,build_stage,{}};
+            else facts->order=std::make_shared<BroadcastInputOrder>(probe_stage,build_stage,mode!=probe_first);
         }
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
@@ -4726,12 +4781,17 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     check(has(R"("review":"not_run")") && !has(R"("a15":)") && !review_us,
                         "control executed a review");
                 } else {
-                    if (probe_completed_first) {
-                        // A previous graph change can prevent binding even before
-                        // the eligibility check observes the published probe.
+                    if (natural) {
+                        const auto &observed=*facts->natural;
+                        check(observed.digest==facts->graph_installations[proposals-1]->sha256() &&
+                            observed.build_published && observed.probe_published==probe_completed_first,
+                            "natural broadcast visibility disagrees with the input sequence");
+                        check(observed.bound || (proposals>1 && probe_completed_first),
+                            "initial or late-probe broadcast lost its input binding");
+                    }
+                    if (natural && (!facts->natural->bound || facts->natural->probe_published)) {
                         advice="skip";
-                        review_reason=proposals>1 && has(R"("review_reason":"unbound_inputs")")
-                            ? "unbound_inputs" : "not_late_probe";
+                        review_reason=facts->natural->bound?"not_late_probe":"unbound_inputs";
                         check(!has(R"("a15":)"),"early skip unexpectedly reported bucket statistics");
                     } else {
                         advice=excluded?"skip":dense?"keep":"would_reject";
@@ -4762,12 +4822,17 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             check(broadcasts==size_t(natural ? installed : tracked && mode!=probe_first),"missing or repeated broadcast proposal");
             if (installed) check(revisions>0,"missing original installed revision event");
             if (natural) {
+                const auto &observed=*facts->natural;
+                check(broadcasts==size_t(!observed.digest.empty()),"natural observation lost its proposal");
                 check(proposals==facts->graph_installations.size(),
                     "natural proposal or receipt was lost");
                 std::cerr << "AQE_NATURAL index=" << index << " query=" << coordinator.query_id()
                     << " input=" << (dense?"dense":"sparse")
                     << " first=" << (probe_completed_first?"probe":"build")
                     << " proposals=" << proposals << " broadcasts=" << broadcasts
+                    << " bound=" << (broadcasts?int(observed.bound):-1)
+                    << " probe_published=" << (broadcasts?int(observed.probe_published):-1)
+                    << " build_published=" << (broadcasts?int(observed.build_published):-1)
                     << " review=" << advice << " reason=" << review_reason << " installed=" << installed << '\n';
             } else if (!samples.empty()) {
                 const auto after=logging_status_json();
