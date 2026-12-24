@@ -182,8 +182,9 @@ StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32
     auto &stage = stages_.at(id);
     require(stage.state == State::Waiting && !stage.task_set, "stage is not waiting for submission");
     require(parents_ready(stage), "parent output not ready");
-    std::set<uint32_t> unique;
-    for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
+    // The only caller supplies a subsequence of the tracker's validated,
+    // unique Task IDs. The DAG still owns membership in its installed domain.
+    for (auto task : tasks) require(stage.tasks.count(task), "invalid task subset");
     require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
     ++stage.round;
     ++stage.attempts;
@@ -370,11 +371,10 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             // cross graph activation. Recompute readiness on the installed version.
             if (generation != graph_generation_) { restart = true; break; }
             stage.round=std::max(stage.round,scheduler.last_stage_round(id));
-            const auto missing = outputs_.missing(id);
             const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
                 [&](const auto &value) { return value.id == id; });
             require(definition != plan_->stages.end(), "stage definition missing");
-            const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
+            const auto missing = outputs_.missing_tasks(id, &*definition);
             auto materialize = [&] {
                 StartupTrace timing("master", "stage.task_factory", id, outputs_.query().c_str());
                 return callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
@@ -382,17 +382,32 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             }();
             require(bool(materialize) || bool(callbacks.make_task), "empty Task factory");
             std::vector<RemoteTask> tasks;
-            for (const auto &task : definition->tasks)
-                if (missing_ids.count(task.id)) {
-                    if (materialize) {
-                        RemoteTask request;
-                        request.spec.identity = {outputs_.query(), id, task.id, 0};
-                        tasks.push_back(std::move(request));
-                    } else tasks.push_back(callbacks.make_task(*definition, task));
+            tasks.reserve(missing.ids.size());
+            const auto defer = [&](uint32_t task) {
+                tasks.emplace_back().spec.identity = {outputs_.query(), id, task, 0};
+            };
+            if (missing.same_order && materialize) {
+                for (auto task : missing.ids) defer(task);
+            } else if (missing.same_order) {
+                auto next = missing.ids.begin();
+                for (const auto &task : definition->tasks) {
+                    if (next == missing.ids.end()) break;
+                    if (task.id != *next) continue;
+                    tasks.push_back(callbacks.make_task(*definition, task));
+                    ++next;
                 }
+            } else {
+                // Independently supplied plans can enumerate the same IDs in
+                // different orders. Requests follow the DAG, observers the tracker.
+                const std::set<uint32_t> ids(missing.ids.begin(), missing.ids.end());
+                for (const auto &task : definition->tasks) if (ids.count(task.id)) {
+                    if (materialize) defer(task.id);
+                    else tasks.push_back(callbacks.make_task(*definition, task));
+                }
+            }
             require(stage.round != std::numeric_limits<uint64_t>::max(), "stage round overflow");
-            if (callbacks.before_begin) callbacks.before_begin(*definition, stage.round + 1, missing);
-            const auto execution = begin(id, missing);
+            if (callbacks.before_begin) callbacks.before_begin(*definition, stage.round + 1, missing.ids);
+            const auto execution = begin(id, missing.ids);
             try {
                 StartupTrace timing("master", "stage.submit_tasks", id, outputs_.query().c_str());
                 stage.task_set = scheduler.submit_tasks(execution, std::move(tasks), std::move(materialize));

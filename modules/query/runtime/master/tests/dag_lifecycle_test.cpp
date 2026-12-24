@@ -196,7 +196,21 @@ protected:
         EXPECT_TRUE(outputs->missing(0).empty()); EXPECT_TRUE(outputs->missing(1).empty());
     }
 };
-class DagEventContracts : public DagControlContracts {};
+class DagEventContracts : public DagControlContracts {
+protected:
+    void install_sparse_maps(bool reverse_tracker = false) {
+        for (auto &task : plan.stages.front().tasks) {
+            task.partition_id = task.id;
+            task.id = task.id ? 2 : 9;
+        }
+        for (auto &input : plan.stages.back().tasks.front().inputs)
+            input.producer->task_id = input.producer->task_id ? 2 : 9;
+        snapshot = make_plan_snapshot(plan, "dag-lifecycle");
+        auto tracked = plan;
+        if (reverse_tracker) std::reverse(tracked.stages.front().tasks.begin(), tracked.stages.front().tasks.end());
+        dag->replace_unstarted_tasks(snapshot, {0, 1}, [&] { outputs->replace_unstarted_tasks(tracked, {0, 1}); });
+    }
+};
 class DagRecoveryContracts : public DagControlContracts {};
 class DagStageBudgetContracts : public DagControlContracts {
 protected:
@@ -275,7 +289,42 @@ TEST_F(DagEventContracts, ForeignAndDuplicateCompletionEventsCannotConsumePendin
     EXPECT_EQ(backend->sent().size(), 3u);
 }
 
+TEST_F(DagEventContracts, SparseRepairBuildsOnlyTheMissingRequestInPlanOrder) {
+    install_sparse_maps();
+    std::vector<uint32_t> built;
+    callbacks.make_task = [&](const PlanStage &stage, const PlanTask &task) {
+        built.push_back(task.id);
+        return make_task(stage, task);
+    };
+    ASSERT_NO_THROW(execute(true));
+    EXPECT_EQ(built, (std::vector<uint32_t>{9, 2}));
+    const auto retained = selection(0, 9).local.identity;
+    const auto lost = selection(0, 2).local.identity;
+    ASSERT_TRUE(dag->output_lost(lost, *query, callbacks, "lost second map"));
+    built.clear();
+    ASSERT_NO_THROW(execute());
+    EXPECT_EQ(built, std::vector<uint32_t>{2});
+    EXPECT_EQ(begun, (std::vector<Begin>{{0, 1, {9, 2}}, {0, 2, {2}}}));
+    EXPECT_EQ(selection(0, 9).local.identity, retained);
+    EXPECT_EQ(sends(0, 9), 1u);
+    EXPECT_EQ(sends(0, 2), 2u);
+}
+
+TEST_F(DagEventContracts, IndependentDefinitionsPreserveRequestAndObserverOrder) {
+    install_sparse_maps(true);
+    std::vector<uint32_t> built;
+    callbacks.make_task = [&](const PlanStage &stage, const PlanTask &task) {
+        built.push_back(task.id);
+        return make_task(stage, task);
+    };
+    ASSERT_NO_THROW(execute(true));
+    EXPECT_EQ(built, (std::vector<uint32_t>{9, 2}));
+    EXPECT_EQ(begun, (std::vector<Begin>{{0, 1, {2, 9}}}));
+    EXPECT_TRUE(outputs->ready(0));
+}
+
 TEST_F(DagEventContracts, DeferredFactoriesOwnRequestsAndReleaseThemAfterDispatchDrains) {
+    install_sparse_maps();
     using Requests = std::map<uint32_t, RemoteTask>;
     auto factories = std::make_shared<std::vector<std::weak_ptr<const Requests>>>();
     auto materialized = std::make_shared<std::atomic<unsigned>>(0);
@@ -289,6 +338,9 @@ TEST_F(DagEventContracts, DeferredFactoriesOwnRequestsAndReleaseThemAfterDispatc
         };
     };
     ASSERT_NO_THROW(execute()); expect_finished(); query->detach();
+    EXPECT_EQ(begun, (std::vector<Begin>{{0, 1, {9, 2}}, {1, 1, {0}}}));
+    EXPECT_EQ(sends(0, 9), 1u);
+    EXPECT_EQ(sends(0, 2), 1u);
     EXPECT_EQ(factories->size(), 2u); EXPECT_EQ(materialized->load(), 3u); EXPECT_EQ(backend->sent().size(), 3u);
     for (const auto &factory : *factories) EXPECT_TRUE(factory.expired());
 }

@@ -1129,6 +1129,23 @@ TEST(NativeJob, RegistrationRollsBackPartialMembershipAndPreservesSharedAncestor
     FAIL() << "registration never completed within the allocation sweep";
 }
 
+TEST(NativeJob, MissingTaskValidationPreservesUnorderedSubsetsAndRejectsForeignOrRepeatedIds) {
+    Fixture f(false);
+    for (const auto &ids : std::vector<std::vector<uint32_t>>{{2, 2}, {2, 7}, {5, 2, 5}}) {
+        SCOPED_TRACE(::testing::PrintToString(ids));
+        try {
+            f.owner->before_begin(f.snapshot, 0, 1, ids);
+            FAIL() << "accepted invalid missing Task IDs";
+        } catch (const std::invalid_argument &error) {
+            // The Stage's later compute-count guard must not mask duplicate IDs.
+            EXPECT_STREQ(error.what(), "native Stage missing subset outside current Task domain");
+        }
+    }
+    EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 1, {5, 2}));
+    EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 2, {5}));
+    EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 3, {}));
+}
+
 TEST(NativeJob, ShuffleAvailabilityTracksSparseSelectionsAcrossLossAndJobReuse) {
     Fixture f(false);
     const auto job = f.begin();

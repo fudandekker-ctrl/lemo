@@ -9,6 +9,10 @@ namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
+bool same_task_order(const PlanStage &a, const PlanStage &b) {
+    return &a == &b || std::equal(a.tasks.begin(), a.tasks.end(), b.tasks.begin(), b.tasks.end(),
+        [](const PlanTask &left, const PlanTask &right) { return left.id == right.id; });
+}
 }
 StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
     const std::filesystem::path &directory, std::string request_id, std::string master_session)
@@ -103,15 +107,22 @@ size_t StageOutputTracker::selected_count(const PlanStage &frozen) const {
     const auto &current = tracker_.stage_definition(frozen.id);
     // A retained Stage may live in another snapshot. Its dense indices must
     // still refer to the same ordered Task IDs before using the tracker count.
-    if (&current != &frozen)
-        require(std::equal(current.tasks.begin(), current.tasks.end(), frozen.tasks.begin(), frozen.tasks.end(),
-            [](const PlanTask &a, const PlanTask &b) { return a.id == b.id; }),
-            "native Shuffle output domain differs from frozen Stage");
+    require(same_task_order(current, frozen), "native Shuffle output domain differs from frozen Stage");
     return tracker_.selected_count(frozen.id);
 }
 std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
-    std::vector<uint32_t> result;
-    for (const auto &task : tracker_.stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
+    return missing_tasks(id, nullptr).ids;
+}
+StageOutputTracker::MissingTasks StageOutputTracker::missing_tasks(uint32_t id, const PlanStage *requested) const {
+    const auto &current = tracker_.stage_definition(id);
+    const auto &tasks = current.tasks;
+    const auto selected = tracker_.selected_count(id);
+    require(selected <= tasks.size(), "selected Task count outside Stage domain");
+    MissingTasks result{{}, !requested || selected == tasks.size() || same_task_order(current, *requested)};
+    if (selected == tasks.size()) return result;
+    result.ids.reserve(tasks.size() - selected);
+    for (const auto &task : tasks)
+        if (!selected || !find(id, task.id)) result.ids.push_back(task.id);
     return result;
 }
 void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {

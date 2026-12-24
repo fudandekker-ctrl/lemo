@@ -55,6 +55,11 @@ public:
         const std::optional<ShuffleBlockIdentity> &shared = {}) const;
 private:
     friend class DAGScheduler;
+    struct MissingTasks {
+        std::vector<uint32_t> ids;
+        bool same_order;
+    };
+    MissingTasks missing_tasks(uint32_t stage, const PlanStage *requested) const;
     // The DAG can wait for missing selections. Direct commits still reject them.
     bool try_commit(uint32_t stage, uint64_t stage_round);
     std::string query_, request_id_, master_session_;

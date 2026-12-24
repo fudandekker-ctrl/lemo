@@ -654,9 +654,17 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         // view. The authoritative selection/recovery remains in OutputTracker.
         impl_->prepared.reset(); impl_->prepared_definition.reset(); impl_->prepared_results.clear();
     }
-    std::set<uint32_t> missing_ids;
-    for (auto task : missing) require(snapshot->find_task(stage, task) && missing_ids.insert(task).second,
-        "native Stage missing subset outside current Task domain");
+    // A full submission in plan order inherits the immutable plan's uniqueness,
+    // including sparse and non-monotonic IDs. Direct callers may reorder a subset.
+    const bool full = std::equal(missing.begin(), missing.end(), planned.tasks.begin(), planned.tasks.end(),
+        [](uint32_t id, const PlanTask &task) { return id == task.id; });
+    if (!full) {
+        const bool increasing = std::adjacent_find(missing.begin(), missing.end(),
+            [](uint32_t a, uint32_t b) { return a >= b; }) == missing.end();
+        std::set<uint32_t> seen;
+        for (auto task : missing) require(snapshot->find_task(stage, task) && (increasing || seen.insert(task).second),
+            "native Stage missing subset outside current Task domain");
+    }
     std::set<int32_t> visiting;
     for (const auto *mapped : group->second.sources) {
         const auto &definition = *mapped;
