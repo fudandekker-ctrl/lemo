@@ -5,7 +5,7 @@ namespace {
 void round_robin_retry(const std::filesystem::path &directory) {
     namespace fs = std::filesystem;
     DuckDBExecutor executor((directory / "round-robin-spill").string());
-    const Schema schema{{1,"k",{},true},{2,"v",{TypeKind::Varchar},false}};
+    const LogicalSchema schema{{1,"k",{},true},{2,"v",{LogicalTypeId::Varchar},false}};
     std::vector<ResultManifest> manifests;
     for (uint32_t attempt = 0; attempt < 2; ++attempt) {
         const auto input = directory / ("round-robin-" + std::to_string(attempt) + ".parquet");
@@ -58,21 +58,21 @@ void native_execution_contract(const std::filesystem::path &directory) {
             // Native source identities are fixed for a connection; isolate this
             // source from the unrelated native fragments exercised below.
             DuckDBExecutor executor(instance);
-            const Schema schema{{1,"d",{TypeKind::Date},true},{2,"ts",{TypeKind::Timestamp},true}};
+            const LogicalSchema schema{{1,"d",{LogicalTypeId::Date},true},{2,"ts",{LogicalTypeId::Timestamp},true}};
             const auto source=directory/"temporal-input.parquet",output=directory/"temporal-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE DATE '1969-12-31'+(i%31)::INTEGER END d, CASE WHEN i%17=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema output_schema{{3,"midnight",{TypeKind::Timestamp},true},{4,"day",{TypeKind::Date},true}};
+            const LogicalSchema output_schema{{3,"midnight",{LogicalTypeId::Timestamp},true},{4,"day",{LogicalTypeId::Date},true}};
             const TableDefinition temporal_source({source},schema);
             auto query=test::scan_query_fixture("temporal_input",temporal_source);
-            test::query_outputs(query,{{"midnight",cast_expression(test::query_column(query,1,"d"),{TypeKind::Timestamp})},
-                {"day",cast_expression(test::query_column(query,1,"ts"),{TypeKind::Date})}});
+            test::query_outputs(query,{{"midnight",cast_expression(test::query_column(query,1,"d"),{LogicalTypeId::Timestamp})},
+                {"day",cast_expression(test::query_column(query,1,"ts"),{LogicalTypeId::Date})}});
             query.native_blocks.front().output_schema=output_schema;
             const auto fragment=test::fixed_task_fragment(query,{{"temporal_input",temporal_source}});
             NativeFileInput input;input.port=fragment.sources.at(0).port;input.locations={source.string()};
             const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
                 return restore_native_task(connection,fragment,{input});
             }};
-            {ParquetOutputWriter writer(executor,output_schema,{output});executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(executor,scalar_storage_schema(output_schema),{output});executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT d::TIMESTAMP,ts::DATE FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"temporal CAST chunk/NULL/negative epoch mismatch");
@@ -91,10 +91,10 @@ void native_execution_contract(const std::filesystem::path &directory) {
         }
         {
             DuckDBExecutor values_executor(instance);
-            const Schema fields{{1,"v",{},true}};const auto source=directory/"input-values.parquet",empty=directory/"input-values-empty.parquet",output=directory/"input-values-output.parquet";
+            const LogicalSchema fields{{1,"v",{},true}};const auto source=directory/"input-values.parquet",empty=directory/"input-values-empty.parquet",output=directory/"input-values-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE i%17 END::BIGINT v FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-            const Schema output_schema{{2,"cell",{},true}};
+            const LogicalSchema output_schema{{2,"cell",{},true}};
             const TableDefinition values_source({source},fields);
             const auto fragment_for=[&](bool constants) {
                 auto query=test::scan_query_fixture("input_values",values_source);
@@ -119,14 +119,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 }};
             };
             const auto plan=fragment_for(false);
-            {ParquetOutputWriter writer(values_executor,output_schema,{output});values_executor.query(bind_input(plan,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(values_executor,scalar_storage_schema(output_schema),{output});values_executor.query(bind_input(plan,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto scan="read_parquet("+sql_string(source.string())+")";const auto expected="SELECT v FROM "+scan+" UNION ALL SELECT 7::BIGINT FROM "+scan;
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"input VALUES row expansion/NULL/duplicate/chunk mismatch");
             require(values_executor.query(bind_input(plan,empty)).rows==0,"empty input VALUES emitted literal rows");
             const auto constants=fragment_for(true);
             const auto constant_output=directory/"constant-input-values-output.parquet";
-            {ParquetOutputWriter writer(values_executor,output_schema,{constant_output});values_executor.query(bind_input(constants,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(values_executor,scalar_storage_schema(output_schema),{constant_output});values_executor.query(bind_input(constants,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto constant_actual="SELECT * FROM read_parquet("+sql_string(constant_output.string())+")";
             const auto constant_expected="SELECT 7::BIGINT FROM "+scan+" UNION ALL SELECT 8::BIGINT FROM "+scan;
             require(executor.query("("+constant_actual+" EXCEPT ALL ("+constant_expected+")) UNION ALL (("+constant_expected+") EXCEPT ALL "+constant_actual+")").rows==0,"constant VALUES changed values or multiplicities");
@@ -135,7 +135,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
         }
         {
             DuckDBExecutor values_executor(instance);
-            const Schema schema{{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            const LogicalSchema schema{{1,"k",{},true},{2,"v",{LogicalTypeId::Decimal,38,2},true}};
             NativeQueryInput values;values.kind=NativeQueryInputKind::Values;values.alias="v";values.schema=schema;
             for(int64_t i=0;i<4500;++i){
                 values.rows.push_back({i%11==0?null_expression():integer_expression(i%17),
@@ -152,14 +152,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 return restore_native_task(connection,fragment,{});
             }};
             const auto output=directory/"values-output.parquet";
-            {ParquetOutputWriter writer(values_executor,schema,{output});values_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(values_executor,scalar_storage_schema(schema),{output});values_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT CASE WHEN i%11=0 THEN NULL ELSE i%17 END::BIGINT k,CASE WHEN i%13=0 THEN NULL ELSE 123456789012345678901234567890123456.78 END::DECIMAL(38,2) v FROM range(4500) t(i)";
             require(executor.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES rows/chunks/NULL/precision/duplicates mismatch");
         }
 
         {
-            const Schema schema{{1,"v",{},true}};
+            const LogicalSchema schema{{1,"v",{},true}};
             const auto source=directory/"mark-input.parquet",empty=directory/"mark-empty.parquet";
             executor.query("COPY (SELECT v::BIGINT v FROM (VALUES (1),(1),(2),(NULL)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
@@ -173,9 +173,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 owner.subqueries={{NativeQuerySubqueryKind::Any,1,comparison_expression(op,
                     lhs==0?bind_column(1,"s",schema,"v"):lhs==1?integer_expression(1):null_expression({}),
                     std::make_shared<const BoundExpression>(rhs_column))}};
-                BoundExpression matched{ExpressionKind::Scalar,{TypeKind::Boolean},true};matched.name="__lemo_native_subquery";matched.integer=1;
+                BoundExpression matched{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};matched.name="__lemo_native_subquery";matched.integer=1;
                 owner.projections.push_back({"matched",std::make_shared<const BoundExpression>(matched)});
-                owner.output_schema.push_back({2,"matched",{TypeKind::Boolean},true});
+                owner.output_schema.push_back({2,"matched",{LogicalTypeId::Boolean},true});
                 query.native_blocks={std::move(rhs),std::move(owner)};
                 const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
                     test::fixed_task_fragment(query,{{"mark_left",left_source},{"mark_right",right_source}})));
@@ -196,14 +196,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
             }
         }
         {
-            const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"peer",{LogicalTypeId::Integer},true}};
             const auto source=directory/"fraction-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("fraction_rank",fixed);
             auto &block=query.native_blocks.front();auto output_schema=schema;
             const std::vector<std::string> functions{"count_star","percent_rank","cume_dist"},names{"n","p","c"};
             for(size_t index=0;index<functions.size();++index) {
-                NativeQueryWindow window;window.function=functions[index];window.type=index?DataType{TypeKind::Double}:DataType{};
+                NativeQueryWindow window;window.function=functions[index];window.type=index?LogicalType{LogicalTypeId::Double}:LogicalType{};
                 window.order={{test::query_column(query,1,"peer"),true,true}};
                 block.windows.push_back(window);block.projections.push_back({names[index],native_window_reference(window.type,index+1,false)});
                 output_schema.push_back({static_cast<uint32_t>(3+index),names[index],window.type,false});
@@ -220,13 +220,13 @@ void native_execution_contract(const std::filesystem::path &directory) {
             require(executor.query("("+actual+" EXCEPT ALL ("+wanted+")) UNION ALL (("+wanted+") EXCEPT ALL "+actual+")").rows==0,"fractional peer rankings/chunk mismatch");
         }
         {
-            const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"peer",{LogicalTypeId::Integer},true}};
             const auto source=directory/"groups-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const std::vector<std::string> exclusions{"NO OTHERS","CURRENT ROW","GROUP","TIES"};
             for(bool groups:{false,true})for(unsigned exclude=0;exclude<4;++exclude){
                 const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("excluded_frame",fixed);
-                NativeQueryWindow total;total.function="sum";total.type={TypeKind::Decimal,38,0};
+                NativeQueryWindow total;total.function="sum";total.type={LogicalTypeId::Decimal,38,0};
                 // Widen the BIGINT argument exactly into the existing public
                 // Decimal SUM domain; retain the original input/output columns.
                 total.arguments={cast_expression(test::query_column(query,1,"id"),total.type)};
@@ -249,17 +249,17 @@ void native_execution_contract(const std::filesystem::path &directory) {
         }
 
         {
-            const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"v",{LogicalTypeId::Varchar},true},{3,"step",{LogicalTypeId::Integer},true}};
             const auto source=directory/"lag-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("lag_input",fixed);
             auto &block=query.native_blocks.front();
             const auto value=test::query_column(query,1,"v"),step=test::query_column(query,1,"step");
-            const auto fallback=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"fallback",0,{}});
+            const auto fallback=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},"fallback",0,{}});
             NativeQueryWindow row_number;row_number.function="row_number";row_number.type={};
             row_number.order={{test::query_column(query,1,"id"),false,false}};row_number.end=NativeWindowBoundary::UnboundedFollowing;
-            auto lag=row_number;lag.function="lag";lag.type={TypeKind::Varchar};lag.arguments={value,step,fallback};
-            auto lead=lag;lead.function="lead";lead.arguments={value,integer_expression(1),null_expression({TypeKind::Varchar})};
+            auto lag=row_number;lag.function="lag";lag.type={LogicalTypeId::Varchar};lag.arguments={value,step,fallback};
+            auto lead=lag;lead.function="lead";lead.arguments={value,integer_expression(1),null_expression({LogicalTypeId::Varchar})};
             block.windows={row_number,lag,lead};
             block.projections.push_back({"n",native_window_reference({},1,false)});
             block.projections.push_back({"previous",native_window_reference(lag.type,2,true)});
@@ -274,13 +274,13 @@ void native_execution_contract(const std::filesystem::path &directory) {
             require(executor.query(actual+" WHERE id=1 AND previous='fallback'").rows==1 && executor.query(actual+" WHERE id=5999 AND next_value IS NULL").rows==1,"partition boundary default mismatch");
         }
         {
-            const Schema schema{{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
+            const LogicalSchema schema{{1,"k",{LogicalTypeId::Integer},false},{2,"v",{LogicalTypeId::Decimal,38,2},true},{3,"text",{LogicalTypeId::Varchar},true}};
             const auto file=directory/"empty-native.parquet";
             NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
             NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";seed.schema=schema;
-            seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(schema[1].type),null_expression({TypeKind::Varchar})}};
+            seed.rows={{cast_expression(integer_expression(0),{LogicalTypeId::Integer}),null_expression(schema[1].type),null_expression({LogicalTypeId::Varchar})}};
             NativeQueryBlock block;block.inputs={seed};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
-            block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{}, {},0,{}});
+            block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false,0,0,{}, {},0,{}});
             for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"empty",schema,field.name)});
             block.output_schema=schema;query.native_blocks={block};
             const auto bind_plan=[&] {
@@ -291,14 +291,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 }};
             };
             DuckDBExecutor empty_executor(instance);
-            {ParquetOutputWriter writer(empty_executor,schema,{file});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(empty_executor,scalar_storage_schema(schema),{file});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             require(executor.query("SELECT * FROM read_parquet("+sql_string(file.string())+")").rows==0,"native empty emitted a phantom NULL row");
             auto &aggregate=query.native_blocks.front();aggregate.aggregation=true;
-            aggregate.aggregates={{"count_star",{},{}},{"sum",{TypeKind::Decimal,38,2},{bind_column(1,"empty",schema,"v")}}};
-            test::query_outputs(query,{{"n",test::aggregate_reference({},1,false)},{"total",test::aggregate_reference({TypeKind::Decimal,38,2},2)}});
-            aggregate.output_schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
+            aggregate.aggregates={{"count_star",{},{}},{"sum",{LogicalTypeId::Decimal,38,2},{bind_column(1,"empty",schema,"v")}}};
+            test::query_outputs(query,{{"n",test::aggregate_reference({},1,false)},{"total",test::aggregate_reference({LogicalTypeId::Decimal,38,2},2)}});
+            aggregate.output_schema={{10,"n",{},false},{11,"total",{LogicalTypeId::Decimal,38,2},true}};
             const auto output=directory/"empty-native-aggregate.parquet";
-            {ParquetOutputWriter writer(empty_executor,aggregate.output_schema,{output});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(empty_executor,scalar_storage_schema(aggregate.output_schema),{output});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT 0::BIGINT n,NULL::DECIMAL(38,2) total";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"empty global aggregate changed its sole initial row");
@@ -308,11 +308,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"null-safe.parquet",output=directory/"null-safe-output.parquet";
             executor.query("COPY (SELECT a.v::INTEGER AS a,b.v::INTEGER AS b FROM (VALUES (NULL),(1),(2),(1)) a(v) CROSS JOIN (VALUES (NULL),(1),(2)) b(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::Integer},true}};
+            const LogicalSchema schema{{1,"a",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::Integer},true}};
             const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("null_safe",fixed);
             auto distinct=scalar_expression("distinct_from",{test::query_column(query,1,"a"),test::query_column(query,1,"b")});
             test::query_outputs(query,{{"different",distinct},{"same",scalar_expression("not",{distinct})}});
-            const Schema output_schema{{1,"different",{TypeKind::Boolean},false},{2,"same",{TypeKind::Boolean},false}};
+            const LogicalSchema output_schema{{1,"different",{LogicalTypeId::Boolean},false},{2,"same",{LogicalTypeId::Boolean},false}};
             write_native_query_fixture(query,"null_safe",fixed,source,output_schema,output);
             auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             auto expected="SELECT a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b FROM read_parquet("+sql_string(source.string())+")";
@@ -321,8 +321,8 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"null-if.parquet",output=directory/"null-if-output.parquet";
             executor.query("COPY (SELECT i::INTEGER AS id,CASE WHEN i%7=0 THEN NULL ELSE i%4 END::INTEGER AS a,CASE WHEN i%5=0 THEN NULL ELSE i%3 END::BIGINT AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"id",{TypeKind::Integer},false},{2,"a",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}};
-            Schema output_schema;std::vector<Expression> expressions;
+            const LogicalSchema schema{{1,"id",{LogicalTypeId::Integer},false},{2,"a",{LogicalTypeId::Integer},true},{3,"b",{LogicalTypeId::BigInt},true}};
+            LogicalSchema output_schema;std::vector<Expression> expressions;
             auto a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
             expressions={a,scalar_expression("null_if",{a,b}),a,scalar_expression("null_if",{a,a}),scalar_expression("null_if",{integer_expression(2),b})};
             for(const auto &e:expressions)output_schema.push_back({uint32_t(output_schema.size()+1),"f"+std::to_string(output_schema.size()),e->type,e->nullable});
@@ -339,7 +339,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 return restore_native_task(connection,fragment,{input});
             }};
             DuckDBExecutor null_if_executor(instance);
-            {ParquetOutputWriter writer(null_if_executor,output_schema,{output});null_if_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(null_if_executor,scalar_storage_schema(output_schema),{output});null_if_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT a,NULLIF(a,b),a,NULLIF(a,a),NULLIF(2::BIGINT,b) FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NULLIF mixed types/NULL/sibling validity/constant vector mismatch");
@@ -347,8 +347,8 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"extrema.parquet",output=directory/"extrema-output.parquet";
             executor.query("COPY (SELECT i::INTEGER AS id,CASE WHEN i%7=0 THEN NULL ELSE i%4 END::INTEGER AS a,CASE WHEN i%5=0 THEN NULL ELSE i%3 END::BIGINT AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"id",{TypeKind::Integer},false},{2,"a",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}};
-            Schema output_schema;std::vector<Expression> expressions;
+            const LogicalSchema schema{{1,"id",{LogicalTypeId::Integer},false},{2,"a",{LogicalTypeId::Integer},true},{3,"b",{LogicalTypeId::BigInt},true}};
+            LogicalSchema output_schema;std::vector<Expression> expressions;
             auto a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
             for(const auto &name:{"greatest","least"}){
                 expressions.push_back(scalar_expression(name,{a,b}));expressions.push_back(scalar_expression(name,{a,b,integer_expression(2)}));expressions.push_back(scalar_expression(name,{null_expression({}),null_expression({})}));
@@ -366,7 +366,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"multi-count.parquet",output=directory/"multi-count-output.parquet";
             executor.query("COPY (SELECT i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::BIGINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"g",{},false},{2,"a",{},true},{3,"b",{TypeKind::Varchar},true}};
+            const LogicalSchema schema{{1,"g",{},false},{2,"a",{},true},{3,"b",{LogicalTypeId::Varchar},true}};
             const TableDefinition fixed({source},schema);
             auto query=test::scan_query_fixture("multi_count",fixed);
             const auto g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
@@ -393,14 +393,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"window-multi-count.parquet";
             executor.query("COPY (SELECT i::BIGINT AS id,i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::SMALLINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"id",{},false},{2,"g",{},false},{3,"a",{TypeKind::SmallInt},true},{4,"b",{TypeKind::Varchar},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"g",{},false},{3,"a",{LogicalTypeId::SmallInt},true},{4,"b",{LogicalTypeId::Varchar},true}};
             for(int mode=0;mode<6;++mode){
                 const TableDefinition fixed({source},schema);
                 auto query=test::scan_query_fixture("window_multi_count",fixed);
                 const auto id=test::query_column(query,1,"id"),g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
                 auto &block=query.native_blocks.front();
                 const std::vector<std::string> names{"n","zero","star","single"};
-                const std::vector<std::vector<Expression>> arguments{{a,b},{a,null_expression({TypeKind::Varchar})},{},{a}};
+                const std::vector<std::vector<Expression>> arguments{{a,b},{a,null_expression({LogicalTypeId::Varchar})},{},{a}};
                 for(size_t i=0;i<names.size();++i) {
                     NativeQueryWindow window;window.function=i==2?"count_star":"count";window.type={};window.arguments=arguments[i];window.partitions={g};
                     window.end=NativeWindowBoundary::UnboundedFollowing;
@@ -438,14 +438,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"regression-means.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE i%6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 1 WHEN 4 THEN NULL ELSE 999 END::DOUBLE y,CASE i%6 WHEN 2 THEN 3 WHEN 4 THEN 999 WHEN 5 THEN NULL ELSE 1 END::DOUBLE x FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"id",{},false},{2,"y",{TypeKind::Double},true},{3,"x",{TypeKind::Double},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"y",{LogicalTypeId::Double},true},{3,"x",{LogicalTypeId::Double},true}};
             for(int mode=0;mode<6;++mode){
                 const auto output=directory/("regression-means-"+std::to_string(mode)+".parquet");
                 const TableDefinition fixed({source},schema);
                 auto query=test::scan_query_fixture("statistics_input",fixed);
                 auto &block=query.native_blocks.front();const bool moving=mode==3 || mode==5;block.aggregation=!moving;
-                const auto left=test::query_column(query,1,"y"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"x");
-                block.aggregates={{"regr_avgx",{TypeKind::Double},{left,right},mode==1},{"regr_avgy",{TypeKind::Double},{left,right},mode==1}};
+                const auto left=test::query_column(query,1,"y"),right=mode==2?null_expression({LogicalTypeId::Double}):test::query_column(query,1,"x");
+                block.aggregates={{"regr_avgx",{LogicalTypeId::Double},{left,right},mode==1},{"regr_avgy",{LogicalTypeId::Double},{left,right},mode==1}};
                 std::vector<BoundProjection> projections=moving?block.projections:std::vector<BoundProjection>{};
                 if(moving) {
                     for(const auto &aggregate:block.aggregates) {
@@ -457,8 +457,8 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     block.aggregates.clear();
                 }
                 const auto reference=[&](uint32_t slot)->Expression {
-                    if(!moving)return test::aggregate_reference({TypeKind::Double},slot);
-                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__lemo_native_window";value.integer=slot;
+                    if(!moving)return test::aggregate_reference({LogicalTypeId::Double},slot);
+                    BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Double},true};value.name="__lemo_native_window";value.integer=slot;
                     return std::make_shared<const BoundExpression>(value);
                 };
                 projections.push_back({"mx",reference(1)});projections.push_back({"my",reference(2)});
@@ -490,15 +490,15 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"covariance.parquet";
             executor.query("COPY (SELECT i::BIGINT AS id,CASE WHEN i%7=0 THEN NULL ELSE i%17 END::DOUBLE AS a,CASE WHEN i%11=0 THEN NULL ELSE 2*(i%17) END::DOUBLE AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"id",{},false},{2,"a",{TypeKind::Double},true},{3,"b",{TypeKind::Double},true}};
+            const LogicalSchema schema{{1,"id",{},false},{2,"a",{LogicalTypeId::Double},true},{3,"b",{LogicalTypeId::Double},true}};
             for(int mode=0;mode<6;++mode){
                 const auto output=directory/("covariance-"+std::to_string(mode)+".parquet");
                 const TableDefinition fixed({source},schema);
                 auto query=test::scan_query_fixture("statistics_input",fixed);
                 auto &block=query.native_blocks.front();const bool moving=mode==3 || mode==5;block.aggregation=!moving;
-                const auto left=test::query_column(query,1,"a"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"b");
-                block.aggregates={{"covar_samp",{TypeKind::Double},{left,right},mode==1},{"covar_pop",{TypeKind::Double},{left,right},mode==1},
-                    {"corr",{TypeKind::Double},{left,right},mode==1},{"corr",{TypeKind::Double},{left,cast_expression(integer_expression(1),{TypeKind::Double})}}};
+                const auto left=test::query_column(query,1,"a"),right=mode==2?null_expression({LogicalTypeId::Double}):test::query_column(query,1,"b");
+                block.aggregates={{"covar_samp",{LogicalTypeId::Double},{left,right},mode==1},{"covar_pop",{LogicalTypeId::Double},{left,right},mode==1},
+                    {"corr",{LogicalTypeId::Double},{left,right},mode==1},{"corr",{LogicalTypeId::Double},{left,cast_expression(integer_expression(1),{LogicalTypeId::Double})}}};
                 std::vector<BoundProjection> projections=moving?block.projections:std::vector<BoundProjection>{};
                 if(moving) {
                     for(const auto &aggregate:block.aggregates) {
@@ -510,11 +510,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     block.aggregates.clear();
                 }
                 const auto reference=[&](uint32_t slot)->Expression {
-                    if(!moving)return test::aggregate_reference({TypeKind::Double},slot);
-                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__lemo_native_window";value.integer=slot;
+                    if(!moving)return test::aggregate_reference({LogicalTypeId::Double},slot);
+                    BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Double},true};value.name="__lemo_native_window";value.integer=slot;
                     return std::make_shared<const BoundExpression>(value);
                 };
-                const auto nan=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"NaN",0,{}});
+                const auto nan=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},false,0,0,{},"NaN",0,{}});
                 // The retained contract returns NULL for undefined correlation.
                 const auto correlation=[&](uint32_t slot){return scalar_expression("null_if",{reference(slot),nan});};
                 projections.push_back({"samp",reference(1)});projections.push_back({"pop",reference(2)});
@@ -550,11 +550,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const auto source=directory/"concat-ws.parquet",output=directory/"concat-ws-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE '💠' END::VARCHAR AS sep,CASE WHEN i%3=0 THEN NULL ELSE '你好' END::VARCHAR AS a,CASE WHEN i%7=0 THEN NULL ELSE '' END::VARCHAR AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"sep",{TypeKind::Varchar},true},{2,"a",{TypeKind::Varchar},true},{3,"b",{TypeKind::Varchar},true}};
-            Schema output_schema;std::vector<Expression> expressions;
-            auto literal=[](std::string s){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},std::move(s),0,{}});};
+            const LogicalSchema schema{{1,"sep",{LogicalTypeId::Varchar},true},{2,"a",{LogicalTypeId::Varchar},true},{3,"b",{LogicalTypeId::Varchar},true}};
+            LogicalSchema output_schema;std::vector<Expression> expressions;
+            auto literal=[](std::string s){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},std::move(s),0,{}});};
             auto sep=bind_column(1,"s",schema,schema[0].name),a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
-            expressions={scalar_expression("concat_ws",{sep,a,b,literal("x")}),scalar_expression("concat_ws",{literal("|"),a,b,literal("")}),scalar_expression("concat_ws",{sep}),scalar_expression("concat_ws",{literal("|"),null_expression({TypeKind::Varchar}),null_expression({TypeKind::Varchar})})};
+            expressions={scalar_expression("concat_ws",{sep,a,b,literal("x")}),scalar_expression("concat_ws",{literal("|"),a,b,literal("")}),scalar_expression("concat_ws",{sep}),scalar_expression("concat_ws",{literal("|"),null_expression({LogicalTypeId::Varchar}),null_expression({LogicalTypeId::Varchar})})};
             for(const auto &e:expressions)output_schema.push_back({uint32_t(output_schema.size()+1),"f"+std::to_string(output_schema.size()),e->type,e->nullable});
             const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("concat_input",fixed);
             std::vector<BoundProjection> projections;
@@ -573,7 +573,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             for(unsigned copies:{1u,800u}){
             const auto probe=directory/("semi-anti-probe-"+std::to_string(copies)+".parquet");
             executor.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v),range("+std::to_string(copies)+")) TO "+sql_string(probe.string())+" (FORMAT PARQUET)");
-            const Schema schema{{1,"k",{},true},{2,"v",{},true}};
+            const LogicalSchema schema{{1,"k",{},true},{2,"v",{},true}};
             for(unsigned mode=0;mode<3;++mode){
                 const bool right=mode==1,semi=mode==2;
                 const auto left=right?build:probe,r=right?probe:build,output=directory/(std::string(semi?"semi-residual-":right?"anti-right-":"anti-left-")+std::to_string(copies)+".parquet");
@@ -590,7 +590,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     comparison_expression("=",outer("k"),bind_column(1,"s",schema,"k")),
                     comparison_expression(">",bind_column(1,"s",schema,"v"),outer("v"))});
                 owner.subqueries={{NativeQuerySubqueryKind::Exists,1,{}}};
-                BoundExpression exists{ExpressionKind::Scalar,{TypeKind::Boolean},false};exists.name="__lemo_native_subquery";exists.integer=1;
+                BoundExpression exists{ExpressionKind::Scalar,{LogicalTypeId::Boolean},false};exists.name="__lemo_native_subquery";exists.integer=1;
                 const auto matched=std::make_shared<const BoundExpression>(exists);
                 owner.filter=semi?matched:scalar_expression("not",{matched});
                 query.native_blocks={std::move(inner),std::move(owner)};
@@ -605,7 +605,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     return restore_native_task(connection,fragment,inputs);
                 }};
                 DuckDBExecutor anti_executor(instance);
-                {ParquetOutputWriter writer(anti_executor,schema,{output});anti_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                {ParquetOutputWriter writer(anti_executor,scalar_storage_schema(schema),{output});anti_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 std::string expected=semi?"SELECT * FROM (VALUES (1::BIGINT,5::BIGINT),(1,5)) t(k,v)":"SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(4,6),(4,6),(NULL,100),(NULL,100)) t(k,v)";
                 expected="SELECT bag.* FROM ("+expected+") bag,range("+std::to_string(copies)+")";
@@ -618,15 +618,15 @@ void native_execution_contract(const std::filesystem::path &directory) {
         const auto right_file = (directory / "right.parquet").string();
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(3),(NULL)) t(k)) TO " + sql_string(right_file) + " (FORMAT PARQUET)");
-        const Schema schema{{17, "k", {}, true}};
+        const LogicalSchema schema{{17, "k", {}, true}};
         {
             // Arithmetic, narrowing CAST and the final aggregate projection
             // stay in one native fragment, without intermediate files.
             const TableDefinition source({left_file},schema);
             auto query=test::scan_query_fixture("fused_contract",source);
             auto value=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
-            value=cast_expression(value,{TypeKind::Decimal,7,2});
-            const Schema result_schema{{19,"s",{TypeKind::Decimal,38,2},true}};
+            value=cast_expression(value,{LogicalTypeId::Decimal,7,2});
+            const LogicalSchema result_schema{{19,"s",{LogicalTypeId::Decimal,38,2},true}};
             auto &block=query.native_blocks.front();block.aggregation=true;
             block.aggregates={{"sum",result_schema[0].type,{value}}};
             test::query_outputs(query,{{"s",test::aggregate_reference(result_schema[0].type,1)}});

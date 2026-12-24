@@ -81,7 +81,7 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
             const bool matching_field = selector != selectors.end() && target_column < source->proxy.schema.size() &&
                 source->proxy.schema[target_column].id == selector->second.field_id &&
                 source->proxy.schema[target_column].type == key_type &&
-                (key_type.kind == TypeKind::BigInt || key_type.kind == TypeKind::Integer);
+                (key_type.kind == StorageTypeId::BigInt || key_type.kind == StorageTypeId::Integer);
             // Require this exact build port to be the ordinary broadcast input
             // of every task whose file selection could change.
             const bool consumes_build = matching_field && std::all_of(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task) {

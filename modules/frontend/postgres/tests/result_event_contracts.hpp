@@ -2,7 +2,7 @@
 // Real RPC gates verify event delivery independently of helper wakeup counts.
 class ResultEventService final : public wire::Cluster::Service {
 public:
-    ResultEventService(SourceBinding binding,Schema schema):binding_(std::move(binding)),schema_(std::move(schema)) {
+    ResultEventService(SourceBinding binding,LogicalSchema schema):binding_(std::move(binding)),schema_(std::move(schema)) {
         grpc::ServerBuilder builder;int port=0;
         builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
         builder.RegisterService(this);server_=builder.BuildAndStart();check(bool(server_),"result event fixture start");
@@ -48,7 +48,7 @@ public:
         out->set_state("released");return grpc::Status::OK;
     }
 private:
-    SourceBinding binding_;Schema schema_;Endpoint endpoint_;std::unique_ptr<grpc::Server> server_;
+    SourceBinding binding_;LogicalSchema schema_;Endpoint endpoint_;std::unique_ptr<grpc::Server> server_;
 };
 void verify_result_events(const NativeQuery &plan,const fs::path &file) {
     using namespace std::chrono_literals;

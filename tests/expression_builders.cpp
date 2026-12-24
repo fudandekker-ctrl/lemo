@@ -17,8 +17,8 @@ namespace d = duckdb;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
 }
-bool numeric(DataType type) { return decode_duckdb_type(type).IsNumeric(); }
-Expression cast(Expression value, DataType target) { return cast_expression(std::move(value), target); }
+bool numeric(LogicalType type) { return decode_duckdb_type(type).IsNumeric(); }
+Expression cast(Expression value, LogicalType target) { return cast_expression(std::move(value), target); }
 struct MetadataBinding {
     std::unique_ptr<d::DuckDB> database;
     std::unique_ptr<d::Connection> connection;
@@ -45,8 +45,8 @@ template <class Function> auto with_binding(Function &&function) {
     return std::move(*result);
 }
 struct ScalarSignature {
-    DataType result;
-    std::vector<DataType> arguments;
+    LogicalType result;
+    std::vector<LogicalType> arguments;
 };
 d::unique_ptr<d::Expression> metadata_argument(const Expression &value, size_t index, bool constant) {
     const auto type = decode_duckdb_type(value->type);
@@ -81,7 +81,7 @@ ScalarSignature scalar_signature(const std::string &name, const std::vector<Expr
 }
 } // namespace
 
-static DataType common_numeric_type(DataType left, DataType right) {
+static LogicalType common_numeric_type(LogicalType left, LogicalType right) {
     if (left == right) return left;
     const auto a = decode_duckdb_type(left), b = decode_duckdb_type(right);
     require((a.IsNumeric() && b.IsNumeric()) ||
@@ -106,7 +106,7 @@ Expression comparison_expression(const std::string &op, Expression left, Express
         });
         left = cast(std::move(left),target); right = cast(std::move(right),target);
     }
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Compare,{TypeKind::Boolean},
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Compare,{LogicalTypeId::Boolean},
         left->nullable || right->nullable,0,0,{},op,0,{left,right}});
 }
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right) {
@@ -125,24 +125,24 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     auto contract=scalar_contract(name);
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
-    DataType result{TypeKind::Boolean};
+    LogicalType result{LogicalTypeId::Boolean};
     if(contract.family==ScalarFamily::Extremum){
         result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
         for(auto &arg:args)arg=cast_expression(arg,result);
     }else if(contract.family==ScalarFamily::Character){
-        require(decode_duckdb_type(args[0]->type).IsIntegral(),"CHR requires an integral input candidate");result={TypeKind::Varchar};
+        require(decode_duckdb_type(args[0]->type).IsIntegral(),"CHR requires an integral input candidate");result={LogicalTypeId::Varchar};
     }else if(contract.family==ScalarFamily::NullIf){
         comparison_expression("=",args[0],args[1]);result=args[0]->type;nullable=true;
     }else if(contract.family==ScalarFamily::NullSafeEquality){
         args=comparison_expression("=",args[0],args[1])->children;nullable=false;
     }else if(contract.family==ScalarFamily::DateExtract){
-        auto part=args[0];while(part->kind==ExpressionKind::Cast && part->type==DataType{TypeKind::Varchar} && part->children[0]->type==part->type)part=part->children[0];
-        require(args[0]->type==DataType{TypeKind::Varchar} && (part->kind==ExpressionKind::TextLiteral || part->kind==ExpressionKind::Null),"date extraction field requires fixed text literal or NULL");
-        require(args[1]->type==DataType{TypeKind::Date},"date extraction requires DATE");
+        auto part=args[0];while(part->kind==ExpressionKind::Cast && part->type==LogicalType{LogicalTypeId::Varchar} && part->children[0]->type==part->type)part=part->children[0];
+        require(args[0]->type==LogicalType{LogicalTypeId::Varchar} && (part->kind==ExpressionKind::TextLiteral || part->kind==ExpressionKind::Null),"date extraction field requires fixed text literal or NULL");
+        require(args[1]->type==LogicalType{LogicalTypeId::Date},"date extraction requires DATE");
         if(part->kind!=ExpressionKind::Null){auto field=part->name;for(auto &c:field)if(c>='A' && c<='Z')c=char(c-'A'+'a');
             require(field=="year" || field=="month" || field=="day" || field=="quarter" || field=="doy" || field=="dow" || field=="isodow" || field=="week" || field=="isoyear","unsupported DATE extraction field");
         }
-        result={TypeKind::Integer};
+        result={LogicalTypeId::Integer};
     }else if(contract.family==ScalarFamily::BooleanNot)require(args[0]->type==result,"NOT requires boolean");
     else if(contract.family==ScalarFamily::Membership){
         auto common=args[0]->type;for(size_t i=1;i<args.size();++i)common=common_numeric_type(common,args[i]->type);
@@ -153,13 +153,13 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         for(const auto &arg:args)require(numeric(arg->type),"numeric scalar requires numeric input");
         result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::Modulo){
-        for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Float && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
+        for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=LogicalTypeId::Float && arg->type.kind!=LogicalTypeId::Double,"MOD requires integer or DECIMAL");
         result=common_numeric_type(args[0]->type,args[1]->type);for(auto &arg:args)arg=cast_expression(arg,result);
         result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::Round || contract.family==ScalarFamily::Truncate){
         require(numeric(args[0]->type),"ROUND/TRUNC requires numeric input");result=args[0]->type;
-        require(contract.family!=ScalarFamily::Truncate || args.size()==1 || (result.kind!=TypeKind::Float && result.kind!=TypeKind::Double),"two-argument TRUNC requires integer or DECIMAL");
-        if(args.size()==2){require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
+        require(contract.family!=ScalarFamily::Truncate || args.size()==1 || (result.kind!=LogicalTypeId::Float && result.kind!=LogicalTypeId::Double),"two-argument TRUNC requires integer or DECIMAL");
+        if(args.size()==2){require(args[1]->type.kind==LogicalTypeId::SmallInt || args[1]->type.kind==LogicalTypeId::Integer || args[1]->type.kind==LogicalTypeId::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{LogicalTypeId::Integer});}
         if(contract.family==ScalarFamily::Truncate && args.size()==2) {
             auto scale=args[1];while(scale->kind==ExpressionKind::Cast)scale=scale->children[0];
             if(scale->kind==ExpressionKind::Null) {
@@ -168,25 +168,25 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
                 return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
             }
         }
-        if(contract.family!=ScalarFamily::Truncate || (result.kind!=TypeKind::SmallInt && result.kind!=TypeKind::Integer && result.kind!=TypeKind::BigInt))
+        if(contract.family!=ScalarFamily::Truncate || (result.kind!=LogicalTypeId::SmallInt && result.kind!=LogicalTypeId::Integer && result.kind!=LogicalTypeId::BigInt))
             result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::TextRepeat){
-        result={TypeKind::Varchar};require(args[0]->type==result,"REPEAT requires text");
-        require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"REPEAT count requires integer");
-        args[1]=cast_expression(args[1],{TypeKind::Integer});
+        result={LogicalTypeId::Varchar};require(args[0]->type==result,"REPEAT requires text");
+        require(args[1]->type.kind==LogicalTypeId::SmallInt || args[1]->type.kind==LogicalTypeId::Integer || args[1]->type.kind==LogicalTypeId::BigInt,"REPEAT count requires integer");
+        args[1]=cast_expression(args[1],{LogicalTypeId::Integer});
     }else if(contract.family==ScalarFamily::TextPad){
-        result={TypeKind::Varchar};require(args[0]->type==result && (args.size()==2 || args[2]->type==result),"padding requires text source and fill");
-        require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"padding length requires integer");
-        args[1]=cast_expression(args[1],{TypeKind::Integer});
+        result={LogicalTypeId::Varchar};require(args[0]->type==result && (args.size()==2 || args[2]->type==result),"padding requires text source and fill");
+        require(args[1]->type.kind==LogicalTypeId::SmallInt || args[1]->type.kind==LogicalTypeId::Integer || args[1]->type.kind==LogicalTypeId::BigInt,"padding length requires integer");
+        args[1]=cast_expression(args[1],{LogicalTypeId::Integer});
     }else if(contract.family==ScalarFamily::Substring || contract.family==ScalarFamily::TextSlice){
-        result={TypeKind::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
-        for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::SmallInt || args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
+        result={LogicalTypeId::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
+        for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==LogicalTypeId::SmallInt || args[i]->type.kind==LogicalTypeId::Integer || args[i]->type.kind==LogicalTypeId::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{LogicalTypeId::BigInt});}
     }else{
-        for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
-        if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={TypeKind::Varchar};
-        if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)result={TypeKind::Integer};
-        if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};if(name=="concat")nullable=false;}
-        if(contract.family==ScalarFamily::TextConcatWs){result={TypeKind::Varchar};nullable=args[0]->nullable;}
+        for(const auto &arg:args)require(arg->type==LogicalType{LogicalTypeId::Varchar},"string scalar requires text arguments");
+        if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={LogicalTypeId::Varchar};
+        if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)result={LogicalTypeId::Integer};
+        if(contract.family==ScalarFamily::TextConcat){result={LogicalTypeId::Varchar};if(name=="concat")nullable=false;}
+        if(contract.family==ScalarFamily::TextConcatWs){result={LogicalTypeId::Varchar};nullable=args[0]->nullable;}
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }
@@ -195,9 +195,9 @@ Expression boolean_expression(ExpressionKind kind, const std::vector<Expression>
     require((kind == ExpressionKind::And || kind == ExpressionKind::Or) && children.size() >= 2, "invalid boolean expression");
     bool nullable = false;
     for (const auto &child : children) {
-        require(child && child->type == DataType{TypeKind::Boolean}, "boolean expression requires BOOLEAN children");
+        require(child && child->type == LogicalType{LogicalTypeId::Boolean}, "boolean expression requires BOOLEAN children");
         nullable |= child->nullable;
     }
-    return std::make_shared<const BoundExpression>(BoundExpression{kind, {TypeKind::Boolean}, nullable, 0, 0, {}, {}, 0, children});
+    return std::make_shared<const BoundExpression>(BoundExpression{kind, {LogicalTypeId::Boolean}, nullable, 0, 0, {}, {}, 0, children});
 }
 } // namespace lemo

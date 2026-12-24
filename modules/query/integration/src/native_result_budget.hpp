@@ -15,7 +15,13 @@ public:
     template<class T> bool array(const std::vector<T> &items) {
         return charge(items.size(), sizeof(T));
     }
-    bool schema(const Schema &fields) {
+    bool schema(const LogicalSchema &fields) {
+        if (!array(fields)) return false;
+        for (const auto &field : fields)
+            if (!charge(field.name.size())) return false;
+        return true;
+    }
+    bool schema(const StorageSchema &fields) {
         if (!array(fields)) return false;
         for (const auto &field : fields)
             if (!field.type.children.empty() || !field.type.child_names.empty() ||

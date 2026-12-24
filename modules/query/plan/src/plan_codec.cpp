@@ -22,10 +22,10 @@ constexpr uint32_t execution_plan_version_with_multi_partition_spec = 30;
 constexpr uint32_t execution_plan_version_with_multi_partition_spec_and_cache = 31;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
-const std::vector<std::pair<TypeKind, std::string>> types{
-    {TypeKind::BigInt, "bigint"}, {TypeKind::Decimal, "decimal"},
-    {TypeKind::Boolean, "boolean"}, {TypeKind::Varchar, "varchar"},
-    {TypeKind::Date, "date"}, {TypeKind::Integer, "integer"}, {TypeKind::Double, "double"}, {TypeKind::SmallInt, "smallint"}, {TypeKind::Float, "float"}, {TypeKind::Uuid, "uuid"}, {TypeKind::Blob, "blob"}, {TypeKind::Timestamp, "timestamp"}, {TypeKind::Time, "time"}, {TypeKind::TimestampTz, "timestamptz"}, {TypeKind::TinyInt, "tinyint"}, {TypeKind::UTinyInt, "utinyint"}, {TypeKind::USmallInt, "usmallint"}, {TypeKind::UInteger, "uinteger"}, {TypeKind::UBigInt, "ubigint"}};
+const std::vector<std::pair<StorageTypeId, std::string>> types{
+    {StorageTypeId::BigInt, "bigint"}, {StorageTypeId::Decimal, "decimal"},
+    {StorageTypeId::Boolean, "boolean"}, {StorageTypeId::Varchar, "varchar"},
+    {StorageTypeId::Date, "date"}, {StorageTypeId::Integer, "integer"}, {StorageTypeId::Double, "double"}, {StorageTypeId::SmallInt, "smallint"}, {StorageTypeId::Float, "float"}, {StorageTypeId::Uuid, "uuid"}, {StorageTypeId::Blob, "blob"}, {StorageTypeId::Timestamp, "timestamp"}, {StorageTypeId::Time, "time"}, {StorageTypeId::TimestampTz, "timestamptz"}, {StorageTypeId::TinyInt, "tinyint"}, {StorageTypeId::UTinyInt, "utinyint"}, {StorageTypeId::USmallInt, "usmallint"}, {StorageTypeId::UInteger, "uinteger"}, {StorageTypeId::UBigInt, "ubigint"}};
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("saved plan: ") + message);
 }
@@ -63,22 +63,22 @@ struct Reader {
         for (const auto &entry : names) if (entry.second == s) return entry.first;
         throw std::runtime_error("saved plan: unknown enum");
     }
-    Schema schema() {
-        field("schema"); const auto size = count(); Schema result;
+    StorageSchema schema() {
+        field("schema"); const auto size = count(); StorageSchema result;
         for (uint64_t i = 0; i < size; ++i) {
             field("column"); const auto id = static_cast<uint32_t>(number());
             const auto label = quoted(); const auto kind = enumeration(types);
             const auto precision = static_cast<uint32_t>(number(38));
             const auto scale = static_cast<uint32_t>(number(38));
-            require(kind == TypeKind::Decimal || (precision == 0 && scale == 0), "unexpected type parameters");
+            require(kind == StorageTypeId::Decimal || (precision == 0 && scale == 0), "unexpected type parameters");
             const bool nullable = number(1);
             result.push_back({id, label, {kind, precision, scale}, nullable});
         }
-        if (!result.empty()) validate_schema(result);
+        if (!result.empty()) validate_table_storage_schema(result);
         return result;
     }
 };
-template<class Writer> void schema(Writer &out, const Schema &columns) {
+template<class Writer> void schema(Writer &out, const StorageSchema &columns) {
     out << "schema " << columns.size() << '\n';
     for (const auto &column : columns)
         out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << name(column.type.kind, types)
@@ -148,7 +148,7 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
         out << "table_output " << bool(s.table_output) << '\n';
         if (s.table_output) {
             out << "table_port " << s.table_output->port << '\n';
-            schema(out, s.table_output->schema);
+            schema(out, scalar_storage_schema(s.table_output->schema));
             if (has_storage_schema) {out << "table_storage_schema\n";schema(out,s.table_output->storage_schema);
                 out << "preserve_input_file " << s.table_output->preserve_input_file << '\n';}
             out << "table_destination " << wire_quoted(s.table_output->destination) << '\n';
@@ -389,7 +389,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         }
         r.field("table_output");
         if (r.number(1)) {
-            r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema();
+            r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = logical_scalar_schema(r.schema());
             if (has_storage_schema) {r.field("table_storage_schema");table.storage_schema=r.schema();
                 r.field("preserve_input_file");table.preserve_input_file=r.number(1);}
             r.field("table_destination"); table.destination = r.quoted();

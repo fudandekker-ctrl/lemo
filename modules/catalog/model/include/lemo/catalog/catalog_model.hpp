@@ -22,7 +22,7 @@ struct CatalogSnapshot {
     std::string name;
     int64_t revision = 0;
     std::string metadata_uri;
-    Schema schema;
+    LogicalSchema schema;
 };
 struct CatalogCommit {
     std::string request_id;
@@ -30,7 +30,7 @@ struct CatalogCommit {
     std::string name;
     int64_t expected_revision = 0; // Zero creates a previously absent table.
     std::string metadata_uri;
-    Schema schema;
+    LogicalSchema schema;
 };
 struct PublishedFile {
     std::string uri;

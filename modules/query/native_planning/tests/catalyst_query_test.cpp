@@ -86,7 +86,7 @@ public:
 };
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 Expression integer_control(int32_t count) {
-    BoundExpression value{ExpressionKind::Integer, {TypeKind::Integer}, false};
+    BoundExpression value{ExpressionKind::Integer, {LogicalTypeId::Integer}, false};
     value.integer = count;
     return std::make_shared<const BoundExpression>(std::move(value));
 }
@@ -140,7 +140,7 @@ c::LogicalPlan::Ptr post_optimizer_validation_projection(const c::LogicalPlan::P
     return planning_node<c::Project>(project->project_list().to_vector(), input);
 }
 void prepared_fixed_projection_closure(d::Connection &connection) {
-    const Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::Varchar},true}};
+    const LogicalSchema schema{{7,"key",{LogicalTypeId::BigInt},false},{31,"value",{LogicalTypeId::Varchar},true}};
     TableDefinition fixed({"prepared-source-must-not-open.parquet"},schema);
     fixed.snapshot=SourceSnapshot{"prepared-fixed",4,"hdfs://fixed/metadata-4.json",23};
     auto query=test::scan_query_fixture("prepared_source",fixed);
@@ -193,15 +193,15 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
 }
 void grouping_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::BigInt},true},{63,"extra",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},false},{31,"v",{LogicalTypeId::BigInt},true},{63,"extra",{LogicalTypeId::BigInt},true}});
     auto query=test::scan_query_fixture("grouping_lp",source);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     auto &block=query.native_blocks[0];block.aggregation=true;block.groups={key,value};
     block.grouping_sets={{1},{0,1},{1},{}};
-    block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},false};marker.name="__lemo_native_grouping";marker.children={key,value};
+    block.aggregates={{"count_star",{LogicalTypeId::BigInt},{},false,{}}};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::Integer},false};marker.name="__lemo_native_grouping";marker.children={key,value};
     const auto mask=std::make_shared<const BoundExpression>(marker);
-    const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+    const auto count=test::aggregate_reference({LogicalTypeId::BigInt},1,false);
     block.having=comparison_expression("=",mask,integer_expression(0));block.order={{mask,false,false}};
     test::query_outputs(query,{{"mask",mask},{"n",count}});
     const auto find_aggregate=[](const c::LogicalPlan::Ptr &plan) {
@@ -261,12 +261,12 @@ void grouping_lp_ingress(d::Connection &connection) {
 void values_lp_ingress(d::Connection &connection) {
     NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";
-    input.schema={{7,"k",{TypeKind::BigInt},false},{31,"n",{TypeKind::BigInt},true}};
-    input.rows={{integer_expression(5),null_expression({TypeKind::BigInt})},
-        {integer_expression(5),null_expression({TypeKind::BigInt})},{integer_expression(9),integer_expression(3)}};
+    input.schema={{7,"k",{LogicalTypeId::BigInt},false},{31,"n",{LogicalTypeId::BigInt},true}};
+    input.rows={{integer_expression(5),null_expression({LogicalTypeId::BigInt})},
+        {integer_expression(5),null_expression({LogicalTypeId::BigInt})},{integer_expression(9),integer_expression(3)}};
     NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.projections={{"k",bind_column(1,"v",input.schema,"k")},{"n",bind_column(1,"v",input.schema,"n")}};
-    block.output_schema={{1,"k",{TypeKind::BigInt},false},{2,"n",{TypeKind::BigInt},true}};
+    block.output_schema={{1,"k",{LogicalTypeId::BigInt},false},{2,"n",{LogicalTypeId::BigInt},true}};
     query.native_blocks={block};
     const auto plan=build_catalyst_query(connection,query);
     const auto project=planning_cast<const c::Project>(plan);
@@ -278,7 +278,7 @@ void values_lp_ingress(d::Connection &connection) {
         planning_cast<const c::Literal>(table->rows().at(0).at(1))->value().IsNull(),"VALUES preserves duplicates, NULL cells and row positions");
     const auto second=planning_cast<const c::Project>(build_catalyst_query(connection,query));
     check(second->child()->output().at(0)->expr_id()!=alias->output().at(0)->expr_id(),"separate VALUES occurrences do not share field identity");
-    auto nullable=query;nullable.native_blocks[0].inputs[0].rows[0][0]=null_expression({TypeKind::BigInt});
+    auto nullable=query;nullable.native_blocks[0].inputs[0].rows[0][0]=null_expression({LogicalTypeId::BigInt});
     check(build_catalyst_query(connection,nullable)->output().at(0)->nullable(),
         "unevaluated NULL cell must not publish a false non-nullable output fact");
     auto invalid=query;invalid.native_blocks[0].inputs[0].rows[0].pop_back();
@@ -290,12 +290,12 @@ void values_lp_ingress(d::Connection &connection) {
     // each row in its own Project/OneRowRelation instead of extending the
     // source inline-table foldability contract or evaluating the subquery.
     NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
-    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
-    NativeQueryInput rows;rows.kind=NativeQueryInputKind::Values;rows.alias="r";rows.schema={{7,"x",{TypeKind::BigInt},true}};
+    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{LogicalTypeId::BigInt},false}};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    NativeQueryInput rows;rows.kind=NativeQueryInputKind::Values;rows.alias="r";rows.schema={{7,"x",{LogicalTypeId::BigInt},true}};
     const auto value=std::make_shared<const BoundExpression>(marker);rows.rows={{value},{value}};
     NativeQueryBlock root;root.inputs={rows};root.joins={{1,0,0,NativeJoinKind::Inner,{}}};root.join_root=1;
-    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.projections={{"x",bind_column(1,"r",rows.schema,"x")}};root.output_schema={{1,"x",{TypeKind::BigInt},true}};
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.projections={{"x",bind_column(1,"r",rows.schema,"x")}};root.output_schema={{1,"x",{LogicalTypeId::BigInt},true}};
     nested.native_blocks={sub,root};
     const auto dynamic=planning_cast<const c::Project>(build_catalyst_query(connection,nested));
     const auto dynamic_alias=planning_cast<const c::SubqueryAlias>(dynamic->child());
@@ -329,7 +329,7 @@ void zero_column_project(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,bad);},"shape");
 }
 void scan_filter_project(d::Connection &connection) {
-    Schema schema{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::Varchar},true}};
+    LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},false},{31,"v",{LogicalTypeId::Varchar},true}};
     TableDefinition table({"must_not_be_opened.parquet"},schema);
     auto query=test::scan_query_fixture("physical_table",table);
     auto key=test::query_column(query,1,"k"),text=test::query_column(query,1,"v");
@@ -361,7 +361,7 @@ void scan_filter_project(d::Connection &connection) {
         "scan/filter/project accepts ordinary global ORDER BY without LIMIT");
 }
 void terminal_clauses(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}};
     auto query=test::scan_query_fixture("terminal_source",TableDefinition({},schema));
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     // Two direct projections of one source value have distinct public ExprIds.
@@ -439,8 +439,8 @@ void terminal_clauses(d::Connection &connection) {
     auto ties=query;ties.native_blocks[0].with_ties=true;
     check(build_catalyst_query(connection,ties)->resolved(),"WITH TIES reaches standard selection nodes");
     auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
-    aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
-    aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    aggregate.native_blocks[0].aggregates={{"count_star",{LogicalTypeId::BigInt},{},false,{}}};
+    aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
     const auto aggregate_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,aggregate));
     check(aggregate_limit && aggregate_limit->exists([](const auto &node) { return bool(planning_cast<const c::Aggregate>(node)); }),
         "bound terminal scope keeps LIMIT above the actual Aggregate");
@@ -450,14 +450,14 @@ void terminal_clauses(d::Connection &connection) {
     check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
         "bound terminal scope keeps LIMIT above the complete Join graph");
 }
-NativeQuery ordinal_series_query(TypeKind type,int64_t start,int64_t end,int64_t step) {
+NativeQuery ordinal_series_query(LogicalTypeId type,int64_t start,int64_t end,int64_t step) {
     const auto number=[&](int64_t value) -> Expression {
         BoundExpression literal{ExpressionKind::Integer,{type},false};literal.integer=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
     NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
-    input.schema={{1,"v",{type},false},{2,"position",{TypeKind::BigInt},false}};
+    input.schema={{1,"v",{type},false},{2,"position",{LogicalTypeId::BigInt},false}};
     input.generator=NativeQueryGenerator{{type},number(start),number(end),number(step),true};
     NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.output_schema=input.schema;
@@ -474,13 +474,13 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
     };
     auto access=execution::CurrentAccess::get();
     CatalystExpressionCompiler constants(connection,c::AttributeSeq({}));
-    struct Case { TypeKind type;int64_t start,end,step; };
+    struct Case { LogicalTypeId type;int64_t start,end,step; };
     const std::vector<Case> cases{
-        {TypeKind::Integer,1,5,2},{TypeKind::Integer,5,-1,-2},{TypeKind::Integer,4,4,1},
-        {TypeKind::Integer,4,1,1},{TypeKind::Integer,1,4,-1},
-        {TypeKind::Integer,INT32_MAX-2,INT32_MAX,1},{TypeKind::Integer,INT32_MIN,INT32_MIN+2,1},
-        {TypeKind::BigInt,INT64_MIN,INT64_MAX,INT64_MAX},{TypeKind::BigInt,INT64_MAX,INT64_MIN,INT64_MIN},
-        {TypeKind::BigInt,INT64_MAX,INT64_MAX,1},{TypeKind::BigInt,INT64_MIN,INT64_MIN,-1}};
+        {LogicalTypeId::Integer,1,5,2},{LogicalTypeId::Integer,5,-1,-2},{LogicalTypeId::Integer,4,4,1},
+        {LogicalTypeId::Integer,4,1,1},{LogicalTypeId::Integer,1,4,-1},
+        {LogicalTypeId::Integer,INT32_MAX-2,INT32_MAX,1},{LogicalTypeId::Integer,INT32_MIN,INT32_MIN+2,1},
+        {LogicalTypeId::BigInt,INT64_MIN,INT64_MAX,INT64_MAX},{LogicalTypeId::BigInt,INT64_MAX,INT64_MIN,INT64_MIN},
+        {LogicalTypeId::BigInt,INT64_MAX,INT64_MAX,1},{LogicalTypeId::BigInt,INT64_MIN,INT64_MIN,-1}};
     for(const auto &item:cases) {
         const auto query=ordinal_series_query(item.type,item.start,item.end,item.step);
         const auto plan=admitted(query);
@@ -488,7 +488,7 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
         check(alias && plan->output().size()==2 && plan->output().at(1)->data_type()==d::LogicalType::BIGINT &&
             !plan->output().at(1)->nullable(),"series ordinal is an independent non-NULL BIGINT field");
-        const d::LogicalType type=item.type==TypeKind::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
+        const d::LogicalType type=item.type==LogicalTypeId::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
         const auto sql_number=[](int64_t value) {return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
         auto reference=connection.Query("SELECT CAST(v AS "+type.ToString()+"),o FROM generate_series("+
             sql_number(item.start)+","+sql_number(item.end)+","+sql_number(item.step)+
@@ -524,26 +524,26 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         check(plan->with_new_children({project->child()})->fast_equals(*plan),"ordinal series copies keep both field identities");
     }
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}){
-        auto query=ordinal_series_query(TypeKind::Integer,1,3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
-        auto two=std::make_shared<BoundExpression>(*integer_expression(2));two->type={TypeKind::Integer};
-        BoundExpression arithmetic{kind,{TypeKind::Integer},false};arithmetic.children={generator.end,two};generator.end=std::make_shared<const BoundExpression>(arithmetic);
+        auto query=ordinal_series_query(LogicalTypeId::Integer,1,3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
+        auto two=std::make_shared<BoundExpression>(*integer_expression(2));two->type={LogicalTypeId::Integer};
+        BoundExpression arithmetic{kind,{LogicalTypeId::Integer},false};arithmetic.children={generator.end,two};generator.end=std::make_shared<const BoundExpression>(arithmetic);
         check(admitted(query)->max_rows()==(kind==ExpressionKind::Add?5:kind==ExpressionKind::Subtract?1:6),"fixed arithmetic controls are natively evaluated before Range cardinality");
     }
     {
-        auto query=ordinal_series_query(TypeKind::Integer,1,3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
-        auto maximum=std::make_shared<BoundExpression>(*integer_expression(INT32_MAX));maximum->type={TypeKind::Integer};
-        BoundExpression overflow{ExpressionKind::Add,{TypeKind::Integer},false};overflow.children={maximum,generator.start};generator.end=std::make_shared<const BoundExpression>(overflow);
+        auto query=ordinal_series_query(LogicalTypeId::Integer,1,3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
+        auto maximum=std::make_shared<BoundExpression>(*integer_expression(INT32_MAX));maximum->type={LogicalTypeId::Integer};
+        BoundExpression overflow{ExpressionKind::Add,{LogicalTypeId::Integer},false};overflow.children={maximum,generator.start};generator.end=std::make_shared<const BoundExpression>(overflow);
         rejects([&]{(void)build_catalyst_query(owner,query);},"Overflow"); // INTEGER overflows before a BIGINT provider conversion.
-        overflow.children={null_expression({TypeKind::Integer}),generator.start};overflow.nullable=true;generator.end=std::make_shared<const BoundExpression>(overflow);
+        overflow.children={null_expression({LogicalTypeId::Integer}),generator.start};overflow.nullable=true;generator.end=std::make_shared<const BoundExpression>(overflow);
         check(admitted(query)->max_rows()==0,"NULL arithmetic control produces the native empty series");
     }
     {
-        auto query=ordinal_series_query(TypeKind::BigInt,1,-3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
+        auto query=ordinal_series_query(LogicalTypeId::BigInt,1,-3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
         generator.end=scalar_expression("abs",{generator.end});check(admitted(query)->max_rows()==3,"fixed scalar generator argument is evaluated by the existing native constant owner");
         generator.end=scalar_expression("abs",{null_expression()});check(admitted(query)->max_rows()==0,"NULL scalar control preserves the empty series");
     }
     for(bool descending:{false,true}) {
-        const auto query=ordinal_series_query(TypeKind::BigInt,descending?INT64_MAX:1,descending?1:INT64_MAX,descending?-1:1);
+        const auto query=ordinal_series_query(LogicalTypeId::BigInt,descending?INT64_MAX:1,descending?1:INT64_MAX,descending?-1:1);
         const auto plan=admitted(query);
         const auto outer=planning_cast<const c::Project>(plan);
         const auto alias=planning_cast<const c::SubqueryAlias>(outer->child());
@@ -561,10 +561,10 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
                 chunk.GetValue(1,0).GetValue<int64_t>()==INT64_MAX,"ordinal tail contains the exact value and global position");
         });
     }
-    auto nulls=ordinal_series_query(TypeKind::Integer,1,2,0);
-    nulls.native_blocks[0].inputs[0].generator->start=null_expression({TypeKind::Integer});
+    auto nulls=ordinal_series_query(LogicalTypeId::Integer,1,2,0);
+    nulls.native_blocks[0].inputs[0].generator->start=null_expression({LogicalTypeId::Integer});
     check(admitted(nulls)->max_rows()==0,"strict NULL precedes zero-step qualification");
-    auto invalid=ordinal_series_query(TypeKind::Integer,1,2,0);
+    auto invalid=ordinal_series_query(LogicalTypeId::Integer,1,2,0);
     const auto deferred=admitted(invalid);
     size_t deferred_count=0;
     deferred->foreach([&](const c::LogicalPlan::Ptr &node) {
@@ -576,13 +576,13 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         }
     });
     check(deferred_count==1,"zero-step FROM retains its actual Generate");
-    invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].nullable=true;
+    invalid=ordinal_series_query(LogicalTypeId::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].nullable=true;
     rejects([&]{build_catalyst_query(owner,invalid);},"native generator ordinality schema");
-    invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].type={TypeKind::Integer};
+    invalid=ordinal_series_query(LogicalTypeId::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].type={LogicalTypeId::Integer};
     rejects([&]{build_catalyst_query(owner,invalid);},"native generator ordinality schema");
-    auto repeated=ordinal_series_query(TypeKind::Integer,1,2,1);auto &block=repeated.native_blocks[0];
+    auto repeated=ordinal_series_query(LogicalTypeId::Integer,1,2,1);auto &block=repeated.native_blocks[0];
     auto second=block.inputs[0];second.alias="again";block.inputs.push_back(second);
-    BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+    BoundExpression truth{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false};truth.integer=1;
     block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
         {0,1,2,NativeJoinKind::Inner,std::make_shared<const BoundExpression>(truth)}};block.join_root=3;
     test::query_outputs(repeated,{{"left",bind_column(1,"series",second.schema,"position")},{"right",bind_column(2,"again",second.schema,"position")}});
@@ -594,7 +594,7 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
 void frozen_slice_counts(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     const auto maximum=uint64_t(INT32_MAX);
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true}});
     for (bool ordered : {false,true}) for (unsigned profile=0;profile<7;++profile) {
         auto query=test::scan_query_fixture("wide_slice",source);
         auto &block=query.native_blocks[0];block.has_slice=true;
@@ -661,14 +661,14 @@ void frozen_slice_counts(d::Connection &connection) {
 void expression_slice_counts(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     const auto fixture=[] {
-        auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{LogicalTypeId::BigInt},true}}));
         query.native_blocks[0].has_slice=true;return query;
     };
     for(bool ordered:{false,true})for(unsigned profile=0;profile<4;++profile) {
         auto query=fixture();auto &block=query.native_blocks[0];
-        block.limit_expression=profile==0?null_expression({TypeKind::BigInt}):
+        block.limit_expression=profile==0?null_expression({LogicalTypeId::BigInt}):
             arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3));
-        if(profile==1)block.offset_expression=null_expression({TypeKind::BigInt});
+        if(profile==1)block.offset_expression=null_expression({LogicalTypeId::BigInt});
         else if(profile==2)block.offset_expression=arithmetic_expression(ExpressionKind::Multiply,integer_expression(2),integer_expression(2));
         else block.offset=3;
         if(ordered)block.order={{test::query_column(query,1,"k"),false,true}};
@@ -706,9 +706,9 @@ void expression_slice_counts(d::Connection &connection) {
 
     }
     auto subquery=fixture();auto root=subquery.native_blocks[0];NativeQueryBlock rhs;rhs.parent=2;
-    rhs.projections={{"n",integer_expression(5)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    rhs.projections={{"n",integer_expression(5)}};rhs.output_schema={{1,"n",{LogicalTypeId::BigInt},false}};
     root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
     root.limit_expression=std::make_shared<const BoundExpression>(marker);subquery.native_blocks={rhs,root};subquery.native_root=2;
     const auto plan=admitted_scalar_query(connection,subquery);const auto global=planning_cast<const c::GlobalLimit>(plan);
     const auto scalar=global?planning_cast<const c::ScalarSubquery>(global->limit_expr()):execution::PlanningBorrow<const c::ScalarSubquery>{};
@@ -752,7 +752,7 @@ void sample_lp_ingress(d::Connection &connection) {
         check(copy && copy->seed()==sample->seed() && copy->fraction()==sample->fraction(),"Sample copies retain seed and fraction");
         validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before);
     }
-    BoundExpression division{ExpressionKind::Divide,{TypeKind::Integer},false};
+    BoundExpression division{ExpressionKind::Divide,{LogicalTypeId::Integer},false};
     division.children={integer_expression(1),integer_expression(2)}; // Original PG integer hint is not the native division domain.
     const auto fractional=build_readable_query(connection,test::sample_query_fixture(std::make_shared<const BoundExpression>(division)));
     size_t fractional_samples=0;
@@ -761,17 +761,17 @@ void sample_lp_ingress(d::Connection &connection) {
         check(sample->fraction()==0.005,"sampling controls use native division rather than PG integer truncation");
     }});
     check(fractional_samples==1,"fractional sampling retains one actual Sample");
-    BoundExpression large_seed{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};large_seed.name="9223372036854775808";
-    const auto large=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),cast_expression(std::make_shared<const BoundExpression>(large_seed),{TypeKind::Decimal,20,0})));
+    BoundExpression large_seed{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};large_seed.name="9223372036854775808";
+    const auto large=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),cast_expression(std::make_shared<const BoundExpression>(large_seed),{LogicalTypeId::Decimal,20,0})));
     size_t large_seed_samples=0;
     large->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){
         ++large_seed_samples;
         check(sample->seed()==INT64_MIN,"unsigned native seed bits survive the standard signed seed field");
     }});
     check(large_seed_samples==1,"large-seed sampling retains one actual Sample");
-    for(const auto &control:{integer_expression(-1),integer_expression(101),null_expression({TypeKind::BigInt})})
+    for(const auto &control:{integer_expression(-1),integer_expression(101),null_expression({LogicalTypeId::BigInt})})
         rejects([&]{build_readable_query(connection,test::sample_query_fixture(control));},"sampling percentage");
-    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),null_expression({TypeKind::BigInt})));},"sampling seed");
+    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),null_expression({LogicalTypeId::BigInt})));},"sampling seed");
     rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),integer_expression(-1)));},"out of range for the destination type");
     const auto plan=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),{}));
     size_t samples=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){++samples;check(sample->seed()>=0,"DuckDB default 32-bit seed belongs to the actual LP");}});
@@ -823,13 +823,13 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
     // not a two-sided common type or PG schema hint, owns the work-table type.
     auto native=test::recursive_query_fixture();auto &blocks=native.native_blocks;
     blocks[0].projections[0].expression=arithmetic_expression(ExpressionKind::Divide,integer_expression(3),integer_expression(2));
-    blocks[0].output_schema[0].type={TypeKind::Double};blocks[1].output_schema[0].type={TypeKind::Double};blocks[3].output_schema[0].type={TypeKind::Double};
+    blocks[0].output_schema[0].type={LogicalTypeId::Double};blocks[1].output_schema[0].type={LogicalTypeId::Double};blocks[3].output_schema[0].type={LogicalTypeId::Double};
     // The loop/ref declarations remain provisional BIGINT hints. The actual
     // anchor/work table is DOUBLE, with an explicit public DOUBLE boundary.
     const auto value=bind_column(1,"work",blocks[1].inputs[0].schema,"n");
-    blocks[1].projections[0].expression=arithmetic_expression(ExpressionKind::Add,cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double}));
-    blocks[1].filter=comparison_expression("<",cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double}));
-    blocks[3].projections[0].expression=cast_expression(bind_column(1,"a",blocks[3].inputs[0].schema,"n"),{TypeKind::Double});
+    blocks[1].projections[0].expression=arithmetic_expression(ExpressionKind::Add,cast_expression(value,{LogicalTypeId::Double}),cast_expression(integer_expression(1),{LogicalTypeId::Double}));
+    blocks[1].filter=comparison_expression("<",cast_expression(value,{LogicalTypeId::Double}),cast_expression(integer_expression(3),{LogicalTypeId::Double}));
+    blocks[3].projections[0].expression=cast_expression(bind_column(1,"a",blocks[3].inputs[0].schema,"n"),{LogicalTypeId::Double});
     const auto plan=build_readable_query(connection,native);size_t refs=0;
     plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto ref=planning_cast<const c::UnionLoopRef>(node)){
         ++refs;check(ref->output().at(0)->data_type()==d::LogicalType::DOUBLE,"work table uses the actual native DOUBLE anchor");}});
@@ -837,15 +837,15 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
 }
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
-    auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{LogicalTypeId::BigInt},true}}));
 
     auto body=query.native_blocks[0];body.materialized=true;body.parent=2;
-    const auto use_twice=[&](uint32_t id,const Schema &schema) {
+    const auto use_twice=[&](uint32_t id,const LogicalSchema &schema) {
         NativeQueryBlock root;root.inputs={{0,id,"a",schema},{0,id,"b",schema}};
         root.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,{}}};root.join_root=3;
         root.joins[2].condition=comparison_expression("=",integer_expression(1),integer_expression(1));
         root.projections={{"a",bind_column(1,"a",schema,schema[0].name)},{"b",bind_column(2,"b",schema,schema[0].name)}};
-        root.output_schema={{1,"a",{TypeKind::BigInt},true},{2,"b",{TypeKind::BigInt},true}};return root;
+        root.output_schema={{1,"a",{LogicalTypeId::BigInt},true},{2,"b",{LogicalTypeId::BigInt},true}};return root;
     };
     auto root=use_twice(1,body.output_schema);query.native_blocks={body,root};query.native_root=2;
     const auto plan=build_catalyst_query(connection,query);
@@ -897,7 +897,7 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
         "nested references attach to the ancestor's one definition");
 }
 void selection_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}});
     auto query=test::scan_query_fixture("selection_lp",source);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     const auto payload=arithmetic_expression(ExpressionKind::Add,value,integer_expression(1));
@@ -966,12 +966,12 @@ void selection_lp_ingress(d::Connection &connection) {
     auto zero_width=query;test::query_outputs(zero_width,{});
     check(build_catalyst_query(connection,zero_width)->output().empty(),"DISTINCT ON hidden keys do not escape a zero-column output");
     NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
-    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{LogicalTypeId::BigInt},false}};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
     const auto scalar_key=std::make_shared<const BoundExpression>(marker);
     NativeQueryBlock root;root.distinct=true;root.with_ties=true;root.has_slice=true;root.limit=1;
     root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.projections={{"x",scalar_key}};
-    root.output_schema={{1,"x",{TypeKind::BigInt},true}};root.order={{scalar_key,false,false}};
+    root.output_schema={{1,"x",{LogicalTypeId::BigInt},true}};root.order={{scalar_key,false,false}};
     nested.native_blocks={sub,root};
     const auto subquery_order=build_catalyst_query(connection,nested);size_t scalar_keys=0;
     subquery_order->foreach([&](const c::LogicalPlan::Ptr &node) {
@@ -986,7 +986,7 @@ void selection_lp_ingress(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,no_order);},"WITH TIES");
 }
 void arithmetic_terminal_order(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}};
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool hidden:{false,true})for(bool int4:{false,true}) {
         auto query=test::scan_query_fixture("arithmetic_sort",TableDefinition({},schema));
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
@@ -994,7 +994,7 @@ void arithmetic_terminal_order(d::Connection &connection) {
         auto arithmetic=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
         if(int4) {
             // Match PG's int8 +/- int4 operator descriptor without inserting a generic Cast.
-            auto literal=std::make_shared<BoundExpression>(*arithmetic->children[1]);literal->type={TypeKind::Integer};
+            auto literal=std::make_shared<BoundExpression>(*arithmetic->children[1]);literal->type={LogicalTypeId::Integer};
             arithmetic->children[1]=literal;
         }
         query.native_blocks[0].order={{arithmetic,true,true},{value,false,false}};
@@ -1023,14 +1023,14 @@ void arithmetic_terminal_order(d::Connection &connection) {
     }
 }
 void arithmetic_project(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},false}};
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool int4:{false,true})
             for(int order_shape:{0,1,2})for(bool limited:{false,true}) {
         auto query=test::scan_query_fixture("computed_projection",TableDefinition({},schema));
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
         auto computed=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
         if(int4) {
-            auto literal=std::make_shared<BoundExpression>(*computed->children[1]);literal->type={TypeKind::Integer};
+            auto literal=std::make_shared<BoundExpression>(*computed->children[1]);literal->type={LogicalTypeId::Integer};
             computed->children[1]=literal;
         }
         // Misleading names and repeated values must not replace expression identity.
@@ -1089,20 +1089,20 @@ void arithmetic_project(d::Connection &connection) {
     }
 }
 void arithmetic_filter(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},false}};
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(const char *op:{"=","<","<=",">",">="})
             for(bool reversed:{false,true})for(bool int4:{false,true}) {
         auto query=test::scan_query_fixture("arithmetic_filter",TableDefinition({},schema));
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
         auto offset=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(1)));
         if(int4) {
-            auto literal=std::make_shared<BoundExpression>(*offset->children[1]);literal->type={TypeKind::Integer};
+            auto literal=std::make_shared<BoundExpression>(*offset->children[1]);literal->type={LogicalTypeId::Integer};
             offset->children[1]=literal;
         }
         auto threshold=std::make_shared<BoundExpression>(*integer_expression(10));
-        if(int4)threshold->type={TypeKind::Integer};
+        if(int4)threshold->type={LogicalTypeId::Integer};
         // Preserve PG's mixed int8/int4 descriptor instead of the test DSL's casts.
-        auto comparison=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Compare,{TypeKind::Boolean},true,
+        auto comparison=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Compare,{LogicalTypeId::Boolean},true,
             0,0,{},op,0,reversed?std::vector<Expression>{threshold,offset}:std::vector<Expression>{offset,threshold}});
         query.native_blocks[0].filter=comparison;
         test::query_outputs(query,{{"computed",offset},{"v",value}});
@@ -1151,14 +1151,14 @@ void arithmetic_filter(d::Connection &connection) {
         }
         for(bool disjunction:{false,true}) {
             auto combined=std::make_shared<BoundExpression>(BoundExpression{disjunction?ExpressionKind::Or:ExpressionKind::And,
-                {TypeKind::Boolean},true,0,0,{},{},0,{comparison,comparison_expression(">=",value,integer_expression(0))}});
+                {LogicalTypeId::Boolean},true,0,0,{},{},0,{comparison,comparison_expression(">=",value,integer_expression(0))}});
             auto boolean=query;boolean.native_blocks[0].filter=combined;
             const auto result=build_readable_query(connection,boolean);
             validate_native_analyzer_read_plan(connection,result);
             validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
         }
         auto null_condition=std::make_shared<BoundExpression>(*comparison);
-        null_condition->children[reversed?0:1]=null_expression({int4?TypeKind::Integer:TypeKind::BigInt});
+        null_condition->children[reversed?0:1]=null_expression({int4?LogicalTypeId::Integer:LogicalTypeId::BigInt});
         auto unknown=query;unknown.native_blocks[0].filter=null_condition;
         const auto null_plan=build_readable_query(connection,unknown);
         validate_native_analyzer_read_plan(connection,null_plan);
@@ -1168,27 +1168,27 @@ void arithmetic_filter(d::Connection &connection) {
         bad=query;bad.native_blocks[0].filter=offset;
         rejects([&]{build_readable_query(connection,bad);},"native filter type");
         bad=query;bad.native_blocks[0].filter=std::make_shared<BoundExpression>(BoundExpression{
-            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{offset}});
+            ExpressionKind::IsNull,{LogicalTypeId::Boolean},false,0,0,{},{},0,{offset}});
         check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
     }
 }
 void typed_scalar_closure(d::Connection &connection) {
-    const Schema schema{{1,"i",{TypeKind::Integer},true},{2,"j",{TypeKind::Integer},false},
-        {3,"d",{TypeKind::Decimal,4,1},true},{4,"e",{TypeKind::Decimal,4,1},true},
-        {5,"day",{TypeKind::Date},true},{6,"f",{TypeKind::Double},true}};
+    const LogicalSchema schema{{1,"i",{LogicalTypeId::Integer},true},{2,"j",{LogicalTypeId::Integer},false},
+        {3,"d",{LogicalTypeId::Decimal,4,1},true},{4,"e",{LogicalTypeId::Decimal,4,1},true},
+        {5,"day",{LogicalTypeId::Date},true},{6,"f",{LogicalTypeId::Double},true}};
     auto query=test::scan_query_fixture("typed_scalars",TableDefinition({},schema));
     const auto i=test::query_column(query,1,"i"),j=test::query_column(query,1,"j"),
         dcol=test::query_column(query,1,"d"),ecol=test::query_column(query,1,"e"),
         day=test::query_column(query,1,"day"),floating=test::query_column(query,1,"f");
-    const auto binary=[](ExpressionKind kind,DataType type,Expression left,Expression right) -> Expression {
+    const auto binary=[](ExpressionKind kind,LogicalType type,Expression left,Expression right) -> Expression {
         return std::make_shared<BoundExpression>(BoundExpression{kind,type,true,0,0,{},{},0,{left,right}});
     };
-    const auto constant=[](ExpressionKind kind,DataType type,const char *text) -> Expression {
+    const auto constant=[](ExpressionKind kind,LogicalType type,const char *text) -> Expression {
         return std::make_shared<BoundExpression>(BoundExpression{kind,type,false,0,0,{},text,0,{}});
     };
     for (const auto kind : {ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}) {
-        const auto expression=binary(kind,{TypeKind::Integer},i,j);
-        const auto nested=binary(kind,{TypeKind::Integer},expression,j);
+        const auto expression=binary(kind,{LogicalTypeId::Integer},i,j);
+        const auto nested=binary(kind,{LogicalTypeId::Integer},expression,j);
         auto input=query;test::query_outputs(input,{{"value",nested}});
         input.native_blocks[0].filter=comparison_expression(">",nested,integer_expression(0));
         const auto plan=planning_cast<const c::Project>(admitted_scalar_query(connection,input));
@@ -1212,29 +1212,29 @@ void typed_scalar_closure(d::Connection &connection) {
             "repeated hidden computed ordering evaluates one key slot and restores the public schema");
     }
     for (const auto kind : {ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}) {
-        const DataType result=kind==ExpressionKind::Multiply?DataType{TypeKind::Decimal,8,2}:DataType{TypeKind::Decimal,5,1};
+        const LogicalType result=kind==ExpressionKind::Multiply?LogicalType{LogicalTypeId::Decimal,8,2}:LogicalType{LogicalTypeId::Decimal,5,1};
         auto input=query;test::query_outputs(input,{{"decimal",binary(kind,result,dcol,ecol)},
-            {"floating",binary(kind,{TypeKind::Double},floating,floating)}});
+            {"floating",binary(kind,{LogicalTypeId::Double},floating,floating)}});
         check(admitted_scalar_query(connection,input)->resolved(),"native Decimal precision and DOUBLE arithmetic compose");
     }
-    auto int_day=std::make_shared<BoundExpression>(*integer_expression(1));int_day->type={TypeKind::Integer};
+    auto int_day=std::make_shared<BoundExpression>(*integer_expression(1));int_day->type={LogicalTypeId::Integer};
     for (auto kind : {ExpressionKind::Add,ExpressionKind::Subtract}) {
-        auto input=query;test::query_outputs(input,{{"day",binary(kind,{TypeKind::Date},day,int_day)}});
+        auto input=query;test::query_outputs(input,{{"day",binary(kind,{LogicalTypeId::Date},day,int_day)}});
         check(admitted_scalar_query(connection,input)->resolved(),"DATE arithmetic uses the existing prepared day role");
     }
     auto literals=query;test::query_outputs(literals,{
-        {"decimal",constant(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,2,1},"1.2")},
-        {"floating",constant(ExpressionKind::DoubleLiteral,{TypeKind::Double},"1.25")},
-        {"date",cast_expression(constant(ExpressionKind::TextLiteral,{TypeKind::Varchar},"2024-02-29"),{TypeKind::Date})},
-        {"timestamp",cast_expression(constant(ExpressionKind::TextLiteral,{TypeKind::Varchar},"2024-02-29 12:34:56"),{TypeKind::Timestamp})}});
+        {"decimal",constant(ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,2,1},"1.2")},
+        {"floating",constant(ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},"1.25")},
+        {"date",cast_expression(constant(ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},"2024-02-29"),{LogicalTypeId::Date})},
+        {"timestamp",cast_expression(constant(ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},"2024-02-29 12:34:56"),{LogicalTypeId::Timestamp})}});
     check(admitted_scalar_query(connection,literals)->resolved(),"typed literals and temporal Cast keep native types");
-    auto invalid=literals;test::query_outputs(invalid,{{"wrong",constant(ExpressionKind::DateLiteral,{TypeKind::Integer},"1")}});
+    auto invalid=literals;test::query_outputs(invalid,{{"wrong",constant(ExpressionKind::DateLiteral,{LogicalTypeId::Integer},"1")}});
     rejects([&]{build_readable_query(connection,invalid);},"unsupported native composition expression");
-    invalid=literals;test::query_outputs(invalid,{{"overflow",constant(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,2,1},"123.4")}});
+    invalid=literals;test::query_outputs(invalid,{{"overflow",constant(ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,2,1},"123.4")}});
     rejects([&]{build_readable_query(connection,invalid);},"Could not convert");
-    auto integral=query;test::query_outputs(integral,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Integer},i,j)}});
+    auto integral=query;test::query_outputs(integral,{{"quotient",binary(ExpressionKind::Divide,{LogicalTypeId::Integer},i,j)}});
     check(admitted_scalar_query(connection,integral)->resolved(),"bounded integral division retains its checked output Cast");
-    auto unqualified=query;test::query_outputs(unqualified,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Double},floating,floating)}});
+    auto unqualified=query;test::query_outputs(unqualified,{{"quotient",binary(ExpressionKind::Divide,{LogicalTypeId::Double},floating,floating)}});
     check(admitted_scalar_query(connection,unqualified)->resolved(),"DOUBLE division binds the default native IEEE settings");
     d::DuckDB qualified_database(nullptr);d::Connection qualified(qualified_database);
     auto config=qualified.Query("SET ieee_floating_point_ops=false");
@@ -1243,7 +1243,7 @@ void typed_scalar_closure(d::Connection &connection) {
     check(admitted_scalar_query(qualified,unqualified)->resolved(),"DOUBLE division also binds explicit non-IEEE native settings");
 }
 void arithmetic_filter_scope(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},false}};
     const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto query=test::join_query_fixture(tables,"left","right");
     const auto key=test::query_column(query,1,"k");
@@ -1251,9 +1251,9 @@ void arithmetic_filter_scope(d::Connection &connection) {
     check(admitted_scalar_query(connection,query)->resolved(),"bound Join fields remain visible to arithmetic WHERE");
     auto aggregate=test::scan_query_fixture("aggregate_input",TableDefinition({},schema));
     auto &block=aggregate.native_blocks[0];block.aggregation=true;
-    block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+    block.aggregates={{"count_star",{LogicalTypeId::BigInt},{},false,{}}};
     block.filter=comparison_expression(">",arithmetic_expression(ExpressionKind::Add,test::query_column(aggregate,1,"k"),integer_expression(1)),integer_expression(0));
-    test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1)}});
+    test::query_outputs(aggregate,{{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1)}});
     check(admitted_scalar_query(connection,aggregate)->resolved(),"aggregate input WHERE retains bound arithmetic");
 }
 void arithmetic_sort_preparation(d::Connection &connection) {
@@ -1298,7 +1298,7 @@ void arithmetic_sort_preparation(d::Connection &connection) {
         "TopK keeps internal keys in candidates and its original final projection/offset");
 }
 void hidden_terminal_order(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},{53,"payload",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true},{53,"payload",{LogicalTypeId::BigInt},false}};
     for(int shape:{0,1,2,3})for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
         auto query=test::scan_query_fixture("hidden_source",TableDefinition({},schema));
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
@@ -1382,7 +1382,7 @@ void hidden_terminal_order(d::Connection &connection) {
     }
 }
 void joins(d::Connection &connection) {
-    const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{17,"k",{LogicalTypeId::BigInt},false},{29,"v",{LogicalTypeId::BigInt},false}};
     TableDefinition table({},schema);TableCatalog tables{{"left",table},{"right",table}};
     for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
         auto query=test::join_query_fixture(tables,"left","right",kind);
@@ -1409,8 +1409,8 @@ void joins(d::Connection &connection) {
 // PG buildMergedJoinVar/flatten_join_alias_vars produce these owned shapes.
 // This exercises their LP consumption, not the PG parser or alias flattener.
 void merged_join_columns(d::Connection &connection) {
-    const Schema left_schema{{17,"k",{TypeKind::Integer},false},{29,"v",{TypeKind::BigInt},false}};
-    const Schema right_schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema left_schema{{17,"k",{LogicalTypeId::Integer},false},{29,"v",{LogicalTypeId::BigInt},false}};
+    const LogicalSchema right_schema{{17,"k",{LogicalTypeId::BigInt},false},{29,"v",{LogicalTypeId::BigInt},false}};
     const TableCatalog tables{{"left",TableDefinition({},left_schema)},{"right",TableDefinition({},right_schema)}};
     for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
         auto query=test::join_query_fixture(tables,"left","right",kind);
@@ -1422,10 +1422,10 @@ void merged_join_columns(d::Connection &connection) {
         };
         const auto left=column(1,"k"),right=column(2,"k");
         query.native_blocks[0].joins.back().condition=comparison_expression("=",left,right);
-        const auto cast_left=cast_expression(left,{TypeKind::BigInt});
+        const auto cast_left=cast_expression(left,{LogicalTypeId::BigInt});
         Expression key_value;
         if(kind==NativeJoinKind::Full) {
-            BoundExpression merged{ExpressionKind::Coalesce,{TypeKind::BigInt},true};merged.children={cast_left,right};
+            BoundExpression merged{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},true};merged.children={cast_left,right};
             key_value=std::make_shared<const BoundExpression>(merged);
         } else key_value=kind==NativeJoinKind::Left?cast_left:right;
         // PG prefers an uncoerced Var for INNER, left for LEFT, right for RIGHT,
@@ -1468,7 +1468,7 @@ void merged_join_columns(d::Connection &connection) {
             const Expression third=std::make_shared<const BoundExpression>(third_column);
             block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
             block.joins.push_back({0,3,4,NativeJoinKind::Full,comparison_expression("=",key_value,third)});block.join_root=5;
-            BoundExpression outer_key{ExpressionKind::Coalesce,{TypeKind::BigInt},true};outer_key.children={key_value,third};
+            BoundExpression outer_key{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},true};outer_key.children={key_value,third};
             test::query_outputs(nested,{{"k",std::make_shared<const BoundExpression>(outer_key)}});
             const auto nested_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(nested)));
             const auto nested_project=planning_cast<const c::Project>(nested_plan);
@@ -1486,15 +1486,15 @@ void merged_join_columns(d::Connection &connection) {
 // PG exports canonical instructions only after its actual OID/namespace admission.
 // These fixtures exercise the owned instruction adapter, not that PG admission.
 void aggregates(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::Integer},true}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::Integer},true}};
     auto query=test::scan_query_fixture("aggregate_source",TableDefinition({},schema));
     auto &block=query.native_blocks[0];block.aggregation=true;
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     block.filter=comparison_expression(">",key,integer_expression(-10));
-    block.aggregates={{"count",{TypeKind::BigInt},{value},false,{}},
-                      {"count_star",{TypeKind::BigInt},{},false,{}}};
-    const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
-    const auto star=test::aggregate_reference({TypeKind::BigInt},2,false);
+    block.aggregates={{"count",{LogicalTypeId::BigInt},{value},false,{}},
+                      {"count_star",{LogicalTypeId::BigInt},{},false,{}}};
+    const auto count=test::aggregate_reference({LogicalTypeId::BigInt},1,false);
+    const auto star=test::aggregate_reference({LogicalTypeId::BigInt},2,false);
     test::query_outputs(query,{{"values",count},{"rows",star},{"again",count}});
     auto project=planning_cast<const c::Project>(build_readable_query(connection,query));
     auto aggregate=planning_cast<const c::Aggregate>(project->child());
@@ -1534,10 +1534,10 @@ void aggregates(d::Connection &connection) {
     // Spark PullOutGroupingExpressions preserves complete expression identity,
     // shares duplicate keys and keeps raw input columns outside aggregate scope.
     auto nullable_key=std::make_shared<BoundExpression>(BoundExpression{
-        ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+        ExpressionKind::IsNull,{LogicalTypeId::Boolean},false,0,0,{},{},0,{value}});
     auto same_key=std::make_shared<BoundExpression>(*nullable_key);
     auto negated=std::make_shared<BoundExpression>(BoundExpression{
-        ExpressionKind::Scalar,{TypeKind::Boolean},false,0,0,{},"not",0,{same_key}});
+        ExpressionKind::Scalar,{LogicalTypeId::Boolean},false,0,0,{},"not",0,{same_key}});
     auto compound=query;compound.native_blocks[0].groups={nullable_key,same_key};
     compound.native_blocks[0].having=same_key;
     test::query_outputs(compound,{{"key",same_key},{"not_key",negated},{"rows",star}});
@@ -1566,17 +1566,17 @@ void aggregates(d::Connection &connection) {
     auto constant_group=query;constant_group.native_blocks[0].groups={integer_expression(7)};
     test::query_outputs(constant_group,{{"key",integer_expression(7)},{"rows",star}});
     check(build_readable_query(connection,constant_group)->resolved(),"foldable group stays in the grouped domain");
-    auto cast_group=query;auto cast_key=cast_expression(value,{TypeKind::BigInt});
+    auto cast_group=query;auto cast_key=cast_expression(value,{LogicalTypeId::BigInt});
     cast_group.native_blocks[0].groups={cast_key};
-    test::query_outputs(cast_group,{{"key",cast_expression(value,{TypeKind::BigInt})},{"rows",star}});
+    test::query_outputs(cast_group,{{"key",cast_expression(value,{LogicalTypeId::BigInt})},{"rows",star}});
     check(build_readable_query(connection,cast_group)->resolved(),"bound Cast grouping key reuses its actual output");
     auto compound_sets=compound;compound_sets.native_blocks[0].having={};
     compound_sets.native_blocks[0].groups={nullable_key};compound_sets.native_blocks[0].grouping_sets={{0},{}};
     check(bool(build_readable_query(connection,compound_sets)),"computed GROUPING SETS key reaches the standard grouping descriptor");
-    auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
+    auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({LogicalTypeId::BigInt},3)}});
     rejects([&]{build_readable_query(connection,bad);},"aggregate");
-    bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};
-    test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::Integer},1)}});
+    bad=query;bad.native_blocks[0].aggregates[0].type={LogicalTypeId::Integer};
+    test::query_outputs(bad,{{"bad",test::aggregate_reference({LogicalTypeId::Integer},1)}});
     rejects([&]{build_readable_query(connection,bad);},"count return type");
     bad=query;test::query_outputs(bad,{{"escaped",key},{"count",count}});
     rejects([&]{build_readable_query(connection,bad);},"escapes its input scope");
@@ -1585,8 +1585,8 @@ void aggregates(d::Connection &connection) {
     bad=query;bad.native_blocks[0].aggregates[0].function="sum";
     rejects([&]{build_readable_query(connection,bad);},"PG output");
     auto sum_query=grouped;
-    sum_query.native_blocks[0].aggregates={{"sum",{TypeKind::Decimal,38,0},{value},false,{}}};
-    test::query_outputs(sum_query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Decimal,38,0},1)}});
+    sum_query.native_blocks[0].aggregates={{"sum",{LogicalTypeId::Decimal,38,0},{value},false,{}}};
+    test::query_outputs(sum_query,{{"key",key},{"total",test::aggregate_reference({LogicalTypeId::Decimal,38,0},1)}});
     auto sum_project=planning_cast<const c::Project>(build_readable_query(connection,sum_query));
     auto native_sum_project=planning_cast<const c::Project>(sum_project->child());
     auto sum_aggregate=planning_cast<const c::Aggregate>(native_sum_project->child());
@@ -1619,9 +1619,9 @@ void aggregates(d::Connection &connection) {
     parent.joins={{1,0,0,NativeJoinKind::Inner,{}}};parent.join_root=1;
     parent.aggregation=true;
     auto total=bind_column(1,"s",parent.inputs[0].schema,"total");
-    parent.aggregates={{"count",{TypeKind::BigInt},{total},false,{}}};
-    parent.projections={{"n",test::aggregate_reference({TypeKind::BigInt},1,false)}};
-    parent.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    parent.aggregates={{"count",{LogicalTypeId::BigInt},{total},false,{}}};
+    parent.projections={{"n",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}};
+    parent.output_schema={{1,"n",{LogicalTypeId::BigInt},false}};
     derived.native_blocks.push_back(parent);derived.native_root=2;
     auto derived_project=planning_cast<const c::Project>(build_readable_query(connection,derived));
     auto parent_aggregate=planning_cast<const c::Aggregate>(derived_project->child());
@@ -1633,7 +1633,7 @@ void aggregates(d::Connection &connection) {
                 cast|=expression->exists([](const auto &child) { return bool(planning_cast<const c::Cast>(child)); });
             return cast;
         }),"derived SUM consumers inherit native HUGEINT without a premature public export cast");
-    for(const auto &type:std::vector<DataType>{{TypeKind::Decimal,37,0},{TypeKind::Decimal,38,1}}) {
+    for(const auto &type:std::vector<LogicalType>{{LogicalTypeId::Decimal,37,0},{LogicalTypeId::Decimal,38,1}}) {
         auto wrong=sum_query;wrong.native_blocks[0].aggregates[0].type=type;
         test::query_outputs(wrong,{{"bad",test::aggregate_reference(type,1)}});
         rejects([&]{build_readable_query(connection,wrong);},"PG output");
@@ -1687,11 +1687,11 @@ void aggregates(d::Connection &connection) {
     check(build_readable_query(connection,bad)->resolved(),"unused aggregate instructions do not prevent a legal Project over Aggregate");
     TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
-    joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
+    joined.native_blocks[0].aggregates={{"count",{LogicalTypeId::BigInt},{test::query_column(joined,1,"v")},false,{}}};
     test::query_outputs(joined,{{"rows",count}});
     check(build_readable_query(connection,joined)->resolved(),"bound Join output remains the actual Aggregate input scope");
     auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
-    test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
+    test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({LogicalTypeId::BigInt},3,false)}});
     auto repeated_project=planning_cast<const c::Project>(build_readable_query(connection,repeated));
     auto repeated_aggregate=planning_cast<const c::Aggregate>(repeated_project->child());
     check(repeated_aggregate->output().at(0)->expr_id()!=repeated_aggregate->output().at(2)->expr_id(),
@@ -1764,7 +1764,7 @@ private:
     Fields fields_;
 };
 void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) {
-    const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{17,"k",{LogicalTypeId::BigInt},false},{29,"v",{LogicalTypeId::BigInt},false}};
     TableDefinition definition({"not_opened.parquet"},schema);
     definition.snapshot=SourceSnapshot{"stable-table",17,"hdfs://fixed/metadata.json",42};
     TableCatalog tables{{"left",definition},{"right",definition}};
@@ -1846,12 +1846,12 @@ void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) 
     scan.reset();host.collect();
 }
 Expression window_slot(uint32_t slot) {
-    BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};
     value.name="__lemo_native_window";value.integer=slot;
     return std::make_shared<const BoundExpression>(std::move(value));
 }
 void ranking_window_ingress(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}};
     const TableDefinition fixed({"must_not_open_window.parquet"},schema);
     auto query=test::scan_query_fixture("window_source",fixed);
     auto access=execution::CurrentAccess::get();
@@ -1865,7 +1865,7 @@ void ranking_window_ingress(d::Connection &connection) {
     auto &block=query.native_blocks[0];
     block.filter=comparison_expression(">",value,integer_expression(0));
     for(const auto &name:{"row_number","rank","dense_rank"}) {
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::BigInt};
         call.order={{key,false,false},{value,true,true}};block.windows.push_back(call);
     }
     // PG keeps public labels separately and supplies unique internal target
@@ -1943,8 +1943,8 @@ void ranking_window_ingress(d::Connection &connection) {
     accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));},"FILTER requires aggregate window");
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};},"native window reference scope/signature");
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};},"native ranking/count return type");
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={LogicalTypeId::Double};},"native window reference scope/signature");
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={LogicalTypeId::Integer};},"native ranking/count return type");
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
@@ -1960,7 +1960,7 @@ void ranking_window_ingress(d::Connection &connection) {
         else slot->children={integer_expression(1)};
         test::query_outputs(bad,{{"bad",slot}});
     },field==3?"native window reference scope/signature":"Catalyst ingress window slot is outside its scope or has forged metadata");
-    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});},"native window reference scope/signature");
+    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={LogicalTypeId::Integer};test::query_outputs(bad,{{"bad",slot}});},"native window reference scope/signature");
     reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));},"native window reference scope/signature");
     reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;},"escapes its input scope");
     // The real Before proof must still reject an invalid typed Window even
@@ -1990,7 +1990,7 @@ void ranking_window_ingress(d::Connection &connection) {
     check(splits->value()==0,"Window ingress/Before proof planned fixed source partitions");
 }
 void window_child_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}});
     for(unsigned shape=0;shape<6;++shape) {
         auto query=test::window_child_query(source,shape);
         c::LogicalPlan::Ptr plan;
@@ -2018,7 +2018,7 @@ void window_child_ingress(d::Connection &connection) {
                 "same-block Window must follow actual Aggregate and HAVING");
             auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=test::query_column(bad,1,"v");
             rejects([&]{build_readable_query(connection,bad);},"scope");
-            bad=query;bad.native_blocks[0].windows[0].order[0].expression=test::aggregate_reference({TypeKind::BigInt},2);
+            bad=query;bad.native_blocks[0].windows[0].order[0].expression=test::aggregate_reference({LogicalTypeId::BigInt},2);
             rejects([&]{build_readable_query(connection,bad);},"aggregate reference scope/signature");
         }
         auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);
@@ -2026,7 +2026,7 @@ void window_child_ingress(d::Connection &connection) {
     }
 }
 void window_terminal_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true}});
     for(unsigned profile=0;profile<8;++profile) {
         auto query=test::window_terminal_query(source,profile);
         auto plan=admitted_scalar_query(connection,query);
@@ -2066,14 +2066,14 @@ void window_terminal_ingress(d::Connection &connection) {
 // Safe navigation-frame controls have no observable initialization left to
 // preserve. Lead/Lag keeps its own offset-only source frame, not this frame.
 void navigation_constant_frame_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Groups})
     for(const auto &name:{"lead","lag"})for(bool empty:{false,true})for(bool expression:{false,true}) {
         auto query=test::scan_query_fixture("navigation_constant_frame",source);
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.frame_unit=unit;
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::BigInt};call.frame_unit=unit;
         call.arguments={test::query_column(query,1,"k")};call.order={{test::query_column(query,1,"k"),false,true}};
         call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
-        if(expression){BoundExpression control{ExpressionKind::Coalesce,{TypeKind::BigInt},true};control.children={integer_expression(2),integer_expression(0)};call.start_expression=std::make_shared<const BoundExpression>(control);call.end_expression=cast_expression(integer_expression(3),{TypeKind::BigInt});}
+        if(expression){BoundExpression control{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},true};control.children={integer_expression(2),integer_expression(0)};call.start_expression=std::make_shared<const BoundExpression>(control);call.end_expression=cast_expression(integer_expression(3),{LogicalTypeId::BigInt});}
         else {call.start_offset=2;call.end_offset=uint64_t(INT64_MAX);}
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
         if(empty)query.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
@@ -2097,7 +2097,7 @@ void navigation_constant_frame_lp_ingress(d::Connection &connection) {
         dynamic_frame.start_expression = test::query_column(dynamic, 1, "k");
         rejects([&] { (void)build_catalyst_query(connection, dynamic); }, "frozen integral literal");
         auto unsafe = dynamic;
-        BoundExpression abs{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+        BoundExpression abs{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};
         abs.name = "abs";
         abs.children = {integer_expression(INT64_MIN)};
         unsafe.native_blocks[0].windows[0].start_expression = std::make_shared<const BoundExpression>(abs);
@@ -2105,17 +2105,17 @@ void navigation_constant_frame_lp_ingress(d::Connection &connection) {
     }
 }
 void controlled_value_window_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"v",{TypeKind::BigInt},true},{31,"control",{TypeKind::Integer},true}});
+    const TableDefinition source({},{{7,"v",{LogicalTypeId::BigInt},true},{31,"control",{LogicalTypeId::Integer},true}});
     for(const auto &name:{"nth_value","lead","lag","ntile"})for(unsigned profile=0;profile<8;++profile) {
         auto query=test::scan_query_fixture("controlled_window",source);
         const auto value=test::query_column(query,1,"v"),dynamic=test::query_column(query,1,"control");
-        BoundExpression number{ExpressionKind::Integer,{TypeKind::Integer},false};number.integer=profile==5?-2:profile==6?INT32_MIN:profile==3?0:1;
+        BoundExpression number{ExpressionKind::Integer,{LogicalTypeId::Integer},false};number.integer=profile==5?-2:profile==6?INT32_MIN:profile==3?0:1;
         const Expression literal=std::make_shared<const BoundExpression>(number);
-        const Expression control=profile==1?dynamic:profile==2?null_expression({TypeKind::Integer}):
-            profile==4?cast_expression(integer_expression(1),{TypeKind::Integer}):literal;
+        const Expression control=profile==1?dynamic:profile==2?null_expression({LogicalTypeId::Integer}):
+            profile==4?cast_expression(integer_expression(1),{LogicalTypeId::Integer}):literal;
         NativeQueryWindow call;call.function=name;const bool tile=call.function=="ntile";
         const bool navigation=call.function=="lead" || call.function=="lag";
-        call.type={tile?TypeKind::Integer:TypeKind::BigInt};call.arguments=tile?std::vector<Expression>{control}:std::vector<Expression>{value,control};
+        call.type={tile?LogicalTypeId::Integer:LogicalTypeId::BigInt};call.arguments=tile?std::vector<Expression>{control}:std::vector<Expression>{value,control};
         if(navigation && profile==7)call.arguments={value};
         else if(navigation)call.arguments.push_back(arithmetic_expression(ExpressionKind::Add,value,integer_expression(INT64_MAX)));
         if(profile%2==0)call.order={{value,false,false}};
@@ -2165,19 +2165,19 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
     }
     for(const auto &name:{"lead","lag"})for(bool null_offset:{false,true}) {
         auto query=test::scan_query_fixture("navigation_frame_init",source);
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.arguments={test::query_column(query,1,"v")};
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::BigInt};call.arguments={test::query_column(query,1,"v")};
         call.order={{test::query_column(query,1,"v"),false,false}};call.start=NativeWindowBoundary::Preceding;
-        call.start_expression=null_offset?null_expression({TypeKind::BigInt}):integer_expression(-1);
+        call.start_expression=null_offset?null_expression({LogicalTypeId::BigInt}):integer_expression(-1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
         check(build_readable_query(connection,query)->resolved(),"navigation keeps its value results with an ignored fixed ROWS control");
     }
     auto mixed=test::scan_query_fixture("mixed_controls",source);
-    BoundExpression positive{ExpressionKind::Integer,{TypeKind::Integer},false};positive.integer=2;
+    BoundExpression positive{ExpressionKind::Integer,{LogicalTypeId::Integer},false};positive.integer=2;
     const auto count=std::make_shared<const BoundExpression>(positive),value=test::query_column(mixed,1,"v");
-    NativeQueryWindow tile;tile.function="ntile";tile.type={TypeKind::Integer};tile.arguments={count};tile.order={{value,false,false}};
-    NativeQueryWindow lead;lead.function="lead";lead.type={TypeKind::BigInt};lead.arguments={value,count};
+    NativeQueryWindow tile;tile.function="ntile";tile.type={LogicalTypeId::Integer};tile.arguments={count};tile.order={{value,false,false}};
+    NativeQueryWindow lead;lead.function="lead";lead.type={LogicalTypeId::BigInt};lead.arguments={value,count};
     lead.order={{value,true,true}};mixed.native_blocks[0].windows={tile,lead,tile};
-    auto integer_slot=[](uint32_t slot){auto value=std::make_shared<BoundExpression>(*window_slot(slot));value->type={TypeKind::Integer};return value;};
+    auto integer_slot=[](uint32_t slot){auto value=std::make_shared<BoundExpression>(*window_slot(slot));value->type={LogicalTypeId::Integer};return value;};
     test::query_outputs(mixed,{{"last_tile",integer_slot(3)},{"first_tile",integer_slot(1)},{"lead",window_slot(2)},{"repeat",integer_slot(1)}});
     const auto result=build_catalyst_query(connection,mixed);
     check(result->resolved() && result->output().size()==4 && result->output().at(0)->data_type()==d::LogicalType::INTEGER &&
@@ -2191,8 +2191,8 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
 
 }
 void first_last_value_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"text",{TypeKind::Varchar},true},
-        {63,"decimal",{TypeKind::Decimal,18,4},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true},{31,"text",{LogicalTypeId::Varchar},true},
+        {63,"decimal",{LogicalTypeId::Decimal,18,4},true}});
     for(const auto &name:{"first_value","last_value"})for(const auto &field:{"k","text","decimal"})for(unsigned mode=0;mode<5;++mode) {
         auto query=test::scan_query_fixture("frame_value",source);
         const auto argument=test::query_column(query,1,field);
@@ -2224,7 +2224,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
             "repeated first/last slot consumers keep separate public aliases");
     }
     auto expression=test::scan_query_fixture("frame_value_expression",source);
-    NativeQueryWindow call;call.function="first_value";call.type={TypeKind::BigInt};
+    NativeQueryWindow call;call.function="first_value";call.type={LogicalTypeId::BigInt};
     call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(expression,1,"k"),integer_expression(INT64_MAX))};
     call.frame_unit=NativeWindowFrameUnit::Range;expression.native_blocks[0].windows={call};
     test::query_outputs(expression,{{"value",window_slot(1)}});
@@ -2237,8 +2237,8 @@ void first_last_value_lp_ingress(d::Connection &connection) {
     });
     check(arguments==1 && plan->resolved(),"frame value keeps its argument occurrence inside the call");
     auto bridge=test::scan_query_fixture("frame_value_bridge",source);
-    auto &block=bridge.native_blocks[0];block.aggregation=true;block.aggregates={{"sum",{TypeKind::Decimal,38,0},{test::query_column(bridge,1,"k")},false,{}}};
-    call.type={TypeKind::Decimal,38,0};call.arguments={test::aggregate_reference(call.type,1)};block.windows={call};
+    auto &block=bridge.native_blocks[0];block.aggregation=true;block.aggregates={{"sum",{LogicalTypeId::Decimal,38,0},{test::query_column(bridge,1,"k")},false,{}}};
+    call.type={LogicalTypeId::Decimal,38,0};call.arguments={test::aggregate_reference(call.type,1)};block.windows={call};
     auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;test::query_outputs(bridge,{{"value",marker}});
     const auto bridged=build_catalyst_query(connection,bridge);bool actual_type=false;
     bridged->foreach([&](const c::LogicalPlan::Ptr &node) {
@@ -2247,17 +2247,17 @@ void first_last_value_lp_ingress(d::Connection &connection) {
     check(actual_type && bridged->output().at(0)->data_type()==d::LogicalType::DECIMAL(38,0),"frame value inherits an aggregate's actual native type until final public export");
 }
 void window_function_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"x",{TypeKind::Double},true},
-        {63,"y",{TypeKind::Double},true},{95,"flag",{TypeKind::Boolean},true}});
+    const TableDefinition source({},{{7,"k",{LogicalTypeId::BigInt},true},{31,"x",{LogicalTypeId::Double},true},
+        {63,"y",{LogicalTypeId::Double},true},{95,"flag",{LogicalTypeId::Boolean},true}});
     const auto find_window=[](const c::LogicalPlan::Ptr &plan) {
         execution::PlanningBorrow<const c::Window> result;
         plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))result=window;});return result;
     };
     for(const auto &name:{"percent_rank","cume_dist"})for(bool ordered:{false,true}) {
         auto query=test::scan_query_fixture("fractional_window",source);
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::Double};
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::Double};
         if(ordered)call.order={{test::query_column(query,1,"k"),false,false}};
-        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type={TypeKind::Double};
+        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type={LogicalTypeId::Double};
         test::query_outputs(query,{{"fraction",marker}});
         const auto plan=build_catalyst_query(connection,query);const auto window=find_window(plan);
         const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
@@ -2279,7 +2279,7 @@ void window_function_lp_ingress(d::Connection &connection) {
         const bool count=call.function=="count" || call.function=="count_star" || call.function=="regr_count";
         const bool boolean=call.function=="bool_and" || call.function=="bool_or";
         const bool pair=call.function=="covar_samp" || call.function=="covar_pop" || call.function=="corr" || call.function.rfind("regr_",0)==0;
-        call.type={count?TypeKind::BigInt:boolean?TypeKind::Boolean:TypeKind::Double};
+        call.type={count?LogicalTypeId::BigInt:boolean?LogicalTypeId::Boolean:LogicalTypeId::Double};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,boolean?"flag":"x")};
         if(pair)call.arguments.push_back(test::query_column(query,1,"y"));
         call.order={{test::query_column(query,1,"k"),false,false}};
@@ -2295,7 +2295,7 @@ void window_function_lp_ingress(d::Connection &connection) {
         if(filtered)check((*aggregate->filter())->references().subset_of(window->child()->output_set()),"Window FILTER remains in its actual child scope");
     }
     auto filtered=test::scan_query_fixture("fallible_window_argument",source);
-    NativeQueryWindow call;call.function="count";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+    NativeQueryWindow call;call.function="count";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(filtered,1,"k"),integer_expression(INT64_MAX))};
     call.filter=test::query_column(filtered,1,"flag");filtered.native_blocks[0].windows={call};
     test::query_outputs(filtered,{{"n",window_slot(1)}});
@@ -2312,13 +2312,13 @@ void window_function_lp_ingress(d::Connection &connection) {
 // DuckDB 2.0.0 test_window_exclude/test_value_exclude: exclusion is
 // applied inside the frame, preserving GROUP/TIES peer identity and empty frames.
 void excluded_window_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     for (const auto unit : {NativeWindowFrameUnit::Rows, NativeWindowFrameUnit::Range, NativeWindowFrameUnit::Groups})
     for (const auto exclusion : {NativeWindowExclusion::NoOthers, NativeWindowExclusion::CurrentRow,
             NativeWindowExclusion::Group, NativeWindowExclusion::Ties})
     for (const auto &name : {"count_star", "avg", "first_value", "last_value", "nth_value"}) {
         auto query=test::scan_query_fixture("excluded_frame",source);
-        NativeQueryWindow call;call.function=name;call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={call.function=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,"k")};
         if(call.function=="nth_value")call.arguments.push_back(integer_control(2));
         call.order={{test::query_column(query,1,"k"),true,true}};
@@ -2370,7 +2370,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
         {B::Following,B::Following,uint64_t(INT32_MAX)+7,uint64_t(INT32_MAX)+9},
         {B::UnboundedPreceding,B::UnboundedFollowing,0,0}
     };
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     const auto check_boundary=[](const c::Expression::Ptr &expression,B boundary,uint64_t offset,c::NativeFrameDirection direction) {
         if(boundary==B::UnboundedPreceding)check(bool(planning_cast<const c::UnboundedPreceding>(expression)),
             "ROWS keeps its original unbounded lower boundary");
@@ -2393,9 +2393,9 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
             for(const auto &name:{"count_star","avg","first_value","last_value","nth_value"}) {
         auto query=test::scan_query_fixture("static_rows",source);
         NativeQueryWindow call;call.function=name;
-        call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
+        call.type={call.function=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,"k")};
-        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{LogicalTypeId::Integer}));
         if(ordered)call.order={{test::query_column(query,1,"k"),true,true}};
         call.start=frame.start;call.end=frame.end;call.start_offset=frame.start_offset;call.end_offset=frame.end_offset;
         query.native_blocks[0].windows={call};
@@ -2437,12 +2437,12 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
     }
 }
 void typed_rows_window_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     const auto make_query=[&](const Expression &lower,const Expression &upper,const std::string &name="count_star") {
         auto query=test::scan_query_fixture("typed_rows",source);
-        NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={name=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"k")};
-        if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{LogicalTypeId::Integer}));
         call.order={{test::query_column(query,1,"k"),true,true}};
         call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_expression=lower;call.end_expression=upper;query.native_blocks[0].windows={call};
@@ -2462,8 +2462,8 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
     const std::vector<std::pair<Expression,int64_t>> offsets{
         {integer_expression(0),0},{integer_expression(2),2},
         {integer_expression(int64_t(INT32_MAX)+7),int64_t(INT32_MAX)+7},{integer_expression(INT64_MAX),INT64_MAX},
-        {cast_expression(integer_expression(2),{TypeKind::Integer}),2},
-        {cast_expression(cast_expression(cast_expression(integer_expression(2),{TypeKind::SmallInt}),{TypeKind::Integer}),{TypeKind::BigInt}),2}};
+        {cast_expression(integer_expression(2),{LogicalTypeId::Integer}),2},
+        {cast_expression(cast_expression(cast_expression(integer_expression(2),{LogicalTypeId::SmallInt}),{LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),2}};
     for(const auto &offset:offsets) {
         auto query=make_query(offset.first,integer_expression(3));
         query=decode_native_query(encode_native_query(query));
@@ -2479,7 +2479,7 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
             "typed ROWS keeps exact BIGINT bounds and the direction of wide offsets");
     }
     for(const auto *name:{"avg","first_value","last_value","nth_value"}) {
-        const auto plan=build_catalyst_query(connection,make_query(cast_expression(integer_expression(2),{TypeKind::Integer}),integer_expression(3),name));
+        const auto plan=build_catalyst_query(connection,make_query(cast_expression(integer_expression(2),{LogicalTypeId::Integer}),integer_expression(3),name));
         check(plan->resolved() && frame_of(plan)->native_rows_allow_empty(),"typed offsets share the existing aggregate and value Window frame path");
     }
     const auto safe_add=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));
@@ -2488,10 +2488,10 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
     check(safe_lower && safe_lower->value()==d::Value::BIGINT(-2),
         "safe arithmetic preserves the exact ROWS endpoint");
     for(const auto &bad:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1)),
-            cast_expression(integer_expression(int64_t(INT32_MAX)+1),{TypeKind::Integer})}) {
+            cast_expression(integer_expression(int64_t(INT32_MAX)+1),{LogicalTypeId::Integer})}) {
         rejects([&]{(void)build_catalyst_query(connection,make_query(bad,integer_expression(1)));},"frozen integral literal");
     }
-    const auto null=frame_of(build_catalyst_query(connection,make_query(null_expression({TypeKind::BigInt}),integer_expression(1))));
+    const auto null=frame_of(build_catalyst_query(connection,make_query(null_expression({LogicalTypeId::BigInt}),integer_expression(1))));
     check(null && null->native_frame_direction(true)==c::NativeFrameDirection::Preceding &&
         planning_cast<const c::Literal>(null->lower())->value().IsNull(),
         "NULL ROWS retains the typed NULL and original direction for native execution");
@@ -2507,17 +2507,17 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
 }
 void total_constant_frame_lp_ingress(d::Connection &connection) {
     const auto coalesce=[](Expression last) -> Expression {
-        BoundExpression value{ExpressionKind::Coalesce,{TypeKind::BigInt},true};
-        value.children={null_expression({TypeKind::BigInt}),last};
+        BoundExpression value{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},true};
+        value.children={null_expression({LogicalTypeId::BigInt}),last};
         return std::make_shared<const BoundExpression>(value);
     };
     const auto two=coalesce(integer_expression(2)),zero=coalesce(integer_expression(0));
-    const auto null=coalesce(null_expression({TypeKind::BigInt}));
-    const auto one=cast_expression(comparison_expression("<",integer_expression(1),integer_expression(2)),{TypeKind::BigInt});
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true},{2,"id",{TypeKind::BigInt},false}});
+    const auto null=coalesce(null_expression({LogicalTypeId::BigInt}));
+    const auto one=cast_expression(comparison_expression("<",integer_expression(1),integer_expression(2)),{LogicalTypeId::BigInt});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true},{2,"id",{LogicalTypeId::BigInt},false}});
     const auto query_for=[&](NativeWindowFrameUnit unit,const std::string &name,Expression lower,Expression upper) {
         auto query=test::scan_query_fixture("total_frame",source);
-        NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={name=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"k")};
         if(name=="nth_value")call.arguments.push_back(integer_control(2));
         call.order={{test::query_column(query,1,"k"),false,true}};call.frame_unit=unit;
@@ -2594,7 +2594,7 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
         const auto negative=build_readable_query(connection,query_for(unit,"count_star",coalesce(integer_expression(-1)),zero));
         check(negative->resolved() && negative->missing_input().empty(),
             "negative constant frame values remain native execution controls");
-        BoundExpression unsafe{ExpressionKind::Scalar,{TypeKind::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
+        BoundExpression unsafe{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
         for(bool empty:{false,true}) {
             auto bad=query_for(unit,"count_star",std::make_shared<const BoundExpression>(unsafe),zero);
             if(empty)bad.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
@@ -2609,11 +2609,11 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
 }
 void groups_window_lp_ingress(d::Connection &connection) {
     using B=NativeWindowBoundary;
-    const TableDefinition source({},{{1,"p",{TypeKind::BigInt},false},{2,"k",{TypeKind::BigInt},true},
-        {3,"s",{TypeKind::Integer},true},{4,"v",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"p",{LogicalTypeId::BigInt},false},{2,"k",{LogicalTypeId::BigInt},true},
+        {3,"s",{LogicalTypeId::Integer},true},{4,"v",{LogicalTypeId::BigInt},true}});
     const auto fixture=[&]() {
         auto query=test::scan_query_fixture("groups_frame",source);
-        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
+        NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
         call.partitions={test::query_column(query,1,"p")};call.order={{test::query_column(query,1,"k"),true,true},{test::query_column(query,1,"s"),false,false}};
         call.start=B::Preceding;call.end=B::Following;call.start_offset=1;call.end_offset=1;
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
@@ -2671,8 +2671,8 @@ void groups_window_lp_ingress(d::Connection &connection) {
     }
     auto shared=fixture();auto &block=shared.native_blocks[0];const auto seed=block.windows[0];
     for(const auto *name:{"avg","first_value","last_value","nth_value"}) {
-        auto call=seed;call.function=name;call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};call.arguments={test::query_column(shared,1,"v")};
-        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));block.windows.push_back(call);
+        auto call=seed;call.function=name;call.type={call.function=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};call.arguments={test::query_column(shared,1,"v")};
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{LogicalTypeId::Integer}));block.windows.push_back(call);
     }
     std::vector<BoundProjection> selected;
     for(size_t i=0;i<block.windows.size();++i){auto marker=std::make_shared<BoundExpression>(*window_slot(i+1));marker->type=block.windows[i].type;selected.push_back({"w"+std::to_string(i),marker});}
@@ -2699,18 +2699,18 @@ void groups_window_lp_ingress(d::Connection &connection) {
     }
 }
 void groups_null_offsets(d::Connection &connection) {
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     const auto fixture=[&]() {
         auto query=test::scan_query_fixture("null_group_frame",source);
-        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
+        NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
         call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_offset=1;call.end_offset=1;query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
     };
-    const std::vector<Expression> nulls{null_expression({TypeKind::BigInt}),
-        cast_expression(null_expression({TypeKind::Integer}),{TypeKind::BigInt}),
-        cast_expression(cast_expression(null_expression({TypeKind::SmallInt}),{TypeKind::Integer}),{TypeKind::BigInt}),
-        cast_expression(null_expression({TypeKind::Double}),{TypeKind::BigInt}),
-        cast_expression(null_expression({TypeKind::Varchar}),{TypeKind::BigInt})};
+    const std::vector<Expression> nulls{null_expression({LogicalTypeId::BigInt}),
+        cast_expression(null_expression({LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
+        cast_expression(cast_expression(null_expression({LogicalTypeId::SmallInt}),{LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
+        cast_expression(null_expression({LogicalTypeId::Double}),{LogicalTypeId::BigInt}),
+        cast_expression(null_expression({LogicalTypeId::Varchar}),{LogicalTypeId::BigInt})};
     for(const auto &offset:nulls)for(unsigned sides:{1u,2u,3u}) {
         auto query=fixture();auto &call=query.native_blocks[0].windows[0];
         call.start_expression = sides & 1 ? offset : integer_expression(int64_t(call.start_offset));
@@ -2745,11 +2745,11 @@ void groups_null_offsets(d::Connection &connection) {
 void frozen_range_window_lp_ingress(d::Connection &connection) {
     using B=NativeWindowBoundary;
     const auto decimal=[](const std::string &text) -> Expression {
-        BoundExpression value{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,8,2},false};value.name=text;
+        BoundExpression value{ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,8,2},false};value.name=text;
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto real=[](const std::string &text) -> Expression {
-        BoundExpression value{ExpressionKind::DoubleLiteral,{TypeKind::Double},false};value.name=text;
+        BoundExpression value{ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},false};value.name=text;
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     struct Frame { B start,end; Expression lower,upper; };
@@ -2766,7 +2766,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
         {B::Preceding,B::Following,real("0.5"),decimal("2.50")},
         {B::Preceding,B::Following,integer_expression(0),integer_expression(0)}
     };
-    const TableDefinition source({},{{1,"k",{TypeKind::Integer},true},{2,"v",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::Integer},true},{2,"v",{LogicalTypeId::BigInt},true}});
     const auto boundary=[](const c::Expression::Ptr &actual,B kind,const Expression &offset) {
         if(!offset) {
             check((kind==B::UnboundedPreceding && bool(planning_cast<const c::UnboundedPreceding>(actual))) ||
@@ -2790,9 +2790,9 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
             for(const auto &name:{"count_star","avg","first_value","last_value","nth_value"}) {
         auto query=test::scan_query_fixture("frozen_range",source);
         NativeQueryWindow call;call.function=name;call.frame_unit=NativeWindowFrameUnit::Range;
-        call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
+        call.type={call.function=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,"v")};
-        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{LogicalTypeId::Integer}));
         call.order={{test::query_column(query,1,"k"),descending,descending}};
         call.start=frame.start;call.end=frame.end;call.start_expression=frame.lower;call.end_expression=frame.upper;
         query.native_blocks[0].windows={call};
@@ -2832,7 +2832,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
         check(windows==1,"frozen RANGE must not duplicate the standard Window");
     }
     auto query=test::scan_query_fixture("invalid_range",source);
-    NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+    NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.start=B::Preceding;call.start_expression=integer_expression(1);call.order={{test::query_column(query,1,"k"),false,false}};
     query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});
     auto negative = query;
@@ -2864,23 +2864,23 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
     check(build_catalyst_query(connection,query)->resolved(),"failed RANGE admission does not poison subsequent native binding");
 }
 void typed_range_window_lp_ingress(d::Connection &connection) {
-    const auto typed=[](int64_t value,TypeKind kind) -> Expression {
+    const auto typed=[](int64_t value,LogicalTypeId kind) -> Expression {
         auto result=std::make_shared<BoundExpression>(*integer_expression(value));result->type={kind};return result;
     };
     const auto fixture=[](const Expression &offset,unsigned sides,bool descending) {
-        auto query=test::scan_query_fixture("typed_range",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
-        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        auto query=test::scan_query_fixture("typed_range",TableDefinition({},{{1,"k",{LogicalTypeId::BigInt},true}}));
+        NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),descending,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_expression=sides&1?offset:integer_expression(1);call.end_expression=sides&2?offset:integer_expression(1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
     };
     const std::vector<Expression> offsets{
-        cast_expression(typed(2,TypeKind::Integer),{TypeKind::BigInt}),
-        cast_expression(typed(2,TypeKind::BigInt),{TypeKind::SmallInt}),
-        cast_expression(cast_expression(typed(3,TypeKind::SmallInt),{TypeKind::Integer}),{TypeKind::BigInt}),
-        cast_expression(cast_expression(typed(INT32_MAX,TypeKind::BigInt),{TypeKind::Integer}),{TypeKind::BigInt}),
-        cast_expression(typed(INT64_MAX,TypeKind::BigInt),{TypeKind::BigInt}),
-        cast_expression(typed(0,TypeKind::Integer),{TypeKind::SmallInt})};
+        cast_expression(typed(2,LogicalTypeId::Integer),{LogicalTypeId::BigInt}),
+        cast_expression(typed(2,LogicalTypeId::BigInt),{LogicalTypeId::SmallInt}),
+        cast_expression(cast_expression(typed(3,LogicalTypeId::SmallInt),{LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
+        cast_expression(cast_expression(typed(INT32_MAX,LogicalTypeId::BigInt),{LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
+        cast_expression(typed(INT64_MAX,LogicalTypeId::BigInt),{LogicalTypeId::BigInt}),
+        cast_expression(typed(0,LogicalTypeId::Integer),{LogicalTypeId::SmallInt})};
     for(const auto &offset:offsets)for(unsigned sides:{1u,2u,3u})for(bool descending:{false,true}) {
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides,descending)));
         const auto plan=build_catalyst_query(connection,query);
@@ -2891,8 +2891,8 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
         const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
         check(plan->resolved() && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding().value().accepted,
             "safe integer Cast carriers reach a qualified standard RANGE frame");
-        check(lower && upper && lower->data_type()==decode_duckdb_type(sides&1?offset->type:DataType{TypeKind::BigInt}) &&
-            upper->data_type()==decode_duckdb_type(sides&2?offset->type:DataType{TypeKind::BigInt}) &&
+        check(lower && upper && lower->data_type()==decode_duckdb_type(sides&1?offset->type:LogicalType{LogicalTypeId::BigInt}) &&
+            upper->data_type()==decode_duckdb_type(sides&2?offset->type:LogicalType{LogicalTypeId::BigInt}) &&
             lower->value().GetValue<int64_t>()==(sides&1?leaf->integer:1) && upper->value().GetValue<int64_t>()==(sides&2?leaf->integer:1),
             "RANGE keeps actual Cast target types and original offsets");
         check(frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding &&
@@ -2901,7 +2901,7 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
             "integer Cast admission preserves original order direction and input identity");
         check(native_basic_window_frame_supported(*frame,true),"normalized integer RANGE controls retain the existing basic consumer qualification");
     }
-    const auto safe_add=cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),{TypeKind::BigInt});
+    const auto safe_add=cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),{LogicalTypeId::BigInt});
     const auto safe_plan=build_catalyst_query(connection,fixture(safe_add,3,false));
     const auto safe_window=planning_cast<const c::Window>(planning_cast<const c::Project>(safe_plan)->child());
     const auto safe_call=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(safe_window->window_expressions()[0])->child());
@@ -2911,19 +2911,19 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
         "safe arithmetic CAST preserves exact RANGE offsets");
     check(safe_frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding &&
         safe_frame->native_frame_direction(false) == c::NativeFrameDirection::Following, "arithmetic RANGE retains explicit directions");
-    check(build_catalyst_query(connection,fixture(cast_expression(typed(-1,TypeKind::Integer),{TypeKind::BigInt}),3,false))->resolved(),
+    check(build_catalyst_query(connection,fixture(cast_expression(typed(-1,LogicalTypeId::Integer),{LogicalTypeId::BigInt}),3,false))->resolved(),
         "a negative typed RANGE cast remains a native execution control");
     for(const auto &offset:std::vector<Expression>{
-            cast_expression(typed(INT16_MAX+1,TypeKind::BigInt),{TypeKind::SmallInt}),
-            cast_expression(cast_expression(typed(INT16_MAX+1,TypeKind::BigInt),{TypeKind::SmallInt}),{TypeKind::BigInt}),
-            cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1)),{TypeKind::BigInt})})
+            cast_expression(typed(INT16_MAX+1,LogicalTypeId::BigInt),{LogicalTypeId::SmallInt}),
+            cast_expression(cast_expression(typed(INT16_MAX+1,LogicalTypeId::BigInt),{LogicalTypeId::SmallInt}),{LogicalTypeId::BigInt}),
+            cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1)),{LogicalTypeId::BigInt})})
         rejects([&]{(void)build_catalyst_query(connection,fixture(offset,3,false));},"RANGE");
     auto incompatible=fixture(offsets[0],3,false);
     incompatible.native_blocks[0].windows[0].order[0].expression=comparison_expression(">",test::query_column(incompatible,1,"k"),integer_expression(0));
     rejects([&]{(void)build_catalyst_query(connection,incompatible);},"qualified ORDER and offset arithmetic");
 }
 void total_constant_range_lp_ingress(d::Connection &connection) {
-    const auto number=[](ExpressionKind kind,DataType type,const std::string &text) -> Expression {
+    const auto number=[](ExpressionKind kind,LogicalType type,const std::string &text) -> Expression {
         BoundExpression value{kind,type,false};value.name=text;return std::make_shared<const BoundExpression>(value);
     };
     const auto coalesce=[](Expression value,bool null_result) -> Expression {
@@ -2934,16 +2934,16 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
     struct Profile {Expression value;const char *sql,*magnitude;bool direct_cast=false;};
     const std::vector<Profile> profiles{
         {integer_expression(2),"2::BIGINT","2"},
-        {number(ExpressionKind::DoubleLiteral,{TypeKind::Double},"0.5"),"0.5::DOUBLE","0.5"},
-        {number(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,8,2},"1.25"),"1.25::DECIMAL(8,2)","1.25"},
-        {cast_expression(integer_expression(2),{TypeKind::Double}),"CAST(2::BIGINT AS DOUBLE)","2",true}};
-    const TableDefinition source({},{{1,"k",{TypeKind::Integer},true},{2,"v",{TypeKind::BigInt},true}});
+        {number(ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},"0.5"),"0.5::DOUBLE","0.5"},
+        {number(ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,8,2},"1.25"),"1.25::DECIMAL(8,2)","1.25"},
+        {cast_expression(integer_expression(2),{LogicalTypeId::Double}),"CAST(2::BIGINT AS DOUBLE)","2",true}};
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::Integer},true},{2,"v",{LogicalTypeId::BigInt},true}});
     const auto query_for=[&](Expression control,bool upper,bool descending,const std::string &name, bool integer_order = false) {
         auto typed_source = source;
-        if (control->type.kind == TypeKind::Double && !integer_order)
-            typed_source.schema[0].type = {TypeKind::Double};
+        if (control->type.kind == LogicalTypeId::Double && !integer_order)
+            typed_source.schema[0].type = {LogicalTypeId::Double};
         auto query=test::scan_query_fixture("total_range",typed_source);
-        NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={name=="avg"?LogicalTypeId::Double:LogicalTypeId::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"v")};
         if(name=="nth_value")call.arguments.push_back(integer_control(2));
         call.frame_unit=NativeWindowFrameUnit::Range;call.order={{test::query_column(query,1,"k"),descending,true}};
@@ -2956,7 +2956,7 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
     for(const auto &profile:profiles)for(bool upper:{false,true})for(bool descending:{false,true})
         for(const auto *name:{"count_star","avg","first_value","last_value","nth_value"})for(bool null_control:{false,true}) {
             if(null_control && std::string(name)!="count_star")continue;
-            const auto control=profile.direct_cast?cast_expression(null_control?null_expression({TypeKind::BigInt}):integer_expression(2),{TypeKind::Double}):
+            const auto control=profile.direct_cast?cast_expression(null_control?null_expression({LogicalTypeId::BigInt}):integer_expression(2),{LogicalTypeId::Double}):
                 coalesce(profile.value,null_control);
             const auto plan=build_readable_query(connection,decode_native_query(encode_native_query(query_for(control,upper,descending,name))));
             const auto window=planning_cast<const c::Window>(planning_cast<const c::Project>(plan)->child());
@@ -3006,12 +3006,12 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
     rejects([&] {
         validate_native_optimizer_read_plan(connection, build_readable_query(connection, mixed), c::OptimizerReadPhase::Before);
     }, "native RANGE endpoint coercion would change the actual ORDER peer domain");
-    BoundExpression unsafe{ExpressionKind::Scalar,{TypeKind::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
+    BoundExpression unsafe{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
     check(build_readable_query(connection,query_for(coalesce(integer_expression(-1),false),false,false,"count_star"))->resolved(),
         "a total negative RANGE expression reaches native execution");
     for(const auto &bad:std::vector<Expression>{
-            coalesce(number(ExpressionKind::DoubleLiteral,{TypeKind::Double},"inf"),false),
-            coalesce(number(ExpressionKind::DoubleLiteral,{TypeKind::Double},"nan"),false),std::make_shared<const BoundExpression>(unsafe)}) {
+            coalesce(number(ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},"inf"),false),
+            coalesce(number(ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},"nan"),false),std::make_shared<const BoundExpression>(unsafe)}) {
         for(bool empty:{false,true}) {
             auto query=query_for(bad,false,false,"count_star");
             if(empty)query.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
@@ -3023,9 +3023,9 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)build_catalyst_query(connection,dynamic);},"scope");
 }
 void calendar_range_window_lp_ingress(d::Connection &connection) {
-    const auto fixture=[](const CalendarOffset &offset,unsigned sides,TypeKind type,bool descending) {
+    const auto fixture=[](const CalendarOffset &offset,unsigned sides,LogicalTypeId type,bool descending) {
         auto query=test::scan_query_fixture("calendar_range",TableDefinition({},{{1,"k",{type},true}}));
-        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),descending,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         const CalendarOffset day{0,1,0};call.start_calendar=sides&1?offset:day;call.end_calendar=sides&2?offset:day;
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
@@ -3042,7 +3042,7 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
     offsets.push_back({operation(3,{{INT32_MIN,INT32_MIN,INT64_MIN},{INT32_MIN,INT32_MIN,INT64_MIN}}),{0,0,0}});
     offsets.push_back({operation(2,{null,{1,2,3}}),null});
     for(const auto &entry:offsets)for(unsigned sides:{1u,2u,3u})
-        for(const auto type:{TypeKind::Date,TypeKind::Timestamp})for(bool descending:{false,true}) {
+        for(const auto type:{LogicalTypeId::Date,LogicalTypeId::Timestamp})for(bool descending:{false,true}) {
         const auto &offset=entry.first,&expected_offset=entry.second;
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides,type,descending)));
         const auto plan=build_catalyst_query(connection,query);
@@ -3068,7 +3068,7 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         check(native_basic_window_frame_supported(*frame,true),
             "consumer accepts fixed interval directions and typed NULL interval bounds");
     }
-    check(build_readable_query(connection,fixture({-1,0,0},3,TypeKind::Date,false))->resolved(),
+    check(build_readable_query(connection,fixture({-1,0,0},3,LogicalTypeId::Date,false))->resolved(),
         "a fixed negative calendar offset remains a native execution control");
     for(const auto &offset:std::vector<CalendarOffset>{{1,-1,0},{0,1,-1},
             operation(2,{{INT32_MAX,0,0},{1,0,0}}),operation(2,{{0,INT32_MAX,0},{0,1,0}}),
@@ -3076,23 +3076,23 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
             operation(4,{{INT32_MIN,0,0}}),operation(4,{{0,INT32_MIN,0}}),operation(4,{{0,0,INT64_MIN}}),
             operation(3,{operation(2,{{INT32_MAX,0,0},{1,0,0}}),{1,0,0}})})
         for(bool empty:{false,true}) {
-            auto query=fixture(offset,3,TypeKind::Date,false);
+            auto query=fixture(offset,3,LogicalTypeId::Date,false);
             if(empty)query.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
             rejects([&]{(void)build_catalyst_query(connection,query);},"calendar RANGE");
         }
-    BoundExpression factor{ExpressionKind::DoubleLiteral,{TypeKind::Double},false};factor.name="2";
+    BoundExpression factor{ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},false};factor.name="2";
     for (const unsigned op:{5u,6u}) for (const char *value:{"2","0"}) {
         factor.name=value;
         auto scale=operation(op,{{1,0,0}});
         scale.factor=std::make_shared<const BoundExpression>(factor);
-        const auto query=decode_native_query(encode_native_query(fixture(scale,3,TypeKind::Date,false)));
+        const auto query=decode_native_query(encode_native_query(fixture(scale,3,LogicalTypeId::Date,false)));
         const auto plan=admitted_scalar_query(connection,query);
         check(plan->resolved() && plan->missing_input().empty(),"calendar scale remains a bound native frame control");
     }
-    rejects([&]{(void)build_catalyst_query(connection,fixture({1,0,0},3,TypeKind::BigInt,false));},"qualified ORDER and offset arithmetic");
-    auto mixed=fixture({1,0,0},3,TypeKind::Date,false);
+    rejects([&]{(void)build_catalyst_query(connection,fixture({1,0,0},3,LogicalTypeId::BigInt,false));},"qualified ORDER and offset arithmetic");
+    auto mixed=fixture({1,0,0},3,LogicalTypeId::Date,false);
     mixed.native_blocks[0].windows[0].end_calendar.reset();
-    mixed.native_blocks[0].windows[0].end_expression=cast_expression(integer_expression(1),{TypeKind::Integer});
+    mixed.native_blocks[0].windows[0].end_expression=cast_expression(integer_expression(1),{LogicalTypeId::Integer});
     const auto mixed_plan=build_catalyst_query(connection,decode_native_query(encode_native_query(mixed)));
     const auto mixed_window=planning_cast<const c::Window>(planning_cast<const c::Project>(mixed_plan)->child());
     const auto mixed_spec=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(mixed_window->window_expressions()[0])->child())->window_spec();
@@ -3119,17 +3119,17 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
             ", thirty days=" + std::to_string(days) + "; expected 3 and 2");
 }
 void null_range_window_lp_ingress(d::Connection &connection) {
-    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const TableDefinition source({},{{1,"k",{LogicalTypeId::BigInt},true}});
     const auto fixture=[&](const Expression &offset,unsigned sides) {
         auto query=test::scan_query_fixture("null_range",source);
-        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        NativeQueryWindow call;call.function="count_star";call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_expression=sides&1?offset:integer_expression(1);call.end_expression=sides&2?offset:integer_expression(1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
     };
-    const std::vector<Expression> nulls{null_expression({TypeKind::BigInt}),null_expression({TypeKind::Double}),
-        null_expression({TypeKind::Decimal,9,2}),cast_expression(null_expression({TypeKind::Integer}),{TypeKind::BigInt}),
-        cast_expression(null_expression({TypeKind::Varchar}),{TypeKind::Double})};
+    const std::vector<Expression> nulls{null_expression({LogicalTypeId::BigInt}),null_expression({LogicalTypeId::Double}),
+        null_expression({LogicalTypeId::Decimal,9,2}),cast_expression(null_expression({LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
+        cast_expression(null_expression({LogicalTypeId::Varchar}),{LogicalTypeId::Double})};
     for(const auto &offset:nulls)for(unsigned sides:{1u,2u,3u}) {
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides)));
         const auto plan=build_catalyst_query(connection,query);execution::PlanningBorrow<const c::WindowExpression> expression;
@@ -3185,11 +3185,11 @@ void window_scope_lp_ingress(d::Connection &connection) {
     NativeQuery source_free;source_free.native_root=1;source_free.relational=LogicalPlan{};
     NativeQueryBlock block;
     for(const auto &name:{"row_number","rank","dense_rank"}) {
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         block.windows.push_back(call);
     }
     block.projections={{"row",window_slot(1)},{"rank",window_slot(2)},{"dense",window_slot(3)}};
-    block.output_schema={{1,"row",{TypeKind::BigInt},true},{2,"rank",{TypeKind::BigInt},true},{3,"dense",{TypeKind::BigInt},true}};
+    block.output_schema={{1,"row",{LogicalTypeId::BigInt},true},{2,"rank",{LogicalTypeId::BigInt},true},{3,"dense",{LogicalTypeId::BigInt},true}};
     source_free.native_blocks={block};
     const auto singleton=build_catalyst_query(connection,source_free);
     check(singleton->resolved() && singleton->output().size()==3 && singleton->exists([](const auto &node){return bool(planning_cast<const c::OneRowRelation>(node));}),
@@ -3216,10 +3216,10 @@ void window_scope_lp_ingress(d::Connection &connection) {
     check(singleton_calls==3 && singleton_kinds==std::set<c::RankingWindowKind>{
         c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank},
         "source-free Window preserves all three declared ranking functions");
-    auto query=test::scan_query_fixture("computed_window",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("computed_window",TableDefinition({},{{7,"k",{LogicalTypeId::BigInt},true}}));
 
     const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
-    NativeQueryWindow ranked;ranked.function="rank";ranked.type={TypeKind::BigInt};ranked.partitions={key,key};ranked.order={{key,true,true}};
+    NativeQueryWindow ranked;ranked.function="rank";ranked.type={LogicalTypeId::BigInt};ranked.partitions={key,key};ranked.order={{key,true,true}};
     query.native_blocks[0].windows={ranked};test::query_outputs(query,{{"rank",window_slot(1)}});
     const auto computed=build_catalyst_query(connection,query);
     check(computed->resolved() && computed->output().size()==1,"computed Window keys do not leak helper fields");
@@ -3236,22 +3236,22 @@ void window_scope_lp_ingress(d::Connection &connection) {
     });
     check(windows==1,"one standard Window owns the computed specification");
     auto prefix=source_free;auto &aggregate=prefix.native_blocks[0];aggregate.windows.clear();
-    NativeQueryWindow count;count.function="count_star";count.type={TypeKind::BigInt};aggregate.windows={count};
-    aggregate.projections={{"n",window_slot(1)}};aggregate.output_schema={{1,"n",{TypeKind::BigInt},true}};
+    NativeQueryWindow count;count.function="count_star";count.type={LogicalTypeId::BigInt};aggregate.windows={count};
+    aggregate.projections={{"n",window_slot(1)}};aggregate.output_schema={{1,"n",{LogicalTypeId::BigInt},true}};
     check(build_catalyst_query(connection,prefix)->resolved(),"unordered ROWS aggregate prefix remains expressible in standard LP");
     aggregate.windows[0].frame_unit=NativeWindowFrameUnit::Range;
     check(build_catalyst_query(connection,prefix)->resolved(),"unordered RANGE aggregate retains its whole-peer-partition semantics");
 }
 void partitioned_ranking_window_ingress(d::Connection &connection) {
-    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
-        {53,"payload",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true},
+        {53,"payload",{LogicalTypeId::BigInt},true}};
     const TableDefinition fixed({"must_not_open_partitioned_window.parquet"},schema);
     auto query=test::scan_query_fixture("partitioned_window_source",fixed);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     const auto payload=test::query_column(query,1,"payload");
     query.native_blocks[0].filter=comparison_expression(">",payload,integer_expression(0));
     for(const auto &name:{"row_number","rank","dense_rank"}) {
-        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        NativeQueryWindow call;call.function=name;call.type={LogicalTypeId::BigInt};
         call.partitions={key,value};call.order={{payload,false,false}};
         query.native_blocks[0].windows.push_back(std::move(call));
     }
@@ -3364,20 +3364,20 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
 void quantified_predicate_lp_ingress(d::Connection &connection) {
-    const auto slot=[](DataType type,uint32_t position) -> Expression {
+    const auto slot=[](LogicalType type,uint32_t position) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="__lemo_native_subquery_column";value.integer=position;
         return std::make_shared<const BoundExpression>(value);
     };
     const auto make_query=[&](Expression predicate,bool all,bool owner=false,bool empty=false) {
-        auto query=test::scan_query_fixture("quantified_source",TableDefinition({},{{1,"p",{TypeKind::Boolean},true},{2,"n",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("quantified_source",TableDefinition({},{{1,"p",{LogicalTypeId::Boolean},true},{2,"n",{LogicalTypeId::BigInt},true}}));
         auto rhs=query.native_blocks[0];rhs.parent=2;
         test::query_outputs(query,{{"p",test::query_column(query,1,"p")},{"n",test::query_column(query,1,"n")}});
         rhs.projections=query.native_blocks[0].projections;rhs.output_schema=query.native_blocks[0].output_schema;
         if(empty)rhs.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
         NativeQueryBlock root;if(owner){root.inputs=rhs.inputs;root.joins=rhs.joins;root.join_root=rhs.join_root;}
         root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,predicate}};
-        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
-        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        BoundExpression result{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{LogicalTypeId::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
         query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
@@ -3393,7 +3393,7 @@ void quantified_predicate_lp_ingress(d::Connection &connection) {
     for(const auto &truth:std::vector<Truth>{{"SELECT TRUE AS p WHERE FALSE",{},0,1},{"VALUES (NULL::BOOLEAN)",{-1},-1,-1},
             {"VALUES (TRUE),(NULL::BOOLEAN)",{1,-1},1,-1},{"VALUES (FALSE),(NULL::BOOLEAN)",{0,-1},-1,0},
             {"VALUES (TRUE),(FALSE)",{1,0},1,0},{"VALUES (TRUE)",{1},1,1},{"VALUES (FALSE)",{0},0,0}})for(bool all:{false,true}) {
-        const auto query=make_query(slot({TypeKind::Boolean},1),all,false,truth.values.empty());
+        const auto query=make_query(slot({LogicalTypeId::Boolean},1),all,false,truth.values.empty());
         const auto in=in_of(admitted_scalar_query(connection,query),all);
         const auto projected=planning_cast<const c::Project>(in->query()->plan());
         auto predicate=planning_cast<const c::Alias>(projected->project_list()[0])->child();
@@ -3417,11 +3417,11 @@ void quantified_predicate_lp_ingress(d::Connection &connection) {
         check(actual.IsNull()==oracle.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==oracle.GetValue<bool>()),"Boolean LP algebra matches independent DuckDB ANY/ALL");
     }
     for(bool all:{false,true}) {
-        auto shape=make_query(slot({TypeKind::Boolean},1),all,true);
+        auto shape=make_query(slot({LogicalTypeId::Boolean},1),all,true);
         const auto owner=bind_column(1,shape.native_blocks[1].inputs[0].alias,shape.native_blocks[1].inputs[0].schema,"n");
-        BoundExpression add{ExpressionKind::Add,{TypeKind::BigInt},true};add.children={slot({TypeKind::BigInt},2),integer_expression(1)};
+        BoundExpression add{ExpressionKind::Add,{LogicalTypeId::BigInt},true};add.children={slot({LogicalTypeId::BigInt},2),integer_expression(1)};
         const auto comparison=comparison_expression("<",owner,std::make_shared<const BoundExpression>(add));
-        BoundExpression test{all?ExpressionKind::Or:ExpressionKind::And,{TypeKind::Boolean},true};test.children={comparison,slot({TypeKind::Boolean},1)};
+        BoundExpression test{all?ExpressionKind::Or:ExpressionKind::And,{LogicalTypeId::Boolean},true};test.children={comparison,slot({LogicalTypeId::Boolean},1)};
         shape.native_blocks[1].subqueries[0].test=std::make_shared<const BoundExpression>(test);
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(shape)));const auto in=in_of(plan,all);
         const auto projected=planning_cast<const c::Project>(in->query()->plan());const auto predicate=planning_cast<const c::Alias>(projected->project_list()[0])->child();
@@ -3435,32 +3435,32 @@ void quantified_predicate_lp_ingress(d::Connection &connection) {
         // tuple mapping. Original RHS width is independent of Boolean width.
         shape.native_blocks[1].subqueries[0].test=comparison_expression(all?"<>":"=",integer_expression(7),std::make_shared<const BoundExpression>(add));
         check(in_of(admitted_scalar_query(connection,shape),all)->query()->num_cols()==1,"computed RHS expression survives in the Boolean predicate projection");
-        shape.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({TypeKind::BigInt},2));
+        shape.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({LogicalTypeId::BigInt},2));
         // Two-column RHS selects the bridge's Boolean wrapper even for one comparison.
         check(in_of(admitted_scalar_query(connection,shape),all)->query()->num_cols()==1,"wrapped ordered comparison may use a subset of the actual RHS outputs");
     }
-    auto direct=make_query(slot({TypeKind::Boolean},1),false);
-    direct.native_blocks[0].projections.erase(direct.native_blocks[0].projections.begin());direct.native_blocks[0].output_schema={{1,"n",{TypeKind::BigInt},true}};
-    direct.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({TypeKind::BigInt},1));
+    auto direct=make_query(slot({LogicalTypeId::Boolean},1),false);
+    direct.native_blocks[0].projections.erase(direct.native_blocks[0].projections.begin());direct.native_blocks[0].output_schema={{1,"n",{LogicalTypeId::BigInt},true}};
+    direct.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({LogicalTypeId::BigInt},1));
     check(bool(planning_cast<const c::WithCTE>(build_catalyst_query(connection,direct))),
         "uncorrelated ordered quantifier constructs its shared standard summary");
     const auto admitted = planning_cast<const c::WithCTE>(admitted_scalar_query(connection, direct));
     check(admitted && admitted->resolved() && !admitted->cte_defs().empty(),
         "analysis and pre-optimizer admission retain the resolved shared quantifier summary");
-    auto bad=make_query(slot({TypeKind::Boolean},1),false);
-    bad.native_blocks[1].subqueries[0].test=slot({TypeKind::Boolean},3);
+    auto bad=make_query(slot({LogicalTypeId::Boolean},1),false);
+    bad.native_blocks[1].subqueries[0].test=slot({LogicalTypeId::Boolean},3);
     rejects([&]{(void)build_readable_query(connection,bad);},"native quantified column signature");
 }
 void ordered_quantified_lp_ingress(d::Connection &connection) {
     const auto make_query=[](const std::string &operation,bool all,Expression left) {
-        auto query=test::scan_query_fixture("ordered_quantified",TableDefinition({},{{1,"n",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("ordered_quantified",TableDefinition({},{{1,"n",{LogicalTypeId::BigInt},true}}));
         auto rhs=query.native_blocks[0];rhs.parent=2;
-        BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+        BoundExpression slot{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};
         slot.name="__lemo_native_subquery_column";slot.integer=1;
         NativeQueryBlock root;root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,
             comparison_expression(operation,left,std::make_shared<const BoundExpression>(slot))}};
-        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
-        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        BoundExpression result{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{LogicalTypeId::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
         query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
@@ -3519,18 +3519,18 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
                 "standard CASE preserves native ordered ANY/ALL empty and NULL identities");
         }
         auto repeated=query;repeated.native_blocks[1].projections.push_back({"second",repeated.native_blocks[1].projections[0].expression});
-        repeated.native_blocks[1].output_schema.push_back({2,"second",{TypeKind::Boolean},true});
+        repeated.native_blocks[1].output_schema.push_back({2,"second",{LogicalTypeId::Boolean},true});
         const auto independent=planning_cast<const c::WithCTE>(build_catalyst_query(connection,repeated));
         check(independent->cte_defs().size()==2 && independent->cte_defs()[0]->id()!=independent->cte_defs()[1]->id(),
             "different expression occurrences never share an RHS definition");
     }
     auto mixed=make_query("<",false,integer_expression(2));
-    mixed.relational->relations[0].definition.schema[0].type={TypeKind::Double};
-    auto &mixed_rhs=mixed.native_blocks[0];mixed_rhs.inputs[0].schema[0].type={TypeKind::Double};
-    mixed_rhs.output_schema[0].type={TypeKind::Double};
+    mixed.relational->relations[0].definition.schema[0].type={LogicalTypeId::Double};
+    auto &mixed_rhs=mixed.native_blocks[0];mixed_rhs.inputs[0].schema[0].type={LogicalTypeId::Double};
+    mixed_rhs.output_schema[0].type={LogicalTypeId::Double};
     mixed_rhs.projections[0].expression=bind_column(1,"s",mixed_rhs.inputs[0].schema,"n");
     auto mixed_test=std::make_shared<BoundExpression>(*mixed.native_blocks[1].subqueries[0].test);
-    auto mixed_slot=std::make_shared<BoundExpression>(*mixed_test->children[1]);mixed_slot->type={TypeKind::Double};
+    auto mixed_slot=std::make_shared<BoundExpression>(*mixed_test->children[1]);mixed_slot->type={LogicalTypeId::Double};
     mixed_test->children[1]=mixed_slot;mixed.native_blocks[1].subqueries[0].test=mixed_test;
     const auto mixed_plan=planning_cast<const c::WithCTE>(build_catalyst_query(connection,decode_native_query(encode_native_query(mixed))));
     const auto mixed_case=planning_cast<const c::CaseWhen>(planning_cast<const c::Alias>(
@@ -3540,10 +3540,10 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
     check(planning_cast<const c::Cast>(null_guard->child()) && null_guard->child()->data_type()==d::LogicalType::DOUBLE &&
         null_guard->child()->fast_equals(*mixed_compare->left()),
         "left NULL guard retains the native ANY comparison Cast before testing NULL");
-    BoundExpression failing_value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    BoundExpression failing_value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};
     failing_value.name="abs";failing_value.children={integer_expression(INT64_MIN)};
     const Expression failing=std::make_shared<const BoundExpression>(failing_value);
-    for(bool all:{false,true})for(const auto &left:std::vector<Expression>{null_expression({TypeKind::BigInt}),failing}) {
+    for(bool all:{false,true})for(const auto &left:std::vector<Expression>{null_expression({LogicalTypeId::BigInt}),failing}) {
         const auto with=planning_cast<const c::WithCTE>(build_catalyst_query(connection,make_query("<",all,left)));
         auto formula=planning_cast<const c::Alias>(planning_cast<const c::Project>(with->plan())->project_list()[0])->child();
         formula=formula->transform([&](const c::Expression::Ptr &expression)->std::optional<c::Expression::Ptr> {
@@ -3560,19 +3560,19 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
     auto &root=correlated.native_blocks[1];root.inputs=correlated.native_blocks[0].inputs;
     root.joins=correlated.native_blocks[0].joins;root.join_root=correlated.native_blocks[0].join_root;
     auto field=test::query_column(correlated,1,"n");
-    BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},true};outer.name="__lemo_native_outer_ref";outer.integer=1;outer.children={field};
-    BoundExpression null_row{ExpressionKind::IsNull,{TypeKind::Boolean},false};null_row.children={field};
-    BoundExpression keep{ExpressionKind::Or,{TypeKind::Boolean},true};
+    BoundExpression outer{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};outer.name="__lemo_native_outer_ref";outer.integer=1;outer.children={field};
+    BoundExpression null_row{ExpressionKind::IsNull,{LogicalTypeId::Boolean},false};null_row.children={field};
+    BoundExpression keep{ExpressionKind::Or,{LogicalTypeId::Boolean},true};
     keep.children={comparison_expression("=",field,std::make_shared<const BoundExpression>(outer)),std::make_shared<const BoundExpression>(null_row)};
     correlated.native_blocks[0].filter=std::make_shared<const BoundExpression>(keep);
     for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true})for(bool computed:{false,true})for(bool mixed:{false,true}) {
         auto query=correlated;query.native_blocks[1].subqueries[0].kind=all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any;
         auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);test->name=operation;test->children[0]=field;
         if(computed) {
-            BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={field,integer_expression(2)};
+            BoundExpression total{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},false};total.children={field,integer_expression(2)};
             test->children[0]=std::make_shared<const BoundExpression>(total);
         }
-        if(mixed)test->children[0]=cast_expression(test->children[0],{TypeKind::Double});
+        if(mixed)test->children[0]=cast_expression(test->children[0],{LogicalTypeId::Double});
         query.native_blocks[1].subqueries[0].test=test;
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         const auto owner=planning_cast<const c::Project>(plan)->child()->output()[0];
@@ -3636,25 +3636,25 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
 }
 void total_leaf_quantified_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
+        BoundExpression node{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};node.name=value;
         return std::make_shared<const BoundExpression>(std::move(node));
     };
     const auto make_query=[](bool all,Expression left,bool owner=false,bool rhs_double=false) {
-        auto query=test::scan_query_fixture("total_leaf_quantified",TableDefinition({},{{1,"n",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("total_leaf_quantified",TableDefinition({},{{1,"n",{LogicalTypeId::BigInt},true}}));
         auto rhs=query.native_blocks[0];rhs.parent=2;
         if(rhs_double) {
-            rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{TypeKind::Double});
-            rhs.output_schema[0].type={TypeKind::Double};
+            rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{LogicalTypeId::Double});
+            rhs.output_schema[0].type={LogicalTypeId::Double};
         }
-        BoundExpression slot{ExpressionKind::Scalar,rhs_double?DataType{TypeKind::Double}:DataType{TypeKind::BigInt},true};slot.name="__lemo_native_subquery_column";slot.integer=1;
+        BoundExpression slot{ExpressionKind::Scalar,rhs_double?LogicalType{LogicalTypeId::Double}:LogicalType{LogicalTypeId::BigInt},true};slot.name="__lemo_native_subquery_column";slot.integer=1;
         NativeQueryBlock root;
         if(owner){root.inputs=rhs.inputs;root.joins=rhs.joins;root.join_root=rhs.join_root;}
         const auto comparison = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Compare, {TypeKind::Boolean}, true, 0, 0, {}, all ? "=" : "<>", 0,
+            ExpressionKind::Compare, {LogicalTypeId::Boolean}, true, 0, 0, {}, all ? "=" : "<>", 0,
             {left, std::make_shared<const BoundExpression>(slot)}});
         root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,comparison}};
-        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
-        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        BoundExpression result{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};result.name="__lemo_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{LogicalTypeId::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
         query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
@@ -3666,7 +3666,7 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         {"VALUES (3::BIGINT),(NULL::BIGINT)",{3,std::nullopt},1,0},
         {"VALUES (2::BIGINT),(3::BIGINT),(2::BIGINT)",{2,3,2},1,0}};
     for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true})for(bool computed:{false,true})for(int mixed:{0,1,2}) {
-        auto query=make_query(all,null_left?null_expression({TypeKind::BigInt}):integer_expression(2),owner,mixed==2);
+        auto query=make_query(all,null_left?null_expression({LogicalTypeId::BigInt}):integer_expression(2),owner,mixed==2);
         if (owner) {
             auto test = std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
             test->children[0] = bind_column(1, query.native_blocks[1].inputs[0].alias,
@@ -3675,12 +3675,12 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         }
         if(computed) {
             auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
-            BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={test->children[0],integer_expression(2)};
+            BoundExpression total{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},false};total.children={test->children[0],integer_expression(2)};
             test->children[0]=std::make_shared<const BoundExpression>(total);query.native_blocks[1].subqueries[0].test=test;
         }
         if(mixed==1) {
             auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
-            test->children[0]=cast_expression(test->children[0],{TypeKind::Double});
+            test->children[0]=cast_expression(test->children[0],{LogicalTypeId::Double});
             query.native_blocks[1].subqueries[0].test=test;
         }
         const auto plan=admitted_scalar_query(connection,query);
@@ -3797,32 +3797,32 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             "mixed quantifier preserves native rounding at the DOUBLE integer precision boundary");
         auto decimal=make_query(all,integer_expression(2));
         auto &rhs=decimal.native_blocks[0];
-        rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{TypeKind::Decimal,38,37});
-        rhs.output_schema[0].type={TypeKind::Decimal,38,37};
+        rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{LogicalTypeId::Decimal,38,37});
+        rhs.output_schema[0].type={LogicalTypeId::Decimal,38,37};
         auto test=std::make_shared<BoundExpression>(*decimal.native_blocks[1].subqueries[0].test);
-        auto slot=std::make_shared<BoundExpression>(*test->children[1]);slot->type={TypeKind::Decimal,38,37};
+        auto slot=std::make_shared<BoundExpression>(*test->children[1]);slot->type={LogicalTypeId::Decimal,38,37};
         test->children[1]=slot;decimal.native_blocks[1].subqueries[0].test=test;
         rejects([&]{(void)build_catalyst_query(connection,decimal);},"direct quantified comparison requires");
     }
     for(bool all:{false,true}) {
-        BoundExpression failing{ExpressionKind::Scalar,{TypeKind::BigInt},true};failing.name="abs";failing.children={integer_expression(INT64_MIN)};
+        BoundExpression failing{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};failing.name="abs";failing.children={integer_expression(INT64_MIN)};
         for(const auto &left:std::vector<Expression>{std::make_shared<const BoundExpression>(failing),
-                text("bad"),cast_expression(text("bad"),{TypeKind::BigInt})})
+                text("bad"),cast_expression(text("bad"),{LogicalTypeId::BigInt})})
             rejects([&]{(void)build_catalyst_query(connection,make_query(all,left));},"direct quantified comparison requires");
     }
 }
 void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
+        BoundExpression node{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};node.name=value;
         return std::make_shared<const BoundExpression>(std::move(node));
     };
-    const auto slot=[](const std::string &name,const DataType &type,uint32_t index) -> Expression {
+    const auto slot=[](const std::string &name,const LogicalType &type,uint32_t index) -> Expression {
         BoundExpression node{ExpressionKind::Scalar,type,true};node.name=name;node.integer=index;
         return std::make_shared<const BoundExpression>(std::move(node));
     };
     const auto make_query=[&](const std::vector<Expression> &left,const std::vector<Expression> &right,
             bool negate,bool empty=false) {
-        auto query=test::scan_query_fixture("unused_in_source",TableDefinition({},{{1,"dummy",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("unused_in_source",TableDefinition({},{{1,"dummy",{LogicalTypeId::BigInt},true}}));
         query.relational->relations.clear();
         NativeQueryBlock rhs;rhs.parent=2;
         for(size_t i=0;i<right.size();++i) {
@@ -3835,17 +3835,17 @@ void duckdb_subquery_comparison_coercion(d::Connection &connection) {
         for (size_t i = 0; i < left.size(); ++i) {
             auto rhs_column = slot("__lemo_native_subquery_column", right[i]->type, uint32_t(i + 1));
             comparisons.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, left[i]->nullable || rhs_column->nullable,
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, left[i]->nullable || rhs_column->nullable,
                 0, 0, {}, negate ? "<>" : "=", 0, {left[i], rhs_column}}));
         }
         Expression test=comparisons.at(0);
         if(comparisons.size()>1) {
-            BoundExpression row{negate?ExpressionKind::Or:ExpressionKind::And,{TypeKind::Boolean},true};row.children=comparisons;
+            BoundExpression row{negate?ExpressionKind::Or:ExpressionKind::And,{LogicalTypeId::Boolean},true};row.children=comparisons;
             test=std::make_shared<const BoundExpression>(std::move(row));
         }
         root.subqueries={{negate?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,test}};
-        root.projections={{"result",slot("__lemo_native_subquery",{TypeKind::Boolean},1)}};
-        root.output_schema={{1,"result",{TypeKind::Boolean},true}};
+        root.projections={{"result",slot("__lemo_native_subquery",{LogicalTypeId::Boolean},1)}};
+        root.output_schema={{1,"result",{LogicalTypeId::Boolean},true}};
         query.native_blocks={rhs,root};query.native_root=2;return query;
     };
     const auto in_expression=[](const c::LogicalPlan::Ptr &plan,bool negate) {
@@ -3862,16 +3862,16 @@ void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     struct Operand { Expression expression; std::string sql; };
     struct Pair { Operand left,right; d::LogicalType target; };
     const std::vector<Pair> pairs{
-        {{cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
-        {{cast_expression(integer_expression(7),{TypeKind::SmallInt}),"7::SMALLINT"},{integer_expression(8),"8::BIGINT"},d::LogicalType::BIGINT},
-        {{cast_expression(text("7.25"),{TypeKind::Decimal,12,2}),"7.25::DECIMAL(12,2)"},
-            {cast_expression(text("7.2501"),{TypeKind::Decimal,14,4}),"7.2501::DECIMAL(14,4)"},d::LogicalType::DECIMAL(14,4)},
-        {{cast_expression(text("2020-01-01"),{TypeKind::Date}),"'2020-01-01'::DATE"},
-            {cast_expression(text("2020-01-01 12:00:00"),{TypeKind::Timestamp}),"'2020-01-01 12:00:00'::TIMESTAMP"},d::LogicalType::TIMESTAMP},
-        {{cast_expression(integer_expression(7),{TypeKind::Float}),"7::FLOAT"},
-            {cast_expression(integer_expression(7),{TypeKind::Double}),"7::DOUBLE"},d::LogicalType::DOUBLE},
-        {{null_expression({TypeKind::Integer}),"NULL::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
-        {{integer_expression(7),"7::BIGINT"},{null_expression({TypeKind::Integer}),"NULL::INTEGER"},d::LogicalType::BIGINT}
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Integer}),"7::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::SmallInt}),"7::SMALLINT"},{integer_expression(8),"8::BIGINT"},d::LogicalType::BIGINT},
+        {{cast_expression(text("7.25"),{LogicalTypeId::Decimal,12,2}),"7.25::DECIMAL(12,2)"},
+            {cast_expression(text("7.2501"),{LogicalTypeId::Decimal,14,4}),"7.2501::DECIMAL(14,4)"},d::LogicalType::DECIMAL(14,4)},
+        {{cast_expression(text("2020-01-01"),{LogicalTypeId::Date}),"'2020-01-01'::DATE"},
+            {cast_expression(text("2020-01-01 12:00:00"),{LogicalTypeId::Timestamp}),"'2020-01-01 12:00:00'::TIMESTAMP"},d::LogicalType::TIMESTAMP},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Float}),"7::FLOAT"},
+            {cast_expression(integer_expression(7),{LogicalTypeId::Double}),"7::DOUBLE"},d::LogicalType::DOUBLE},
+        {{null_expression({LogicalTypeId::Integer}),"NULL::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
+        {{integer_expression(7),"7::BIGINT"},{null_expression({LogicalTypeId::Integer}),"NULL::INTEGER"},d::LogicalType::BIGINT}
     };
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     for(const auto &pair:pairs)for(bool negate:{false,true})for(bool empty:{false,true}) {
@@ -3908,28 +3908,28 @@ void duckdb_subquery_comparison_coercion(d::Connection &connection) {
             "aligned RHS has its own output occurrence instead of replacing the inner field identity");
     }
     for(bool negate:{false,true}) {
-        auto tuple=make_query({cast_expression(integer_expression(7),{TypeKind::Integer}),
-                cast_expression(text("7.25"),{TypeKind::Decimal,12,2})},
-            {integer_expression(7),cast_expression(text("7.2501"),{TypeKind::Decimal,14,4})},negate);
+        auto tuple=make_query({cast_expression(integer_expression(7),{LogicalTypeId::Integer}),
+                cast_expression(text("7.25"),{LogicalTypeId::Decimal,12,2})},
+            {integer_expression(7),cast_expression(text("7.2501"),{LogicalTypeId::Decimal,14,4})},negate);
         const auto in=in_expression(build_catalyst_query(connection,tuple),negate);
         check(in->values().size()==2 && in->query()->num_cols()==2 && in->values()[0]->data_type()==d::LogicalType::BIGINT &&
             in->values()[1]->data_type()==d::LogicalType::DECIMAL(14,4),"tuple IN coerces each ordered column independently");
         auto bad=std::make_shared<BoundExpression>(*tuple.native_blocks[1].subqueries[0].test);
         auto comparison=std::make_shared<BoundExpression>(*bad->children[0]);
-        comparison->children[1]=slot("__lemo_native_subquery_column",{TypeKind::BigInt},2);bad->children[0]=comparison;
+        comparison->children[1]=slot("__lemo_native_subquery_column",{LogicalTypeId::BigInt},2);bad->children[0]=comparison;
         tuple.native_blocks[1].subqueries[0].test=bad;
         rejects([&]{build_catalyst_query(connection,tuple);},"native quantified column signature");
         for(unsigned profile=0;profile<3;++profile) {
             auto wide=make_query({integer_expression(7)},{integer_expression(7)},negate);
-            const auto sum=slot("__lemo_native_aggregate",{TypeKind::Decimal,38,0},1);
+            const auto sum=slot("__lemo_native_aggregate",{LogicalTypeId::Decimal,38,0},1);
             if(profile!=1) {
                 auto &rhs=wide.native_blocks[0];rhs.aggregation=true;
-                rhs.aggregates={{"sum",{TypeKind::Decimal,38,0},{integer_expression(7)},false,{}}};
+                rhs.aggregates={{"sum",{LogicalTypeId::Decimal,38,0},{integer_expression(7)},false,{}}};
                 rhs.projections[0].expression=sum;rhs.output_schema[0].type=sum->type;
             }
             if(profile!=0) {
                 auto &root=wide.native_blocks[1];root.aggregation=true;
-                root.aggregates={{"sum",{TypeKind::Decimal,38,0},{integer_expression(7)},false,{}}};
+                root.aggregates={{"sum",{LogicalTypeId::Decimal,38,0},{integer_expression(7)},false,{}}};
             }
             auto comparison=std::make_shared<BoundExpression>(*wide.native_blocks[1].subqueries[0].test);
             if(profile!=0)comparison->children[0]=sum;
@@ -3946,11 +3946,11 @@ void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     check(reference->HasError(),"native IN subquery must reject typed VARCHAR/BIGINT even though scalar string comparison can bind");
     rejects([&]{build_catalyst_query(connection,rejected);},"no native common comparison type");
     check(in_expression(build_catalyst_query(connection,make_query({integer_expression(7)},
-        {cast_expression(integer_expression(7),{TypeKind::Integer})},false)),false)->resolved(),
+        {cast_expression(integer_expression(7),{LogicalTypeId::Integer})},false)),false)->resolved(),
         "native type rejection leaves subsequent IN construction usable");
 }
 void expression_subquery_ingress(d::Connection &connection) {
-    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"key",{LogicalTypeId::BigInt},true}};
     for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
             NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::All}) {
         auto query=test::scan_query_fixture("subquery_source",TableDefinition({},schema));
@@ -3960,7 +3960,7 @@ void expression_subquery_ingress(d::Connection &connection) {
         outer->type=key->type;outer->nullable=true;outer->name="__lemo_native_outer_ref";
         outer->integer=1;outer->children={key};
         auto correlation=std::make_shared<BoundExpression>();correlation->kind=ExpressionKind::Compare;
-        correlation->name="=";correlation->type={TypeKind::Boolean};correlation->nullable=true;
+        correlation->name="=";correlation->type={LogicalTypeId::Boolean};correlation->nullable=true;
         correlation->children={key,outer};
         auto root=query.native_blocks.front();query.native_blocks.front().parent=2;
         query.native_blocks.front().filter=correlation;
@@ -3970,13 +3970,13 @@ void expression_subquery_ingress(d::Connection &connection) {
             auto output=std::make_shared<BoundExpression>();output->kind=ExpressionKind::Scalar;
             output->type=key->type;output->nullable=true;output->name="__lemo_native_subquery_column";output->integer=1;
             auto test=std::make_shared<BoundExpression>();test->kind=ExpressionKind::Compare;
-            test->type={TypeKind::Boolean};test->nullable=true;
+            test->type={LogicalTypeId::Boolean};test->nullable=true;
             test->name=kind==NativeQuerySubqueryKind::All?"<>":"=";test->children={key,output};
             descriptor.test=test;
         }
         query.native_blocks.back().subqueries={descriptor};
         auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;
-        marker->type=kind==NativeQuerySubqueryKind::Scalar?key->type:DataType{TypeKind::Boolean};
+        marker->type=kind==NativeQuerySubqueryKind::Scalar?key->type:LogicalType{LogicalTypeId::Boolean};
         marker->nullable=kind!=NativeQuerySubqueryKind::Exists;marker->name="__lemo_native_subquery";marker->integer=1;
         auto &owner = query.native_blocks.back();
         owner.projections = {{"result", marker}};
@@ -4076,7 +4076,7 @@ void lateral_lp_ingress(d::Connection &connection) {
     owner.inputs[1]=third;owner.inputs[1].alias="second";owner.inputs[2]=root.inputs[1];
     auto capture=std::make_shared<BoundExpression>(*outer);
     capture->children={bind_column(2,"second",third.schema,"k")};
-    BoundExpression add{ExpressionKind::Add,{TypeKind::BigInt},false};add.children={outer,capture};
+    BoundExpression add{ExpressionKind::Add,{LogicalTypeId::BigInt},false};add.children={outer,capture};
     nested.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(add);
     owner.projections[1].expression=bind_column(3,"r",owner.inputs[2].schema,"copy");
     const auto nested_plan = [&] {
@@ -4149,10 +4149,10 @@ void lateral_values_lp_ingress(d::Connection &connection) {
 }
 void floor_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="floor";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -4165,19 +4165,19 @@ void floor_lp_ingress(d::Connection &connection) {
     };
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
-        {cast_expression(text("-1.25"),{TypeKind::Double}),"-1.25::DOUBLE"},
-        {cast_expression(text("3.75"),{TypeKind::Float}),"3.75::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {cast_expression(text("-1.25"),{TypeKind::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
-        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-        {cast_expression(integer_expression(-7),{TypeKind::Decimal,9,0}),"-7::DECIMAL(9,0)"},
-        {cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
+        {cast_expression(text("-1.25"),{LogicalTypeId::Double}),"-1.25::DOUBLE"},
+        {cast_expression(text("3.75"),{LogicalTypeId::Float}),"3.75::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.25"),{LogicalTypeId::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(integer_expression(-7),{LogicalTypeId::Decimal,9,0}),"-7::DECIMAL(9,0)"},
+        {cast_expression(integer_expression(7),{LogicalTypeId::Integer}),"7::INTEGER"},
         {integer_expression(INT64_MAX),"9223372036854775807::BIGINT"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"},
-        {null_expression({TypeKind::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"},
+        {null_expression({LogicalTypeId::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
     for(const auto &item:cases) {
         auto reference=connection.Query("SELECT floor("+item.sql+")");check(!reference->HasError(),"FLOOR independent SQL oracle binds");
         const auto expected_type=reference->GetTypes()[0];const auto chunk=reference->Fetch();
@@ -4190,26 +4190,26 @@ void floor_lp_ingress(d::Connection &connection) {
         if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)
             check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"FLOOR preserves native signed zero");
     }
-    const auto decimal_input=cast_expression(text("-1.25"),{TypeKind::Decimal,9,2});
-    const auto provisional=call({decimal_input},{TypeKind::Decimal,38,0});
-    const auto declared_plan=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,9,0})));
+    const auto decimal_input=cast_expression(text("-1.25"),{LogicalTypeId::Decimal,9,2});
+    const auto provisional=call({decimal_input},{LogicalTypeId::Decimal,38,0});
+    const auto declared_plan=admitted_scalar_query(connection,query_for(cast_expression(provisional,{LogicalTypeId::Decimal,9,0})));
     const auto declared=planning_cast<const c::Cast>(value_of(declared_plan));
     check(declared && planning_cast<const c::Floor>(declared->child()) && declared->child()->data_type()==d::LogicalType::DECIMAL(9,0),
         "PG provisional NUMERIC function declaration cannot overwrite native FLOOR decimal type before its explicit public Cast");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(provisional));},"expression type disagrees with PG output");
-    auto query=test::scan_query_fixture("floor_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
-    const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand},{TypeKind::Decimal,9,0})}});
+    auto query=test::scan_query_fixture("floor_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
+    const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand},{LogicalTypeId::Decimal,9,0})}});
     const auto plan=admitted_scalar_query(connection,query);const auto floor=planning_cast<const c::Floor>(value_of(plan));
     validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
     check(floor && floor->references().size()==1 && !floor->foldable(),"FLOOR retains its dynamic Decimal column");
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(floor);
     check(compiled->GetReturnType()==d::LogicalType::DECIMAL(9,0),"FLOOR dynamic input reuses existing native compiler");
     auto common_reference=connection.Query("SELECT coalesce(floor(1.25::DECIMAL(9,2)),7::BIGINT)");check(!common_reference->HasError(),"FLOOR mixed consumer oracle binds");
-    BoundExpression coalesce{ExpressionKind::Coalesce,encode_duckdb_type(common_reference->GetTypes()[0]),true};coalesce.children={call({operand},{TypeKind::Decimal,9,0}),test::query_column(query,1,"b")};
+    BoundExpression coalesce{ExpressionKind::Coalesce,encode_duckdb_type(common_reference->GetTypes()[0]),true};coalesce.children={call({operand},{LogicalTypeId::Decimal,9,0}),test::query_column(query,1,"b")};
     auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
     check(value_of(admitted_scalar_query(connection,mixed))->data_type()==common_reference->GetTypes()[0],"FLOOR computed decimal type participates in common-type merging");
     auto sum_reference=connection.Query("SELECT floor(sum(v)) FROM (VALUES(7::BIGINT)) t(v)");check(!sum_reference->HasError(),"FLOOR scalar SUM oracle binds");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
@@ -4220,17 +4220,17 @@ void floor_lp_ingress(d::Connection &connection) {
     const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));const auto outer_floor=planning_cast<const c::Floor>(value_of(subquery_plan));
     check(outer_floor && outer_floor->data_type()==sum_reference->GetTypes()[0] && outer_floor->child()->data_type()==d::LogicalType::HUGEINT,
         "FLOOR binds actual scalar SUM input without prematurely inserting its public NUMERIC bridge or compiling the subquery");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::Double})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)},{TypeKind::Double})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{LogicalTypeId::Double})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)},{LogicalTypeId::Double})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{LogicalTypeId::Double})));},"numeric input family");
 }
 void ceil_lp_ingress(d::Connection &connection) {
     for(const auto *alias:{"ceil","ceiling"}) {
         const auto text=[](const std::string &value) -> Expression {
-            BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+            BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
             return std::make_shared<const BoundExpression>(std::move(literal));
         };
-        const auto call=[alias](std::vector<Expression> args,DataType type) -> Expression {
+        const auto call=[alias](std::vector<Expression> args,LogicalType type) -> Expression {
             BoundExpression value{ExpressionKind::Scalar,type,true};value.name=alias;value.children=std::move(args);
             return std::make_shared<const BoundExpression>(std::move(value));
         };
@@ -4243,19 +4243,19 @@ void ceil_lp_ingress(d::Connection &connection) {
         };
         struct Case {Expression input;std::string sql;};
         const std::vector<Case> cases{
-            {cast_expression(text("-1.25"),{TypeKind::Double}),"-1.25::DOUBLE"},
-            {cast_expression(text("3.75"),{TypeKind::Float}),"3.75::FLOAT"},
-            {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-            {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-            {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-            {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-            {cast_expression(text("-1.25"),{TypeKind::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
-            {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-            {cast_expression(integer_expression(-7),{TypeKind::Decimal,9,0}),"-7::DECIMAL(9,0)"},
-            {cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
+            {cast_expression(text("-1.25"),{LogicalTypeId::Double}),"-1.25::DOUBLE"},
+            {cast_expression(text("3.75"),{LogicalTypeId::Float}),"3.75::FLOAT"},
+            {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+            {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+            {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+            {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+            {cast_expression(text("-1.25"),{LogicalTypeId::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
+            {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+            {cast_expression(integer_expression(-7),{LogicalTypeId::Decimal,9,0}),"-7::DECIMAL(9,0)"},
+            {cast_expression(integer_expression(7),{LogicalTypeId::Integer}),"7::INTEGER"},
             {integer_expression(INT64_MAX),"9223372036854775807::BIGINT"},
-            {null_expression({TypeKind::Double}),"NULL::DOUBLE"},
-            {null_expression({TypeKind::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
+            {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"},
+            {null_expression({LogicalTypeId::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
         for(const auto &item:cases) {
             auto reference=connection.Query(std::string("SELECT ")+alias+"("+item.sql+")");check(!reference->HasError(),"CEIL independent SQL oracle binds");
             const auto expected_type=reference->GetTypes()[0];const auto chunk=reference->Fetch();
@@ -4270,26 +4270,26 @@ void ceil_lp_ingress(d::Connection &connection) {
             if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)
                 check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"CEIL preserves native signed zero");
         }
-        const auto decimal_input=cast_expression(text("-1.25"),{TypeKind::Decimal,9,2});
-        const auto provisional=call({decimal_input},{TypeKind::Decimal,38,0});
-        const auto declared_plan=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,9,0})));
+        const auto decimal_input=cast_expression(text("-1.25"),{LogicalTypeId::Decimal,9,2});
+        const auto provisional=call({decimal_input},{LogicalTypeId::Decimal,38,0});
+        const auto declared_plan=admitted_scalar_query(connection,query_for(cast_expression(provisional,{LogicalTypeId::Decimal,9,0})));
         const auto declared=planning_cast<const c::Cast>(value_of(declared_plan));
         check(declared && planning_cast<const c::Ceil>(declared->child()) && declared->child()->data_type()==d::LogicalType::DECIMAL(9,0),
             "PG provisional NUMERIC function declaration cannot overwrite native CEIL decimal type before its explicit public Cast");
         rejects([&]{(void)admitted_scalar_query(connection,query_for(provisional));},"expression type disagrees with PG output");
-        auto query=test::scan_query_fixture("ceil_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
-        const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand},{TypeKind::Decimal,9,0})}});
+        auto query=test::scan_query_fixture("ceil_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
+        const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand},{LogicalTypeId::Decimal,9,0})}});
         const auto plan=admitted_scalar_query(connection,query);const auto ceil=planning_cast<const c::Ceil>(value_of(plan));
         validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
         check(ceil && ceil->references().size()==1 && !ceil->foldable(),"CEIL retains its dynamic Decimal column");
         const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(ceil);
         check(compiled->GetReturnType()==d::LogicalType::DECIMAL(9,0),"CEIL dynamic input reuses existing native compiler");
         auto common_reference=connection.Query("SELECT coalesce(ceil(1.25::DECIMAL(9,2)),7::BIGINT)");check(!common_reference->HasError(),"CEIL mixed consumer oracle binds");
-        BoundExpression coalesce{ExpressionKind::Coalesce,encode_duckdb_type(common_reference->GetTypes()[0]),true};coalesce.children={call({operand},{TypeKind::Decimal,9,0}),test::query_column(query,1,"b")};
+        BoundExpression coalesce{ExpressionKind::Coalesce,encode_duckdb_type(common_reference->GetTypes()[0]),true};coalesce.children={call({operand},{LogicalTypeId::Decimal,9,0}),test::query_column(query,1,"b")};
         auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
         check(value_of(admitted_scalar_query(connection,mixed))->data_type()==common_reference->GetTypes()[0],"CEIL computed decimal type participates in common-type merging");
         auto sum_reference=connection.Query("SELECT ceil(sum(v)) FROM (VALUES(7::BIGINT)) t(v)");check(!sum_reference->HasError(),"CEIL scalar SUM oracle binds");
-        const DataType numeric{TypeKind::Decimal,38,0};
+        const LogicalType numeric{LogicalTypeId::Decimal,38,0};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
         NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
@@ -4300,25 +4300,25 @@ void ceil_lp_ingress(d::Connection &connection) {
         const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));const auto outer_ceil=planning_cast<const c::Ceil>(value_of(subquery_plan));
         check(outer_ceil && outer_ceil->data_type()==sum_reference->GetTypes()[0] && outer_ceil->child()->data_type()==d::LogicalType::HUGEINT,
             "CEIL binds actual scalar SUM input without prematurely inserting its public NUMERIC bridge or compiling the subquery");
-        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::Double})));},"arity");
-        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)},{TypeKind::Double})));},"arity");
-        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
+        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{LogicalTypeId::Double})));},"arity");
+        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)},{LogicalTypeId::Double})));},"arity");
+        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{LogicalTypeId::Double})));},"numeric input family");
     }
 }
 void round_control_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
     };
     const auto integer=[](int value) -> Expression {
-        BoundExpression literal{ExpressionKind::Integer,{TypeKind::Integer},false};literal.integer=value;return std::make_shared<const BoundExpression>(literal);
+        BoundExpression literal{ExpressionKind::Integer,{LogicalTypeId::Integer},false};literal.integer=value;return std::make_shared<const BoundExpression>(literal);
     };
     const auto add=[&](int left,int right) -> Expression {
-        BoundExpression value{ExpressionKind::Add,{TypeKind::Integer},false};value.children={integer(left),integer(right)};return std::make_shared<const BoundExpression>(value);
+        BoundExpression value{ExpressionKind::Add,{LogicalTypeId::Integer},false};value.children={integer(left),integer(right)};return std::make_shared<const BoundExpression>(value);
     };
     const auto null_precision=[&]() -> Expression {
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},true};value.name="null_if";value.children={integer(1),integer(1)};return std::make_shared<const BoundExpression>(value);
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Integer},true};value.name="null_if";value.children={integer(1),integer(1)};return std::make_shared<const BoundExpression>(value);
     };
-    const auto call=[](Expression input,Expression precision,DataType type) -> Expression {
+    const auto call=[](Expression input,Expression precision,LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="round";value.children={input,precision};return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression value) {
@@ -4326,16 +4326,16 @@ void round_control_lp_ingress(d::Connection &connection) {
         test::query_outputs(query,{{"v",value}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
-    struct Case {Expression input,precision;DataType type;std::string sql;};
+    struct Case {Expression input,precision;LogicalType type;std::string sql;};
     const std::vector<Case> cases{
-        {cast_expression(text("2.555"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round(2.555::DOUBLE,1+1)"},
-        {cast_expression(text("-2.555"),{TypeKind::Float}),add(1,1),{TypeKind::Float},"round(-2.555::FLOAT,1+1)"},
-        {cast_expression(integer_expression(125),{TypeKind::Integer}),add(-2,1),{TypeKind::Integer},"round(125::INTEGER,-2+1)"},
-        {integer_expression(-125),add(-2,1),{TypeKind::BigInt},"round(-125::BIGINT,-2+1)"},
-        {null_expression({TypeKind::Double}),cast_expression(text("precision-error"),{TypeKind::Integer}),{TypeKind::Double},"round(NULL::DOUBLE,CAST('precision-error' AS INTEGER))"},
-        {cast_expression(text("value-error"),{TypeKind::Double}),null_precision(),{TypeKind::Double},"round(CAST('value-error' AS DOUBLE),nullif(1,1))"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round('NaN'::DOUBLE,1+1)"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round('-0.0'::DOUBLE,1+1)"}};
+        {cast_expression(text("2.555"),{LogicalTypeId::Double}),add(1,1),{LogicalTypeId::Double},"round(2.555::DOUBLE,1+1)"},
+        {cast_expression(text("-2.555"),{LogicalTypeId::Float}),add(1,1),{LogicalTypeId::Float},"round(-2.555::FLOAT,1+1)"},
+        {cast_expression(integer_expression(125),{LogicalTypeId::Integer}),add(-2,1),{LogicalTypeId::Integer},"round(125::INTEGER,-2+1)"},
+        {integer_expression(-125),add(-2,1),{LogicalTypeId::BigInt},"round(-125::BIGINT,-2+1)"},
+        {null_expression({LogicalTypeId::Double}),cast_expression(text("precision-error"),{LogicalTypeId::Integer}),{LogicalTypeId::Double},"round(NULL::DOUBLE,CAST('precision-error' AS INTEGER))"},
+        {cast_expression(text("value-error"),{LogicalTypeId::Double}),null_precision(),{LogicalTypeId::Double},"round(CAST('value-error' AS DOUBLE),nullif(1,1))"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),add(1,1),{LogicalTypeId::Double},"round('NaN'::DOUBLE,1+1)"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),add(1,1),{LogicalTypeId::Double},"round('-0.0'::DOUBLE,1+1)"}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.input,item.precision,item.type)));
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -4349,7 +4349,7 @@ void round_control_lp_ingress(d::Connection &connection) {
         if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"computed precision retains native negative zero");
         if(actual.IsNull())check(compiler.compile(function)->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT,"complete-argument native binding prunes NULL before executing the discarded failing argument");
     }
-    const auto plan=admitted_scalar_query(connection,query_for(call(cast_expression(text("2.555"),{TypeKind::Double}),add(1,1),{TypeKind::Double})));
+    const auto plan=admitted_scalar_query(connection,query_for(call(cast_expression(text("2.555"),{LogicalTypeId::Double}),add(1,1),{LogicalTypeId::Double})));
     const auto function=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
     const auto changed=function->with_new_children({planning_node<c::Literal>(d::Value::DOUBLE(8.88)),planning_node<c::Literal>(d::Value::INTEGER(0))});
     check(changed->resolved() && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<double>()==9,"same-type child replacement rebinds actual arguments and cannot reuse a stale folded result");
@@ -4358,9 +4358,9 @@ void round_control_lp_ingress(d::Connection &connection) {
     const auto forged=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children(function->children().begin(),function->children().end())),"v")},planning_cast<const c::Project>(plan)->child());
     rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"expression family is not yet supported");
     rejects([&]{validate_native_optimizer_read_plan(connection,forged,c::OptimizerReadPhase::Before);},"expression family is not yet supported");
-    auto query=test::scan_query_fixture("round_controls",TableDefinition({},{{1,"v",{TypeKind::Integer},true},{2,"p",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("round_controls",TableDefinition({},{{1,"v",{LogicalTypeId::Integer},true},{2,"p",{LogicalTypeId::Integer},true},{3,"b",{LogicalTypeId::BigInt},true}}));
     const auto input=test::query_column(query,1,"v"),precision=test::query_column(query,1,"p"),wide=test::query_column(query,1,"b");
-    const auto dynamic=call(input,precision,{TypeKind::Integer});test::query_outputs(query,{{"v",dynamic}});
+    const auto dynamic=call(input,precision,{LogicalTypeId::Integer});test::query_outputs(query,{{"v",dynamic}});
     const auto dynamic_plan=admitted_scalar_query(connection,query);const auto dynamic_function=planning_cast<const c::ApplyFunctionExpression>(value_of(dynamic_plan));
     check(dynamic_function && dynamic_function->references().size()==2 && !dynamic_function->foldable(),"dynamic ROUND retains independent value and precision fields");
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(dynamic_plan)->child()->output())).compile(dynamic_function);
@@ -4369,16 +4369,16 @@ void round_control_lp_ingress(d::Connection &connection) {
     const auto *right_slot=native && native->GetChildren().size()==2?dynamic_cast<const d::BoundReferenceExpression *>(native->GetChildren()[1].get()):nullptr;
     check(left_slot && right_slot && left_slot->Index()==0 && right_slot->Index()==1,"dynamic ROUND compiles in native value-then-precision argument order");
     for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
-        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={dynamic,wide};
+        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};value.name=consumer;value.children={dynamic,wide};
         if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
-        if(value.name=="case"){value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),dynamic,wide};}
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="case"){value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false,0,0,{},"",1}),dynamic,wide};}
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
         check(value_of(admitted_scalar_query(connection,mixed))->data_type()==decode_duckdb_type(value.type),"dynamic ROUND is a computational integer for mixed-type consumers");
     }
-    BoundExpression computed_null{ExpressionKind::Coalesce, {TypeKind::Integer}, true};
-    computed_null.children = {null_expression({TypeKind::Integer}), null_expression({TypeKind::Integer})};
+    BoundExpression computed_null{ExpressionKind::Coalesce, {LogicalTypeId::Integer}, true};
+    computed_null.children = {null_expression({LogicalTypeId::Integer}), null_expression({LogicalTypeId::Integer})};
     for (bool null : {false, true}) {
-        const auto operand = cast_expression(text("9.95"), {TypeKind::Decimal,9,2});
+        const auto operand = cast_expression(text("9.95"), {LogicalTypeId::Decimal,9,2});
         const auto control = null ? std::make_shared<const BoundExpression>(computed_null) : add(0,1);
         auto oracle=connection.Query(std::string("SELECT round(9.95::DECIMAL(9,2),")+(null?"nullif(1,1)":"0+1")+")");check(!oracle->HasError(),"constant-dependent Decimal control SQL binds");
         const auto expression=value_of(admitted_scalar_query(connection,query_for(call(operand,control,encode_duckdb_type(oracle->GetTypes()[0])))));
@@ -4387,10 +4387,10 @@ void round_control_lp_ingress(d::Connection &connection) {
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"DECIMAL cached precision agrees with native type resolution and NULL");
     }
     auto decimal_error=connection.Query("SELECT round(NULL::DECIMAL(9,2),CAST('precision-error' AS INTEGER))");check(decimal_error->HasError(),"incomplete Decimal return type still requires native precision resolution even for typed NULL input");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(null_expression({TypeKind::Decimal,9,2}),cast_expression(text("precision-error"),{TypeKind::Integer}),{TypeKind::Decimal,9,0})));},"precision-error");
-    auto decimal_dynamic=query;test::query_outputs(decimal_dynamic,{{"v",call(cast_expression(input,{TypeKind::Decimal,9,2}),precision,{TypeKind::Decimal,9,2})}});
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(null_expression({LogicalTypeId::Decimal,9,2}),cast_expression(text("precision-error"),{LogicalTypeId::Integer}),{LogicalTypeId::Decimal,9,0})));},"precision-error");
+    auto decimal_dynamic=query;test::query_outputs(decimal_dynamic,{{"v",call(cast_expression(input,{LogicalTypeId::Decimal,9,2}),precision,{LogicalTypeId::Decimal,9,2})}});
     rejects([&]{(void)admitted_scalar_query(connection,decimal_dynamic);},"primitive value");
-    const DataType numeric{TypeKind::Decimal,38,0};BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     auto subquery=query;NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(125)},false,{}}};child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     auto root=query.native_blocks[0];root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",numeric,true}};root.projections={{"v",call(std::make_shared<const BoundExpression>(scalar),precision,numeric)}};
@@ -4409,20 +4409,20 @@ void round_control_lp_ingress(d::Connection &connection) {
             planning_cast<const c::ScalarSubquery>(function->children()[0]) &&
             function->children()[0]->data_type() == d::LogicalType::HUGEINT;
     }), "dynamic ROUND retains the real SUM/HUGEINT subquery before export");
-    d::DuckDB isolated(nullptr);d::Connection environment(isolated);const auto frozen=value_of(admitted_scalar_query(environment,query_for(call(cast_expression(text("2.55"),{TypeKind::Double}),add(0,1),{TypeKind::Double}))));
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);const auto frozen=value_of(admitted_scalar_query(environment,query_for(call(cast_expression(text("2.55"),{LogicalTypeId::Double}),add(0,1),{LogicalTypeId::Double}))));
     auto setting=environment.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"ROUND control fixture changes dialect");
     rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).compile(frozen);},"binding environment changed");
 }
 void round_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
     const auto precision=[](int64_t value) -> Expression {
-        BoundExpression literal{ExpressionKind::Integer,{TypeKind::Integer},false};literal.integer=value;
+        BoundExpression literal{ExpressionKind::Integer,{LogicalTypeId::Integer},false};literal.integer=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="round";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -4435,16 +4435,16 @@ void round_lp_ingress(d::Connection &connection) {
     };
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
-        {cast_expression(text("2.5"),{TypeKind::Double}),"2.5::DOUBLE"},
-        {cast_expression(text("-2.5"),{TypeKind::Float}),"-2.5::FLOAT"},
-        {cast_expression(text("9.95"),{TypeKind::Decimal,9,2}),"9.95::DECIMAL(9,2)"},
-        {cast_expression(text("9999"),{TypeKind::Decimal,4,0}),"9999::DECIMAL(4,0)"},
-        {cast_expression(integer_expression(125),{TypeKind::Integer}),"125::INTEGER"},
+        {cast_expression(text("2.5"),{LogicalTypeId::Double}),"2.5::DOUBLE"},
+        {cast_expression(text("-2.5"),{LogicalTypeId::Float}),"-2.5::FLOAT"},
+        {cast_expression(text("9.95"),{LogicalTypeId::Decimal,9,2}),"9.95::DECIMAL(9,2)"},
+        {cast_expression(text("9999"),{LogicalTypeId::Decimal,4,0}),"9999::DECIMAL(4,0)"},
+        {cast_expression(integer_expression(125),{LogicalTypeId::Integer}),"125::INTEGER"},
         {integer_expression(-125),"-125::BIGINT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {null_expression({TypeKind::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {null_expression({LogicalTypeId::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
     for(const auto &item:cases)for(const auto scale:std::vector<std::optional<int>>{{},0,1,-1,-4,INT32_MIN,INT32_MAX}) {
         const auto suffix=scale?","+std::to_string(*scale):"";
         auto reference=connection.Query("SELECT round("+item.sql+suffix+")");check(!reference->HasError(),"ROUND native SQL type/value oracle binds");
@@ -4459,33 +4459,33 @@ void round_lp_ingress(d::Connection &connection) {
         if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)
             check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"ROUND preserves native signed zero");
     }
-    const auto carry=call({cast_expression(integer_expression(9999),{TypeKind::Decimal,4,0}),precision(-4)},{TypeKind::Decimal,38,0});
-    const auto declared=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(carry,{TypeKind::Decimal,5,0})))));
+    const auto carry=call({cast_expression(integer_expression(9999),{LogicalTypeId::Decimal,4,0}),precision(-4)},{LogicalTypeId::Decimal,38,0});
+    const auto declared=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(carry,{LogicalTypeId::Decimal,5,0})))));
     check(declared && planning_cast<const c::Round>(declared->child()) && declared->child()->data_type()==d::LogicalType::DECIMAL(5,0),"ROUND provisional PG NUMERIC cannot overwrite native Decimal carry width before its public Cast");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(carry));},"expression type disagrees with PG output");
-    for(const auto type:std::vector<DataType>{{TypeKind::Integer},{TypeKind::Double},{TypeKind::Decimal,9,2}}) {
+    for(const auto type:std::vector<LogicalType>{{LogicalTypeId::Integer},{LogicalTypeId::Double},{LogicalTypeId::Decimal,9,2}}) {
         auto oracle=connection.Query("SELECT round(CAST('bad' AS "+type_sql(type)+"),NULL::INTEGER)");check(!oracle->HasError(),"native NULL precision prunes failing value computation");
-        const auto null_call=call({cast_expression(text("bad"),type),null_expression({TypeKind::Integer})},encode_duckdb_type(oracle->GetTypes()[0]));
+        const auto null_call=call({cast_expression(text("bad"),type),null_expression({LogicalTypeId::Integer})},encode_duckdb_type(oracle->GetTypes()[0]));
         const auto round=planning_cast<const c::Round>(value_of(admitted_scalar_query(connection,query_for(null_call))));
         check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(round).IsNull(),"ROUND typed NULL precision skips the failing value child");
     }
-    auto overflowing=call({cast_expression(integer_expression(INT32_MAX),{TypeKind::Integer}),precision(-1)},{TypeKind::Integer});
+    auto overflowing=call({cast_expression(integer_expression(INT32_MAX),{LogicalTypeId::Integer}),precision(-1)},{LogicalTypeId::Integer});
     auto oracle=connection.Query("SELECT round(2147483647::INTEGER,-1)");check(oracle->HasError(),"native integer round overflow is checked");
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(overflowing))));},"Overflow");
-    auto safe_cast=call({cast_expression(text("2.55"),{TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Integer})},{TypeKind::Double});
+    auto safe_cast=call({cast_expression(text("2.55"),{LogicalTypeId::Double}),cast_expression(integer_expression(1),{LogicalTypeId::Integer})},{LogicalTypeId::Double});
     check(bool(planning_cast<const c::Cast>(planning_cast<const c::Round>(value_of(admitted_scalar_query(connection,query_for(safe_cast))))->scale())),"ROUND preserves a safe integer-literal precision Cast");
-    auto query=test::scan_query_fixture("round_source",TableDefinition({},{{1,"n",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},true}}));
-    const auto rounded=call({test::query_column(query,1,"n"),precision(-1)},{TypeKind::Integer}),wide=test::query_column(query,1,"b");
+    auto query=test::scan_query_fixture("round_source",TableDefinition({},{{1,"n",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::BigInt},true}}));
+    const auto rounded=call({test::query_column(query,1,"n"),precision(-1)},{LogicalTypeId::Integer}),wide=test::query_column(query,1,"b");
     test::query_outputs(query,{{"v",rounded}});const auto plan=admitted_scalar_query(connection,query);const auto round=planning_cast<const c::Round>(value_of(plan));
     check(round && !round->foldable() && round->references().size()==1 && CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(round)->GetReturnType()==d::LogicalType::INTEGER,"ROUND dynamic value and frozen control reuse the existing compiler");
     for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
-        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={rounded,wide};
+        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};value.name=consumer;value.children={rounded,wide};
         if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
-        if(value.name=="case") {value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),rounded,wide};}
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="case") {value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false,0,0,{},"",1}),rounded,wide};}
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
         check(value_of(admitted_scalar_query(connection,mixed))->data_type()==decode_duckdb_type(value.type),"ROUND computed integer type participates in native mixed consumers");
     }
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     BoundExpression coalesce{ExpressionKind::Coalesce,numeric,true};coalesce.children={call({std::make_shared<const BoundExpression>(scalar),precision(-1)},numeric),integer_expression(7)};
@@ -4509,24 +4509,24 @@ void round_lp_ingress(d::Connection &connection) {
             round->child()->data_type() == d::LogicalType::HUGEINT && round->data_type() == d::LogicalType::HUGEINT;
     }), "ROUND retains the native SUM subquery and its HUGEINT type before public conversion");
     auto native_skipped=connection.Query("SELECT round(NULL::DOUBLE,CAST('bad' AS INTEGER))");check(!native_skipped->HasError(),"native NULL value can prune a failing precision expression");
-    const auto skipped=value_of(admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double}))));
+    const auto skipped=value_of(admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Double}),cast_expression(text("bad"),{LogicalTypeId::Integer})},{LogicalTypeId::Double}))));
     check(bool(planning_cast<const c::ApplyFunctionExpression>(skipped)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(skipped).IsNull(),"primitive ROUND preserves native constant-NULL pruning before a failing computed precision");
-    BoundExpression computed{ExpressionKind::Add,{TypeKind::Integer},false};computed.children={precision(1),precision(1)};
-    const auto calculated=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt}))));
+    BoundExpression computed{ExpressionKind::Add,{LogicalTypeId::Integer},false};computed.children={precision(1),precision(1)};
+    const auto calculated=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{LogicalTypeId::BigInt}))));
     check(bool(planning_cast<const c::ApplyFunctionExpression>(calculated)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(calculated).GetValue<int64_t>()==7,"primitive ROUND accepts computed precision through its qualified builtin");
-    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"n"),test::query_column(query,1,"n")},{TypeKind::Integer})}});
+    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"n"),test::query_column(query,1,"n")},{LogicalTypeId::Integer})}});
     check(bool(planning_cast<const c::ApplyFunctionExpression>(value_of(admitted_scalar_query(connection,dynamic)))),"primitive ROUND keeps dynamic INTEGER precision as a real argument");
-    const auto bad_cast=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt}))));
+    const auto bad_cast=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{LogicalTypeId::Integer})},{LogicalTypeId::BigInt}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad_cast);},"out of range");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"UNEXPECTED_INPUT_TYPE");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{LogicalTypeId::BigInt})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{LogicalTypeId::Double})));},"UNEXPECTED_INPUT_TYPE");
 }
 void exp_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="exp";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -4540,20 +4540,20 @@ void exp_lp_ingress(d::Connection &connection) {
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
         {integer_expression(-27),"-27::BIGINT"},
-        {cast_expression(text("1000"),{TypeKind::Double}),"1000::DOUBLE"},
-        {cast_expression(text("-1000"),{TypeKind::Double}),"-1000::DOUBLE"},
-        {cast_expression(text("1e-20"),{TypeKind::Double}),"1e-20::DOUBLE"},
-        {cast_expression(text("0.0"),{TypeKind::Double}),"0.0::DOUBLE"},
-        {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
-        {cast_expression(text("-27.0"),{TypeKind::Decimal,9,2}),"-27.0::DECIMAL(9,2)"},
-        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-        {cast_expression(text("-27.0"),{TypeKind::Float}),"-27.0::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+        {cast_expression(text("1000"),{LogicalTypeId::Double}),"1000::DOUBLE"},
+        {cast_expression(text("-1000"),{LogicalTypeId::Double}),"-1000::DOUBLE"},
+        {cast_expression(text("1e-20"),{LogicalTypeId::Double}),"1e-20::DOUBLE"},
+        {cast_expression(text("0.0"),{LogicalTypeId::Double}),"0.0::DOUBLE"},
+        {cast_expression(integer_expression(9),{LogicalTypeId::Integer}),"9::INTEGER"},
+        {cast_expression(text("-27.0"),{LogicalTypeId::Decimal,9,2}),"-27.0::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(text("-27.0"),{LogicalTypeId::Float}),"-27.0::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.0"),{LogicalTypeId::Double}),"-1.0::DOUBLE"},
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
     for(bool ieee:{true,false}) {
         d::DuckDB isolated(nullptr);d::Connection environment(isolated);
         auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"EXP fixture selects native IEEE mode");
@@ -4573,25 +4573,25 @@ void exp_lp_ingress(d::Connection &connection) {
         setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"EXP fixture changes IEEE mode after binding");
         rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
     }
-    auto query=test::scan_query_fixture("exp_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("exp_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
     const auto plan=admitted_scalar_query(connection,query);const auto exp=planning_cast<const c::Exp>(value_of(plan));
     check(exp && exp->references().size()==1 && !exp->foldable(),"EXP retains its dynamic Decimal input");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(exp)->GetReturnType()==d::LogicalType::DOUBLE,"EXP reuses the existing native compiler");
-    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+    BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
     auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
     check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"EXP computed DOUBLE participates in common-type merging");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto exp=planning_cast<const c::Exp>(node);return exp && exp->child()->data_type()==d::LogicalType::HUGEINT;}),"EXP binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
-    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{LogicalTypeId::Decimal,9,2})))));
     check(boundary && planning_cast<const c::Exp>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"EXP explicit public Decimal Cast preserves the inner DOUBLE computation");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
@@ -4600,10 +4600,10 @@ void exp_lp_ingress(d::Connection &connection) {
 }
 void cbrt_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="cbrt";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -4617,16 +4617,16 @@ void cbrt_lp_ingress(d::Connection &connection) {
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
         {integer_expression(-27),"-27::BIGINT"},
-        {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
-        {cast_expression(text("-27.0"),{TypeKind::Decimal,9,2}),"-27.0::DECIMAL(9,2)"},
-        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-        {cast_expression(text("-27.0"),{TypeKind::Float}),"-27.0::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+        {cast_expression(integer_expression(9),{LogicalTypeId::Integer}),"9::INTEGER"},
+        {cast_expression(text("-27.0"),{LogicalTypeId::Decimal,9,2}),"-27.0::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(text("-27.0"),{LogicalTypeId::Float}),"-27.0::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.0"),{LogicalTypeId::Double}),"-1.0::DOUBLE"},
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
     for(bool ieee:{true,false}) {
         d::DuckDB isolated(nullptr);d::Connection environment(isolated);
         auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"CBRT fixture selects native IEEE mode");
@@ -4646,25 +4646,25 @@ void cbrt_lp_ingress(d::Connection &connection) {
         setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"CBRT fixture changes IEEE mode after binding");
         rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
     }
-    auto query=test::scan_query_fixture("cbrt_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("cbrt_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
     const auto plan=admitted_scalar_query(connection,query);const auto cbrt=planning_cast<const c::Cbrt>(value_of(plan));
     check(cbrt && cbrt->references().size()==1 && !cbrt->foldable(),"CBRT retains its dynamic Decimal input");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(cbrt)->GetReturnType()==d::LogicalType::DOUBLE,"CBRT reuses the existing native compiler");
-    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+    BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
     auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
     check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"CBRT computed DOUBLE participates in common-type merging");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto cbrt=planning_cast<const c::Cbrt>(node);return cbrt && cbrt->child()->data_type()==d::LogicalType::HUGEINT;}),"CBRT binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
-    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{LogicalTypeId::Decimal,9,2})))));
     check(boundary && planning_cast<const c::Cbrt>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"CBRT explicit public Decimal Cast preserves the inner DOUBLE computation");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
@@ -4674,11 +4674,11 @@ void cbrt_lp_ingress(d::Connection &connection) {
 void power_lp_ingress(d::Connection &connection) {
     for(const auto *alias:{"power","pow"}) {
         const auto text=[](const std::string &value) -> Expression {
-            BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+            BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
             return std::make_shared<const BoundExpression>(literal);
         };
-        const auto number=[&](const std::string &value) {return cast_expression(text(value),{TypeKind::Double});};
-        const auto call=[alias](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+        const auto number=[&](const std::string &value) {return cast_expression(text(value),{LogicalTypeId::Double});};
+        const auto call=[alias](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
             BoundExpression value{ExpressionKind::Scalar,type,true};value.name=alias;value.children=std::move(args);
             return std::make_shared<const BoundExpression>(value);
         };
@@ -4716,7 +4716,7 @@ void power_lp_ingress(d::Connection &connection) {
             }
             for(bool null_base:{true,false}) {
                 const auto failing=number("invalid-power-argument");
-                const auto null=null_expression({TypeKind::Double});
+                const auto null=null_expression({LogicalTypeId::Double});
                 const auto node=value_of(admitted_scalar_query(environment,query_for(call(null_base?std::vector<Expression>{null,failing}:std::vector<Expression>{failing,null}))));
                 auto reference=environment.Query(null_base?"SELECT pow(NULL::DOUBLE,CAST('invalid-power-argument' AS DOUBLE))":"SELECT pow(CAST('invalid-power-argument' AS DOUBLE),NULL::DOUBLE)");
                 check(!reference->HasError() && reference->Fetch()->GetValue(0,0).IsNull(),"native binder prunes either constant-NULL POWER/POW argument");
@@ -4731,22 +4731,22 @@ void power_lp_ingress(d::Connection &connection) {
             setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"POWER/POW changes native IEEE mode");
             rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
         }
-        auto query=test::scan_query_fixture("power_source",TableDefinition({},{{1,"base",{TypeKind::Decimal,9,2},true},{2,"value",{TypeKind::Float},true}}));
+        auto query=test::scan_query_fixture("power_source",TableDefinition({},{{1,"base",{LogicalTypeId::Decimal,9,2},true},{2,"value",{LogicalTypeId::Float},true}}));
         test::query_outputs(query,{{"v",call({test::query_column(query,1,"base"),test::query_column(query,1,"value")})}});
         const auto plan=admitted_scalar_query(connection,query);const auto power=planning_cast<const c::Pow>(value_of(plan));
         check(power && power->references().size()==2 && power->left()->data_type()==d::LogicalType::DECIMAL(9,2) && power->right()->data_type()==d::LogicalType::FLOAT,"POWER/POW retains actual dynamic operand types and references in base,exponent order");
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(power)->GetReturnType()==d::LogicalType::DOUBLE,"POWER/POW compiles through the existing native scalar binder");
-        const DataType numeric{TypeKind::Decimal,38,0};
+        const LogicalType numeric{LogicalTypeId::Decimal,38,0};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
         NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(64)},false,{}}};
         child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};
         root.projections={{"v",call({integer_expression(2),std::make_shared<const BoundExpression>(scalar)})}};subquery.native_blocks={child,root};
         const auto nested=planning_cast<const c::Pow>(value_of(admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)))));
         check(nested && nested->right()->data_type()==d::LogicalType::HUGEINT,"POWER/POW binds the real SUM subquery type without public NUMERIC narrowing or premature compilation");
-        const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(2),integer_expression(64)}),{TypeKind::Decimal,9,2})))));
+        const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(2),integer_expression(64)}),{LogicalTypeId::Decimal,9,2})))));
         check(boundary && planning_cast<const c::Pow>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"POWER/POW retains explicit public Cast outside native DOUBLE computation");
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(2),integer_expression(64)},numeric)));},"scalar type disagrees with PG descriptor");
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(2),text("64")})));},"numeric input family");
@@ -4757,11 +4757,11 @@ void power_lp_ingress(d::Connection &connection) {
 }
 void logarithm_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto number=[&](const std::string &value) {return cast_expression(text(value),{TypeKind::Double});};
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+    const auto number=[&](const std::string &value) {return cast_expression(text(value),{LogicalTypeId::Double});};
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="log";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -4798,7 +4798,7 @@ void logarithm_lp_ingress(d::Connection &connection) {
         }
         for(bool null_base:{true,false}) {
             const auto failing=number("invalid-log-argument");
-            const auto null=null_expression({TypeKind::Double});
+            const auto null=null_expression({LogicalTypeId::Double});
             const auto node=value_of(admitted_scalar_query(environment,query_for(call(null_base?std::vector<Expression>{null,failing}:std::vector<Expression>{failing,null}))));
             auto reference=environment.Query(null_base?"SELECT log(NULL::DOUBLE,CAST('invalid-log-argument' AS DOUBLE))":"SELECT log(CAST('invalid-log-argument' AS DOUBLE),NULL::DOUBLE)");
             check(!reference->HasError() && reference->Fetch()->GetValue(0,0).IsNull(),"native binder prunes either constant-NULL LOG argument");
@@ -4813,22 +4813,22 @@ void logarithm_lp_ingress(d::Connection &connection) {
         setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"binary LOG changes native IEEE mode");
         rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
     }
-    auto query=test::scan_query_fixture("logarithm_source",TableDefinition({},{{1,"base",{TypeKind::Decimal,9,2},true},{2,"value",{TypeKind::Float},true}}));
+    auto query=test::scan_query_fixture("logarithm_source",TableDefinition({},{{1,"base",{LogicalTypeId::Decimal,9,2},true},{2,"value",{LogicalTypeId::Float},true}}));
     test::query_outputs(query,{{"v",call({test::query_column(query,1,"base"),test::query_column(query,1,"value")})}});
     const auto plan=admitted_scalar_query(connection,query);const auto logarithm=planning_cast<const c::Logarithm>(value_of(plan));
     check(logarithm && logarithm->references().size()==2 && logarithm->left()->data_type()==d::LogicalType::DECIMAL(9,2) && logarithm->right()->data_type()==d::LogicalType::FLOAT,"LOG retains actual dynamic operand types and references in base,value order");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(logarithm)->GetReturnType()==d::LogicalType::DOUBLE,"binary LOG compiles through the existing native scalar binder");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(64)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};
     root.projections={{"v",call({integer_expression(2),std::make_shared<const BoundExpression>(scalar)})}};subquery.native_blocks={child,root};
     const auto nested=planning_cast<const c::Logarithm>(value_of(admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)))));
     check(nested && nested->right()->data_type()==d::LogicalType::HUGEINT,"binary LOG binds the real SUM subquery type without public NUMERIC narrowing or premature compilation");
-    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(2),integer_expression(64)}),{TypeKind::Decimal,9,2})))));
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(2),integer_expression(64)}),{LogicalTypeId::Decimal,9,2})))));
     check(boundary && planning_cast<const c::Logarithm>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"binary LOG retains explicit public Cast outside native DOUBLE computation");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(2),integer_expression(64)},numeric)));},"scalar type disagrees with PG descriptor");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(2),text("64")})));},"numeric input family");
@@ -4837,10 +4837,10 @@ void logarithm_lp_ingress(d::Connection &connection) {
 void log10_lp_ingress(d::Connection &connection) {
     for(const auto *alias:{"log","log10"}) {
         const auto text=[](const std::string &value) -> Expression {
-            BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+            BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
             return std::make_shared<const BoundExpression>(literal);
         };
-        const auto call=[alias](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+        const auto call=[alias](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
             BoundExpression value{ExpressionKind::Scalar,type,true};value.name=alias;value.children=std::move(args);
             return std::make_shared<const BoundExpression>(value);
         };
@@ -4854,18 +4854,18 @@ void log10_lp_ingress(d::Connection &connection) {
         struct Case {Expression input;std::string sql;};
         const std::vector<Case> cases{
             {integer_expression(1),"1::BIGINT"},
-            {cast_expression(text("0.0"),{TypeKind::Double}),"0.0::DOUBLE"},
-            {cast_expression(text("0.00000000000000000001"),{TypeKind::Decimal,38,20}),"0.00000000000000000001::DECIMAL(38,20)"},
-            {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
-            {cast_expression(text("2.25"),{TypeKind::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
-            {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-            {cast_expression(text("2.25"),{TypeKind::Float}),"2.25::FLOAT"},
-            {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-            {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-            {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-            {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-            {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
-            {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+            {cast_expression(text("0.0"),{LogicalTypeId::Double}),"0.0::DOUBLE"},
+            {cast_expression(text("0.00000000000000000001"),{LogicalTypeId::Decimal,38,20}),"0.00000000000000000001::DECIMAL(38,20)"},
+            {cast_expression(integer_expression(9),{LogicalTypeId::Integer}),"9::INTEGER"},
+            {cast_expression(text("2.25"),{LogicalTypeId::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
+            {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+            {cast_expression(text("2.25"),{LogicalTypeId::Float}),"2.25::FLOAT"},
+            {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+            {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+            {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+            {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+            {cast_expression(text("-1.0"),{LogicalTypeId::Double}),"-1.0::DOUBLE"},
+            {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
         for(bool ieee:{true,false}) {
             d::DuckDB isolated(nullptr);d::Connection environment(isolated);
             auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"LOG/LOG10 fixture selects native IEEE mode");
@@ -4890,28 +4890,28 @@ void log10_lp_ingress(d::Connection &connection) {
             rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
         }
         auto base_oracle=connection.Query("SELECT ln(2.0::DOUBLE),log10(2.0::DOUBLE)");check(!base_oracle->HasError(),"natural and base-ten log oracle binds");
-        const auto bases=base_oracle->Fetch();const auto base_ten=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(2),{TypeKind::Double})})))));
+        const auto bases=base_oracle->Fetch();const auto base_ten=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(2),{LogicalTypeId::Double})})))));
         check(base_ten.GetValue<double>()==bases->GetValue(1,0).GetValue<double>() && base_ten.GetValue<double>()!=bases->GetValue(0,0).GetValue<double>(),"unary LOG/LOG10 selects base ten rather than natural LN");
-        auto query=test::scan_query_fixture("log10_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("log10_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
         const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
         const auto plan=admitted_scalar_query(connection,query);const auto logarithm=planning_cast<const c::Log10>(value_of(plan));
         check(logarithm && logarithm->references().size()==1 && !logarithm->foldable(),"LOG/LOG10 retains its dynamic Decimal input");
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(logarithm)->GetReturnType()==d::LogicalType::DOUBLE,"LOG/LOG10 reuses the existing native compiler");
-        BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+        BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
         auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
         check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"LOG/LOG10 computed DOUBLE participates in common-type merging");
-        const DataType numeric{TypeKind::Decimal,38,0};
+        const LogicalType numeric{LogicalTypeId::Decimal,38,0};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
         coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
         NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
         child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
         subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
         check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto logarithm=planning_cast<const c::Log10>(node);return logarithm && logarithm->child()->data_type()==d::LogicalType::HUGEINT;}),"LOG/LOG10 binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
-        check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(100),{TypeKind::Double})}))))).GetValue<double>()==2.0,"unary LOG/LOG10 keeps the fixed source example log(100)=2");
-        const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+        check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(100),{LogicalTypeId::Double})}))))).GetValue<double>()==2.0,"unary LOG/LOG10 keeps the fixed source example log(100)=2");
+        const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{LogicalTypeId::Decimal,9,2})))));
         check(boundary && planning_cast<const c::Log10>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"LOG/LOG10 explicit public Decimal Cast preserves the inner DOUBLE computation");
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
@@ -4921,10 +4921,10 @@ void log10_lp_ingress(d::Connection &connection) {
 }
 void ln_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="ln";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -4938,18 +4938,18 @@ void ln_lp_ingress(d::Connection &connection) {
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
         {integer_expression(1),"1::BIGINT"},
-        {cast_expression(text("0.0"),{TypeKind::Double}),"0.0::DOUBLE"},
-        {cast_expression(text("0.00000000000000000001"),{TypeKind::Decimal,38,20}),"0.00000000000000000001::DECIMAL(38,20)"},
-        {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
-        {cast_expression(text("2.25"),{TypeKind::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
-        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-        {cast_expression(text("2.25"),{TypeKind::Float}),"2.25::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+        {cast_expression(text("0.0"),{LogicalTypeId::Double}),"0.0::DOUBLE"},
+        {cast_expression(text("0.00000000000000000001"),{LogicalTypeId::Decimal,38,20}),"0.00000000000000000001::DECIMAL(38,20)"},
+        {cast_expression(integer_expression(9),{LogicalTypeId::Integer}),"9::INTEGER"},
+        {cast_expression(text("2.25"),{LogicalTypeId::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(text("2.25"),{LogicalTypeId::Float}),"2.25::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.0"),{LogicalTypeId::Double}),"-1.0::DOUBLE"},
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
     for(bool ieee:{true,false}) {
         d::DuckDB isolated(nullptr);d::Connection environment(isolated);
         auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"LN fixture selects native IEEE mode");
@@ -4974,27 +4974,27 @@ void ln_lp_ingress(d::Connection &connection) {
         rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
     }
     auto base_oracle=connection.Query("SELECT ln(2.0::DOUBLE),log10(2.0::DOUBLE)");check(!base_oracle->HasError(),"natural and base-ten log oracle binds");
-    const auto bases=base_oracle->Fetch();const auto natural=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(2),{TypeKind::Double})})))));
+    const auto bases=base_oracle->Fetch();const auto natural=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(call({cast_expression(integer_expression(2),{LogicalTypeId::Double})})))));
     check(natural.GetValue<double>()==bases->GetValue(0,0).GetValue<double>() && natural.GetValue<double>()!=bases->GetValue(1,0).GetValue<double>(),"LN selects native natural log rather than DuckDB single-argument log/log10");
-    auto query=test::scan_query_fixture("ln_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("ln_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
     const auto plan=admitted_scalar_query(connection,query);const auto ln=planning_cast<const c::Log>(value_of(plan));
     check(ln && ln->references().size()==1 && !ln->foldable(),"LN retains its dynamic Decimal input");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(ln)->GetReturnType()==d::LogicalType::DOUBLE,"LN reuses the existing native compiler");
-    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+    BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
     auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
     check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"LN computed DOUBLE participates in common-type merging");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto ln=planning_cast<const c::Log>(node);return ln && ln->child()->data_type()==d::LogicalType::HUGEINT;}),"LN binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
-    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{LogicalTypeId::Decimal,9,2})))));
     check(boundary && planning_cast<const c::Log>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"LN explicit public Decimal Cast preserves the inner DOUBLE computation");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
@@ -5003,10 +5003,10 @@ void ln_lp_ingress(d::Connection &connection) {
 }
 void sqrt_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::Double}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="sqrt";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -5020,16 +5020,16 @@ void sqrt_lp_ingress(d::Connection &connection) {
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
         {integer_expression(9),"9::BIGINT"},
-        {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
-        {cast_expression(text("2.25"),{TypeKind::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
-        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
-        {cast_expression(text("2.25"),{TypeKind::Float}),"2.25::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+        {cast_expression(integer_expression(9),{LogicalTypeId::Integer}),"9::INTEGER"},
+        {cast_expression(text("2.25"),{LogicalTypeId::Decimal,9,2}),"2.25::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{LogicalTypeId::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(text("2.25"),{LogicalTypeId::Float}),"2.25::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.0"),{LogicalTypeId::Double}),"-1.0::DOUBLE"},
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
     for(bool ieee:{true,false}) {
         d::DuckDB isolated(nullptr);d::Connection environment(isolated);
         auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"SQRT fixture selects native IEEE mode");
@@ -5053,25 +5053,25 @@ void sqrt_lp_ingress(d::Connection &connection) {
         setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"SQRT fixture changes IEEE mode after binding");
         rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
     }
-    auto query=test::scan_query_fixture("sqrt_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("sqrt_source",TableDefinition({},{{1,"d",{LogicalTypeId::Decimal,9,2},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
     const auto plan=admitted_scalar_query(connection,query);const auto sqrt=planning_cast<const c::Sqrt>(value_of(plan));
     check(sqrt && sqrt->references().size()==1 && !sqrt->foldable(),"SQRT retains its dynamic Decimal input");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(sqrt)->GetReturnType()==d::LogicalType::DOUBLE,"SQRT reuses the existing native compiler");
-    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+    BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
     auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
     check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"SQRT computed DOUBLE participates in common-type merging");
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto sqrt=planning_cast<const c::Sqrt>(node);return sqrt && sqrt->child()->data_type()==d::LogicalType::HUGEINT;}),"SQRT binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
-    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{LogicalTypeId::Decimal,9,2})))));
     check(boundary && planning_cast<const c::Sqrt>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"SQRT explicit public Decimal Cast preserves the inner DOUBLE computation");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
@@ -5080,10 +5080,10 @@ void sqrt_lp_ingress(d::Connection &connection) {
 }
 void sign_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::TinyInt}) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type=LogicalType{LogicalTypeId::TinyInt}) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="sign";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(value);
     };
@@ -5097,14 +5097,14 @@ void sign_lp_ingress(d::Connection &connection) {
     struct Case {Expression input;std::string sql;};
     const std::vector<Case> cases{
         {integer_expression(INT64_MIN),"'-9223372036854775808'::BIGINT"},
-        {cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
-        {cast_expression(text("-1.25"),{TypeKind::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
-        {cast_expression(text("3.75"),{TypeKind::Float}),"3.75::FLOAT"},
-        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
-        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
-        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
-        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+        {cast_expression(integer_expression(7),{LogicalTypeId::Integer}),"7::INTEGER"},
+        {cast_expression(text("-1.25"),{LogicalTypeId::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
+        {cast_expression(text("3.75"),{LogicalTypeId::Float}),"3.75::FLOAT"},
+        {cast_expression(text("-0.0"),{LogicalTypeId::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{LogicalTypeId::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{LogicalTypeId::Double}),"'-Infinity'::DOUBLE"},
+        {null_expression({LogicalTypeId::Double}),"NULL::DOUBLE"}};
     for(const auto &item:cases) {
         auto reference=connection.Query("SELECT sign("+item.sql+")");check(!reference->HasError(),"SIGN independent SQL oracle binds");
         const auto chunk=reference->Fetch();const auto plan=admitted_scalar_query(connection,query_for(call({item.input})));
@@ -5115,42 +5115,42 @@ void sign_lp_ingress(d::Connection &connection) {
         const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(sign),expected=chunk->GetValue(0,0);
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"SIGN values, NaN, zero, infinities and NULL follow native SQL");
     }
-    const auto provisional=call({integer_expression(-7)},{TypeKind::SmallInt});
+    const auto provisional=call({integer_expression(-7)},{LogicalTypeId::SmallInt});
     const auto boundary = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Cast, {TypeKind::SmallInt}, true, 0, 0, {}, {}, 0, {provisional}});
+        ExpressionKind::Cast, {LogicalTypeId::SmallInt}, true, 0, 0, {}, {}, 0, {provisional}});
     const auto declared = planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection, query_for(boundary))));
     check(declared && planning_cast<const c::Signum>(declared->child()) && declared->child()->data_type()==d::LogicalType::TINYINT && declared->data_type()==d::LogicalType::SMALLINT,
         "SIGN explicit PG SMALLINT boundary cannot overwrite inner native TINYINT");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(provisional));},"expression type disagrees with PG output");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7)},{TypeKind::Integer})));},"scalar type disagrees with PG descriptor");
-    auto query=test::scan_query_fixture("sign_source",TableDefinition({},{{1,"d",{TypeKind::Double},true},{2,"b",{TypeKind::BigInt},true}}));
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7)},{LogicalTypeId::Integer})));},"scalar type disagrees with PG descriptor");
+    auto query=test::scan_query_fixture("sign_source",TableDefinition({},{{1,"d",{LogicalTypeId::Double},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     const auto sign_call=call({test::query_column(query,1,"d")}),wide=test::query_column(query,1,"b");
     test::query_outputs(query,{{"v",sign_call}});const auto plan=admitted_scalar_query(connection,query);
     const auto sign=planning_cast<const c::Signum>(value_of(plan));check(sign && sign->references().size()==1 && !sign->foldable(),"SIGN retains its dynamic column");
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(sign)->GetReturnType()==d::LogicalType::TINYINT,"SIGN reuses existing compiler");
     for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
-        auto composite=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={sign_call,wide};
+        auto composite=query;BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};value.name=consumer;value.children={sign_call,wide};
         if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
         if(value.name=="case") {
             value.kind=ExpressionKind::Case;value.name.clear();
-            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),sign_call,wide};
+            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false,0,0,{},"",1}),sign_call,wide};
         }
-        if(value.name=="in")value.type={TypeKind::Boolean};
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};
         test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto composite_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
         validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(composite_plan), c::OptimizerReadPhase::After);
         check(value_of(composite_plan)->data_type()==decode_duckdb_type(value.type),"SIGN computational TINYINT participates in mixed consumers");
     }
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__lemo_native_subquery";scalar.integer=1;
-    BoundExpression coalesce{ExpressionKind::Coalesce, {TypeKind::BigInt}, true};
+    BoundExpression coalesce{ExpressionKind::Coalesce, {LogicalTypeId::BigInt}, true};
     coalesce.children = {call({std::make_shared<const BoundExpression>(scalar)}),
-        cast_expression(integer_expression(INT64_C(2147483648)), {TypeKind::BigInt})};
+        cast_expression(integer_expression(INT64_C(2147483648)), {LogicalTypeId::BigInt})};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->data_type()==d::LogicalType::BIGINT && value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){
         const auto sign=planning_cast<const c::Signum>(node);return sign && sign->child()->data_type()==d::LogicalType::HUGEINT;
@@ -5160,16 +5160,16 @@ void sign_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")})));},"numeric input family");
 }
 void chr_lp_ingress(d::Connection &connection) {
-    const auto number=[](int64_t value,DataType type=DataType{TypeKind::Integer}) -> Expression {
+    const auto number=[](int64_t value,LogicalType type=LogicalType{LogicalTypeId::Integer}) -> Expression {
         BoundExpression literal{ExpressionKind::Integer,type,false};literal.integer=value;
         return std::make_shared<const BoundExpression>(literal);
     };
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(literal);
     };
     const auto call=[](std::vector<Expression> args) -> Expression {
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Varchar},true};value.name="chr";value.children=std::move(args);
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Varchar},true};value.name="chr";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
@@ -5192,16 +5192,16 @@ void chr_lp_ingress(d::Connection &connection) {
             check(actual.GetValue<std::string>()==chunk->GetValue(0,0).GetValue<std::string>(),"CHR Unicode and embedded NUL match native bytes without Spark low-byte truncation");
         }
     }
-    const auto null_plan=admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Integer})})));
+    const auto null_plan=admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Integer})})));
     check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(null_plan)).IsNull(),"CHR preserves NULL input");
-    const auto literal_plan=admitted_scalar_query(connection,query_for(call({number(128512,{TypeKind::BigInt})})));
+    const auto literal_plan=admitted_scalar_query(connection,query_for(call({number(128512,{LogicalTypeId::BigInt})})));
     const auto literal_chr=planning_cast<const c::Chr>(value_of(literal_plan));
     check(literal_chr && planning_cast<const c::Cast>(literal_chr->child()) && literal_chr->child()->data_type()==d::LogicalType::INTEGER,
         "wide integer literal gets only the conversion admitted by native INTEGER_LITERAL rules");
     auto literal_reference=connection.Query("SELECT chr(128512)");check(!literal_reference->HasError(),"native literal CHR binds");
     const auto literal_chunk=literal_reference->Fetch();
     check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(literal_chr).GetValue<std::string>()==literal_chunk->GetValue(0,0).GetValue<std::string>(),"literal conversion preserves native codepoint result");
-    auto query=test::scan_query_fixture("chr_source",TableDefinition({},{{1,"n",{TypeKind::Integer},true},{2,"wide",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("chr_source",TableDefinition({},{{1,"n",{LogicalTypeId::Integer},true},{2,"wide",{LogicalTypeId::BigInt},true}}));
     test::query_outputs(query,{{"v",call({test::query_column(query,1,"n")})}});
     const auto plan=admitted_scalar_query(connection,query);const auto chr=planning_cast<const c::Chr>(value_of(plan));
     check(chr && chr->references().size()==1 && !chr->foldable(),"CHR retains actual input attribute");
@@ -5211,31 +5211,31 @@ void chr_lp_ingress(d::Connection &connection) {
     auto wide=query;test::query_outputs(wide,{{"v",call({test::query_column(wide,1,"wide")})}});
     auto wide_reference=connection.Query("SELECT chr(n) FROM (VALUES(65::BIGINT)) t(n)");check(wide_reference->HasError(),"native typed BIGINT cannot implicitly narrow for CHR");
     rejects([&]{(void)admitted_scalar_query(connection,wide);},"chr");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(number(65),{TypeKind::BigInt})})));},"chr");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({number(INT64_MAX,{TypeKind::BigInt})})));},"cannot bind INTEGER");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(number(65),{LogicalTypeId::BigInt})})));},"chr");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({number(INT64_MAX,{LogicalTypeId::BigInt})})));},"cannot bind INTEGER");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({number(1),number(2)})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("65")})));},"requires an integral input");
-    BoundExpression mixed{ExpressionKind::Coalesce,{TypeKind::Varchar},true};mixed.children={call({number(65)}),cast_expression(number(7),{TypeKind::BigInt})};
+    BoundExpression mixed{ExpressionKind::Coalesce,{LogicalTypeId::Varchar},true};mixed.children={call({number(65)}),cast_expression(number(7),{LogicalTypeId::BigInt})};
     auto mixed_reference=connection.Query("SELECT coalesce(chr(65),7::BIGINT)");check(mixed_reference->HasError(),"computed CHR is VARCHAR, not a STRING_LITERAL");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(mixed)));},"no native common result type");
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({std::make_shared<const BoundExpression>(marker)}),text("a")};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    BoundExpression in{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};in.name="in";in.children={call({std::make_shared<const BoundExpression>(marker)}),text("a")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",number(97)}};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{LogicalTypeId::Integer},false}};child.projections={{"n",number(97)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->data_type()==d::LogicalType::BOOLEAN && value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
         "CHR metadata probe can bind IN without compiling its actual scalar-subquery child");
 }
 void ascii_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
     const auto call=[](std::vector<Expression> args) -> Expression {
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},true};value.name="ascii";value.children=std::move(args);
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Integer},true};value.name="ascii";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
@@ -5257,7 +5257,7 @@ void ascii_lp_ingress(d::Connection &connection) {
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<int32_t>()==expected.GetValue<int32_t>()),
             "ASCII first Unicode codepoint, empty and NULL results match fixed native SQL");
     }
-    auto query=test::scan_query_fixture("ascii_source",TableDefinition({},{{1,"s",varchar,true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("ascii_source",TableDefinition({},{{1,"s",varchar,true},{2,"b",{LogicalTypeId::BigInt},true}}));
     test::query_outputs(query,{{"v",call({test::query_column(query,1,"s")})}});
     const auto plan=admitted_scalar_query(connection,query);const auto ascii=planning_cast<const c::Ascii>(value_of(plan));
     check(ascii && ascii->references().size()==1 && !ascii->foldable(),"ASCII retains its actual row input");
@@ -5273,25 +5273,25 @@ void ascii_lp_ingress(d::Connection &connection) {
     const auto ascii_call=call({test::query_column(query,1,"s")}),wide=test::query_column(query,1,"b");
     for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
         auto composite=query;
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={ascii_call,wide};
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};value.name=consumer;value.children={ascii_call,wide};
         if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
         if(value.name=="case") {
             value.kind=ExpressionKind::Case;value.name.clear();
-            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),ascii_call,wide};
+            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false,0,0,{},"",1}),ascii_call,wide};
         }
-        if(value.name=="in")value.type={TypeKind::Boolean};
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};
         test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto composite_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
         validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(composite_plan), c::OptimizerReadPhase::After);
         check(value_of(composite_plan)->data_type()==decode_duckdb_type(value.type),"ASCII computed INTEGER participates in native mixed-type consumers");
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::BigInt},true};
+    BoundExpression coalesce{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},true};
     coalesce.children = {call({std::make_shared<const BoundExpression>(marker)}),
-        cast_expression(integer_expression(INT64_C(2147483648)), {TypeKind::BigInt})};
+        cast_expression(integer_expression(INT64_C(2147483648)), {LogicalTypeId::BigInt})};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    root.output_schema={{1,"v",{LogicalTypeId::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("Ω")}};
     subquery.native_blocks={child,root};
     const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5300,10 +5300,10 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("b")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob})})));},"requires VARCHAR");
 }
 void left_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const LogicalType varchar{LogicalTypeId::Varchar},bigint{LogicalTypeId::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -5330,11 +5330,11 @@ void left_lp_ingress(d::Connection &connection) {
         {text("🦆é界"),integer_expression(2),"left('🦆é界',2)","🦆e"},
         {text("🦆é界"),integer_expression(-1),"left('🦆é界',-1)","🦆é"},
         {text("abc"),text("2"),"left('abc','2')","ab"},
-        {text("abc"),cast_expression(integer_expression(2),{TypeKind::SmallInt}),"left('abc',2::SMALLINT)","ab"},
+        {text("abc"),cast_expression(integer_expression(2),{LogicalTypeId::SmallInt}),"left('abc',2::SMALLINT)","ab"},
         {null_expression(varchar),integer_expression(2),"left(NULL::VARCHAR,2)",{}},
         {text("abc"),null_expression(bigint),"left('abc',NULL::BIGINT)",{}},
         {null_expression(varchar),text("bad"),"left(NULL::VARCHAR,'bad')",{}},
-        {cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar),null_expression(bigint),"left(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)",{}}};
+        {cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar),null_expression(bigint),"left(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)",{}}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call({item.str,item.len})));const auto expression=value_of(plan);
         const auto left=planning_cast<const c::Left>(expression);const auto body=left?planning_cast<const c::ApplyFunctionExpression>(left->replacement()):c::PlanningBorrow<const c::ApplyFunctionExpression>{};
@@ -5356,7 +5356,7 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(range);},"supported range");
     const auto bad=value_of(admitted_scalar_query(connection,query_for(call({text("abc"),text("bad")}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad);},"convert");
-    auto query=test::scan_query_fixture("left_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",bigint,true},{3,"small",{TypeKind::Integer},false}}));
+    auto query=test::scan_query_fixture("left_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",bigint,true},{3,"small",{LogicalTypeId::Integer},false}}));
     const auto source_call=call({test::query_column(query,1,"s"),test::query_column(query,1,"n")});test::query_outputs(query,{{"v",source_call}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto left=planning_cast<const c::Left>(value_of(plan));
     check(left && left->references().size()==2 && !left->foldable(),"LEFT keeps both row inputs");
@@ -5371,7 +5371,7 @@ void left_lp_ingress(d::Connection &connection) {
     validate_native_analyzer_read_plan(connection,replacement_plan);validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(replacement_plan),c::OptimizerReadPhase::After);
     for(const auto *consumer:{"in","least"}) {
         auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("ab")};
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
         validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
             c::OptimizerReadPhase::After);
@@ -5406,40 +5406,40 @@ void left_lp_ingress(d::Connection &connection) {
     const auto unbound=planning_node<c::Left>(planning_node<c::Literal>(d::Value("abc")),planning_node<c::Literal>(d::Value::INTEGER(-1)));
     const auto fallback=planning_cast<const c::Substring>(unbound->replacement());
     check(!unbound->resolved() && fallback && planning_cast<const c::Literal>(fallback->second())->value().GetValue<int32_t>()==1,"unbound LEFT keeps Spark's default Substring replacement without pretending native qualification");
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("ab")};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("ab")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
-    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{TypeKind::Integer})}};subquery.native_blocks={child,root};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{LogicalTypeId::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{LogicalTypeId::Integer})}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::Left>(node));}) &&
         value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"LEFT type probes do not evaluate real scalar-subquery input");
     auto bad_column=query;test::query_outputs(bad_column,{{"v",call({text("abc"),test::query_column(query,1,"s")})}});
     rejects([&]{(void)admitted_scalar_query(connection,bad_column);},"native implicit BIGINT binding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
 void remainder_lp_ingress(d::Connection &) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
     lemo::initialize_builtin_identities(connection);
-    const auto text=[](const std::string &s)->Expression{BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=s;return std::make_shared<const BoundExpression>(e);};
-    const auto call=[](std::vector<Expression> args,DataType type)->Expression{BoundExpression e{ExpressionKind::Scalar,type,true};e.name="mod";e.children=std::move(args);return std::make_shared<const BoundExpression>(e);};
+    const auto text=[](const std::string &s)->Expression{BoundExpression e{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};e.name=s;return std::make_shared<const BoundExpression>(e);};
+    const auto call=[](std::vector<Expression> args,LogicalType type)->Expression{BoundExpression e{ExpressionKind::Scalar,type,true};e.name="mod";e.children=std::move(args);return std::make_shared<const BoundExpression>(e);};
     const auto query_for=[](Expression e){NativeQuery q;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
     const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
     const auto set=[&](bool ieee,bool zero_error){auto a=connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));auto b=connection.Query(std::string("SET error_on_division_by_zero=")+(zero_error?"true":"false"));check(!a->HasError() && !b->HasError(),"remainder settings accepted");};
-    const DataType bigint{TypeKind::BigInt},dbl{TypeKind::Double};
+    const LogicalType bigint{LogicalTypeId::BigInt},dbl{LogicalTypeId::Double};
     const auto number=[&](const std::string &s){return cast_expression(text(s),dbl);};
     for(bool ieee:{false,true})for(bool zero_error:{false,true}) {
         set(ieee,zero_error);
-        struct Case {Expression left,right;DataType type;std::string sql;std::optional<double> expected;};
+        struct Case {Expression left,right;LogicalType type;std::string sql;std::optional<double> expected;};
         const std::vector<Case> cases{
             {integer_expression(9),integer_expression(4),bigint,"9::BIGINT % 4::BIGINT",1},
             {integer_expression(-9),integer_expression(4),bigint,"-9::BIGINT % 4::BIGINT",-1},
             {integer_expression(9),integer_expression(-4),bigint,"9::BIGINT % -4::BIGINT",1},
             {number("5.5"),number("2.0"),dbl,"5.5::DOUBLE % 2.0::DOUBLE",1.5},
             {number("-4.0"),number("2.0"),dbl,"-4.0::DOUBLE % 2.0::DOUBLE",-0.0},
-            {decimal_expression("5.5"),decimal_expression("2.0"),{TypeKind::Decimal,2,1},"5.5::DECIMAL(2,1) % 2.0::DECIMAL(2,1)",1.5},
+            {decimal_expression("5.5"),decimal_expression("2.0"),{LogicalTypeId::Decimal,2,1},"5.5::DECIMAL(2,1) % 2.0::DECIMAL(2,1)",1.5},
             {null_expression(bigint),cast_expression(text("bad"),bigint),bigint,"NULL::BIGINT % CAST('bad' AS BIGINT)",{}},
             {cast_expression(text("bad"),bigint),null_expression(bigint),bigint,"CAST('bad' AS BIGINT) % NULL::BIGINT",{}}};
         for(const auto &item:cases) {
@@ -5497,13 +5497,13 @@ void remainder_lp_ingress(d::Connection &) {
         planning_node<c::Literal>(d::Value("0.1").DefaultCastAs(d::LogicalType::DECIMAL(38,38)))));
     check(fallback->data_type()==d::LogicalType::DOUBLE,"Remainder records DuckDB DECIMAL overflow fallback domain without a Spark decimal formula");
     rejects([&]{(void)restore_native_binary_arithmetic(connection,*fallback);},"restored kernel changed");
-    const auto provisional=call({decimal_expression("5.5"),decimal_expression("2.0")},{TypeKind::Decimal,38,0});
-    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,2,1})));
+    const auto provisional=call({decimal_expression("5.5"),decimal_expression("2.0")},{LogicalTypeId::Decimal,38,0});
+    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{LogicalTypeId::Decimal,2,1})));
     check(value_of(pg)->children()[0]->data_type()==d::LogicalType::DECIMAL(2,1),"PG provisional NUMERIC retains native remainder scale");
     BoundExpression marker{ExpressionKind::Scalar,bigint,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({integer_expression(7),std::make_shared<const BoundExpression>(marker)},bigint),integer_expression(1)};
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call({integer_expression(7),std::make_shared<const BoundExpression>(marker)},bigint),integer_expression(1)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"y",bigint,false}};child.projections={{"y",integer_expression(3)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &n){return bool(planning_cast<const c::ScalarSubquery>(n));}),"remainder binding/type probes defer real subquery compilation");
@@ -5511,29 +5511,29 @@ void remainder_lp_ingress(d::Connection &) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)},bigint)));},"arity");
 }
 void trunc_lp_ingress(d::Connection &connection) {
-    const auto text=[](const std::string &value) -> Expression {BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
-    const auto call=[](std::vector<Expression> children,DataType type) -> Expression {BoundExpression e{ExpressionKind::Scalar,type,true};e.name="trunc";e.children=std::move(children);return std::make_shared<const BoundExpression>(e);};
+    const auto text=[](const std::string &value) -> Expression {BoundExpression e{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
+    const auto call=[](std::vector<Expression> children,LogicalType type) -> Expression {BoundExpression e{ExpressionKind::Scalar,type,true};e.name="trunc";e.children=std::move(children);return std::make_shared<const BoundExpression>(e);};
     const auto query_for=[](Expression e){NativeQuery q;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
     const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
-    struct Case {std::vector<Expression> args;DataType type;std::string sql;std::optional<double> expected;std::optional<int64_t> exact_integer={};};
-    const DataType dbl{TypeKind::Double},integer{TypeKind::Integer};
+    struct Case {std::vector<Expression> args;LogicalType type;std::string sql;std::optional<double> expected;std::optional<int64_t> exact_integer={};};
+    const LogicalType dbl{LogicalTypeId::Double},integer{LogicalTypeId::Integer};
     const auto number=[&](const std::string &s){return cast_expression(text(s),dbl);};
     const std::vector<Case> cases{
         {{number("-42.123")},dbl,"trunc(-42.123::DOUBLE)",-42},
-        {{cast_expression(text("42.123"),{TypeKind::Float})},{TypeKind::Float},"trunc(42.123::FLOAT)",42},
+        {{cast_expression(text("42.123"),{LogicalTypeId::Float})},{LogicalTypeId::Float},"trunc(42.123::FLOAT)",42},
         {{number("-0.9")},dbl,"trunc(-0.9::DOUBLE)",-0.0},
         {{number("123.59"),integer_expression(1)},dbl,"trunc(123.59::DOUBLE,1)",123.5},
-        {{integer_expression(-125),integer_expression(-1)},{TypeKind::BigInt},"trunc(-125::BIGINT,-1)",-120},
-        {{cast_expression(integer_expression(15),{TypeKind::UTinyInt})},{TypeKind::UTinyInt},"trunc(15::UTINYINT)",15},
-        {{integer_expression(INT64_MIN),integer_expression(-1)},{TypeKind::BigInt},"trunc((-9223372036854775807::BIGINT-1),-1)",-9223372036854775800.0,INT64_MIN+8},
-        {{integer_expression(125),integer_expression(INT32_MIN)},{TypeKind::BigInt},"trunc(125::BIGINT,(-2147483648)::INTEGER)",0},
+        {{integer_expression(-125),integer_expression(-1)},{LogicalTypeId::BigInt},"trunc(-125::BIGINT,-1)",-120},
+        {{cast_expression(integer_expression(15),{LogicalTypeId::UTinyInt})},{LogicalTypeId::UTinyInt},"trunc(15::UTINYINT)",15},
+        {{integer_expression(INT64_MIN),integer_expression(-1)},{LogicalTypeId::BigInt},"trunc((-9223372036854775807::BIGINT-1),-1)",-9223372036854775800.0,INT64_MIN+8},
+        {{integer_expression(125),integer_expression(INT32_MIN)},{LogicalTypeId::BigInt},"trunc(125::BIGINT,(-2147483648)::INTEGER)",0},
         {{number("1.25"),integer_expression(INT32_MAX)},dbl,"trunc(1.25::DOUBLE,2147483647::INTEGER)",1.25},
         {{number("1.25"),integer_expression(INT32_MIN)},dbl,"trunc(1.25::DOUBLE,(-2147483648)::INTEGER)",1.25},
-        {{decimal_expression("123.59")},{TypeKind::Decimal,5,0},"trunc(123.59::DECIMAL(5,2))",123},
-        {{decimal_expression("123.59"),integer_expression(1)},{TypeKind::Decimal,5,1},"trunc(123.59::DECIMAL(5,2),1)",123.5},
-        {{decimal_expression("-125.59"),integer_expression(-1)},{TypeKind::Decimal,5,0},"trunc(-125.59::DECIMAL(5,2),-1)",-120},
-        {{decimal_expression("1.25"),integer_expression(4)},{TypeKind::Decimal,3,2},"trunc(1.25::DECIMAL(3,2),4)",1.25},
-        {{null_expression({TypeKind::Decimal,5,2}),integer_expression(1)},{TypeKind::Decimal,5,1},"trunc(NULL::DECIMAL(5,2),1)",{}},
+        {{decimal_expression("123.59")},{LogicalTypeId::Decimal,5,0},"trunc(123.59::DECIMAL(5,2))",123},
+        {{decimal_expression("123.59"),integer_expression(1)},{LogicalTypeId::Decimal,5,1},"trunc(123.59::DECIMAL(5,2),1)",123.5},
+        {{decimal_expression("-125.59"),integer_expression(-1)},{LogicalTypeId::Decimal,5,0},"trunc(-125.59::DECIMAL(5,2),-1)",-120},
+        {{decimal_expression("1.25"),integer_expression(4)},{LogicalTypeId::Decimal,3,2},"trunc(1.25::DECIMAL(3,2),4)",1.25},
+        {{null_expression({LogicalTypeId::Decimal,5,2}),integer_expression(1)},{LogicalTypeId::Decimal,5,1},"trunc(NULL::DECIMAL(5,2),1)",{}},
         {{null_expression(dbl),text("bad")},dbl,"trunc(NULL::DOUBLE,CAST('bad' AS INTEGER))",{}},
         {{number("bad"),null_expression(integer)},dbl,"trunc(CAST('bad' AS DOUBLE),NULL::INTEGER)",{}},
         {{number("NaN")},dbl,"trunc('NaN'::DOUBLE)",std::numeric_limits<double>::quiet_NaN()},
@@ -5557,16 +5557,16 @@ void trunc_lp_ingress(d::Connection &connection) {
         }
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
     }
-    const auto provisional=call({decimal_expression("123.59"),integer_expression(1)},{TypeKind::Decimal,38,0});
-    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,5,1})));
+    const auto provisional=call({decimal_expression("123.59"),integer_expression(1)},{LogicalTypeId::Decimal,38,0});
+    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{LogicalTypeId::Decimal,5,1})));
     check(value_of(pg)->children()[0]->data_type()==d::LogicalType::DECIMAL(5,1),"PG provisional NUMERIC does not erase native TRUNC scale");
-    auto query=test::scan_query_fixture("trunc_source",TableDefinition({},{{1,"x",dbl,true},{2,"p",integer,true},{3,"d",{TypeKind::Decimal,5,2},true}}));
+    auto query=test::scan_query_fixture("trunc_source",TableDefinition({},{{1,"x",dbl,true},{2,"p",integer,true},{3,"d",{LogicalTypeId::Decimal,5,2},true}}));
     const auto row_call=call({test::query_column(query,1,"x"),test::query_column(query,1,"p")},dbl);test::query_outputs(query,{{"v",row_call}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto e=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
     const auto fields=planning_cast<const c::Project>(plan)->child()->output();const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(e);
     const auto *f=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());check(f && f->GetChildren().size()==2 && !e->foldable(),"TRUNC primitive precision stays a runtime argument");
     for(size_t i=0;i<2;++i){const auto *slot=dynamic_cast<const d::BoundReferenceExpression *>(f->GetChildren()[i].get());check(slot && slot->Index()==i,"TRUNC binds each original row operand exactly once");}
-    const auto frozen_plan=admitted_scalar_query(connection,query_for(call({decimal_expression("-125.59"),integer_expression(-1)},{TypeKind::Decimal,5,0})));
+    const auto frozen_plan=admitted_scalar_query(connection,query_for(call({decimal_expression("-125.59"),integer_expression(-1)},{LogicalTypeId::Decimal,5,0})));
     const auto frozen=planning_cast<const c::ApplyFunctionExpression>(value_of(frozen_plan));
     const auto equivalent=frozen->with_new_children({frozen->children()[0],planning_node<c::Literal>(d::Value::INTEGER(-1))});
     check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(equivalent).GetValue<double>()==-120,
@@ -5577,9 +5577,9 @@ void trunc_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_analyzer_read_plan(connection,changed_plan);},"frozen precision changed");
     rejects([&]{validate_native_optimizer_read_plan(connection,changed_plan,c::OptimizerReadPhase::After);},"frozen precision changed");
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({number("12.99"),std::make_shared<const BoundExpression>(marker)},dbl),null_expression(dbl)};
+    BoundExpression in{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};in.name="in";in.children={call({number("12.99"),std::make_shared<const BoundExpression>(marker)},dbl),null_expression(dbl)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"p",integer,false}};child.projections={{"p",cast_expression(integer_expression(-1),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &n){return bool(planning_cast<const c::ScalarSubquery>(n));}),"TRUNC type probe defers genuine precision subquery compilation");
@@ -5588,21 +5588,21 @@ void trunc_lp_ingress(d::Connection &connection) {
     const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"expression family is not yet supported");
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"expression family is not yet supported");
-    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"d"),test::query_column(query,1,"p")},{TypeKind::Decimal,5,2})}});
+    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"d"),test::query_column(query,1,"p")},{LogicalTypeId::Decimal,5,2})}});
     rejects([&]{(void)admitted_scalar_query(connection,dynamic);},"frozen precision");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({decimal_expression("1.25"),null_expression(integer)},{TypeKind::Decimal,3,2})));},"must not be NULL");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({decimal_expression("1.25"),null_expression(integer)},{LogicalTypeId::Decimal,3,2})));},"must not be NULL");
     const auto bad=value_of(admitted_scalar_query(connection,query_for(call({number("bad"),integer_expression(1)},dbl))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad);},"convert");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},dbl)));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("x")},dbl)));},"numeric input");
 }
 void date_extract_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},date{TypeKind::Date},bigint{TypeKind::BigInt},dbl{TypeKind::Double},
-        timestamp{TypeKind::Timestamp},time{TypeKind::Time};
+    const LogicalType varchar{LogicalTypeId::Varchar},date{LogicalTypeId::Date},bigint{LogicalTypeId::BigInt},dbl{LogicalTypeId::Double},
+        timestamp{LogicalTypeId::Timestamp},time{LogicalTypeId::Time};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
     };
-    const auto call=[](Expression field,Expression source,DataType result) -> Expression {
+    const auto call=[](Expression field,Expression source,LogicalType result) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,result,true};value.name="date_extract";value.children={field,source};return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
@@ -5611,7 +5611,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
     const auto source=cast_expression(text("2024-02-03"),date);
-    struct Case {Expression field,source;DataType type;std::string sql;std::optional<double> expected;};
+    struct Case {Expression field,source;LogicalType type;std::string sql;std::optional<double> expected;};
     const std::vector<Case> cases{
         {text("epoch"),cast_expression(text("1970-01-01 00:00:00.125"),timestamp),dbl,"date_part('epoch',TIMESTAMP '1970-01-01 00:00:00.125')",0.125},
         {text("second"),cast_expression(text("2024-02-03 12:34:56.125"),timestamp),bigint,"date_part('second',TIMESTAMP '2024-02-03 12:34:56.125')",56},
@@ -5648,7 +5648,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
         validate_native_analyzer_read_plan(connection,replaced);validate_native_optimizer_read_plan(connection,replaced,c::OptimizerReadPhase::After);
         check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(replaced)).type()==actual.type(),"DATE EXTRACT replacement rule retains native bound type");
     }
-    const auto public_value=value_of(admitted_scalar_query(connection,query_for(call(text("year"),source,{TypeKind::Decimal,38,0}))));
+    const auto public_value=value_of(admitted_scalar_query(connection,query_for(call(text("year"),source,{LogicalTypeId::Decimal,38,0}))));
     check(planning_cast<const c::Cast>(public_value) && planning_cast<const c::Extract>(public_value->children()[0]) &&
         CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(public_value).GetValue<double>()==2024,
         "PG NUMERIC is a separate qualified Cast around native DATE EXTRACT");
@@ -5661,7 +5661,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
     const auto *slot=function && function->GetChildren().size()==1?dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[0].get()):nullptr;
     check(slot && slot->Index()==0 && function->GetReturnType()==d::LogicalType::BIGINT,"DATE EXTRACT binds the actual source into the fixed unary position");
-    for(const auto &source_type:std::vector<DataType>{timestamp,time}) {
+    for(const auto &source_type:std::vector<LogicalType>{timestamp,time}) {
         auto row=test::scan_query_fixture("temporal_extract",TableDefinition({},{{1,"t",source_type,true}}));
         test::query_outputs(row,{{"v",call(text("epoch"),test::query_column(row,1,"t"),dbl)}});
         const auto temporal=admitted_scalar_query(connection,decode_native_query(encode_native_query(row)));
@@ -5678,18 +5678,18 @@ void date_extract_lp_ingress(d::Connection &connection) {
         const auto wrong=body->with_new_children({planning_node<c::Literal>(d::Value(d::LogicalType::DATE))});
         rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(wrong);},"require rebinding");
         BoundExpression marker{ExpressionKind::Scalar,source_type,true};marker.name="__lemo_native_subquery";marker.integer=1;
-        BoundExpression member{ExpressionKind::Scalar,{TypeKind::Boolean},true};member.name="in";
+        BoundExpression member{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};member.name="in";
         member.children={call(text("epoch"),std::make_shared<const BoundExpression>(marker),dbl),cast_expression(text("0.125"),dbl)};
         NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.output_schema={{1,"t",source_type,false}};
         child.projections={{"t",cast_expression(text(source_type==timestamp?"1970-01-01 00:00:00.125":"00:00:00.125"),source_type)}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-        root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(member)}};
+        root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(member)}};
         nested.native_blocks={child,root};
         const auto nested_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(nested)));
         check(value_of(nested_plan)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
             "temporal Extract IN type probe keeps its real scalar subquery without compiling it");
-        const auto invalid_numeric=call(text("epoch"),test::query_column(row,1,"t"),{TypeKind::Decimal,38,0});
+        const auto invalid_numeric=call(text("epoch"),test::query_column(row,1,"t"),{LogicalTypeId::Decimal,38,0});
         test::query_outputs(row,{{"v",invalid_numeric}});
         rejects([&]{(void)build_catalyst_query(connection,row);},"native prepared result type");
     }
@@ -5697,9 +5697,9 @@ void date_extract_lp_ingress(d::Connection &connection) {
     const auto changed=extract->with_new_children({changed_body});const auto changed_value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed);
     check(changed_value.IsNull() && changed_value.type()==d::LogicalType::BIGINT,"rewriting an already bound unary source to NULL preserves its bound BIGINT type");
     BoundExpression marker{ExpressionKind::Scalar,date,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call(text("year"),std::make_shared<const BoundExpression>(marker),bigint),integer_expression(2024)};
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call(text("year"),std::make_shared<const BoundExpression>(marker),bigint),integer_expression(2024)};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"d",date,false}};child.projections={{"d",source}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     c::PlanningBorrow<const c::Extract> nested;
@@ -5717,7 +5717,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
     auto bad_field=query;test::query_outputs(bad_field,{{"v",call(test::query_column(query,1,"f"),test::query_column(query,1,"d"),bigint)}});
     rejects([&]{(void)admitted_scalar_query(connection,bad_field);},"fixed VARCHAR field literal");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),text("2024-02-03"),bigint)));},"plain DATE, TIMESTAMP or TIME source");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),null_expression({TypeKind::TimestampTz}),bigint)));},"plain DATE, TIMESTAMP or TIME source");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),null_expression({LogicalTypeId::TimestampTz}),bigint)));},"plain DATE, TIMESTAMP or TIME source");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),cast_expression(text("12:34:56"),time),bigint)));},"not recognized");
     BoundExpression missing{ExpressionKind::Scalar,bigint,true};missing.name="date_extract";
     rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(missing)));},"arity");
@@ -5789,7 +5789,7 @@ void interval_extract_lp_binding(d::Connection &connection) {
     rejects([&]{(void)extract(d::Value("year"),planning_node<c::Literal>(d::Value("not an interval")));},"plain resolved");
 }
 void concat_ws_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -5810,7 +5810,7 @@ void concat_ws_lp_ingress(d::Connection &connection) {
         {{text(",")},"concat_ws(',',NULL::VARCHAR)",""},
         {{null_expression(varchar)},"concat_ws(NULL::VARCHAR,NULL::VARCHAR)",{}},
         {{text(","),text("a")},"concat_ws(',','a')","a"},
-        {{text("|"),integer_expression(42),null_expression({TypeKind::Blob}),text("x")},"concat_ws('|',42::BIGINT,NULL::BLOB,'x')","42|x"},
+        {{text("|"),integer_expression(42),null_expression({LogicalTypeId::Blob}),text("x")},"concat_ws('|',42::BIGINT,NULL::BLOB,'x')","42|x"},
         {{text("||"),text("a"),null_expression(varchar),text("b")},"concat_ws('||','a',NULL::VARCHAR,'b')","a||b"},
         {{text(","),null_expression(varchar),null_expression(varchar)},"concat_ws(',',NULL::VARCHAR,NULL::VARCHAR)",""},
         {{text(","),text(""),text("")},"concat_ws(',','','')",","},
@@ -5862,15 +5862,15 @@ void concat_ws_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"qualified native definition");
     for(const auto *consumer:{"in","least"}) {
         auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("a")};
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
         validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
             c::OptimizerReadPhase::After);
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text(","),std::make_shared<const BoundExpression>(marker),null_expression(varchar)}),text("z")};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call({text(","),std::make_shared<const BoundExpression>(marker),null_expression(varchar)}),text("z")};
     root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("a")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5881,13 +5881,13 @@ void concat_ws_lp_ingress(d::Connection &connection) {
     const auto invalid_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(invalid_subquery,"v")},planning_cast<const c::Project>(combined)->child());
     rejects([&]{validate_native_analyzer_read_plan(connection,invalid_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(invalid_plan),c::OptimizerReadPhase::After);},"qualified native definition");
-    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({null_expression(varchar),cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar)}))));
+    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({null_expression(varchar),cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar)}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),text("x")})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),text("x")})));},"plain VARCHAR");
 }
 void reverse_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -5949,7 +5949,7 @@ void reverse_lp_ingress(d::Connection &connection) {
     check(!stale->resolved(),"REVERSE refuses changed child types until rebinding");
     for(const auto *consumer:{"in","least"}) {
         auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("a")};
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
         validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
             c::OptimizerReadPhase::After);
@@ -5964,9 +5964,9 @@ void reverse_lp_ingress(d::Connection &connection) {
         rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"qualified native definition");
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("á")};
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("á")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("́a")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     c::Expression::Ptr nested_reverse;
@@ -5977,14 +5977,14 @@ void reverse_lp_ingress(d::Connection &connection) {
     const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(combined)->child());
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"qualified native definition");
-    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar)}))));
+    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar)}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("b")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob})})));},"plain VARCHAR");
 }
 void right_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const LogicalType varchar{LogicalTypeId::Varchar},bigint{LogicalTypeId::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6012,11 +6012,11 @@ void right_lp_ingress(d::Connection &connection) {
         {text("🦆é界"),integer_expression(2),"right('🦆é界',2)","́界"},
         {text("🦆é界"),integer_expression(-1),"right('🦆é界',-1)","é界"},
         {text("abc"),text("2"),"right('abc','2')","bc"},
-        {text("abc"),cast_expression(integer_expression(2),{TypeKind::SmallInt}),"right('abc',2::SMALLINT)","bc"},
+        {text("abc"),cast_expression(integer_expression(2),{LogicalTypeId::SmallInt}),"right('abc',2::SMALLINT)","bc"},
         {null_expression(varchar),integer_expression(2),"right(NULL::VARCHAR,2)",{}},
         {text("abc"),null_expression(bigint),"right('abc',NULL::BIGINT)",{}},
         {null_expression(varchar),text("bad"),"right(NULL::VARCHAR,'bad')",{}},
-        {cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar),null_expression(bigint),"right(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)",{}}};
+        {cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar),null_expression(bigint),"right(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)",{}}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call({item.str,item.len})));const auto expression=value_of(plan);
         const auto left=planning_cast<const c::Right>(expression);const auto body=left?planning_cast<const c::ApplyFunctionExpression>(left->replacement()):c::PlanningBorrow<const c::ApplyFunctionExpression>{};
@@ -6035,7 +6035,7 @@ void right_lp_ingress(d::Connection &connection) {
     }
     const auto bad=value_of(admitted_scalar_query(connection,query_for(call({text("abc"),text("bad")}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad);},"convert");
-    auto query=test::scan_query_fixture("right_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",bigint,true},{3,"small",{TypeKind::Integer},false}}));
+    auto query=test::scan_query_fixture("right_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",bigint,true},{3,"small",{LogicalTypeId::Integer},false}}));
     const auto source_call=call({test::query_column(query,1,"s"),test::query_column(query,1,"n")});test::query_outputs(query,{{"v",source_call}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto left=planning_cast<const c::Right>(value_of(plan));
     check(left && left->references().size()==2 && !left->foldable(),"RIGHT keeps both row inputs");
@@ -6050,7 +6050,7 @@ void right_lp_ingress(d::Connection &connection) {
     validate_native_analyzer_read_plan(connection,replacement_plan);validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(replacement_plan),c::OptimizerReadPhase::After);
     for(const auto *consumer:{"in","least"}) {
         auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("ab")};
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
         validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
             c::OptimizerReadPhase::After);
@@ -6093,21 +6093,21 @@ void right_lp_ingress(d::Connection &connection) {
         "unbound RIGHT retains Spark's NULL/nonpositive/legacy-negation Substring fallback graph");
     const auto unresolved=planning_node<c::Right>(planning_node<c::UnresolvedAttribute>(std::vector<std::string>{"s"}),planning_node<c::Literal>(d::Value::INTEGER(1)));
     check(!unresolved->resolved(),"RIGHT construction does not demand an unresolved source datatype");
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("bc")};
+    BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::Integer},true};marker.name="__lemo_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("bc")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
-    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{TypeKind::Integer})}};subquery.native_blocks={child,root};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{LogicalTypeId::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{LogicalTypeId::Integer})}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::Right>(node));}) &&
         value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"RIGHT type probes do not evaluate real scalar-subquery input");
     auto bad_column=query;test::query_outputs(bad_column,{{"v",call({text("abc"),test::query_column(query,1,"s")})}});
     rejects([&]{(void)admitted_scalar_query(connection,bad_column);},"native implicit BIGINT binding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
 void lpad_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},integer{TypeKind::Integer};
+    const LogicalType varchar{LogicalTypeId::Varchar},integer{LogicalTypeId::Integer};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6134,7 +6134,7 @@ void lpad_lp_ingress(d::Connection &connection) {
         {{text("Base"),integer_expression(2),text("")},"lpad('Base',2,'')","Ba"},
         {{text("hi"),integer_expression(-1),text("x")},"lpad('hi',-1,'x')",""},
         {{text("hi"),integer_expression(0),text("")},"lpad('hi',0,'')",""},
-        {{text("hi"),cast_expression(integer_expression(5),{TypeKind::SmallInt}),text("x")},"lpad('hi',5::SMALLINT,'x')","xxxhi"},
+        {{text("hi"),cast_expression(integer_expression(5),{LogicalTypeId::SmallInt}),text("x")},"lpad('hi',5::SMALLINT,'x')","xxxhi"},
         {{text("hi"),text("5"),text("x")},"lpad('hi',CAST('5' AS INTEGER),'x')","xxxhi"},
         {{null_expression(varchar),integer_expression(5),text("x")},"lpad(NULL::VARCHAR,5,'x')",{}},
         {{text("hi"),null_expression(integer),text("x")},"lpad('hi',NULL::INTEGER,'x')",{}},
@@ -6166,7 +6166,7 @@ void lpad_lp_ingress(d::Connection &connection) {
     const auto oversized=value_of(admitted_scalar_query(connection,query_for(call({text(""),integer_expression(1100000000),text("😀")}))));
     auto size_reference=connection.Query("SELECT lpad('',1100000000,'😀')");check(size_reference->HasError(),"native LPAD size oracle rejects before allocation");
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(oversized);},"maximum supported string size");
-    auto query=test::scan_query_fixture("lpad_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",integer,true},{3,"p",varchar,false},{4,"wide",{TypeKind::BigInt},false}}));
+    auto query=test::scan_query_fixture("lpad_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",integer,true},{3,"p",varchar,false},{4,"wide",{LogicalTypeId::BigInt},false}}));
     for(bool explicit_pad:{false,true}) {
         auto composite=query;std::vector<Expression> args{test::query_column(query,1,"s"),test::query_column(query,1,"n")};if(explicit_pad)args.push_back(test::query_column(query,1,"p"));
         const auto source_call=call(args);test::query_outputs(composite,{{"v",source_call}});
@@ -6176,7 +6176,7 @@ void lpad_lp_ingress(d::Connection &connection) {
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(lpad)->GetReturnType()==d::LogicalType::VARCHAR,"LPAD row input uses existing native projection compiler");
         for(const auto *consumer:{"in","least"}) {
             auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("xxxhi")};
-            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
             const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
             validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
                 c::OptimizerReadPhase::After);
@@ -6195,14 +6195,14 @@ void lpad_lp_ingress(d::Connection &connection) {
     auto wide_reference=connection.Query("SELECT lpad('hi',v,'x') FROM (VALUES(5::BIGINT)) t(v)");check(wide_reference->HasError(),"native LPAD rejects computed BIGINT narrowing");
     rejects([&]{(void)admitted_scalar_query(connection,wrong_length);},"native implicit INTEGER binding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),integer_expression(std::numeric_limits<int64_t>::max()),text("x")})));},"native implicit INTEGER binding");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),null_expression({TypeKind::BigInt}),text("x")})));},"native implicit INTEGER binding");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),null_expression({LogicalTypeId::BigInt}),text("x")})));},"native implicit INTEGER binding");
     auto text_column=query;test::query_outputs(text_column,{{"v",call({text("hi"),test::query_column(query,1,"p"),text("x")})}});
     rejects([&]{(void)admitted_scalar_query(connection,text_column);},"native implicit INTEGER binding");
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({text("hi"),std::make_shared<const BoundExpression>(marker),text("x")}),text("xxxhi")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",integer,false}};child.projections={{"n",cast_expression(integer_expression(5),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringLPad>(node));}) &&
@@ -6212,10 +6212,10 @@ void lpad_lp_ingress(d::Connection &connection) {
     check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed).GetValue<std::string>()==std::string(2,'\0')+"a","LPAD native padding preserves NUL characters");
     const auto stale=node->with_new_children({node->first(),planning_node<c::Literal>(d::Value::BIGINT(3)),node->third()});check(!stale->resolved(),"LPAD changed length type requires rebinding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),null_expression({TypeKind::Blob})})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),null_expression({LogicalTypeId::Blob})})));},"plain VARCHAR");
 }
 void rpad_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},integer{TypeKind::Integer};
+    const LogicalType varchar{LogicalTypeId::Varchar},integer{LogicalTypeId::Integer};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6242,7 +6242,7 @@ void rpad_lp_ingress(d::Connection &connection) {
         {{text("Base"),integer_expression(2),text("")},"rpad('Base',2,'')","Ba"},
         {{text("hi"),integer_expression(-1),text("x")},"rpad('hi',-1,'x')",""},
         {{text("hi"),integer_expression(0),text("")},"rpad('hi',0,'')",""},
-        {{text("hi"),cast_expression(integer_expression(5),{TypeKind::SmallInt}),text("x")},"rpad('hi',5::SMALLINT,'x')","hixxx"},
+        {{text("hi"),cast_expression(integer_expression(5),{LogicalTypeId::SmallInt}),text("x")},"rpad('hi',5::SMALLINT,'x')","hixxx"},
         {{text("hi"),text("5"),text("x")},"rpad('hi',CAST('5' AS INTEGER),'x')","hixxx"},
         {{null_expression(varchar),integer_expression(5),text("x")},"rpad(NULL::VARCHAR,5,'x')",{}},
         {{text("hi"),null_expression(integer),text("x")},"rpad('hi',NULL::INTEGER,'x')",{}},
@@ -6274,7 +6274,7 @@ void rpad_lp_ingress(d::Connection &connection) {
     const auto oversized=value_of(admitted_scalar_query(connection,query_for(call({text(""),integer_expression(1100000000),text("😀")}))));
     auto size_reference=connection.Query("SELECT rpad('',1100000000,'😀')");check(size_reference->HasError(),"native RPAD size oracle rejects before allocation");
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(oversized);},"maximum supported string size");
-    auto query=test::scan_query_fixture("rpad_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",integer,true},{3,"p",varchar,false},{4,"wide",{TypeKind::BigInt},false}}));
+    auto query=test::scan_query_fixture("rpad_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",integer,true},{3,"p",varchar,false},{4,"wide",{LogicalTypeId::BigInt},false}}));
     for(bool explicit_pad:{false,true}) {
         auto composite=query;std::vector<Expression> args{test::query_column(query,1,"s"),test::query_column(query,1,"n")};if(explicit_pad)args.push_back(test::query_column(query,1,"p"));
         const auto source_call=call(args);test::query_outputs(composite,{{"v",source_call}});
@@ -6284,7 +6284,7 @@ void rpad_lp_ingress(d::Connection &connection) {
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(lpad)->GetReturnType()==d::LogicalType::VARCHAR,"RPAD row input uses existing native projection compiler");
         for(const auto *consumer:{"in","least"}) {
             auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("hixxx")};
-            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
             const auto combined_plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(combined_query)));
             validate_native_optimizer_read_plan(connection, post_optimizer_validation_projection(combined_plan),
                 c::OptimizerReadPhase::After);
@@ -6303,14 +6303,14 @@ void rpad_lp_ingress(d::Connection &connection) {
     auto wide_reference=connection.Query("SELECT rpad('hi',v,'x') FROM (VALUES(5::BIGINT)) t(v)");check(wide_reference->HasError(),"native RPAD rejects computed BIGINT narrowing");
     rejects([&]{(void)admitted_scalar_query(connection,wrong_length);},"native implicit INTEGER binding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),integer_expression(std::numeric_limits<int64_t>::max()),text("x")})));},"native implicit INTEGER binding");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),null_expression({TypeKind::BigInt}),text("x")})));},"native implicit INTEGER binding");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),null_expression({LogicalTypeId::BigInt}),text("x")})));},"native implicit INTEGER binding");
     auto text_column=query;test::query_outputs(text_column,{{"v",call({text("hi"),test::query_column(query,1,"p"),text("x")})}});
     rejects([&]{(void)admitted_scalar_query(connection,text_column);},"native implicit INTEGER binding");
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({text("hi"),std::make_shared<const BoundExpression>(marker),text("x")}),text("hixxx")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",integer,false}};child.projections={{"n",cast_expression(integer_expression(5),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringRPad>(node));}) &&
@@ -6323,10 +6323,10 @@ void rpad_lp_ingress(d::Connection &connection) {
         "Spark StringRPad two-argument constructor keeps the explicit default space without inventing native qualification");
     const auto stale=node->with_new_children({node->first(),planning_node<c::Literal>(d::Value::BIGINT(3)),node->third()});check(!stale->resolved(),"RPAD changed length type requires rebinding");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),null_expression({TypeKind::Blob})})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),null_expression({LogicalTypeId::Blob})})));},"plain VARCHAR");
 }
 void trim_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6373,7 +6373,7 @@ void trim_lp_ingress(d::Connection &connection) {
             (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
             "TRIM preserves Unicode Zs default, explicit character set, empty/NULL distinctions");
     }
-    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    const auto invalid=cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar);
     for(size_t error_slot=0;error_slot<2;++error_slot)for(bool with_null:{false,true}) {
         std::vector<Expression> args{text("a"),text("a")};args[error_slot]=invalid;
         std::vector<std::string> sql{"'a'","'a'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
@@ -6394,7 +6394,7 @@ void trim_lp_ingress(d::Connection &connection) {
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(trim)->GetReturnType()==d::LogicalType::VARCHAR,"row TRIM uses existing native projection compiler");
         for(const auto *consumer:{"in","least"}) {
             auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("X")};
-            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
             const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query)));
             validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
         }
@@ -6418,10 +6418,10 @@ void trim_lp_ingress(d::Connection &connection) {
     check(!unbound->resolved() && !unbound->trim_str(),"unbound unary StringTrim preserves omitted optional child");
     rejects([&]{(void)planning_node<c::StringTrim>(c::Expression::Children{});},"one or two children");
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("x")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringTrim>(node));}) &&
@@ -6439,7 +6439,7 @@ void trim_lp_ingress(d::Connection &connection) {
     check(CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(case_sensitive).GetValue<std::string>()=="AxA","plain explicit TRIM characters retain native case sensitivity under default nocase");
 }
 void ltrim_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6486,7 +6486,7 @@ void ltrim_lp_ingress(d::Connection &connection) {
             (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
             "TRIM preserves Unicode Zs default, explicit character set, empty/NULL distinctions");
     }
-    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    const auto invalid=cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar);
     for(size_t error_slot=0;error_slot<2;++error_slot)for(bool with_null:{false,true}) {
         std::vector<Expression> args{text("a"),text("a")};args[error_slot]=invalid;
         std::vector<std::string> sql{"'a'","'a'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
@@ -6507,7 +6507,7 @@ void ltrim_lp_ingress(d::Connection &connection) {
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(trim)->GetReturnType()==d::LogicalType::VARCHAR,"row TRIM uses existing native projection compiler");
         for(const auto *consumer:{"in","least"}) {
             auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("X")};
-            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
             const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query)));
             validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
         }
@@ -6533,10 +6533,10 @@ void ltrim_lp_ingress(d::Connection &connection) {
     check(!unbound->resolved() && !unbound->trim_str(),"unbound unary StringTrimLeft preserves omitted optional child");
     rejects([&]{(void)planning_node<c::StringTrimLeft>(c::Expression::Children{});},"one or two children");
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("x ")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringTrimLeft>(node));}) &&
@@ -6554,7 +6554,7 @@ void ltrim_lp_ingress(d::Connection &connection) {
     check(CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(case_sensitive).GetValue<std::string>()=="AxA","plain explicit TRIM characters retain native case sensitivity under default nocase");
 }
 void rtrim_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6601,7 +6601,7 @@ void rtrim_lp_ingress(d::Connection &connection) {
             (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
             "TRIM preserves Unicode Zs default, explicit character set, empty/NULL distinctions");
     }
-    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    const auto invalid=cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar);
     for(size_t error_slot=0;error_slot<2;++error_slot)for(bool with_null:{false,true}) {
         std::vector<Expression> args{text("a"),text("a")};args[error_slot]=invalid;
         std::vector<std::string> sql{"'a'","'a'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
@@ -6622,7 +6622,7 @@ void rtrim_lp_ingress(d::Connection &connection) {
         check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(trim)->GetReturnType()==d::LogicalType::VARCHAR,"row TRIM uses existing native projection compiler");
         for(const auto *consumer:{"in","least"}) {
             auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("X")};
-            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
             const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query)));
             validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
         }
@@ -6648,10 +6648,10 @@ void rtrim_lp_ingress(d::Connection &connection) {
     check(!unbound->resolved() && !unbound->trim_str(),"unbound unary StringTrimRight preserves omitted optional child");
     rejects([&]{(void)planning_node<c::StringTrimRight>(c::Expression::Children{});},"one or two children");
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text(" x")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringTrimRight>(node));}) &&
@@ -6669,7 +6669,7 @@ void rtrim_lp_ingress(d::Connection &connection) {
     check(CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(case_sensitive).GetValue<std::string>()=="AxA","plain explicit TRIM characters retain native case sensitivity under default nocase");
 }
 void replace_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6715,7 +6715,7 @@ void replace_lp_ingress(d::Connection &connection) {
             (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
             "REPLACE preserves independent non-overlap/empty/Unicode/NULL expectations");
     }
-    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    const auto invalid=cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar);
     for(size_t error_slot=0;error_slot<3;++error_slot)for(bool with_null:{false,true}) {
         std::vector<Expression> args{text("a"),text("a"),text("b")};args[error_slot]=invalid;
         std::vector<std::string> sql{"'a'","'a'","'b'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
@@ -6737,7 +6737,7 @@ void replace_lp_ingress(d::Connection &connection) {
         "row REPLACE uses existing native projection expression consumer");
     for(const auto *consumer:{"in","least"}) {
         auto composite=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("ho")};
-        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
         validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
         check(value_of(combined)->data_type()==decode_duckdb_type(value.type),"REPLACE computed text participates in IN/LEAST consumers");
@@ -6761,10 +6761,10 @@ void replace_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"qualified native definition");
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker),text("i"),text("o")}),text("ho")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
-    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};
     root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -6789,7 +6789,7 @@ void replace_lp_ingress(d::Connection &connection) {
         "rebound REPLACE agrees with native SQL and preserves case-sensitive replacement");
 }
 void instr_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},integer{TypeKind::Integer};
+    const LogicalType varchar{LogicalTypeId::Varchar},integer{LogicalTypeId::Integer};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6835,7 +6835,7 @@ void instr_lp_ingress(d::Connection &connection) {
             (actual.IsNull() || (actual.GetValue<int32_t>()==*item.expected && actual.GetValue<int32_t>()==expected.GetValue<int32_t>())),
             "STRPOS preserves first codepoint position, zero miss, empty needle and NULL");
     }
-    const auto invalid_text=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    const auto invalid_text=cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar);
     for(bool null_first:{false,true}) {
         const auto expression=value_of(admitted_scalar_query(connection,query_for(call(null_first?
             std::vector<Expression>{null_expression(varchar),invalid_text}:std::vector<Expression>{invalid_text,null_expression(varchar)}))));
@@ -6846,7 +6846,7 @@ void instr_lp_ingress(d::Connection &connection) {
     auto invalid_reference=connection.Query("SELECT strpos(CAST(CAST('bad' AS DATE) AS VARCHAR),'x')");
     check(invalid_reference->HasError(),"STRPOS non-NULL invalid text expression oracle fails");
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date");
-    auto query=test::scan_query_fixture("instr_source",TableDefinition({},{{1,"s",varchar,true},{2,"needle",varchar,false},{3,"b",{TypeKind::BigInt},false}}));
+    auto query=test::scan_query_fixture("instr_source",TableDefinition({},{{1,"s",varchar,true},{2,"needle",varchar,false},{3,"b",{LogicalTypeId::BigInt},false}}));
     const auto source_call=call({test::query_column(query,1,"s"),test::query_column(query,1,"needle")});
     test::query_outputs(query,{{"v",source_call}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
@@ -6856,8 +6856,8 @@ void instr_lp_ingress(d::Connection &connection) {
     check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(boundary)->GetReturnType()==d::LogicalType::INTEGER,
         "row STRPOS compiles through existing native projection consumer");
     for(const auto *consumer:{"in","least","greatest"}) {
-        auto composite=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;
-        value.children={source_call,test::query_column(query,1,"b")};if(value.name=="in")value.type={TypeKind::Boolean};
+        auto composite=query;BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};value.name=consumer;
+        value.children={source_call,test::query_column(query,1,"b")};if(value.name=="in")value.type={LogicalTypeId::Boolean};
         test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
         validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
@@ -6894,7 +6894,7 @@ void instr_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)restore_native_scalar_function(environment,*definition);},"default collation");
 }
 void repeat_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const LogicalType varchar{LogicalTypeId::Varchar},bigint{LogicalTypeId::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
@@ -6913,7 +6913,7 @@ void repeat_lp_ingress(d::Connection &connection) {
     struct Case {Expression str,times;std::string sql;};
     const std::vector<Case> cases{
         {text("hi"),integer_expression(2),"repeat('hi',2::BIGINT)"},
-        {text("Motör花🦆"),cast_expression(integer_expression(3),{TypeKind::SmallInt}),"repeat('Motör花🦆',3::SMALLINT)"},
+        {text("Motör花🦆"),cast_expression(integer_expression(3),{LogicalTypeId::SmallInt}),"repeat('Motör花🦆',3::SMALLINT)"},
         {text("é"),integer_expression(2),"repeat('é',2)"},
         {text("hi"),integer_expression(0),"repeat('hi',0)"},
         {text("hi"),integer_expression(-4294967295LL),"repeat('hi',-4294967295::BIGINT)"},
@@ -6923,7 +6923,7 @@ void repeat_lp_ingress(d::Connection &connection) {
         {null_expression(varchar),null_expression(bigint),"repeat(NULL::VARCHAR,NULL::BIGINT)"},
         {text("hi"),cast_expression(text("bad"),bigint),"repeat('hi',CAST('bad' AS BIGINT))"},
         {null_expression(varchar),cast_expression(text("bad"),bigint),"repeat(NULL::VARCHAR,CAST('bad' AS BIGINT))"},
-        {cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar),null_expression(bigint),"repeat(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)"}};
+        {cast_expression(cast_expression(text("bad"),{LogicalTypeId::Date}),varchar),null_expression(bigint),"repeat(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)"}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call({item.str,item.times})));const auto expression=value_of(plan);
         const auto repeat=planning_cast<const c::StringRepeat>(expression);
@@ -6944,7 +6944,7 @@ void repeat_lp_ingress(d::Connection &connection) {
     auto oversized_reference=connection.Query("SELECT repeat('1234567890123456',9223372036854775807::BIGINT)");
     check(oversized_reference->HasError(),"native REPEAT capacity oracle rejects multiplication overflow");
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(oversized);},"Cannot create a string");
-    auto query=test::scan_query_fixture("repeat_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",{TypeKind::Integer},false}}));
+    auto query=test::scan_query_fixture("repeat_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",{LogicalTypeId::Integer},false}}));
     test::query_outputs(query,{{"v",call({test::query_column(query,1,"s"),test::query_column(query,1,"n")})}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
     const auto repeat=planning_cast<const c::StringRepeat>(value_of(plan));
@@ -6957,18 +6957,18 @@ void repeat_lp_ingress(d::Connection &connection) {
         auto composite=query;
         BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;
         value.children={call({test::query_column(query,1,"s"),test::query_column(query,1,"n")}),text("hihi")};
-        if(value.name=="in")value.type={TypeKind::Boolean};
+        if(value.name=="in")value.type={LogicalTypeId::Boolean};
         test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
         const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
         validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(combined),c::OptimizerReadPhase::After);
         check(value_of(combined)->data_type()==decode_duckdb_type(value.type),"REPEAT computed text participates in IN/LEAST consumers");
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__lemo_native_subquery";marker.integer=1;
-    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    BoundExpression membership{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker),integer_expression(2)}),text("hihi")};
     NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    root.output_schema={{1,"v",{LogicalTypeId::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};
     subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -6987,16 +6987,16 @@ void repeat_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(forged_plan),c::OptimizerReadPhase::After);},"qualified native definition");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(1)})));},"plain VARCHAR");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),cast_expression(integer_expression(1),{TypeKind::Double})})));},"integral count");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),integer_expression(1)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),cast_expression(integer_expression(1),{LogicalTypeId::Double})})));},"integral count");
 }
 void in_list_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
     const auto call=[](std::vector<Expression> children,bool negate=false) -> Expression {
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Boolean},true};
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};
         value.name=negate?"not_in":"in";value.children=std::move(children);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -7011,14 +7011,14 @@ void in_list_lp_ingress(d::Connection &connection) {
     const std::vector<Case> cases{
         {{integer_expression(2),integer_expression(1),integer_expression(2),integer_expression(2)},"2::BIGINT IN (1::BIGINT,2::BIGINT,2::BIGINT)"},
         {{integer_expression(3),integer_expression(1),integer_expression(2)},"3::BIGINT IN (1::BIGINT,2::BIGINT)"},
-        {{integer_expression(2),null_expression({TypeKind::BigInt}),integer_expression(2)},"2::BIGINT IN (NULL::BIGINT,2::BIGINT)"},
-        {{integer_expression(3),integer_expression(1),null_expression({TypeKind::BigInt})},"3::BIGINT IN (1::BIGINT,NULL::BIGINT)"},
-        {{null_expression({TypeKind::BigInt}),integer_expression(1)},"NULL::BIGINT IN (1::BIGINT)"},
-        {{null_expression({TypeKind::Integer}),null_expression({TypeKind::Integer})},"NULL::INTEGER IN (NULL::INTEGER)"},
-        {{cast_expression(integer_expression(2),{TypeKind::SmallInt}),cast_expression(integer_expression(2),{TypeKind::BigInt})},"2::SMALLINT IN (2::BIGINT)"},
-        {{text("花"),text("a"),text("花"),null_expression({TypeKind::Varchar})},"'花' IN ('a','花',NULL::VARCHAR)"},
-        {{cast_expression(text("2"),{TypeKind::BigInt}),integer_expression(2)},"CAST('2' AS BIGINT) IN (2::BIGINT)"},
-        {{integer_expression(1),cast_expression(text("1"),{TypeKind::Varchar})},"1 IN ('1'::VARCHAR)"}};
+        {{integer_expression(2),null_expression({LogicalTypeId::BigInt}),integer_expression(2)},"2::BIGINT IN (NULL::BIGINT,2::BIGINT)"},
+        {{integer_expression(3),integer_expression(1),null_expression({LogicalTypeId::BigInt})},"3::BIGINT IN (1::BIGINT,NULL::BIGINT)"},
+        {{null_expression({LogicalTypeId::BigInt}),integer_expression(1)},"NULL::BIGINT IN (1::BIGINT)"},
+        {{null_expression({LogicalTypeId::Integer}),null_expression({LogicalTypeId::Integer})},"NULL::INTEGER IN (NULL::INTEGER)"},
+        {{cast_expression(integer_expression(2),{LogicalTypeId::SmallInt}),cast_expression(integer_expression(2),{LogicalTypeId::BigInt})},"2::SMALLINT IN (2::BIGINT)"},
+        {{text("花"),text("a"),text("花"),null_expression({LogicalTypeId::Varchar})},"'花' IN ('a','花',NULL::VARCHAR)"},
+        {{cast_expression(text("2"),{LogicalTypeId::BigInt}),integer_expression(2)},"CAST('2' AS BIGINT) IN (2::BIGINT)"},
+        {{integer_expression(1),cast_expression(text("1"),{LogicalTypeId::Varchar})},"1 IN ('1'::VARCHAR)"}};
     for(const auto &item:cases)for(bool negate:{false,true}) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.args,negate)));
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -7040,8 +7040,8 @@ void in_list_lp_ingress(d::Connection &connection) {
         check(actual.type()==d::LogicalType::BOOLEAN && actual.IsNull()==expected.IsNull() &&
             (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),"IN list preserves native NULL/match/negation truth table");
     }
-    auto query=test::scan_query_fixture("in_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},false}}));
-    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b"),null_expression({TypeKind::BigInt})})}});
+    auto query=test::scan_query_fixture("in_source",TableDefinition({},{{1,"a",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::BigInt},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b"),null_expression({LogicalTypeId::BigInt})})}});
     const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
     const auto node=planning_cast<const c::In>(value_of(plan));
     check(node && node->references().size()==2 && node->nullable() && !node->foldable() &&
@@ -7050,11 +7050,11 @@ void in_list_lp_ingress(d::Connection &connection) {
     check(compiled->GetExpressionType()==d::ExpressionType::COMPARE_IN,"row candidates also retain native eager IN");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"arity");
     // Even a preceding match or NULL value cannot hide a fallible later cast.
-    for(const auto &lhs:{integer_expression(1),null_expression({TypeKind::BigInt})})
-        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({lhs,integer_expression(1),cast_expression(text("bad"),{TypeKind::BigInt})})));},"total deterministic candidates");
+    for(const auto &lhs:{integer_expression(1),null_expression({LogicalTypeId::BigInt})})
+        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({lhs,integer_expression(1),cast_expression(text("bad"),{LogicalTypeId::BigInt})})));},"total deterministic candidates");
     const auto incompatible = value_of(admitted_scalar_query(connection, query_for(call({
-        cast_expression(integer_expression(1), {TypeKind::BigInt}),
-        cast_expression(text("2024-02-29"), {TypeKind::Date})}))));
+        cast_expression(integer_expression(1), {LogicalTypeId::BigInt}),
+        cast_expression(text("2024-02-29"), {LogicalTypeId::Date})}))));
     // DuckDB's comparison binder selects a domain even when the left
     // conversion cannot execute. The invalid value must still report an error.
     rejects([&] {
@@ -7063,10 +7063,10 @@ void in_list_lp_ingress(d::Connection &connection) {
 }
 void least_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="least";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -7077,22 +7077,22 @@ void least_lp_ingress(d::Connection &connection) {
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
         return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
     };
-    struct Case {std::vector<Expression> args;DataType type;std::string sql;};
+    struct Case {std::vector<Expression> args;LogicalType type;std::string sql;};
     const std::vector<Case> cases{
-        {{integer_expression(7)},{TypeKind::BigInt},"least(7::BIGINT)"},
-        {{cast_expression(integer_expression(7),{TypeKind::SmallInt}),integer_expression(3),null_expression({TypeKind::BigInt})},{TypeKind::BigInt},"least(7::SMALLINT,3::BIGINT,NULL::BIGINT)"},
-        {{null_expression({TypeKind::Integer}),null_expression({TypeKind::Integer})},{TypeKind::Integer},"least(NULL::INTEGER,NULL::INTEGER)"},
-        {{cast_expression(text("NaN"),{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double})},{TypeKind::Double},"least('NaN'::DOUBLE,3::DOUBLE)"},
-        {{cast_expression(integer_expression(7),{TypeKind::Float}),cast_expression(text("3.5"),{TypeKind::Double})},{TypeKind::Double},"least(7::FLOAT,3.5::DOUBLE)"},
-        {{cast_expression(integer_expression(7),{TypeKind::Decimal,6,2}),cast_expression(integer_expression(3),{TypeKind::Decimal,9,2})},{TypeKind::Decimal,9,2},"least(7::DECIMAL(6,2),3::DECIMAL(9,2))"},
-        {{text("7"),cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt},"least('7',3::BIGINT)"},
-        {{cast_expression(integer_expression(1),{TypeKind::SmallInt}),call({integer_expression(7)},{TypeKind::BigInt})},{TypeKind::BigInt},"least(1::SMALLINT,least(7::BIGINT))"},
-        {{text("🦆"),text("a"),text("花")},{TypeKind::Varchar},"least('🦆','a','花')"},
-        {{cast_expression(text("2024-02-29"),{TypeKind::Date}),cast_expression(text("2000-01-01"),{TypeKind::Date})},{TypeKind::Date},"least(DATE '2024-02-29',DATE '2000-01-01')"},
-        {{cast_expression(text("12:00:00"),{TypeKind::Time}),cast_expression(text("10:00:00"),{TypeKind::Time})},{TypeKind::Time},"least(TIME '12:00:00',TIME '10:00:00')"},
-        {{cast_expression(text("2024-02-29 12:00:00"),{TypeKind::Timestamp}),cast_expression(text("2000-01-01 10:00:00"),{TypeKind::Timestamp})},{TypeKind::Timestamp},"least(TIMESTAMP '2024-02-29 12:00:00',TIMESTAMP '2000-01-01 10:00:00')"},
-        {{cast_expression(text("00000000-0000-0000-0000-000000000002"),{TypeKind::Uuid}),cast_expression(text("00000000-0000-0000-0000-000000000001"),{TypeKind::Uuid})},{TypeKind::Uuid},"least('00000000-0000-0000-0000-000000000002'::UUID,'00000000-0000-0000-0000-000000000001'::UUID)"},
-        {{cast_expression(text("abc"),{TypeKind::Blob}),cast_expression(text("a"),{TypeKind::Blob})},{TypeKind::Blob},"least('abc'::BLOB,'a'::BLOB)"}};
+        {{integer_expression(7)},{LogicalTypeId::BigInt},"least(7::BIGINT)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::SmallInt}),integer_expression(3),null_expression({LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"least(7::SMALLINT,3::BIGINT,NULL::BIGINT)"},
+        {{null_expression({LogicalTypeId::Integer}),null_expression({LogicalTypeId::Integer})},{LogicalTypeId::Integer},"least(NULL::INTEGER,NULL::INTEGER)"},
+        {{cast_expression(text("NaN"),{LogicalTypeId::Double}),cast_expression(integer_expression(3),{LogicalTypeId::Double})},{LogicalTypeId::Double},"least('NaN'::DOUBLE,3::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Float}),cast_expression(text("3.5"),{LogicalTypeId::Double})},{LogicalTypeId::Double},"least(7::FLOAT,3.5::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Decimal,6,2}),cast_expression(integer_expression(3),{LogicalTypeId::Decimal,9,2})},{LogicalTypeId::Decimal,9,2},"least(7::DECIMAL(6,2),3::DECIMAL(9,2))"},
+        {{text("7"),cast_expression(integer_expression(3),{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"least('7',3::BIGINT)"},
+        {{cast_expression(integer_expression(1),{LogicalTypeId::SmallInt}),call({integer_expression(7)},{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"least(1::SMALLINT,least(7::BIGINT))"},
+        {{text("🦆"),text("a"),text("花")},{LogicalTypeId::Varchar},"least('🦆','a','花')"},
+        {{cast_expression(text("2024-02-29"),{LogicalTypeId::Date}),cast_expression(text("2000-01-01"),{LogicalTypeId::Date})},{LogicalTypeId::Date},"least(DATE '2024-02-29',DATE '2000-01-01')"},
+        {{cast_expression(text("12:00:00"),{LogicalTypeId::Time}),cast_expression(text("10:00:00"),{LogicalTypeId::Time})},{LogicalTypeId::Time},"least(TIME '12:00:00',TIME '10:00:00')"},
+        {{cast_expression(text("2024-02-29 12:00:00"),{LogicalTypeId::Timestamp}),cast_expression(text("2000-01-01 10:00:00"),{LogicalTypeId::Timestamp})},{LogicalTypeId::Timestamp},"least(TIMESTAMP '2024-02-29 12:00:00',TIMESTAMP '2000-01-01 10:00:00')"},
+        {{cast_expression(text("00000000-0000-0000-0000-000000000002"),{LogicalTypeId::Uuid}),cast_expression(text("00000000-0000-0000-0000-000000000001"),{LogicalTypeId::Uuid})},{LogicalTypeId::Uuid},"least('00000000-0000-0000-0000-000000000002'::UUID,'00000000-0000-0000-0000-000000000001'::UUID)"},
+        {{cast_expression(text("abc"),{LogicalTypeId::Blob}),cast_expression(text("a"),{LogicalTypeId::Blob})},{LogicalTypeId::Blob},"least('abc'::BLOB,'a'::BLOB)"}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.args,item.type)));const auto expression=value_of(plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -7104,19 +7104,19 @@ void least_lp_ingress(d::Connection &connection) {
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),
             "LEAST primitive domains preserve native values, NULL and return types");
     }
-    auto query=test::scan_query_fixture("least_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},false}}));
-    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b")},{TypeKind::BigInt})}});
+    auto query=test::scan_query_fixture("least_source",TableDefinition({},{{1,"a",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::BigInt},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b")},{LogicalTypeId::BigInt})}});
     const auto plan=admitted_scalar_query(connection,query);const auto node=planning_cast<const c::Least>(value_of(plan));
     check(node && !node->nullable() && node->references().size()==2 && !node->foldable(),"LEAST skips NULL with actual row inputs");
     validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(node);
     check(compiled->GetReturnType()==d::LogicalType::BIGINT,"LEAST row inputs use existing expression compiler");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(text("7"),{TypeKind::Varchar}),integer_expression(3)},{TypeKind::Varchar})));},"scalar type disagrees with PG descriptor");
-    const auto computed_text=call({text("7")},{TypeKind::Varchar});
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt})));},"no native common type");
-    auto coalesce=std::make_shared<BoundExpression>();coalesce->kind=ExpressionKind::Coalesce;coalesce->type={TypeKind::BigInt};coalesce->nullable=true;
-    coalesce->children={computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})};
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{LogicalTypeId::BigInt})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(text("7"),{LogicalTypeId::Varchar}),integer_expression(3)},{LogicalTypeId::Varchar})));},"scalar type disagrees with PG descriptor");
+    const auto computed_text=call({text("7")},{LogicalTypeId::Varchar});
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({computed_text,cast_expression(integer_expression(3),{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt})));},"no native common type");
+    auto coalesce=std::make_shared<BoundExpression>();coalesce->kind=ExpressionKind::Coalesce;coalesce->type={LogicalTypeId::BigInt};coalesce->nullable=true;
+    coalesce->children={computed_text,cast_expression(integer_expression(3),{LogicalTypeId::BigInt})};
     rejects([&]{(void)admitted_scalar_query(connection,query_for(coalesce));},"no native common result type");
     auto rejected_reference=connection.Query("SELECT least(least('7'::VARCHAR),3::BIGINT),coalesce(least('7'::VARCHAR),3::BIGINT)");
     check(rejected_reference->HasError(),"computed singleton VARCHAR cannot become a string literal for outside type merging");
@@ -7127,10 +7127,10 @@ void least_lp_ingress(d::Connection &connection) {
 }
 void greatest_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+    const auto call=[](std::vector<Expression> args,LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="greatest";value.children=std::move(args);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -7141,22 +7141,22 @@ void greatest_lp_ingress(d::Connection &connection) {
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
         return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
     };
-    struct Case {std::vector<Expression> args;DataType type;std::string sql;};
+    struct Case {std::vector<Expression> args;LogicalType type;std::string sql;};
     const std::vector<Case> cases{
-        {{integer_expression(7)},{TypeKind::BigInt},"greatest(7::BIGINT)"},
-        {{cast_expression(integer_expression(7),{TypeKind::SmallInt}),integer_expression(3),null_expression({TypeKind::BigInt})},{TypeKind::BigInt},"greatest(7::SMALLINT,3::BIGINT,NULL::BIGINT)"},
-        {{null_expression({TypeKind::Integer}),null_expression({TypeKind::Integer})},{TypeKind::Integer},"greatest(NULL::INTEGER,NULL::INTEGER)"},
-        {{cast_expression(text("NaN"),{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double})},{TypeKind::Double},"greatest('NaN'::DOUBLE,3::DOUBLE)"},
-        {{cast_expression(integer_expression(7),{TypeKind::Float}),cast_expression(text("3.5"),{TypeKind::Double})},{TypeKind::Double},"greatest(7::FLOAT,3.5::DOUBLE)"},
-        {{cast_expression(integer_expression(7),{TypeKind::Decimal,6,2}),cast_expression(integer_expression(3),{TypeKind::Decimal,9,2})},{TypeKind::Decimal,9,2},"greatest(7::DECIMAL(6,2),3::DECIMAL(9,2))"},
-        {{text("7"),cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt},"greatest('7',3::BIGINT)"},
-        {{cast_expression(integer_expression(1),{TypeKind::SmallInt}),call({integer_expression(7)},{TypeKind::BigInt})},{TypeKind::BigInt},"greatest(1::SMALLINT,greatest(7::BIGINT))"},
-        {{text("🦆"),text("a"),text("花")},{TypeKind::Varchar},"greatest('🦆','a','花')"},
-        {{cast_expression(text("2024-02-29"),{TypeKind::Date}),cast_expression(text("2000-01-01"),{TypeKind::Date})},{TypeKind::Date},"greatest(DATE '2024-02-29',DATE '2000-01-01')"},
-        {{cast_expression(text("12:00:00"),{TypeKind::Time}),cast_expression(text("10:00:00"),{TypeKind::Time})},{TypeKind::Time},"greatest(TIME '12:00:00',TIME '10:00:00')"},
-        {{cast_expression(text("2024-02-29 12:00:00"),{TypeKind::Timestamp}),cast_expression(text("2000-01-01 10:00:00"),{TypeKind::Timestamp})},{TypeKind::Timestamp},"greatest(TIMESTAMP '2024-02-29 12:00:00',TIMESTAMP '2000-01-01 10:00:00')"},
-        {{cast_expression(text("00000000-0000-0000-0000-000000000002"),{TypeKind::Uuid}),cast_expression(text("00000000-0000-0000-0000-000000000001"),{TypeKind::Uuid})},{TypeKind::Uuid},"greatest('00000000-0000-0000-0000-000000000002'::UUID,'00000000-0000-0000-0000-000000000001'::UUID)"},
-        {{cast_expression(text("abc"),{TypeKind::Blob}),cast_expression(text("a"),{TypeKind::Blob})},{TypeKind::Blob},"greatest('abc'::BLOB,'a'::BLOB)"}};
+        {{integer_expression(7)},{LogicalTypeId::BigInt},"greatest(7::BIGINT)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::SmallInt}),integer_expression(3),null_expression({LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"greatest(7::SMALLINT,3::BIGINT,NULL::BIGINT)"},
+        {{null_expression({LogicalTypeId::Integer}),null_expression({LogicalTypeId::Integer})},{LogicalTypeId::Integer},"greatest(NULL::INTEGER,NULL::INTEGER)"},
+        {{cast_expression(text("NaN"),{LogicalTypeId::Double}),cast_expression(integer_expression(3),{LogicalTypeId::Double})},{LogicalTypeId::Double},"greatest('NaN'::DOUBLE,3::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Float}),cast_expression(text("3.5"),{LogicalTypeId::Double})},{LogicalTypeId::Double},"greatest(7::FLOAT,3.5::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Decimal,6,2}),cast_expression(integer_expression(3),{LogicalTypeId::Decimal,9,2})},{LogicalTypeId::Decimal,9,2},"greatest(7::DECIMAL(6,2),3::DECIMAL(9,2))"},
+        {{text("7"),cast_expression(integer_expression(3),{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"greatest('7',3::BIGINT)"},
+        {{cast_expression(integer_expression(1),{LogicalTypeId::SmallInt}),call({integer_expression(7)},{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt},"greatest(1::SMALLINT,greatest(7::BIGINT))"},
+        {{text("🦆"),text("a"),text("花")},{LogicalTypeId::Varchar},"greatest('🦆','a','花')"},
+        {{cast_expression(text("2024-02-29"),{LogicalTypeId::Date}),cast_expression(text("2000-01-01"),{LogicalTypeId::Date})},{LogicalTypeId::Date},"greatest(DATE '2024-02-29',DATE '2000-01-01')"},
+        {{cast_expression(text("12:00:00"),{LogicalTypeId::Time}),cast_expression(text("10:00:00"),{LogicalTypeId::Time})},{LogicalTypeId::Time},"greatest(TIME '12:00:00',TIME '10:00:00')"},
+        {{cast_expression(text("2024-02-29 12:00:00"),{LogicalTypeId::Timestamp}),cast_expression(text("2000-01-01 10:00:00"),{LogicalTypeId::Timestamp})},{LogicalTypeId::Timestamp},"greatest(TIMESTAMP '2024-02-29 12:00:00',TIMESTAMP '2000-01-01 10:00:00')"},
+        {{cast_expression(text("00000000-0000-0000-0000-000000000002"),{LogicalTypeId::Uuid}),cast_expression(text("00000000-0000-0000-0000-000000000001"),{LogicalTypeId::Uuid})},{LogicalTypeId::Uuid},"greatest('00000000-0000-0000-0000-000000000002'::UUID,'00000000-0000-0000-0000-000000000001'::UUID)"},
+        {{cast_expression(text("abc"),{LogicalTypeId::Blob}),cast_expression(text("a"),{LogicalTypeId::Blob})},{LogicalTypeId::Blob},"greatest('abc'::BLOB,'a'::BLOB)"}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.args,item.type)));const auto expression=value_of(plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -7168,19 +7168,19 @@ void greatest_lp_ingress(d::Connection &connection) {
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),
             "GREATEST primitive domains preserve native values, NULL and return types");
     }
-    auto query=test::scan_query_fixture("greatest_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},false}}));
-    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b")},{TypeKind::BigInt})}});
+    auto query=test::scan_query_fixture("greatest_source",TableDefinition({},{{1,"a",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::BigInt},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b")},{LogicalTypeId::BigInt})}});
     const auto plan=admitted_scalar_query(connection,query);const auto node=planning_cast<const c::Greatest>(value_of(plan));
     check(node && !node->nullable() && node->references().size()==2 && !node->foldable(),"GREATEST skips NULL with actual row inputs");
     validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(node);
     check(compiled->GetReturnType()==d::LogicalType::BIGINT,"GREATEST row inputs use existing expression compiler");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(text("7"),{TypeKind::Varchar}),integer_expression(3)},{TypeKind::Varchar})));},"scalar type disagrees with PG descriptor");
-    const auto computed_text=call({text("7")},{TypeKind::Varchar});
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt})));},"no native common type");
-    auto coalesce=std::make_shared<BoundExpression>();coalesce->kind=ExpressionKind::Coalesce;coalesce->type={TypeKind::BigInt};coalesce->nullable=true;
-    coalesce->children={computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})};
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{LogicalTypeId::BigInt})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(text("7"),{LogicalTypeId::Varchar}),integer_expression(3)},{LogicalTypeId::Varchar})));},"scalar type disagrees with PG descriptor");
+    const auto computed_text=call({text("7")},{LogicalTypeId::Varchar});
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({computed_text,cast_expression(integer_expression(3),{LogicalTypeId::BigInt})},{LogicalTypeId::BigInt})));},"no native common type");
+    auto coalesce=std::make_shared<BoundExpression>();coalesce->kind=ExpressionKind::Coalesce;coalesce->type={LogicalTypeId::BigInt};coalesce->nullable=true;
+    coalesce->children={computed_text,cast_expression(integer_expression(3),{LogicalTypeId::BigInt})};
     rejects([&]{(void)admitted_scalar_query(connection,query_for(coalesce));},"no native common result type");
     auto rejected_reference=connection.Query("SELECT greatest(greatest('7'::VARCHAR),3::BIGINT),coalesce(greatest('7'::VARCHAR),3::BIGINT)");
     check(rejected_reference->HasError(),"computed singleton VARCHAR cannot become a string literal for outside type merging");
@@ -7191,7 +7191,7 @@ void greatest_lp_ingress(d::Connection &connection) {
 }
 void nullif_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
-        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
     const auto call=[](Expression left,Expression right) -> Expression {
@@ -7209,15 +7209,15 @@ void nullif_lp_ingress(d::Connection &connection) {
     const std::vector<Case> cases{
         {integer_expression(7),integer_expression(7),"nullif(7::BIGINT,7::BIGINT)"},
         {integer_expression(7),integer_expression(8),"nullif(7::BIGINT,8::BIGINT)"},
-        {null_expression({TypeKind::BigInt}),integer_expression(7),"nullif(NULL::BIGINT,7)"},
-        {integer_expression(7),null_expression({TypeKind::BigInt}),"nullif(7::BIGINT,NULL::BIGINT)"},
-        {null_expression({TypeKind::Varchar}),null_expression({TypeKind::Varchar}),"nullif(NULL::VARCHAR,NULL::VARCHAR)"},
+        {null_expression({LogicalTypeId::BigInt}),integer_expression(7),"nullif(NULL::BIGINT,7)"},
+        {integer_expression(7),null_expression({LogicalTypeId::BigInt}),"nullif(7::BIGINT,NULL::BIGINT)"},
+        {null_expression({LogicalTypeId::Varchar}),null_expression({LogicalTypeId::Varchar}),"nullif(NULL::VARCHAR,NULL::VARCHAR)"},
         {text("42"),integer_expression(42),"nullif('42'::VARCHAR,42::BIGINT)"},
         {text("43"),integer_expression(42),"nullif('43'::VARCHAR,42::BIGINT)"},
-        {cast_expression(integer_expression(42),{TypeKind::Integer}),cast_expression(text("42.5"),{TypeKind::Double}),"nullif(42::INTEGER,42.5::DOUBLE)"},
+        {cast_expression(integer_expression(42),{LogicalTypeId::Integer}),cast_expression(text("42.5"),{LogicalTypeId::Double}),"nullif(42::INTEGER,42.5::DOUBLE)"},
         {text("🦆花"),text("🦆"),"nullif('🦆花','🦆')"},
-        {cast_expression(text("NaN"),{TypeKind::Double}),cast_expression(text("NaN"),{TypeKind::Double}),"nullif('NaN'::DOUBLE,'NaN'::DOUBLE)"},
-        {cast_expression(integer_expression(1),{TypeKind::Decimal,6,2}),cast_expression(text("1.00"),{TypeKind::Decimal,9,2}),"nullif(1::DECIMAL(6,2),1.00::DECIMAL(9,2))"}};
+        {cast_expression(text("NaN"),{LogicalTypeId::Double}),cast_expression(text("NaN"),{LogicalTypeId::Double}),"nullif('NaN'::DOUBLE,'NaN'::DOUBLE)"},
+        {cast_expression(integer_expression(1),{LogicalTypeId::Decimal,6,2}),cast_expression(text("1.00"),{LogicalTypeId::Decimal,9,2}),"nullif(1::DECIMAL(6,2),1.00::DECIMAL(9,2))"}};
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.left,item.right)));const auto expression=value_of(plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -7236,7 +7236,7 @@ void nullif_lp_ingress(d::Connection &connection) {
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
             (actual.IsNull() || actual.ToString()==expected.ToString()),"NULLIF value, NULL and original left type match fixed DuckDB macro");
     }
-    auto query=test::scan_query_fixture("nullif_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},true}}));
+    auto query=test::scan_query_fixture("nullif_source",TableDefinition({},{{1,"a",{LogicalTypeId::Integer},true},{2,"b",{LogicalTypeId::BigInt},true}}));
     test::query_outputs(query,{{"v",call(test::query_column(query,1,"a"),test::query_column(query,1,"b"))}});
     const auto plan=admitted_scalar_query(connection,query);const auto nullif=planning_cast<const c::NullIf>(value_of(plan));
     validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
@@ -7252,10 +7252,10 @@ void nullif_lp_ingress(d::Connection &connection) {
     const auto changed=planning_cast<const c::NullIf>(nullif->with_new_children({alternate}));
     check(changed && changed->replacement()->fast_equals(*alternate) && changed->left()->fast_equals(*nullif->left()) &&
         !changed->fast_equals(*nullif),"withNewChild updates replacement while preserving original parameters");
-    auto nested=std::make_shared<BoundExpression>();nested->kind=ExpressionKind::Coalesce;nested->type={TypeKind::BigInt};nested->nullable=true;
-    nested->children = {call(cast_expression(integer_expression(9), {TypeKind::Integer}),
-        cast_expression(integer_expression(8), {TypeKind::Integer})),
-        cast_expression(integer_expression(INT64_C(2147483648)), {TypeKind::BigInt})};
+    auto nested=std::make_shared<BoundExpression>();nested->kind=ExpressionKind::Coalesce;nested->type={LogicalTypeId::BigInt};nested->nullable=true;
+    nested->children = {call(cast_expression(integer_expression(9), {LogicalTypeId::Integer}),
+        cast_expression(integer_expression(8), {LogicalTypeId::Integer})),
+        cast_expression(integer_expression(INT64_C(2147483648)), {LogicalTypeId::BigInt})};
     const auto nested_plan=admitted_scalar_query(connection,query_for(nested));
     check(value_of(nested_plan)->data_type()==d::LogicalType::BIGINT,"NULLIF participates in native conditional common-type probing");
     auto bad=std::make_shared<BoundExpression>(*call(integer_expression(1),integer_expression(2)));bad->children.pop_back();
@@ -7266,12 +7266,12 @@ void nullif_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid_expression);},"convert");
 }
 void substring_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const LogicalType varchar{LogicalTypeId::Varchar},bigint{LogicalTypeId::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    const auto number=[&](int64_t value,DataType type=DataType{TypeKind::BigInt}) -> Expression {
+    const auto number=[&](int64_t value,LogicalType type=LogicalType{LogicalTypeId::BigInt}) -> Expression {
         BoundExpression literal{ExpressionKind::Integer,type,false};literal.integer=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
@@ -7289,7 +7289,7 @@ void substring_lp_ingress(d::Connection &connection) {
     struct Case {Expression input,pos;std::optional<Expression> len;std::string sql;};
     const std::vector<Case> cases{
         {text("example"),number(0),number(2),"substring('example',0,2)"},
-        {text("example"),number(2,{TypeKind::Integer}),number(3,{TypeKind::SmallInt}),"substring('example',2,3)"},
+        {text("example"),number(2,{LogicalTypeId::Integer}),number(3,{LogicalTypeId::SmallInt}),"substring('example',2,3)"},
         {text("example"),number(5),number(-3),"substring('example',5,-3)"},
         {text("example"),number(-3),{},"substring('example',-3)"},
         {text("example"),number(0),{},"substring('example',0)"},
@@ -7351,7 +7351,7 @@ void substring_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(forged_plan), c::OptimizerReadPhase::After);},"qualified native definition");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("abc")})));},"arity");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),number(1)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),number(1)})));},"plain VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("abc"),text("regex")})));},"integral counts");
     d::DuckDB isolated(nullptr);d::Connection environment(isolated);
     const auto definition=bind_native_substring_function(environment,types);
@@ -7359,13 +7359,13 @@ void substring_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)restore_native_scalar_function(environment,*definition);},"default collation");
 }
 void like_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
     const auto call=[](bool negate,Expression input,Expression pattern,std::optional<Expression> escape={}) -> Expression {
-        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Boolean},true};value.name=negate?"not_like":"like";
+        BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Boolean},true};value.name=negate?"not_like":"like";
         value.children={input,pattern};if(escape)value.children.push_back(*escape);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -7452,12 +7452,12 @@ void like_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)restore_native_scalar_function(changed,*qualified);},"empty default collation");
 }
 void concat_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob};
+    const LogicalType varchar{LogicalTypeId::Varchar},blob{LogicalTypeId::Blob};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
         return std::make_shared<const BoundExpression>(std::move(expression));
     };
-    const auto call=[](bool operation,std::vector<Expression> children,DataType type) -> Expression {
+    const auto call=[](bool operation,std::vector<Expression> children,LogicalType type) -> Expression {
         BoundExpression expression{ExpressionKind::Scalar,type,true};expression.name=operation?"concat_operator":"concat";
         expression.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(expression));
     };
@@ -7472,8 +7472,8 @@ void concat_lp_ingress(d::Connection &connection) {
     struct Pair {Expression expression;std::string sql;};
     const std::vector<Pair> inputs{{text(""),"''"},{text("花🦆"),d::Value("花🦆").ToSQLString()},
         {null_expression(varchar),"NULL::VARCHAR"},{integer_expression(7),"7::BIGINT"},
-        {cast_expression(text("true"),{TypeKind::Boolean}),"CAST('true' AS BOOLEAN)"},
-        {cast_expression(text("2026-01-01"),{TypeKind::Date}),"CAST('2026-01-01' AS DATE)"},
+        {cast_expression(text("true"),{LogicalTypeId::Boolean}),"CAST('true' AS BOOLEAN)"},
+        {cast_expression(text("2026-01-01"),{LogicalTypeId::Date}),"CAST('2026-01-01' AS DATE)"},
         {cast_expression(text("a\\x00\\xFF"),blob),"CAST('a\\x00\\xFF' AS BLOB)"}};
     for(bool operation:{false,true})for(const auto &a:inputs)for(const auto &b:inputs) {
         const auto result_type=operation && a.expression->type==blob && b.expression->type==blob?blob:varchar;
@@ -7513,7 +7513,7 @@ void concat_lp_ingress(d::Connection &connection) {
         if(operation)rejects([&]{build(call(true,{text("a"),text("b"),text("c")},varchar));},"native scalar function arity");
     }
     // Actual SUM type survives until the conversion required by concat.
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     NativeQuery query;query.native_root=2;query.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
@@ -7528,7 +7528,7 @@ void concat_lp_ingress(d::Connection &connection) {
         "concat string preparation uses the actual scalar SUM type without compiling its subquery");
 }
 void text_length_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob},integer{TypeKind::Integer};
+    const LogicalType varchar{LogicalTypeId::Varchar},blob{LogicalTypeId::Blob},integer{LogicalTypeId::Integer};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
         return std::make_shared<const BoundExpression>(std::move(expression));
@@ -7615,17 +7615,17 @@ void text_length_lp_ingress(d::Connection &connection) {
     // The aliases keep the pre-existing INTEGER ABI even if a descriptor
     // advertises a wider result. An explicit outer user Cast remains valid.
     NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
-    auto wrong=*call("length",text("abc"));wrong.type={TypeKind::BigInt};
+    auto wrong=*call("length",text("abc"));wrong.type={LogicalTypeId::BigInt};
     test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(wrong)}});
     rejects([&]{build_catalyst_query(connection,query);},"scalar type disagrees with PG descriptor");
     test::query_outputs(query,{{"bad",call("char_length",cast_expression(text("abc"),blob))}});
     rejects([&]{build_catalyst_query(connection,query);},"text length requires VARCHAR or an admitted BLOB overload");
-    test::query_outputs(query,{{"wide",cast_expression(call("length",text("abc")),{TypeKind::BigInt})}});
+    test::query_outputs(query,{{"wide",cast_expression(call("length",text("abc")),{LogicalTypeId::BigInt})}});
     check(admitted_scalar_query(connection,query)->output()[0]->data_type()==d::LogicalType::BIGINT,
         "an explicit outer BIGINT Cast retains the actual length alias INTEGER result as its child");
 }
 void case_conversion_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar};
+    const LogicalType varchar{LogicalTypeId::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
         return std::make_shared<const BoundExpression>(std::move(expression));
@@ -7702,19 +7702,19 @@ void conditional_result_types(d::Connection &connection) {
     // coercion. Preserve the explicit cast used by the SQL reference.
     const auto bigint = [](int64_t value) {
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Cast, {TypeKind::BigInt}, false, 0, 0, {}, {}, 0, {integer_expression(value)}});
+            ExpressionKind::Cast, {LogicalTypeId::BigInt}, false, 0, 0, {}, {}, 0, {integer_expression(value)}});
     };
-    const auto conditional=[](bool is_case,Expression first,Expression fallback,DataType type,bool take_first=true) -> Expression {
+    const auto conditional=[](bool is_case,Expression first,Expression fallback,LogicalType type,bool take_first=true) -> Expression {
         BoundExpression value{is_case?ExpressionKind::Case:ExpressionKind::Coalesce,type,true};
         if(is_case) {
-            BoundExpression test{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};test.integer=take_first;
+            BoundExpression test{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false};test.integer=take_first;
             value.children.push_back(std::make_shared<const BoundExpression>(test));
         }
         value.children.push_back(first);value.children.push_back(fallback);
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto text=[](const char *value) -> Expression {
-        BoundExpression result{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};result.name=value;
+        BoundExpression result{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};result.name=value;
         return std::make_shared<const BoundExpression>(std::move(result));
     };
     const auto build=[&](Expression value) {
@@ -7741,8 +7741,8 @@ void conditional_result_types(d::Connection &connection) {
         const std::string head=is_case?"SELECT CASE WHEN TRUE THEN ":"SELECT COALESCE(";
         const std::string middle=is_case?" ELSE ":",";
         const std::string tail=is_case?" END":")";
-        const auto expression=verify(conditional(is_case,cast_expression(integer_expression(7),{TypeKind::Integer}),
-            bigint(9),{TypeKind::BigInt}),head+"7::INTEGER"+middle+"9::BIGINT"+tail);
+        const auto expression=verify(conditional(is_case,cast_expression(integer_expression(7),{LogicalTypeId::Integer}),
+            bigint(9),{LogicalTypeId::BigInt}),head+"7::INTEGER"+middle+"9::BIGINT"+tail);
         c::Expression::Ptr first;
         if (is_case) {
             const auto node = planning_cast<const c::CaseWhen>(expression);
@@ -7756,25 +7756,25 @@ void conditional_result_types(d::Connection &connection) {
         const auto widened=planning_cast<const c::Cast>(first);
         check(widened && widened->data_type()==d::LogicalType::BIGINT && widened->binding_matches_input() &&
             planning_cast<const c::Cast>(widened->child()),"native widening retains the explicit user cast inside its conditional branch");
-        verify(conditional(is_case,cast_expression(text("7.25"),{TypeKind::Decimal,12,2}),
-            cast_expression(integer_expression(9),{TypeKind::Integer}),{TypeKind::Decimal,12,2}),
+        verify(conditional(is_case,cast_expression(text("7.25"),{LogicalTypeId::Decimal,12,2}),
+            cast_expression(integer_expression(9),{LogicalTypeId::Integer}),{LogicalTypeId::Decimal,12,2}),
             head+"7.25::DECIMAL(12,2)"+middle+"9::INTEGER"+tail);
-        BoundExpression null{ExpressionKind::Null,{TypeKind::Integer},true};
-        verify(conditional(is_case,std::make_shared<const BoundExpression>(null),bigint(9),{TypeKind::BigInt}),
+        BoundExpression null{ExpressionKind::Null,{LogicalTypeId::Integer},true};
+        verify(conditional(is_case,std::make_shared<const BoundExpression>(null),bigint(9),{LogicalTypeId::BigInt}),
             head+"NULL::INTEGER"+middle+"9::BIGINT"+tail);
         // Binding is type-only: an unchosen conversion must stay unevaluated.
-        verify(conditional(is_case,bigint(7),cast_expression(text("bad"),{TypeKind::Integer}),{TypeKind::BigInt}),
+        verify(conditional(is_case,bigint(7),cast_expression(text("bad"),{LogicalTypeId::Integer}),{LogicalTypeId::BigInt}),
             head+"7::BIGINT"+middle+"CAST('bad' AS INTEGER)"+tail);
         const auto varchar = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Cast, {TypeKind::Varchar}, false, 0, 0, {}, {}, 0, {text("7")}});
-        const auto incompatible = conditional(is_case, varchar, bigint(9), {TypeKind::BigInt});
+            ExpressionKind::Cast, {LogicalTypeId::Varchar}, false, 0, 0, {}, {}, 0, {text("7")}});
+        const auto incompatible = conditional(is_case, varchar, bigint(9), {LogicalTypeId::BigInt});
         rejects([&]{build(incompatible);},"no native common result type");
-        rejects([&]{build(conditional(is_case,cast_expression(integer_expression(7),{TypeKind::Integer}),
-            bigint(9),{TypeKind::Integer}));},"scalar type disagrees with PG descriptor");
+        rejects([&]{build(conditional(is_case,cast_expression(integer_expression(7),{LogicalTypeId::Integer}),
+            bigint(9),{LogicalTypeId::Integer}));},"scalar type disagrees with PG descriptor");
     }
     // A scalar SUM is computed HUGEINT, never an INTEGER_LITERAL or a value
     // to execute during binding. Preserve its actual type until final export.
-    const DataType numeric{TypeKind::Decimal,38,0};
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
     for(bool is_case:{false,true}) {
         NativeQuery query;query.native_root=2;query.relational=LogicalPlan{};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__lemo_native_aggregate";aggregate.integer=1;
@@ -7815,8 +7815,8 @@ void conditional_result_types(d::Connection &connection) {
     }
 }
 void native_subquery_output_types(d::Connection &connection) {
-    const DataType numeric{TypeKind::Decimal,38,0};
-    const auto slot=[](const char *name,DataType type,int64_t index=1,std::vector<Expression> children={}) -> Expression {
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
+    const auto slot=[](const char *name,LogicalType type,int64_t index=1,std::vector<Expression> children={}) -> Expression {
         BoundExpression marker{ExpressionKind::Scalar,type,true};marker.name=name;marker.integer=index;marker.children=std::move(children);
         return std::make_shared<const BoundExpression>(std::move(marker));
     };
@@ -7846,10 +7846,10 @@ void native_subquery_output_types(d::Connection &connection) {
         if(profile==1) {
             BoundExpression add{ExpressionKind::Add,numeric,true};add.children={scalar_marker,integer_expression(1)};
             output(root,"result",std::make_shared<const BoundExpression>(std::move(add)));
-        } else if(profile==2)output(root,"result",cast_expression(scalar_marker,{TypeKind::BigInt}));
+        } else if(profile==2)output(root,"result",cast_expression(scalar_marker,{LogicalTypeId::BigInt}));
         else if(profile==3) {query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=0;}
         else if(profile==4)query.native_blocks[0].filter=std::make_shared<const BoundExpression>(
-            BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false});
+            BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false});
         else if(profile==5) {
             BoundExpression nullif{ExpressionKind::Scalar,numeric,true};nullif.name="null_if";nullif.children={scalar_marker,integer_expression(0)};
             output(root,"result",std::make_shared<const BoundExpression>(std::move(nullif)));
@@ -7893,22 +7893,22 @@ void native_subquery_output_types(d::Connection &connection) {
         if(profile==3)check(scalar->plan()->max_rows()==0,"empty scalar subquery retains its nullable result and zero-row child");
     }
     auto exists=make_query();exists.native_blocks.back().subqueries[0].kind=NativeQuerySubqueryKind::Exists;
-    output(exists.native_blocks.back(),"result",slot("__lemo_native_subquery",{TypeKind::Boolean}));
+    output(exists.native_blocks.back(),"result",slot("__lemo_native_subquery",{LogicalTypeId::Boolean}));
     const auto exists_plan = [&] {
         try { return admitted_scalar_query(connection, exists); }
         catch (const std::exception &error) { throw std::runtime_error(std::string("EXISTS: ") + error.what()); }
     }();
     check(exists_plan->output()[0]->data_type()==d::LogicalType::BOOLEAN && !exists_plan->output()[0]->nullable(),
         "EXISTS retains BOOLEAN/non-NULL independently of its child's native numeric type");
-    auto forged=make_query();output(forged.native_blocks.back(),"result",slot("__lemo_native_subquery",{TypeKind::BigInt}));
+    auto forged=make_query();output(forged.native_blocks.back(),"result",slot("__lemo_native_subquery",{LogicalTypeId::BigInt}));
     rejects([&]{build_catalyst_query(connection,forged);},"native subquery result signature");
     auto width=make_query();width.native_blocks[0].projections.push_back({"again",slot("__lemo_native_aggregate",numeric)});
     width.native_blocks[0].output_schema.push_back({2,"again",numeric,true});
     rejects([&]{build_catalyst_query(connection,width);},"native scalar subquery width");
-    auto decimal=make_query();BoundExpression literal{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,7,2},false};literal.name="1.25";
+    auto decimal=make_query();BoundExpression literal{ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,7,2},false};literal.name="1.25";
     decimal.native_blocks[0].aggregates[0].arguments={std::make_shared<const BoundExpression>(literal)};
     rejects([&]{build_catalyst_query(connection,decimal);},"expression type disagrees with PG output");
-    const DataType decimal_result{TypeKind::Decimal, 38, 2};
+    const LogicalType decimal_result{LogicalTypeId::Decimal, 38, 2};
     auto &decimal_child = decimal.native_blocks.front();
     decimal_child.aggregates[0].type = decimal_result;
     output(decimal_child, "total", slot("__lemo_native_aggregate", decimal_result));
@@ -7945,13 +7945,13 @@ void native_subquery_output_types(d::Connection &connection) {
     auto invalid=std::make_shared<BoundExpression>(*outer_marker);invalid->integer=1;nested.native_blocks[1].projections[0].expression=invalid;
     rejects([&]{build_catalyst_query(connection,nested);},"native outer reference input");
     invalid = std::make_shared<BoundExpression>(*outer_marker);
-    invalid->type = {TypeKind::BigInt};
+    invalid->type = {LogicalTypeId::BigInt};
     nested.native_blocks[1].projections[0].expression = cast_expression(invalid, numeric);
     rejects([&]{build_catalyst_query(connection,nested);},"native outer reference signature");
     check(admitted_scalar_query(connection,make_query())->resolved(),"rejected subquery metadata does not alter subsequent native binding");
 }
 void nested_outer_scope_ingress(d::Connection &connection) {
-    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"key",{LogicalTypeId::BigInt},true}};
     auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));
     const auto key=test::query_column(query,1,"key");
     auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;outer->name="__lemo_native_outer_ref";
@@ -7986,11 +7986,11 @@ void nested_outer_scope_ingress(d::Connection &connection) {
 // Numeric Aggref has no typmod in PG; (38,0) is its owned placeholder.
 // DuckDB sum.cpp BindDecimalSum preserves input scale, integer SUM is HUGEINT.
 void duckdb_aggregate_output_types(d::Connection &connection) {
-    const auto verify = [&](const std::string &name, DataType input_type, DataType public_type, d::LogicalType native_type) {
+    const auto verify = [&](const std::string &name, LogicalType input_type, LogicalType public_type, d::LogicalType native_type) {
         auto query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",input_type,true}}));
         auto &block=query.native_blocks[0];block.aggregation=true;
-        block.aggregates={{name,{TypeKind::Decimal,38,0},{test::query_column(query,1,"v")},false,{}}};
-        const auto slot=test::aggregate_reference({TypeKind::Decimal,38,0},1);
+        block.aggregates={{name,{LogicalTypeId::Decimal,38,0},{test::query_column(query,1,"v")},false,{}}};
+        const auto slot=test::aggregate_reference({LogicalTypeId::Decimal,38,0},1);
         test::query_outputs(query,{{"total",cast_expression(slot,public_type)}});
         const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
         auto aggregate_input=project->child();
@@ -8005,7 +8005,7 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
         check(output && output->data_type()==decode_duckdb_type(public_type) && output->child()->resolved(),
             "PG public aggregate output has an explicit qualified conversion");
         auto forged=query;
-        test::query_outputs(forged,{{"forged",test::aggregate_reference({TypeKind::BigInt},1)}});
+        test::query_outputs(forged,{{"forged",test::aggregate_reference({LogicalTypeId::BigInt},1)}});
         rejects([&]{build_catalyst_query(connection,forged);},"aggregate reference scope/signature");
         if (native_type.id()==d::LogicalTypeId::DECIMAL) {
             const auto boundary=planning_cast<const c::Cast>(output->child());
@@ -8015,13 +8015,13 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
             rejects([&]{build_catalyst_query(connection,query);},"output");
         }
     };
-    verify("sum",{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(38,2));
+    verify("sum",{LogicalTypeId::Decimal,7,2},{LogicalTypeId::Decimal,38,2},d::LogicalType::DECIMAL(38,2));
     for (const auto &name:{"min","max"})
-        verify(name,{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
-    verify("sum",{TypeKind::BigInt},{TypeKind::Decimal,38,0},d::LogicalType::HUGEINT);
+        verify(name,{LogicalTypeId::Decimal,7,2},{LogicalTypeId::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
+    verify("sum",{LogicalTypeId::BigInt},{LogicalTypeId::Decimal,38,0},d::LogicalType::HUGEINT);
 
-    const DataType numeric{TypeKind::Decimal,38,0};
-    auto arithmetic_query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+    const LogicalType numeric{LogicalTypeId::Decimal,38,0};
+    auto arithmetic_query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",{LogicalTypeId::BigInt},true}}));
     auto &block=arithmetic_query.native_blocks[0];
     block.aggregation=true;
     block.aggregates={{"sum",numeric,{test::query_column(arithmetic_query,1,"v")},false,{}}};
@@ -8035,7 +8035,7 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
         native_add->right()->data_type()==d::LogicalType::HUGEINT && native_add->data_type()==d::LogicalType::HUGEINT &&
         public_result->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),
         "integer SUM arithmetic freezes its widened literal and keeps native HUGEINT until the public result");
-    add.type={TypeKind::Decimal,37,0};
+    add.type={LogicalTypeId::Decimal,37,0};
     test::query_outputs(arithmetic_query,{{"total",std::make_shared<const BoundExpression>(add)}});
     rejects([&]{build_catalyst_query(connection,arithmetic_query);},"scalar type disagrees with PG descriptor");
 
@@ -8048,12 +8048,12 @@ void duckdb_comparison_coercion(d::Connection &connection) {
         auto value=std::make_shared<BoundExpression>();
         value->kind=distinct?ExpressionKind::Scalar:ExpressionKind::Compare;
         value->name=distinct?"distinct_from":std::move(op);
-        value->type={TypeKind::Boolean};value->nullable=!distinct;
+        value->type={LogicalTypeId::Boolean};value->nullable=!distinct;
         value->children={std::move(left),std::move(right)};
         return value;
     };
     const auto build = [&](Expression expression) {
-        TableDefinition table({"must_not_be_opened.parquet"},Schema{{1,"k",{TypeKind::BigInt},true}});
+        TableDefinition table({"must_not_be_opened.parquet"},LogicalSchema{{1,"k",{LogicalTypeId::BigInt},true}});
         auto query=test::scan_query_fixture("unused",table);
         query.relational->relations.clear();auto &block=query.native_blocks[0];
         block.inputs.clear();block.joins.clear();block.join_root=0;
@@ -8080,40 +8080,40 @@ void duckdb_comparison_coercion(d::Connection &connection) {
     };
     const auto text_value = [](const std::string &value) -> Expression {
         auto node=std::make_shared<BoundExpression>();node->kind=ExpressionKind::TextLiteral;
-        node->type={TypeKind::Varchar};node->name=value;node->nullable=false;return node;
+        node->type={LogicalTypeId::Varchar};node->name=value;node->nullable=false;return node;
     };
-    verify(cast_expression(text_value("7.25"),{TypeKind::Decimal,12,2}),
-        cast_expression(text_value("7.2501"),{TypeKind::Decimal,14,4}),"<",
+    verify(cast_expression(text_value("7.25"),{LogicalTypeId::Decimal,12,2}),
+        cast_expression(text_value("7.2501"),{LogicalTypeId::Decimal,14,4}),"<",
         "'7.25'::DECIMAL(12,2) < '7.2501'::DECIMAL(14,4)");
-    verify(cast_expression(text_value("2020-01-01"),{TypeKind::Date}),
-        cast_expression(text_value("2020-01-01 12:00:00"),{TypeKind::Timestamp}),"<",
+    verify(cast_expression(text_value("2020-01-01"),{LogicalTypeId::Date}),
+        cast_expression(text_value("2020-01-01 12:00:00"),{LogicalTypeId::Timestamp}),"<",
         "'2020-01-01'::DATE < '2020-01-01 12:00:00'::TIMESTAMP");
-    verify(cast_expression(integer_expression(7),{TypeKind::Integer}),integer_expression(7),"=","7::INTEGER = 7::BIGINT");
-    verify(integer_expression(-7),cast_expression(integer_expression(8),{TypeKind::Integer}),"<","(-7)::BIGINT < 8::INTEGER");
-    verify(cast_expression(integer_expression(7),{TypeKind::UBigInt}),integer_expression(-1),">","7::UBIGINT > (-1)::BIGINT");
-    verify(null_expression({TypeKind::Decimal,12,2}),null_expression({TypeKind::Decimal,14,4}),"=",
+    verify(cast_expression(integer_expression(7),{LogicalTypeId::Integer}),integer_expression(7),"=","7::INTEGER = 7::BIGINT");
+    verify(integer_expression(-7),cast_expression(integer_expression(8),{LogicalTypeId::Integer}),"<","(-7)::BIGINT < 8::INTEGER");
+    verify(cast_expression(integer_expression(7),{LogicalTypeId::UBigInt}),integer_expression(-1),">","7::UBIGINT > (-1)::BIGINT");
+    verify(null_expression({LogicalTypeId::Decimal,12,2}),null_expression({LogicalTypeId::Decimal,14,4}),"=",
         "NULL::DECIMAL(12,2) = NULL::DECIMAL(14,4)");
-    verify(null_expression({TypeKind::Date}),null_expression({TypeKind::Timestamp}),"<=",
+    verify(null_expression({LogicalTypeId::Date}),null_expression({LogicalTypeId::Timestamp}),"<=",
         "NULL::DATE <= NULL::TIMESTAMP");
-    verify(null_expression({TypeKind::Float}),null_expression({TypeKind::Double}),"",
+    verify(null_expression({LogicalTypeId::Float}),null_expression({LogicalTypeId::Double}),"",
         "NULL::FLOAT IS DISTINCT FROM NULL::DOUBLE",true);
     auto text=std::make_shared<BoundExpression>();text->kind=ExpressionKind::TextLiteral;
-    text->type={TypeKind::Varchar};text->name="2";text->nullable=false;
+    text->type={LogicalTypeId::Varchar};text->name="2";text->nullable=false;
     verify(text,integer_expression(2),"=","'2'::VARCHAR = 2::BIGINT");
     auto refusal=connection.Query("SELECT NULL::DATE < 2::BIGINT");
     check(refusal->HasError(),"reference unsupported ordering must remain unsupported");
-    rejects([&]{build(raw("<",null_expression({TypeKind::Date}),integer_expression(2)));},"Cannot");
+    rejects([&]{build(raw("<",null_expression({LogicalTypeId::Date}),integer_expression(2)));},"Cannot");
     // A failed native bind must leave the query-local construction usable.
-    verify(integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer}),"<>","1::BIGINT <> 2::INTEGER");
+    verify(integer_expression(1),cast_expression(integer_expression(2),{LogicalTypeId::Integer}),"<>","1::BIGINT <> 2::INTEGER");
 }
 // Spark 4.0.1 SetOperation/Union/Intersect/Except retain the relational
 // contract. DuckDB 2.0.0 bind_setop_node.cpp owns each native common type.
 // Compare with real SQL binding, including ordinary non-return-bridge columns.
 void duckdb_set_common_types(d::Connection &connection) {
     const auto query_for = [&](Expression left, Expression right, NativeQueryKind kind,
-            const DataType &declared) {
+            const LogicalType &declared) {
         auto query=test::scan_query_fixture("unused_set_source",
-            TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+            TableDefinition({},{{1,"v",{LogicalTypeId::BigInt},true}}));
         query.relational->relations.clear();
 
         const auto branch = [](Expression value) {
@@ -8131,16 +8131,16 @@ void duckdb_set_common_types(d::Connection &connection) {
     };
     struct Operand { Expression expression; std::string sql; };
     const std::vector<std::pair<Operand,Operand>> operands{
-        {{cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Integer}),"7::INTEGER"},
             {integer_expression(8),"8::BIGINT"}},
-        {{cast_expression(integer_expression(7),{TypeKind::Decimal,12,2}),"7::DECIMAL(12,2)"},
-            {cast_expression(integer_expression(8),{TypeKind::Decimal,14,4}),"8::DECIMAL(14,4)"}},
-        {{null_expression({TypeKind::Date}),"NULL::DATE"},
-            {null_expression({TypeKind::Timestamp}),"NULL::TIMESTAMP"}},
-        {{cast_expression(integer_expression(7),{TypeKind::Float}),"7::FLOAT"},
-            {cast_expression(integer_expression(8),{TypeKind::Double}),"8::DOUBLE"}},
-        {{null_expression({TypeKind::BigInt}),"NULL::BIGINT"},
-            {null_expression({TypeKind::Integer}),"NULL::INTEGER"}}
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Decimal,12,2}),"7::DECIMAL(12,2)"},
+            {cast_expression(integer_expression(8),{LogicalTypeId::Decimal,14,4}),"8::DECIMAL(14,4)"}},
+        {{null_expression({LogicalTypeId::Date}),"NULL::DATE"},
+            {null_expression({LogicalTypeId::Timestamp}),"NULL::TIMESTAMP"}},
+        {{cast_expression(integer_expression(7),{LogicalTypeId::Float}),"7::FLOAT"},
+            {cast_expression(integer_expression(8),{LogicalTypeId::Double}),"8::DOUBLE"}},
+        {{null_expression({LogicalTypeId::BigInt}),"NULL::BIGINT"},
+            {null_expression({LogicalTypeId::Integer}),"NULL::INTEGER"}}
     };
     const std::vector<std::pair<NativeQueryKind,std::string>> operations{
         {NativeQueryKind::UnionAll,"UNION ALL"},
@@ -8185,14 +8185,14 @@ void duckdb_set_common_types(d::Connection &connection) {
     // declaration inside a derived block so its native domain can be inspected.
     for(const auto &operation:operations) {
         auto query=query_for(integer_expression(9007199254740992LL),integer_expression(9007199254740993LL),
-            operation.first,{TypeKind::Double});
+            operation.first,{LogicalTypeId::Double});
         rejects([&]{build_catalyst_query(connection,query);},"expression type disagrees with PG output");
         query.native_blocks[2].parent=4;
         NativeQueryBlock outer;
         outer.inputs={{0,3,"s",query.native_blocks[2].output_schema}};
         outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
         outer.projections={{"constant",integer_expression(1)}};
-        outer.output_schema={{1,"constant",{TypeKind::BigInt},false}};
+        outer.output_schema={{1,"constant",{LogicalTypeId::BigInt},false}};
         query.native_blocks.push_back(outer);query.native_root=4;
         const auto plan=build_catalyst_query(connection,query);
         size_t sets=0;
@@ -8210,7 +8210,7 @@ void duckdb_set_common_types(d::Connection &connection) {
 }
 void union_native_return_bridge(d::Connection &connection) {
     const TableDefinition source({"union-native-must-not-open.parquet"},
-        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+        {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
     for(unsigned profile=0;profile<10;++profile) {
         auto query=test::union_native_bridge_query(source,profile);
         const auto plan=build_readable_query(connection,query);
@@ -8268,7 +8268,7 @@ void union_native_return_bridge(d::Connection &connection) {
 // deliberately outside the standard set-node and type-alignment contract.
 void set_native_return_bridge(d::Connection &connection) {
     const TableDefinition source({"set-native-must-not-open.parquet"},
-        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+        {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
     for(auto kind:{NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,
             NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
         for(unsigned profile=0;profile<10;++profile) {
@@ -8331,7 +8331,7 @@ void set_native_return_bridge(d::Connection &connection) {
 }
 void union_aggregate_consumers(d::Connection &connection) {
     const TableDefinition source({"union-aggregate-must-not-open.parquet"},
-        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+        {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
     for(unsigned profile=0;profile<11;++profile) {
         const auto query=test::union_aggregate_consumer_query(source,profile);
         const auto plan=build_readable_query(connection,query);
@@ -8380,7 +8380,7 @@ void union_aggregate_consumers(d::Connection &connection) {
 }
 void union_window_consumers(d::Connection &connection) {
     const TableDefinition source({"union-window-must-not-open.parquet"},
-        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+        {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
     for(unsigned profile=0;profile<12;++profile) {
         const auto query=test::union_window_consumer_query(source,profile);
         const auto plan=build_readable_query(connection,query);
@@ -8438,7 +8438,7 @@ void union_window_consumers(d::Connection &connection) {
 }
 void union_join_consumers(d::Connection &connection) {
     const TableDefinition source({"union-join-must-not-open.parquet"},
-        {{1,"grp",{TypeKind::BigInt},false},{2,"key",{TypeKind::BigInt},false},{3,"value",{TypeKind::BigInt},true}});
+        {{1,"grp",{LogicalTypeId::BigInt},false},{2,"key",{LogicalTypeId::BigInt},false},{3,"value",{LogicalTypeId::BigInt},true}});
     for(unsigned profile=0;profile<12;++profile)
     for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
         const auto query=test::union_join_consumer_query(source,profile,kind);
@@ -8527,7 +8527,7 @@ void scalar_project_set_lp_ingress(d::Connection &connection) {
 void arithmetic_project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply})
-        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}})
+        for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}})
             for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
                 const auto query=test::arithmetic_project_set_query_fixture(kind,phase,type);
                 const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
@@ -8536,7 +8536,7 @@ void arithmetic_project_set_lp_ingress(d::Connection &connection) {
                 check(plan->resolved() && generate && generate->generator()->references().subset_of(generate->child()->output_set()),"arithmetic generator controls bind to actual phase inputs");
                 c::Expression::Ptr argument=generate->generator()->children()[1];
                 check(argument->data_type()==d::LogicalType::BIGINT,"provider receives a normalized BIGINT control");
-                if(type.kind==TypeKind::Integer){const auto cast=planning_cast<const c::Cast>(argument);check(bool(cast),"INTEGER arithmetic is widened after computation");argument=cast->child();}
+                if(type.kind==LogicalTypeId::Integer){const auto cast=planning_cast<const c::Cast>(argument);check(bool(cast),"INTEGER arithmetic is widened after computation");argument=cast->child();}
                 check(argument->data_type()==decode_duckdb_type(type) && bool(planning_cast<const c::BinaryArithmetic>(argument)),"arithmetic keeps its original checked integer result before the provider cast");
                 validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
             }
@@ -8548,7 +8548,7 @@ void arithmetic_project_set_lp_ingress(d::Connection &connection) {
 }
 void layered_project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
-    for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+    for(bool parallel:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){
         auto query=test::layered_project_set_query_fixture(parallel,type);
         auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         check(plan->resolved() && plan->output().size()==size_t(parallel?2:1),"layered public projection resolves real generated fields");
@@ -8564,7 +8564,7 @@ void layered_project_set_lp_ingress(d::Connection &connection) {
         }
     }
     for(auto phase:{Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
-        auto grouped=test::layered_project_set_query_fixture(false,{TypeKind::BigInt},Phase::BeforeGroup,phase);
+        auto grouped=test::layered_project_set_query_fixture(false,{LogicalTypeId::BigInt},Phase::BeforeGroup,phase);
         auto &block=grouped.native_blocks[0];block.aggregation=true;block.groups={block.additional_project_sets[0].generator.end};
         if(phase==Phase::AfterOrder)block.order={{block.groups[0],false,false}};
         check(admitted_scalar_query(connection,grouped)->resolved(),"later SRF reads the real surviving group key");
@@ -8599,7 +8599,7 @@ void parallel_project_set_lp_ingress(d::Connection &connection) {
     check(build_readable_query(connection,empty)->resolved(),"parallel LP does not evaluate controls before input demand");
 }
 void ordinal_lateral_lp_ingress(d::Connection &connection) {
-    for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+    for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}) {
         const auto query=test::ancestor_ordinal_query_fixture(parallel,left,type);
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         execution::PlanningBorrow<const c::LateralJoin> outer,inner;
@@ -8616,14 +8616,14 @@ void ordinal_lateral_lp_ingress(d::Connection &connection) {
         check(ancestor==1 && plan->resolved(),"ancestor stays outer at the inner lateral boundary");
         rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
     }
-    for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+    for(bool left:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}) {
         const auto query=test::ordinal_lateral_query_fixture(left,type);
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         execution::PlanningBorrow<const c::Generate> generate;size_t lateral=0,captures=0;
         plan->foreach([&](const c::LogicalPlan::Ptr &node){lateral+=bool(planning_cast<const c::LateralJoin>(node));if(auto value=planning_cast<const c::Generate>(node))generate=value;if(auto join=planning_cast<const c::LateralJoin>(node))join->right()->plan()->foreach([&](const c::LogicalPlan::Ptr &rhs){if(auto value=planning_cast<const c::Generate>(rhs))generate=value;});});
         check(plan->resolved() && lateral==1 && generate && generate->generator_output().size()==2,"ordinal function uses standard LateralJoin and a two-field Generate");
         const auto fields = plan->output();
-        const bool value_nullable = left || type.kind == TypeKind::Integer;
+        const bool value_nullable = left || type.kind == LogicalTypeId::Integer;
         if (fields[1]->data_type() != decode_duckdb_type(type) || fields[2]->data_type() != d::LogicalType::BIGINT ||
                 fields[1]->nullable() != value_nullable || fields[2]->nullable() != left)
             throw std::runtime_error(std::string(left ? "LEFT" : "INNER") + " generated value=" +
@@ -8648,11 +8648,11 @@ void row_project_set_lp_ingress(d::Connection &connection) {
         bool found=false;plan->foreach([&](const c::LogicalPlan::Ptr &node){found=found || bool(planning_cast<const c::Generate>(node));});return found;
     };
     for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder})
-        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}})for(bool grouped:{false,true}) {
+        for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}})for(bool grouped:{false,true}) {
             auto query=test::row_project_set_query_fixture(phase,type);auto &block=query.native_blocks[0];
             const auto key=test::query_column(query,1,"k"),series=block.projections[0].expression;
             if(grouped){block.aggregation=true;block.groups={phase==Phase::BeforeGroup?series:key};}
-            NativeQueryWindow spec;spec.function="count_star";spec.type={TypeKind::BigInt};spec.frame_unit=NativeWindowFrameUnit::Rows;spec.end=NativeWindowBoundary::UnboundedFollowing;block.windows={spec};
+            NativeQueryWindow spec;spec.function="count_star";spec.type={LogicalTypeId::BigInt};spec.frame_unit=NativeWindowFrameUnit::Rows;spec.end=NativeWindowBoundary::UnboundedFollowing;block.windows={spec};
             if(phase==Phase::AfterOrder)block.order={{key,false,true}};
             // A late generator after grouping must order by the actual grouped key.
             block.has_slice=true;block.limit=3;
@@ -8695,24 +8695,24 @@ void row_project_set_lp_ingress(d::Connection &connection) {
 }
 void project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
-    const auto typed=[](int64_t value,DataType type) -> Expression {
+    const auto typed=[](int64_t value,LogicalType type) -> Expression {
         auto result=std::make_shared<BoundExpression>(*integer_expression(value));result->type=type;return result;
     };
-    const auto marker=[](DataType type) -> Expression {
+    const auto marker=[](LogicalType type) -> Expression {
         BoundExpression value{ExpressionKind::Scalar,type,false};value.name="__lemo_native_series_value";value.integer=1;
         return std::make_shared<const BoundExpression>(value);
     };
-    const auto fixture=[&](Phase phase,DataType type) {
-        auto query=test::scan_query_fixture("project_set_input",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
+    const auto fixture=[&](Phase phase,LogicalType type) {
+        auto query=test::scan_query_fixture("project_set_input",TableDefinition({},{{1,"k",{LogicalTypeId::BigInt},false}}));
         auto &block=query.native_blocks[0];
         block.project_set=NativeQueryProjectSet{NativeQueryGenerator{type,typed(1,type),typed(2,type),typed(1,type),false},phase};
         const auto series=marker(type),key=test::query_column(query,1,"k");
         block.filter=comparison_expression(">",key,integer_expression(0));
         block.aggregation=true;block.groups={phase==Phase::BeforeGroup?series:key};
-        block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
-        const auto count=test::aggregate_reference({TypeKind::BigInt},1);
+        block.aggregates={{"count_star",{LogicalTypeId::BigInt},{},false,{}}};
+        const auto count=test::aggregate_reference({LogicalTypeId::BigInt},1);
         block.having=comparison_expression(">",count,integer_expression(0));
-        NativeQueryWindow window;window.function="count_star";window.type={TypeKind::BigInt};
+        NativeQueryWindow window;window.function="count_star";window.type={LogicalTypeId::BigInt};
         window.frame_unit=NativeWindowFrameUnit::Rows;window.end=NativeWindowBoundary::UnboundedFollowing;
         if(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow)window.order={{series,false,false}};
         block.windows={window};
@@ -8726,7 +8726,7 @@ void project_set_lp_ingress(d::Connection &connection) {
         return plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Generate>(node));});
     };
     for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder})
-        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+        for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){
             auto query=fixture(phase,type);
             const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
             execution::PlanningBorrow<const c::Generate> generate;
@@ -8755,13 +8755,13 @@ void project_set_lp_ingress(d::Connection &connection) {
                 "ProjectSet preserves its actual relation to Aggregate/HAVING and Window");
             check(first && second && first->expr_id()==second->expr_id() && first->data_type()==decode_duckdb_type(type) &&
                 plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),"repeated series markers reuse one real typed field with independent public aliases");
-            check(generate->generator_output()[0]->data_type()==d::LogicalType::BIGINT && integer_casts==size_t(type.kind==TypeKind::Integer),
+            check(generate->generator_output()[0]->data_type()==d::LogicalType::BIGINT && integer_casts==size_t(type.kind==LogicalTypeId::Integer),
                 "INTEGER ProjectSet uses a real native result Cast while Generate retains its BIGINT element schema");
             for(const auto &argument:generate->generator()->children())check(argument->data_type()==d::LogicalType::BIGINT,
                 "native series arguments are normalized on the real expression children");
             validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
         }
-    auto rollup=fixture(Phase::BeforeGroup,{TypeKind::BigInt});rollup.native_blocks[0].grouping_sets={{0},{}};
+    auto rollup=fixture(Phase::BeforeGroup,{LogicalTypeId::BigInt});rollup.native_blocks[0].grouping_sets={{0},{}};
     const auto grouped=build_readable_query(connection,decode_native_query(encode_native_query(rollup)));
     const auto lowered = lower_native_grouping_sets(connection, grouped);
     check(lowered->resolved() && lowered->output()[0]->nullable(),
@@ -8772,18 +8772,18 @@ void project_set_lp_ingress(d::Connection &connection) {
             planning_cast<const c::GroupingSets>(aggregate->grouping_expressions()[0]);
     }), "ProjectSet ingress retains the grouping-set placeholder for Analyzer resolution");
     for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}) {
-        auto zero=fixture(phase,{TypeKind::Integer});zero.native_blocks[0].project_set->generator.step=typed(0,{TypeKind::Integer});
+        auto zero=fixture(phase,{LogicalTypeId::Integer});zero.native_blocks[0].project_set->generator.step=typed(0,{LogicalTypeId::Integer});
         zero.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
         check(build_readable_query(connection,zero)->resolved(),"empty-input ProjectSet retains zero-step demand instead of evaluating it in adaptation");
-        auto null=fixture(phase,{TypeKind::BigInt});null.native_blocks[0].project_set->generator.start=null_expression({TypeKind::BigInt});
+        auto null=fixture(phase,{LogicalTypeId::BigInt});null.native_blocks[0].project_set->generator.start=null_expression({LogicalTypeId::BigInt});
         check(build_readable_query(connection,null)->resolved(),"NULL ProjectSet arguments remain in the standard provider without eager row estimation");
     }
     const auto late=[&]() {
-        auto query=test::scan_query_fixture("late_project_set",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
+        auto query=test::scan_query_fixture("late_project_set",TableDefinition({},{{1,"k",{LogicalTypeId::BigInt},true}}));
         auto &block=query.native_blocks[0];block.project_set=NativeQueryProjectSet{
-            NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),integer_expression(2),integer_expression(1),false},Phase::AfterOrder};
+            NativeQueryGenerator{{LogicalTypeId::BigInt},integer_expression(1),integer_expression(2),integer_expression(1),false},Phase::AfterOrder};
         const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
-        block.order={{key,false,true}};test::query_outputs(query,{{"s",marker({TypeKind::BigInt})},{"key",key}});return query;
+        block.order={{key,false,true}};test::query_outputs(query,{{"s",marker({LogicalTypeId::BigInt})},{"key",key}});return query;
     };
     for(bool distinct_on:{false,true})for(bool ties:{false,true}) {
         auto query=late();auto &block=query.native_blocks[0];
@@ -8811,20 +8811,20 @@ void project_set_lp_ingress(d::Connection &connection) {
             for(const auto &order:sort->order())check(order->child()->references().subset_of(sort->child()->output_set()),"each Sort uses its actual materialized input fields");});
     }
     auto subquery=late();auto root=subquery.native_blocks[0];NativeQueryBlock rhs;rhs.parent=2;
-    rhs.projections={{"probe",integer_expression(9)}};rhs.output_schema={{1,"probe",{TypeKind::BigInt},false}};
+    rhs.projections={{"probe",integer_expression(9)}};rhs.output_schema={{1,"probe",{LogicalTypeId::BigInt},false}};
     root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    BoundExpression probe{ExpressionKind::Scalar,{TypeKind::BigInt},true};probe.name="__lemo_native_subquery";probe.integer=1;
+    BoundExpression probe{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};probe.name="__lemo_native_subquery";probe.integer=1;
     const auto probe_expression=std::make_shared<const BoundExpression>(probe);root.order={{probe_expression,false,false}};
     root.projections[1].expression=probe_expression;subquery.native_blocks={rhs,root};subquery.native_root=2;
     const auto probed=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));size_t probes=0;
     probed->foreach([&](const c::LogicalPlan::Ptr &node){for(const auto &expression:node->expressions())expression->foreach(
         [&](const c::Expression::Ptr &value){if(planning_cast<const c::ScalarSubquery>(value))++probes;});});
     check(probes==1,"AfterOrder reuses the exact materialized scalar-subquery key instead of constructing another occurrence");
-    auto distinct=fixture(Phase::AfterWindow,{TypeKind::BigInt});distinct.native_blocks[0].distinct=true;
+    auto distinct=fixture(Phase::AfterWindow,{LogicalTypeId::BigInt});distinct.native_blocks[0].distinct=true;
     check(admitted_scalar_query(connection,distinct)->resolved(),"ordinary DISTINCT consumes projected generated values in its existing phase");
     auto ordinal=late();ordinal.native_blocks[0].project_set->generator.ordinality=true;
     rejects([&]{(void)build_catalyst_query(connection,ordinal);},"ProjectSet");
-    auto invalid=late();invalid.native_blocks[0].order={{marker({TypeKind::BigInt}),false,false}};
+    auto invalid=late();invalid.native_blocks[0].order={{marker({LogicalTypeId::BigInt}),false,false}};
     rejects([&]{(void)build_catalyst_query(connection,invalid);},"ProjectSet output marker");
     auto argument=late();argument.native_blocks[0].project_set->generator.end=test::query_column(argument,1,"k");
     check(admitted_scalar_query(connection,argument)->resolved(),"AfterOrder admits a legal row argument in the current description");
@@ -8966,8 +8966,8 @@ void range_expression_lp_construction(d::Connection &connection) {
     rejects([&]{(void)build_catalyst_range(connection,{overflow});},"Overflow");
 }
 void source_free(d::Connection &connection) {
-    TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
-    test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
+    TableDefinition table({},LogicalSchema{{1,"dummy",{LogicalTypeId::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
+    test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({LogicalTypeId::BigInt})}});
     auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));check(project && project->child()->node_name()=="OneRowRelation" && !project->output()[0]->nullable() && project->output()[1]->nullable(),"source-free query uses permanent OneRowRelation and typed literals");
     auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
     const auto missing=planning_cast<const c::Alias>(project->project_list()[1]);

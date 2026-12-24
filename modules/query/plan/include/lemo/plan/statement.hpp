@@ -20,7 +20,7 @@ struct StatementPlan {
 std::vector<Expression> overwrite_scope_literals(const NativeQuery &);
 NativeQuery rewrite_files_query(const SourceBinding &);
 NativeQuery import_files_query(const SourceBinding &);
-Schema statement_query_schema(const NativeQuery &);
+LogicalSchema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);
 std::string encode_statement(const StatementPlan &);
 StatementPlan decode_statement(const std::string &);

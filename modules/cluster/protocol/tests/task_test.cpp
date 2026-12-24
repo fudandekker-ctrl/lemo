@@ -82,7 +82,7 @@ void result_port_roundtrip(TaskSpec task) {
     const bool mapped_eligible=fragment && native_task_validation_class(*fragment)<=76 && !is_native_range_external(*fragment) &&
         !task.result_port && !task.table_output && !task.sparse_shuffle;
     if(!mapped_checked && mapped_eligible && !task.inputs.empty()) {
-        mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+        mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{StorageTypeId::BigInt},true}};
         const auto wire=encode_task_spec(mapped);
         if(mapped.computation_base) {const auto parts=task_text_parts(mapped);require(parts.prefix+*parts.computation+parts.suffix==wire,"mapped replay parts lost wrapper");}
         require(required_task_protocol(mapped)==lemo::current_task_protocol && !task_protocol_compatible(mapped, lemo::current_task_protocol + 1),
@@ -301,10 +301,10 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
         owned.spec.native_fragment.reset();
         validate_task_spec(owned.spec);
         if(!owned.spec.inputs.empty()) {
-            auto mapped=owned.spec;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+            auto mapped=owned.spec;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{StorageTypeId::BigInt},true}};
             for(bool table:{false,true}) {
                 auto intent=mapped;intent.table_output.reset();intent.result_port.reset();
-                if(table)intent.table_output=TableOutput{intent.output_ports.front().port,owned.spec.computation_base->fragment().output_schema,"/iceberg/data/operation"};
+                if(table)intent.table_output=TableOutput{intent.output_ports.front().port,logical_scalar_schema(owned.spec.computation_base->fragment().output_schema),"/iceberg/data/operation"};
                 else intent.result_port=intent.output_ports.front().port;
                 const auto parts=task_text_parts(intent);
                 require(parts.prefix+*parts.computation+parts.suffix==encode_task_spec(intent),"77 and result/table shared replay differed");
@@ -312,7 +312,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                 if(table) {
                     const auto &schema=intent.table_output->schema;
                     const auto field=std::find_if(schema.begin(),schema.end(),[](const auto &column){
-                        return column.type.kind==TypeKind::BigInt;
+                        return column.type.kind==LogicalTypeId::BigInt;
                     });
                     if(field!=schema.end()) {
                         intent.table_output->identity_partition_source=field->id;
@@ -356,7 +356,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(fixed_spec))) == fixed_text,
                                 "fixed partition specification lost in Task codec");
                         const auto second = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
-                            return column.id != field->id && column.type.kind == TypeKind::BigInt;
+                            return column.id != field->id && column.type.kind == LogicalTypeId::BigInt;
                         });
                         if (second != schema.end()) {
                             auto multi = fixed_spec;
@@ -442,7 +442,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
         encode_remote_task(protobuf::from_wire(malformed))==canonical,"advisory text changed computation acceptance");
     request.log_context={};
 
-    const TableDefinition source({root/"input.parquet"}, seed.native_fragment->output_schema);
+    const TableDefinition source({root/"input.parquet"}, logical_scalar_schema(seed.native_fragment->output_schema));
     const auto query = test::scan_query_fixture("snapshot_input", source);
     request.spec.native_fragment = test::fixed_task_fragment(query, {{"snapshot_input", source}});
     request.spec.inputs = {{root/"input.parquet", 123}};
@@ -781,7 +781,7 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     require(parts.prefix + *parts.computation + parts.suffix == result,
             "replay parts must reconstruct the same Task");
     const auto schema = task.native_fragment->output_schema;
-    const TableDefinition definition({fixture.root / "read.parquet"}, schema);
+    const TableDefinition definition({fixture.root / "read.parquet"}, logical_scalar_schema(schema));
     const auto query = test::scan_query_fixture("structured_read", definition);
     auto reading = fixture.task;
     reading.native_fragment = test::fixed_task_fragment(query, {{"structured_read", definition}});
@@ -803,7 +803,7 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     boundary_fragment.output_schema.front().id = INT32_MAX;
     boundary.native_fragment = std::move(boundary_fragment);
     boundary.inputs.front().parquet_read_schema.clear();
-    boundary.table_output = TableOutput{0, boundary.native_fragment->output_schema, "/iceberg/data/operation"};
+    boundary.table_output = TableOutput{0, logical_scalar_schema(boundary.native_fragment->output_schema), "/iceberg/data/operation"};
     boundary.table_output->identity_partition_source = INT32_MAX;
     validate_task_spec(boundary);
     require(decode_task_spec(encode_task_spec(boundary)).table_output->identity_partition_source == INT32_MAX,
@@ -826,8 +826,8 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
         rejects([&] { validate_task_spec(s3); });
     }
     auto stored = boundary;
-    stored.table_output->storage_schema = stored.table_output->schema;
-    require(decode_task_spec(encode_task_spec(stored)).table_output->storage_schema == stored.table_output->schema,
+    stored.table_output->storage_schema = scalar_storage_schema(stored.table_output->schema);
+    require(decode_task_spec(encode_task_spec(stored)).table_output->storage_schema == scalar_storage_schema(stored.table_output->schema),
             "table storage Schema did not survive Task transport");
     require(protobuf::from_wire(protobuf::to_wire(stored)).table_output->storage_schema==stored.table_output->storage_schema,
             "table storage Schema did not survive typed Worker transport");
@@ -844,7 +844,7 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     wrong_storage.table_output->storage_schema.front().id = 1;
     rejects([&] { validate_task_spec(wrong_storage); });
     wrong_storage = stored;
-    wrong_storage.table_output->storage_schema.front().type = {TypeKind::Boolean};
+    wrong_storage.table_output->storage_schema.front().type = {StorageTypeId::Boolean};
     rejects([&] { validate_task_spec(wrong_storage); });
     auto high = boundary;
     high.table_output->schema.front().id = 0x80000000u;
@@ -943,7 +943,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     const auto &root = fixture.root;
     const auto &task = fixture.task;
     const auto seed = *task.native_fragment;
-    auto definition = TableDefinition({root/"region-input.parquet"},seed.output_schema);
+    auto definition = TableDefinition({root/"region-input.parquet"},logical_scalar_schema(seed.output_schema));
     const auto query = test::scan_query_fixture("region_input",definition);
     const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
     require(identity.sources.size() == 1, "region protocol fixture lost identity source");
@@ -1245,7 +1245,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto numbered = merge;
         numbered.format_version = 101;
         numbered.window = true;
-        numbered.output_schema = {{1, "__row_id", {TypeKind::BigInt}, false}};
+        numbered.output_schema = {{1, "__row_id", {StorageTypeId::BigInt}, false}};
         auto standalone = selected;
         standalone.native_fragment = numbered;
         rejects([&] { encode_task_spec(standalone); });
@@ -1395,12 +1395,12 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
             selected.native_fragment=region;sparse_roundtrip(selected);
             auto writing = selected;
-            writing.table_output = TableOutput{0, ordered.output_schema};
+            writing.table_output = TableOutput{0, logical_scalar_schema(ordered.output_schema)};
             if (kind == 0 || kind == 6) {
                 const auto wire = encode_task_spec(writing);
                 const auto decoded = decode_task_spec(wire);
                 require(encode_task_spec(decoded) == wire && required_task_protocol(decoded) == lemo::current_task_protocol &&
-                    decoded.table_output && decoded.table_output->schema == ordered.output_schema,
+                    decoded.table_output && decoded.table_output->schema == logical_scalar_schema(ordered.output_schema),
                     "internal ordered Inner Join write lost its capability or target schema");
                 writing.table_output->destination = "/table/data";
             }
@@ -1441,7 +1441,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto downgraded=encode_task_spec(selected);
         downgraded.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{decode_task_spec(downgraded);});
-        auto table=selected;table.table_output=TableOutput{0,empty.output_schema,"/iceberg/data/operation"};
+        auto table=selected;table.table_output=TableOutput{0,logical_scalar_schema(empty.output_schema),"/iceberg/data/operation"};
         rejects([&]{encode_task_spec(table);});
     }
     {
@@ -1822,10 +1822,10 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             "Task text/protobuf roundtrip changed codec lineage");
         auto old=task_wire;old.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old);});
-        DataType inner{TypeKind::InternalStruct};
-        inner.child_names = {"value"}; inner.children = {{TypeKind::UBigInt}};
-        DataType nested{TypeKind::InternalStruct};
-        nested.child_names = {"a\"b", "inner"}; nested.children = {{TypeKind::Uuid}, inner};
+        StorageType inner{StorageTypeId::InternalStruct};
+        inner.child_names = {"value"}; inner.children = {{StorageTypeId::UBigInt}};
+        StorageType nested{StorageTypeId::InternalStruct};
+        nested.child_names = {"a\"b", "inner"}; nested.children = {{StorageTypeId::Uuid}, inner};
         auto stored = codec;
         stored.output_schema.front().type = nested;
         stored.sources.front().schema.front().type = nested;
@@ -1841,7 +1841,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto old_storage = nested_wire;
         old_storage.replace(0,std::string("LEMO_TASK 3").size(),"LEMO_TASK 0");
         rejects([&]{(void)decode_task_spec(old_storage);});
-        rejects([&]{validate_schema(stored.output_schema);});
+        rejects([&]{validate_table_storage_schema(stored.output_schema);});
         auto invalid_storage = stored; invalid_storage.output_schema.front().type.child_names.pop_back();
         rejects([&]{(void)encode_native_task_fragment(invalid_storage);});
     }
@@ -2060,12 +2060,12 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     }
     for(bool codec:{false,true})for(auto role:{NativeRankRole::Local,NativeRankRole::Count,NativeRankRole::Prefix,NativeRankRole::Apply}) {
         auto ranked=identity;ranked.format_version=codec?48:47;ranked.state_codec=codec;ranked.output_lineage.clear();
-        const auto metadata=[](uint32_t width){Schema schema;for(uint32_t i=1;i<=width;++i)schema.push_back({i,"rank_meta_"+std::to_string(i),{},false});return schema;};
-        Schema data{{1,"value",{},true}};
+        const auto metadata=[](uint32_t width){StorageSchema schema;for(uint32_t i=1;i<=width;++i)schema.push_back({i,"rank_meta_"+std::to_string(i),{},false});return schema;};
+        StorageSchema data{{1,"value",{},true}};
         for(uint32_t i=0;i<4;++i)data.push_back({i+2,"rank_helper_"+std::to_string(i),{},false});
         const bool local=role==NativeRankRole::Local,prefix=role==NativeRankRole::Prefix,apply=role==NativeRankRole::Apply;
         ranked.rank=NativeRankContract{role,ranked.sources[0].port,0,1,{}, {},{{NativeRankKind::RowNumber,0}}};
-        ranked.sources[0].schema=prefix?metadata(3):local?Schema{data[0]}:data;
+        ranked.sources[0].schema=prefix?metadata(3):local?StorageSchema{data[0]}:data;
         ranked.output_schema=prefix?metadata(4):role==NativeRankRole::Count?metadata(3):data;
         if(apply) {
             ranked.sources.push_back({2,"rank-metadata",metadata(4)});ranked.rank->metadata_port=2;
@@ -2106,7 +2106,7 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
     for(const bool codec:{false,true})for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
         auto offset=identity;offset.format_version=codec?44:43;offset.output_lineage.clear();offset.state_codec=codec;
         const auto port=offset.sources[0].port;
-        const Schema metadata{{1,"partition",{},false},{2,"skip",{},false}};
+        const StorageSchema metadata{{1,"partition",{},false},{2,"skip",{},false}};
         offset.partitioning={role==NativeOffsetRole::Count?NativePartitionScope::RowLocal:
             role==NativeOffsetRole::Prefix?NativePartitionScope::Single:NativePartitionScope::MapPipeline,{}};
         offset.offset=NativeOffsetContract{role,4,port,0,{},{}};
@@ -2172,16 +2172,16 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         auto wrong=summary;wrong.range->role=NativeRangeRole::MergedBounds;
         rejects([&]{validate_native_task_fragment(wrong);});
         auto codec=summary;codec.format_version=33;codec.state_codec=true;
-        codec.sources.front().schema.front().type={TypeKind::Blob};
-        for(auto &column:codec.output_schema)column.type={TypeKind::Blob};
+        codec.sources.front().schema.front().type={StorageTypeId::Blob};
+        for(auto &column:codec.output_schema)column.type={StorageTypeId::Blob};
         sample_task.native_fragment=codec;
         const auto typed=encode_task_spec(sample_task);
         require(encode_task_spec(decode_task_spec(typed))==typed &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==typed,"typed Range protocol roundtrip");
         codec.format_version=19;rejects([&]{validate_native_task_fragment(codec);});
         auto sampled=summary;sampled.format_version=52;sampled.range->sampled=true;
-        sampled.output_schema[0].type={TypeKind::Blob};sampled.output_schema[0].name="sample";
-        sampled.output_schema[1].type={TypeKind::Double};sampled.output_schema[1].name="weight";
+        sampled.output_schema[0].type={StorageTypeId::Blob};sampled.output_schema[0].name="sample";
+        sampled.output_schema[1].type={StorageTypeId::Double};sampled.output_schema[1].name="weight";
         sample_task.native_fragment=sampled;
         require(native_task_validation_class(sampled)==63 && !task_protocol_compatible(sample_task, lemo::current_task_protocol + 1),
             "sampled Range accepted old Worker");
@@ -2223,8 +2223,8 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
         require(encode_task_spec(decode_task_spec(wire))==wire &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
         auto nested_groups = groups;
-        DataType group_type{TypeKind::InternalStruct};
-        group_type.child_names = {"key"}; group_type.children = {{TypeKind::BigInt}};
+        StorageType group_type{StorageTypeId::InternalStruct};
+        group_type.child_names = {"key"}; group_type.children = {{StorageTypeId::BigInt}};
         nested_groups.sources[0].schema[0].type = group_type;
         nested_groups.output_schema[0].type = group_type;
         const auto nested_region = make_native_region_base({{{1,nested_groups,{{1,0,1,{}}}}},{{0,1}}},nested_groups.sources)->fragment();
@@ -2711,7 +2711,7 @@ TEST(TaskProtocol, TaskRemoteAndResultWireLifecycle) {
 
 TEST(TaskProtocol, ScanKeyCapabilityNetwork) {
     TaskProtocolFixture fixture("scan-capability-network");
-    auto definition=TableDefinition({fixture.root/"region-input.parquet"},fixture.task.native_fragment->output_schema);
+    auto definition=TableDefinition({fixture.root/"region-input.parquet"},logical_scalar_schema(fixture.task.native_fragment->output_schema));
     const auto query=test::scan_query_fixture("region_input",definition);
     const auto identity=test::fixed_task_fragment(query,{{"region_input",definition}});
     auto scan=fixture.task;scan.native_fragment=identity;

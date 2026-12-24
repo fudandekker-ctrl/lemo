@@ -19,8 +19,8 @@ namespace {
 void require(bool ok,const char *message) {
     if(!ok)throw std::invalid_argument(std::string("native query values: ")+message);
 }
-void type(std::ostream &out,DataType type){out<<unsigned(type.kind)<<' '<<type.precision<<' '<<type.scale;}
-void schema(std::ostream &out,const Schema &schema) {
+void type(std::ostream &out,LogicalType type){out<<unsigned(type.kind)<<' '<<type.precision<<' '<<type.scale;}
+void schema(std::ostream &out,const LogicalSchema &schema) {
     out<<"schema "<<schema.size()<<'\n';
     for(const auto &field:schema){out<<"field "<<field.id<<' '<<std::quoted(field.name)<<' ';type(out,field.type);out<<' '<<field.nullable<<'\n';}
 }
@@ -44,9 +44,9 @@ struct Reader {
     uint32_t number(uint32_t max=UINT32_MAX){return wire_text::integer(token(),max);}
     uint32_t count(){auto n=number(10000);entries+=n;require(entries<=100000,"entry limit");return n;}
     std::string text(){auto result=wire_text::quoted(in);require(result.size()<=16384,"string limit");return result;}
-    DataType type(){DataType result{static_cast<TypeKind>(number(unsigned(TypeKind::Last))),number(38),number(38)};type_sql(result);return result;}
-    Schema schema(){
-        tag("schema");auto n=count();Schema result;
+    LogicalType type(){LogicalType result{static_cast<LogicalTypeId>(number(unsigned(LogicalTypeId::Last))),number(38),number(38)};type_sql(result);return result;}
+    LogicalSchema schema(){
+        tag("schema");auto n=count();LogicalSchema result;
         for(uint32_t i=0;i<n;++i){tag("field");auto id=number();auto name=text();auto t=type();bool nullable=number(1);result.push_back({id,name,t,nullable});}
         if(!result.empty())validate_schema(result);return result;
     }
@@ -310,7 +310,7 @@ void validate_native_composition(const NativeQuery &p) {
         for(const auto &subquery:b.subqueries){
             require(unsigned(subquery.kind)<=3 && subquery.query && subquery.query<id && p.native_blocks[subquery.query-1].parent==id,"native subquery identity/scope");
             const bool quantified=subquery.kind==NativeQuerySubqueryKind::Any || subquery.kind==NativeQuerySubqueryKind::All;
-            require(quantified==bool(subquery.test) && (!subquery.test || subquery.test->type==DataType{TypeKind::Boolean}),"native subquery predicate signature");
+            require(quantified==bool(subquery.test) && (!subquery.test || subquery.test->type==LogicalType{LogicalTypeId::Boolean}),"native subquery predicate signature");
             require(subquery.kind!=NativeQuerySubqueryKind::Scalar || p.native_blocks[subquery.query-1].output_schema.size()==1,"native scalar subquery width");
         }
         std::vector<unsigned> subquery_state(b.subqueries.size());
@@ -358,7 +358,7 @@ void validate_native_composition(const NativeQuery &p) {
         require((!b.limit_expression || !b.limit) && (!b.offset_expression || !b.offset),"native slice has two count authorities");
         require(b.has_slice || (!b.limit && !b.offset && !expression_slice),"native block slice context");
         require(b.offset<=INT64_MAX && (!b.limit || *b.limit<=INT64_MAX),"native block slice bounds");
-        std::vector<Schema> inputs;
+        std::vector<LogicalSchema> inputs;
         if(b.kind==NativeQueryKind::Select) {
             require(!b.left && !b.right && b.projections.size()==b.output_schema.size(),"native SELECT block shape");
             require(b.aggregation || (b.groups.empty() && !b.having),"native block aggregate context");
@@ -386,12 +386,12 @@ void validate_native_composition(const NativeQuery &p) {
                     require(!input.schema.empty() && !input.rows.empty() && input.rows.size()<=10000 && input.rows.size()*input.schema.size()<=10000,"native VALUES dimensions");
                     for(const auto &row:input.rows)require(row.size()==input.schema.size(),"native VALUES row width");
                     require(p.native_analysis_only || input.infer_numeric_columns.empty(),"unknown VALUES numeric columns require analysis");
-                    std::set<uint32_t> inferred;for(auto col:input.infer_numeric_columns)require(col<input.schema.size() && input.schema[col].type==DataType{TypeKind::Decimal,38,0} && inferred.insert(col).second,"native VALUES numeric hint index/type");
+                    std::set<uint32_t> inferred;for(auto col:input.infer_numeric_columns)require(col<input.schema.size() && input.schema[col].type==LogicalType{LogicalTypeId::Decimal,38,0} && inferred.insert(col).second,"native VALUES numeric hint index/type");
                 } else if(series){
                     const auto &g=*input.generator;const auto count=input.series_size();
                     require(input.schema.size()==count+size_t(g.ordinality),"native generator input schema width");
                     for(size_t i=0;i<count;++i)require(input.schema[i].type==input.series_at(i).type && input.schema[i].nullable==(count>1),"native generator value type/NULL padding schema");
-                    if(g.ordinality)require(input.schema[count].type==DataType{TypeKind::BigInt} && !input.schema[count].nullable,"native generator ordinality schema");
+                    if(g.ordinality)require(input.schema[count].type==LogicalType{LogicalTypeId::BigInt} && !input.schema[count].nullable,"native generator ordinality schema");
                 } else if(recursive) {
                     require(!input.schema.empty(),"native recursive input width");
                 } else if(input.source) {
@@ -464,11 +464,11 @@ void validate_native_composition(const NativeQuery &p) {
                     require(!count && e->integer>0 && uint64_t(e->integer)<=b.subqueries.size() && !e->relation_id && !e->column_id,"native subquery reference signature");
                     const auto &subquery=b.subqueries[e->integer-1];
                     require(!in_slice || (subquery.kind==NativeQuerySubqueryKind::Scalar && b.kind==NativeQueryKind::Select),"native slice requires a SELECT scalar subquery");
-                    const auto type=subquery.kind==NativeQuerySubqueryKind::Scalar?p.native_blocks[subquery.query-1].output_schema[0].type:DataType{TypeKind::Boolean};
+                    const auto type=subquery.kind==NativeQuerySubqueryKind::Scalar?p.native_blocks[subquery.query-1].output_schema[0].type:LogicalType{LogicalTypeId::Boolean};
                     require(e->type==type,"native subquery result signature");break;
                 }
                 if(e->name=="__lemo_native_analysis_numeric"){
-                    require((p.native_analysis_only || in_values) && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
+                    require((p.native_analysis_only || in_values) && e->type==LogicalType{LogicalTypeId::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==LogicalType{LogicalTypeId::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
                     validate_native_analysis_numeric(e->children[0]->name);break;
                 }
                 if(e->name=="__lemo_native_analysis_expression"){
@@ -479,11 +479,11 @@ void validate_native_composition(const NativeQuery &p) {
                     auto interned=observer_semantics.emplace(identity,uint32_t(e->integer));require(interned.second || interned.first->second==uint32_t(e->integer),"native analysis expression must use interned observer ID");break;
                 }
                 if(e->name=="__lemo_native_range_numeric"){
-                    require(allow_range_numeric && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty(),"native RANGE numeric metadata context/signature");
+                    require(allow_range_numeric && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer && e->type==LogicalType{LogicalTypeId::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==LogicalType{LogicalTypeId::Varchar} && e->children[0]->children.empty(),"native RANGE numeric metadata context/signature");
                     require(canonical_native_range_numeric(e->children[0]->name)==e->children[0]->name,"noncanonical RANGE numeric lexeme");break;
                 }
                 if(e->name=="__lemo_native_grouping") {
-                    require(aggregate && count>=1 && count<=31 && e->type==DataType{TypeKind::Integer},"native GROUPING scope/signature");
+                    require(aggregate && count>=1 && count<=31 && e->type==LogicalType{LogicalTypeId::Integer},"native GROUPING scope/signature");
                     aggregate=false;break;
                 }
                 if(e->name=="__lemo_native_aggregate") {
@@ -508,7 +508,7 @@ void validate_native_composition(const NativeQuery &p) {
         };
         const auto generator_check=[&](const NativeQueryGenerator &g,bool project_set,bool lateral=false){
             const bool row_arguments=project_set || lateral;
-            require(g.type==DataType{TypeKind::Integer} || g.type==DataType{TypeKind::BigInt},"native integer generator type");
+            require(g.type==LogicalType{LogicalTypeId::Integer} || g.type==LogicalType{LogicalTypeId::BigInt},"native integer generator type");
             size_t generator_entries=0;
             std::function<void(const Expression &,unsigned)> fixed=[&](const Expression &e,unsigned depth){
                 require(e && depth<64 && ++generator_entries<=100000,"native generator argument limits");using E=ExpressionKind;
@@ -518,7 +518,7 @@ void validate_native_composition(const NativeQuery &p) {
                 case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:
                 case E::Cast:break;
                 case E::Add:case E::Subtract:case E::Multiply:
-                    require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1] && e->children[0]->type.kind!=TypeKind::Boolean && e->children[1]->type.kind!=TypeKind::Boolean,"native generator arithmetic signature");break;
+                    require(e->type.kind!=LogicalTypeId::Boolean && e->children.size()==2 && e->children[0] && e->children[1] && e->children[0]->type.kind!=LogicalTypeId::Boolean && e->children[1]->type.kind!=LogicalTypeId::Boolean,"native generator arithmetic signature");break;
                 case E::Scalar:
                     if(e->name=="__lemo_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}
                     if(e->name=="__lemo_native_outer_ref"){require(row_arguments,"native fixed generator does not admit ancestor captures");break;}
@@ -541,8 +541,8 @@ void validate_native_composition(const NativeQuery &p) {
         for(const auto &input:b.inputs)if(input.kind==NativeQueryInputKind::Values){
             std::set<uint32_t> no_sources;in_values=true;for(const auto &row:input.rows)for(const auto &cell:row)check(cell,0,false,&no_sources);in_values=false;
         }
-        for(size_t i=0;i<b.joins.size();++i)if(b.joins[i].condition){check(b.joins[i].condition,0,false,&tree[i+1]);require(b.joins[i].condition->type.kind==TypeKind::Boolean,"native Join condition type");}
-        if(b.filter){check(b.filter,0,false,nullptr);require(b.filter->type.kind==TypeKind::Boolean,"native filter type");}
+        for(size_t i=0;i<b.joins.size();++i)if(b.joins[i].condition){check(b.joins[i].condition,0,false,&tree[i+1]);require(b.joins[i].condition->type.kind==LogicalTypeId::Boolean,"native Join condition type");}
+        if(b.filter){check(b.filter,0,false,nullptr);require(b.filter->type.kind==LogicalTypeId::Boolean,"native filter type");}
         allow_series=bool(b.project_set);series_phase=0;
         for(const auto &g:b.groups)check(g,0,false,nullptr);
         for(const auto &aggregate:b.aggregates) {
@@ -550,13 +550,13 @@ void validate_native_composition(const NativeQuery &p) {
             if(!compatible)native_aggregate_contract(aggregate.function,aggregate.arguments.size(),aggregate.distinct);
             type_sql(aggregate.type);
             if(aggregate.function=="count" || aggregate.function=="count_star" || aggregate.function=="regr_count")
-                require(aggregate.type==DataType{TypeKind::BigInt},"native aggregate count return type");
+                require(aggregate.type==LogicalType{LogicalTypeId::BigInt},"native aggregate count return type");
             if(aggregate.function=="bool_and" || aggregate.function=="bool_or")
-                require(aggregate.type==DataType{TypeKind::Boolean},"native boolean aggregate return type");
+                require(aggregate.type==LogicalType{LogicalTypeId::Boolean},"native boolean aggregate return type");
             for(const auto &arg:aggregate.arguments)check(arg,0,false,nullptr);
-            if(aggregate.filter){check(aggregate.filter,0,false,nullptr);require(aggregate.filter->type.kind==TypeKind::Boolean,"native aggregate filter type");}
+            if(aggregate.filter){check(aggregate.filter,0,false,nullptr);require(aggregate.filter->type.kind==LogicalTypeId::Boolean,"native aggregate filter type");}
         }
-        if(b.having){check(b.having,0,b.aggregation,nullptr);require(b.having->type.kind==TypeKind::Boolean,"native HAVING type");}
+        if(b.having){check(b.having,0,b.aggregation,nullptr);require(b.having->type.kind==LogicalTypeId::Boolean,"native HAVING type");}
         allow_series=bool(b.project_set);series_phase=1;
         for(const auto &window:b.windows) {
             const bool rank=window.function=="row_number" || window.function=="rank" || window.function=="dense_rank";
@@ -575,14 +575,14 @@ void validate_native_composition(const NativeQuery &p) {
                 require(!offsets || window.order.size()==1,"native RANGE offsets require one order key");
             }
             std::set<uint32_t> no_sources;
-            const auto numeric_offset=[&](const Expression &e){if(!e)return;allow_range_numeric=true;check(e,0,false,range?&no_sources:nullptr);allow_range_numeric=false;require(e->type.kind==TypeKind::Decimal || e->type.kind==TypeKind::Double || e->type.kind==TypeKind::Float || e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt,"native RANGE numeric type");};
+            const auto numeric_offset=[&](const Expression &e){if(!e)return;allow_range_numeric=true;check(e,0,false,range?&no_sources:nullptr);allow_range_numeric=false;require(e->type.kind==LogicalTypeId::Decimal || e->type.kind==LogicalTypeId::Double || e->type.kind==LogicalTypeId::Float || e->type.kind==LogicalTypeId::SmallInt || e->type.kind==LogicalTypeId::Integer || e->type.kind==LogicalTypeId::BigInt,"native RANGE numeric type");};
             numeric_offset(window.start_expression);numeric_offset(window.end_expression);
             std::function<void(const CalendarOffset &,unsigned)> calendar=[&](const CalendarOffset &v,unsigned depth){
                 require(depth<64 && ++entries<=100000 && v.operation<=6 && !v.infinity,"native calendar metadata limit/infinity");
                 const auto arity=v.operation==2 || v.operation==3?2u:v.operation>=4?1u:0u;
                 require(v.arguments.size()==arity && bool(v.factor)==(v.operation==5 || v.operation==6),"native calendar arity/factor");
                 require(!v.operation || (!v.months && !v.days && !v.micros),"native calendar nonliteral fields");
-                if(v.factor){allow_range_numeric=true;check(*v.factor,0,false,&no_sources);allow_range_numeric=false;require((*v.factor)->type==DataType{TypeKind::Double},"native calendar factor type");}
+                if(v.factor){allow_range_numeric=true;check(*v.factor,0,false,&no_sources);allow_range_numeric=false;require((*v.factor)->type==LogicalType{LogicalTypeId::Double},"native calendar factor type");}
                 for(const auto &child:v.arguments)calendar(child,depth+1);
             };
             if(window.start_calendar)calendar(*window.start_calendar,0);if(window.end_calendar)calendar(*window.end_calendar,0);
@@ -596,11 +596,11 @@ void validate_native_composition(const NativeQuery &p) {
             require((window.start==NativeWindowBoundary::Preceding || window.start==NativeWindowBoundary::Following) || !window.start_offset,"native unused starting offset");
             require((window.end==NativeWindowBoundary::Preceding || window.end==NativeWindowBoundary::Following) || !window.end_offset,"native unused ending offset");
 
-            if(rank || count)require(window.type==DataType{TypeKind::BigInt},"native ranking/count return type");
-            if(fractional)require(window.type==DataType{TypeKind::Double},"native fractional ranking return type");
-            if(window.function=="ntile")require(window.type==DataType{TypeKind::Integer},"native NTILE return type");
-            if(window.function=="bool_and" || window.function=="bool_or")require(window.type==DataType{TypeKind::Boolean},"native boolean window return type");
-            if(window.filter){check(window.filter,0,b.aggregation,nullptr);require(window.filter->type==DataType{TypeKind::Boolean},"native window filter type");}
+            if(rank || count)require(window.type==LogicalType{LogicalTypeId::BigInt},"native ranking/count return type");
+            if(fractional)require(window.type==LogicalType{LogicalTypeId::Double},"native fractional ranking return type");
+            if(window.function=="ntile")require(window.type==LogicalType{LogicalTypeId::Integer},"native NTILE return type");
+            if(window.function=="bool_and" || window.function=="bool_or")require(window.type==LogicalType{LogicalTypeId::Boolean},"native boolean window return type");
+            if(window.filter){check(window.filter,0,b.aggregation,nullptr);require(window.filter->type==LogicalType{LogicalTypeId::Boolean},"native window filter type");}
             for(const auto &arg:window.arguments)check(arg,0,b.aggregation,nullptr);
             for(const auto &key:window.partitions)check(key,0,b.aggregation,nullptr);
             for(const auto &key:window.order)check(key.expression,0,b.aggregation,nullptr);
@@ -611,7 +611,7 @@ void validate_native_composition(const NativeQuery &p) {
         allow_series=false;allow_windows=false;in_slice=true;
         std::set<uint32_t> count_sources;
         for(const auto &count:{b.limit_expression,b.offset_expression})if(count) {
-            require(count->type==DataType{TypeKind::BigInt},"native slice expression requires BIGINT");
+            require(count->type==LogicalType{LogicalTypeId::BigInt},"native slice expression requires BIGINT");
             check(count,0,false,&count_sources);
         }
         for(const auto &input:b.inputs)if(input.sample) {

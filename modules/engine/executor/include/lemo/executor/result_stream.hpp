@@ -10,7 +10,7 @@ class ParquetResultStream {
 public:
     // Deferred mode creates only the connection; publish the stream to its
     // cancellation owner before next() opens the file and starts the query.
-    ParquetResultStream(std::shared_ptr<DuckDBInstance> instance, const std::string &file, Schema schema,
+    ParquetResultStream(std::shared_ptr<DuckDBInstance> instance, const std::string &file, LogicalSchema schema,
                         ResultStreamStart start = ResultStreamStart::Immediate);
     ~ParquetResultStream();
     ParquetResultStream(const ParquetResultStream &) = delete;

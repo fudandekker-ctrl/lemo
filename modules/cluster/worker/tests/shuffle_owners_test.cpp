@@ -56,7 +56,7 @@ protected:
     ASSERT_NE(made, nullptr); root = made;
         task.spec.identity = {"query", 2, 1, 0}; task.files = {{{"127.0.0.1", 12345}, "block", 3, {}, {}, lemo::InputOrigin::ExchangeOutput}};
         task.input_sha256[0] = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        object.id = "object"; object.schema = {{1, "x", {lemo::TypeKind::Integer}, false}};
+        object.id = "object"; object.schema = {{1, "x", {lemo::StorageTypeId::Integer}, false}};
         object.blocks = {{0, {"query", 1, 0, 0}, "inc", 0, 0}}; object.version = lemo::broadcast_version(task, object);
     }
     void TearDown() override { if (!HasFailure()) fs::remove_all(root); }

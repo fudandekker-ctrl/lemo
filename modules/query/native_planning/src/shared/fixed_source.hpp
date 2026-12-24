@@ -10,5 +10,5 @@ const TableDefinition &require_fixed_native_source(const BoundRelation &,
 // schema is used only for the file_row_number helper collision qualification;
 // no SourceId/ValueId or distributed plan is invented here.
 std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &,
-    const Schema &physical_schema);
+    const LogicalSchema &physical_schema);
 } // namespace lemo::native_query_detail

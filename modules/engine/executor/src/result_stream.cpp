@@ -18,7 +18,7 @@ struct ParquetResultStream::Impl {
     std::shared_ptr<std::atomic<bool>> stopped=std::make_shared<std::atomic<bool>>(false);
     ~Impl() { chunk.reset();result.reset();duckdb_disconnect(&connection); }
 };
-ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instance,const std::string &file,Schema schema,
+ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instance,const std::string &file,LogicalSchema schema,
                                        ResultStreamStart start)
     : impl_(std::make_unique<Impl>()) {
     validate_schema(schema);if(!instance)throw std::invalid_argument("missing result database");

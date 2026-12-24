@@ -67,7 +67,7 @@ void publication_receipt_contract(const fs::path &path) {
 }
 static CatalogCommit initial_commit() {
     return {"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
-        {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
+        {{31, "key", {}, false}, {44, "price", {LogicalTypeId::Decimal, 18, 2}, true}}};
 }
 namespace {
 std::string catalog_test_program;
@@ -136,26 +136,26 @@ TEST_F(Catalog, DurableRevisionHistoryAndFreshProcess) {
         const auto path = root / "catalog.sqlite";
         CatalogStore store(path);
         CatalogCommit uuid{"uuid-create", "uuid-table", "uuid_values", 0, "s3://warehouse/uuid/1.json",
-            {{1,"value",{TypeKind::Uuid},true}}};
+            {{1,"value",{LogicalTypeId::Uuid},true}}};
         check(store.commit(uuid).schema==uuid.schema && CatalogStore(path).load("uuid_values").schema==uuid.schema,
             "UUID Catalog persistence lost type");
         CatalogCommit blob{"blob-create", "blob-table", "blob_values", 0, "s3://warehouse/blob/1.json",
-            {{1,"value",{TypeKind::Blob},true}}};
+            {{1,"value",{LogicalTypeId::Blob},true}}};
         check(store.commit(blob).schema==blob.schema && CatalogStore(path).load("blob_values").schema==blob.schema,
             "BLOB Catalog persistence lost type");
         CatalogCommit timestamp{"timestamp-create", "timestamp-table", "timestamp_values", 0, "s3://warehouse/timestamp/1.json",
-            {{1,"value",{TypeKind::Timestamp},true}}};
+            {{1,"value",{LogicalTypeId::Timestamp},true}}};
         check(store.commit(timestamp).schema==timestamp.schema && CatalogStore(path).load("timestamp_values").schema==timestamp.schema,
             "TIMESTAMP Catalog persistence lost type");
         CatalogCommit time{"time-create", "time-table", "time_values", 0, "s3://warehouse/time/1.json",
-            {{1,"value",{TypeKind::Time},true}}};
+            {{1,"value",{LogicalTypeId::Time},true}}};
         check(store.commit(time).schema==time.schema && CatalogStore(path).load("time_values").schema==time.schema,
             "TIME Catalog persistence lost type");
         CatalogCommit timestamptz{"timestamptz-create", "timestamptz-table", "timestamptz_values", 0, "s3://warehouse/timestamptz/1.json",
-            {{1,"value",{TypeKind::TimestampTz},true}}};
+            {{1,"value",{LogicalTypeId::TimestampTz},true}}};
         check(store.commit(timestamptz).schema==timestamptz.schema && CatalogStore(path).load("timestamptz_values").schema==timestamptz.schema,
             "TIMESTAMPTZ Catalog persistence lost type");
-        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
+        for(auto kind:{LogicalTypeId::TinyInt,LogicalTypeId::UTinyInt,LogicalTypeId::USmallInt,LogicalTypeId::UInteger,LogicalTypeId::UBigInt}){
             const auto name=type_sql({kind});CatalogCommit integer{"create-"+name,"table-"+name,name,0,"s3://warehouse/integer/1.json",{{1,"value",{kind},true}}};
             check(store.commit(integer).schema==integer.schema && CatalogStore(path).load(name).schema==integer.schema,"integer Catalog persistence lost type");
         }
@@ -378,7 +378,7 @@ int main(int argc, char **argv) {
             request.request_id = "after-restart";
             request.expected_revision = 2;
             request.metadata_uri = "s3://warehouse/table/metadata/3.json";
-            request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
+            request.schema.push_back({99, "description", {LogicalTypeId::Varchar}, true});
             reopened.commit(request);
             return 0;
         } catch (const std::exception &error) {

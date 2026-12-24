@@ -77,11 +77,11 @@ lemo::Endpoint bind_endpoint(const std::string &s) {
     return lemo::Endpoint::parse(s);
 }
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
-struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; bool sealed_empty=false; lemo::Schema empty_schema; };
+struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; bool sealed_empty=false; lemo::LogicalSchema empty_schema; };
 Status status(const lemo::Endpoint &coordinator,const std::string &id) {
     const auto value=lemo::ClusterClient(coordinator,3000).query_artifact(id);
     return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes(),value.sealed_empty(),
-        value.sealed_empty()?lemo::protobuf::from_wire(value.empty_result()).schema:lemo::Schema{}};
+        value.sealed_empty()?lemo::protobuf::from_wire(value.empty_result()).schema:lemo::LogicalSchema{}};
 }
 void download(const lemo::Endpoint &coordinator,const Status &s,const fs::path &destination) {
     require(s.state=="succeeded","query is "+s.state+": "+s.detail);

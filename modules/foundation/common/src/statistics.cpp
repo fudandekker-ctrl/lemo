@@ -22,7 +22,7 @@ const char *statistics_unavailable_name(StatisticsUnavailable value) noexcept {
     }
     return "unknown";
 }
-bool statistics_has_exact_range(const ColumnStatistics &column, DataType expected_type) {
+bool statistics_has_exact_range(const ColumnStatistics &column, LogicalType expected_type) {
     const auto &proof = column.range_evidence;
     return column.type == expected_type && column.range_exact && column.minimum && column.maximum &&
         proof.unavailable == StatisticsUnavailable::None &&
@@ -30,9 +30,9 @@ bool statistics_has_exact_range(const ColumnStatistics &column, DataType expecte
          proof.origin == StatisticsOrigin::Derived) &&
         statistics_valid_range(expected_type, *column.minimum, *column.maximum);
 }
-bool statistics_has_exact_decimal_range(const ColumnStatistics &column, DataType expected_type) {
+bool statistics_has_exact_decimal_range(const ColumnStatistics &column, LogicalType expected_type) {
     const auto &proof = column.range_evidence;
-    if (expected_type.kind != TypeKind::Decimal || expected_type.precision == 0 || expected_type.precision > 38 ||
+    if (expected_type.kind != LogicalTypeId::Decimal || expected_type.precision == 0 || expected_type.precision > 38 ||
         expected_type.scale > expected_type.precision || column.type != expected_type ||
         !column.range_exact || !column.decimal_range || proof.unavailable != StatisticsUnavailable::None ||
         (proof.origin != StatisticsOrigin::ParquetFooter && proof.origin != StatisticsOrigin::FullScan &&
@@ -49,7 +49,7 @@ Ndv Ndv::unknown(StatisticsOrigin origin, StatisticsUnavailable reason) {
     return {NdvKind::Unknown, {origin, reason}, std::nullopt};
 }
 
-Ndv Ndv::source(const TableStatistics &input, const ColumnField &field) {
+Ndv Ndv::source(const TableStatistics &input, const LogicalField &field) {
     using Why = StatisticsUnavailable;
     const auto found = input.columns.find(field.id);
     if (found == input.columns.end()) {
@@ -137,7 +137,7 @@ ColumnStatistics combine_columns(const ColumnStatistics &left,const ColumnStatis
             (right.minimum ? statistics_has_exact_range(right, right.type) : statistics_value_known(right.null_evidence));
         result.range_evidence=evidence(StatisticsOrigin::Derived,result.minimum?StatisticsUnavailable::None:StatisticsUnavailable::NoNonNullValues);
     }
-    if (left.type.kind == TypeKind::Decimal) {
+    if (left.type.kind == LogicalTypeId::Decimal) {
         const bool left_exact = statistics_has_exact_decimal_range(left, left.type);
         const bool right_exact = statistics_has_exact_decimal_range(right, right.type);
         const auto all_null = [](const ColumnStatistics &column, bool counted) {

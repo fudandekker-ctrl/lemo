@@ -46,10 +46,10 @@ d::unique_ptr<d::Expression> bind_columns(d::unique_ptr<d::Expression> expressio
     });
     return expression;
 }
-Schema metric_storage_schema(const d::vector<d::LogicalType> &types) {
+StorageSchema metric_storage_schema(const d::vector<d::LogicalType> &types) {
     d::vector<d::LogicalType> storage;
     storage.reserve(types.size());
-    for (const auto &type : types) storage.push_back(native_boundary_storage_type(type));
+    for (const auto &type : types) storage.push_back(native_boundary_vector_type(type));
     return native_intermediate_schema(storage);
 }
 NativeTaskSource source_for(const e::SparkPlan::Attributes &attributes, const std::string &identity, uint32_t port,
@@ -65,7 +65,7 @@ NativeTaskSource source_for(const e::SparkPlan::Attributes &attributes, const st
     return {port, identity, std::move(schema)};
 }
 std::shared_ptr<const TaskComputationBase> freeze(d::Connection &connection, d::unique_ptr<d::LogicalOperator> root,
-        const NativeTaskSource &source, const Schema *state_output = nullptr) {
+        const NativeTaskSource &source, const StorageSchema *state_output = nullptr) {
     NativeLogicalPlan plan; plan.root = std::move(root); plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     // The update and merge programs have one state layout. Finalization still
     // checks each serialized plan's width and types against that layout.

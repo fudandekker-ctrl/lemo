@@ -20,7 +20,7 @@ lemo::MetadataRewritePreview preview() {
     lemo::MetadataRewritePreview value;
     value.base.table = {"cat", "ns", "orders"}; value.base.table_id = "table-id";
     value.base.metadata = "metadata/v1"; value.base.revision = 7;
-    value.base.schema = {{42, "id", {lemo::TypeKind::BigInt}, false}};
+    value.base.schema = {{42, "id", {lemo::LogicalTypeId::BigInt}, false}};
     value.files = {{"data/a", 32, 4}, {"data/b", 64, 8}};
     return value;
 }

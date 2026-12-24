@@ -66,7 +66,7 @@ bool matches_default_output(const ComputationOutput &output, const NativeBatchPl
 } // namespace
 ComputationDescription describe_computations(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
         const InputAnalysis &inputs, p::PlanIdentity identity, p::SessionId session,
-        const std::optional<Schema> &storage_output_schema, bool private_wide_integer_result) {
+        const std::optional<StorageSchema> &storage_output_schema, bool private_wide_integer_result) {
     ComputationDescription descriptions;
     const auto &lineage = inputs.lineage;
     const auto &keyed_sort_inputs = inputs.keyed_sort_inputs;
@@ -239,7 +239,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool local_after_cutoff=range_value_body || (collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
-            prepare_native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
+            prepare_native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<StorageSchema>{}));
         layout->validate(*region.root,layout->storage_schema());
         const bool actual_phase_layout=topk_body || (shuffle && shuffle->take_ordered_origin());
         require((layout->owner() ? &*layout->owner() : nullptr)==(region.root ? &*region.root : nullptr) &&
@@ -517,7 +517,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)) || keyed_outputs.count((region.root ? &*region.root : nullptr));
         std::map<p::OutputRef,p::PhysicalOutput> external_outputs;
         const auto add_input=[&](uint32_t port,p::OutputRef producer,const p::PhysicalOutput &external,
-                const Schema &schema,p::ConsumptionDomain domain) {
+                const StorageSchema &schema,p::ConsumptionDomain domain) {
             p::InputPort input;input.port=port;input.producer=producer;input.columns=external.columns;input.domain=domain;
             for(size_t i=0;i<input.columns.size();++i) input.bindings.push_back({uint32_t(i),uint32_t(i),input.columns[i].value});
             description.inputs.push_back(input);
@@ -539,7 +539,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             require(maps.layout->owner()==ntile_reader->parent() && maps.schema==ntile_reader->input_schema() &&
                 width==actual->child()->output().size() && result_columns.size()==width+tiles.size(),
                 "Global NTILE changed the actual Range or result layout");
-            const auto metadata_columns=[&](const Schema &schema) {
+            const auto metadata_columns=[&](const StorageSchema &schema) {
                 p::Columns result;
                 for (const auto &field:schema)
                     result.push_back({p::ValueId(next_value++),field.name,duckdb::LogicalType::BIGINT,
@@ -563,7 +563,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     selected.output_schema=maps.schema;
                     for (size_t i=width;i<node.outputs.front().columns.size();++i)
                         selected.output_schema.push_back({uint32_t(i+1),node.outputs.front().columns[i].name,
-                            {TypeKind::BigInt},false});
+                            {StorageTypeId::BigInt},false});
                     validate_storage_schema(selected.output_schema);
                 }
                 for (size_t i=0;i<parents.size();++i) {
@@ -608,7 +608,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 return part;
             };
             auto local_columns=maps.output.columns;
-            const DataType bigint{TypeKind::BigInt};
+            const StorageType bigint{StorageTypeId::BigInt};
             const auto hidden=metadata_columns({{1,"__rank_row",bigint,false},{2,"__rank_value",bigint,false},
                 {3,"__rank_dense",bigint,false},{4,"__rank_peer_end",bigint,false}});
             local_columns.insert(local_columns.end(),hidden.begin(),hidden.end());

@@ -5,11 +5,12 @@
 namespace {
 using namespace lemo;
 namespace codec = lemo::protobuf;
+const LogicalSchema amount_schema{{9, "amount", {LogicalTypeId::Decimal, 18, 3}, true}};
 MetadataWrite write() {
     MetadataWrite value;
     value.table = {"warehouse", "analytics", "orders"}; value.operation = "op"; value.query = "query";
     value.table_id = "table-id"; value.base_metadata = "/metadata/base"; value.schema_id = 7;
-    value.schema = {{9, "amount", {TypeKind::Decimal, 18, 3}, true}};
+    value.schema = amount_schema;
     return value;
 }
 wire::MetadataWrite wire_write() {
@@ -30,6 +31,25 @@ void validation(Action action) {
     try { action(); FAIL() << "expected metadata validation"; }
     catch (const MetadataError &error) { EXPECT_EQ(error.code, MetadataErrorCode::Validation); }
 }
+TEST(MetadataWire, WritePreservesDecimalParametersAndRejectsInternalTaskLists) {
+    const auto encoded = codec::to_wire(write());
+    ASSERT_EQ(encoded.schema_size(), 1);
+    const auto &field = encoded.schema(0);
+    EXPECT_EQ(field.id(), 9u);
+    EXPECT_EQ(field.name(), "amount");
+    EXPECT_TRUE(field.nullable());
+    EXPECT_EQ(field.type().kind(), wire::TYPEKIND_DECIMAL);
+    EXPECT_EQ(field.type().precision(), 18u);
+    EXPECT_EQ(field.type().scale(), 3u);
+    auto message = wire_write();
+    EXPECT_EQ(codec::from_wire(message).schema, amount_schema);
+    auto *type = message.mutable_schema(0)->mutable_type();
+    type->Clear();
+    type->set_kind(wire::TYPEKIND_INTERNAL_LIST);
+    type->add_children()->set_kind(wire::TYPEKIND_BIGINT);
+    EXPECT_THROW(codec::from_wire(message), std::invalid_argument);
+}
+
 TEST(MetadataWire, CatalogAndNamespacePreserveAllIndependentFields) {
     MetadataCatalog catalog{"id", "name", "iceberg", "s3://warehouse", 4294967301LL, false};
     const auto encoded = codec::to_wire(catalog);
@@ -52,7 +72,7 @@ TEST(MetadataWire, TableInfoKeepsDistinctIdentityRevisionSnapshotAndSchemaCoordi
     MetadataTableInfo value;
     value.table = {"catalog", "ns", "name"}; value.table_id = "id"; value.format = "iceberg"; value.ownership = "managed";
     value.metadata = "/metadata"; value.location = "/data"; value.revision = 4294967301LL; value.snapshot = 8294967301LL;
-    value.schema_id = 19; value.schema = write().schema;
+    value.schema_id = 19; value.schema = amount_schema;
     const auto encoded = codec::to_wire(value);
     EXPECT_EQ(encoded.table().catalog(), "catalog"); EXPECT_EQ(encoded.table().ns(), "ns"); EXPECT_EQ(encoded.table().name(), "name");
     EXPECT_EQ(encoded.table_id(), "id"); EXPECT_EQ(encoded.format(), "iceberg"); EXPECT_EQ(encoded.ownership(), "managed");
@@ -67,7 +87,66 @@ TEST(MetadataWire, TableInfoKeepsDistinctIdentityRevisionSnapshotAndSchemaCoordi
     EXPECT_EQ(output.table.catalog, "catalog"); EXPECT_EQ(output.table.ns, "ns"); EXPECT_EQ(output.table.name, "name");
     EXPECT_EQ(output.table_id, "id"); EXPECT_EQ(output.format, "iceberg"); EXPECT_EQ(output.ownership, "managed");
     EXPECT_EQ(output.metadata, "/metadata"); EXPECT_EQ(output.location, "/data"); EXPECT_EQ(output.revision, 4294967301LL);
-    EXPECT_EQ(output.snapshot, 8294967301LL); EXPECT_EQ(output.schema_id, 19); EXPECT_EQ(output.schema, write().schema);
+    EXPECT_EQ(output.snapshot, 8294967301LL); EXPECT_EQ(output.schema_id, 19); EXPECT_EQ(output.schema, amount_schema);
+}
+TEST(MetadataWire, ReadKeepsPinnedTimeCarrierAndRejectsTaskOnlyLists) {
+    wire::MetadataRead input;
+    auto *field = input.add_schema();
+    field->set_id(17);
+    field->set_name("time_of_day");
+    field->set_nullable(false);
+    field->mutable_type()->set_kind(wire::TYPEKIND_TIME);
+    *input.add_storage_schema() = *field;
+    input.mutable_storage_schema(0)->mutable_type()->set_kind(wire::TYPEKIND_BIGINT);
+    const auto read = codec::from_wire(input);
+    EXPECT_EQ(read.schema, (LogicalSchema{{17, "time_of_day", {LogicalTypeId::Time}, false}}));
+    EXPECT_EQ(read.storage_schema, (StorageSchema{{17, "time_of_day", {StorageTypeId::BigInt}, false}}));
+    const auto encoded = codec::to_wire(read);
+    ASSERT_EQ(encoded.schema_size(), 1);
+    ASSERT_EQ(encoded.storage_schema_size(), 1);
+    EXPECT_EQ(encoded.schema(0).type().kind(), wire::TYPEKIND_TIME);
+    EXPECT_EQ(encoded.storage_schema(0).type().kind(), wire::TYPEKIND_BIGINT);
+
+    auto *type = input.mutable_storage_schema(0)->mutable_type();
+    type->set_kind(wire::TYPEKIND_INTERNAL_LIST);
+    type->add_children()->set_kind(wire::TYPEKIND_BIGINT);
+    EXPECT_THROW(codec::from_wire(input), std::invalid_argument);
+    *input.mutable_schema(0) = input.storage_schema(0);
+    input.clear_storage_schema();
+    EXPECT_THROW(codec::from_wire(input), std::invalid_argument);
+}
+TEST(MetadataWire, PinnedLayoutsRejectSwappedIdsAndIncompatibleCarriers) {
+    const auto check_layout = [](auto message) {
+        for (const auto &column : {std::pair{9, "left"}, std::pair{42, "right"}}) {
+            auto *field = message.add_schema();
+            field->set_id(column.first);
+            field->set_name(column.second);
+            field->set_nullable(true);
+            field->mutable_type()->set_kind(wire::TYPEKIND_BIGINT);
+        }
+        EXPECT_NO_THROW(codec::from_wire(message));
+        *message.mutable_storage_schema() = message.schema();
+        EXPECT_NO_THROW(codec::from_wire(message));
+        for (int mode = 0; mode < 5; ++mode) {
+            SCOPED_TRACE(mode);
+            auto bad = message;
+            auto *first = bad.mutable_storage_schema(0);
+            if (mode == 0) {
+                first->set_id(42);
+                bad.mutable_storage_schema(1)->set_id(9);
+            }
+            if (mode == 1) first->set_name("renamed");
+            if (mode == 2) first->set_nullable(false);
+            if (mode == 3) first->mutable_type()->set_kind(wire::TYPEKIND_TIME);
+            if (mode == 4) bad.mutable_storage_schema()->RemoveLast();
+            EXPECT_THROW(codec::from_wire(bad), std::invalid_argument);
+        }
+        auto bad = codec::from_wire(message);
+        bad.storage_schema[0].type = {StorageTypeId::Integer};
+        EXPECT_THROW(codec::to_wire(bad), std::invalid_argument);
+    };
+    check_layout(wire::MetadataTableInfo{});
+    check_layout(wire::MetadataRead{});
 }
 TEST(MetadataWire, LayoutAndDescriptionsKeepHistoricalSpecsAndCapabilitiesInOrder) {
     MetadataLayout layout{8, {{8, {{9, 1001, "day", "day"}}}, {2, {{3, 1002, "bucket", "bucket[32]"}}}}};
@@ -101,7 +180,7 @@ TEST(MetadataWire, LayoutAndDescriptionsKeepHistoricalSpecsAndCapabilitiesInOrde
 TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdentity) {
     MetadataRead value; value.table = {"catalog", "ns", "table"}; value.transaction_id = "tx"; value.table_id = "id";
     value.metadata = "/metadata"; value.snapshot = 4294967301LL; value.revision = 4294967302LL; value.schema_id = 7;
-    value.schema = write().schema; value.files = {"/z", "/a", "/z"}; value.pinned_iceberg_uuid = "pinned-uuid";
+    value.schema = amount_schema; value.files = {"/z", "/a", "/z"}; value.pinned_iceberg_uuid = "pinned-uuid";
     EXPECT_FALSE(codec::to_wire(value).has_deleted_rows());
     for (auto count : {uint64_t{0}, std::numeric_limits<uint64_t>::max()}) {
         value.deleted_rows = count; const auto encoded = codec::to_wire(value);
@@ -111,7 +190,7 @@ TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdenti
         ASSERT_EQ(encoded.files_size(), 3); EXPECT_EQ(encoded.files(0), "/z"); EXPECT_EQ(encoded.files(1), "/a"); EXPECT_EQ(encoded.files(2), "/z");
         wire::MetadataRead input; input.set_deleted_rows(count); input.set_pinned_iceberg_uuid("pin"); input.set_transaction_id("reply-tx"); input.set_table_id("reply-id"); input.set_metadata("/reply"); input.set_snapshot(23); input.set_revision(31); input.set_schema_id(9); input.add_files("/b"); input.add_files("/a"); *input.add_schema() = wire_write().schema(0);
         const auto output = codec::from_wire(input);
-        EXPECT_EQ(output.deleted_rows, count); EXPECT_EQ(output.pinned_iceberg_uuid, "pin"); EXPECT_EQ(output.transaction_id, "reply-tx"); EXPECT_EQ(output.table_id, "reply-id"); EXPECT_EQ(output.metadata, "/reply"); EXPECT_EQ(output.snapshot, 23); EXPECT_EQ(output.revision, 31); EXPECT_EQ(output.schema_id, 9); EXPECT_EQ(output.schema, write().schema); EXPECT_EQ(output.files, (std::vector<std::string>{"/b", "/a"}));
+        EXPECT_EQ(output.deleted_rows, count); EXPECT_EQ(output.pinned_iceberg_uuid, "pin"); EXPECT_EQ(output.transaction_id, "reply-tx"); EXPECT_EQ(output.table_id, "reply-id"); EXPECT_EQ(output.metadata, "/reply"); EXPECT_EQ(output.snapshot, 23); EXPECT_EQ(output.revision, 31); EXPECT_EQ(output.schema_id, 9); EXPECT_EQ(output.schema, amount_schema); EXPECT_EQ(output.files, (std::vector<std::string>{"/b", "/a"}));
     }
     EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).deleted_rows);
 }

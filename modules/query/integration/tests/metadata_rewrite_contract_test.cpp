@@ -24,8 +24,10 @@ TEST(MetadataRewriteContract, PreviewOwnsExactSnapshotPartitionAndSelectedFileOr
     lemo::MetadataRewritePreview preview;
     preview.base.table_id="orders-id"; preview.base.revision=7; preview.base.snapshot=11;
     preview.base.metadata="/metadata/v7.json";
-    preview.base.schema={{3,"key",{lemo::TypeKind::BigInt},false},
-        {8,"payload",{lemo::TypeKind::Varchar},true}};
+    preview.base.schema={{3,"key",{lemo::LogicalTypeId::BigInt},false},
+        {8,"payload",{lemo::LogicalTypeId::Varchar},true}};
+    const lemo::LogicalSchema expected{{3, "key", {lemo::LogicalTypeId::BigInt}, false},
+                                {8, "payload", {lemo::LogicalTypeId::Varchar}, true}};
     preview.base.files={"/data/unselected.parquet"};
     preview.files={{"/data/b.parquet",20,2},{"/data/a.parquet",10,1}};
     for (auto partition : std::vector<std::optional<int64_t>>{{},-3}) {
@@ -33,21 +35,21 @@ TEST(MetadataRewriteContract, PreviewOwnsExactSnapshotPartitionAndSelectedFileOr
         auto statement=lemo::make_metadata_rewrite_statement("orders",preview);
         ASSERT_TRUE(statement.insert_target);
         const auto &target=*statement.insert_target;
-        EXPECT_EQ(target.source_name,"orders"); EXPECT_EQ(target.source_schema,preview.base.schema);
+        EXPECT_EQ(target.source_name,"orders"); EXPECT_EQ(target.source_schema,expected);
         ASSERT_TRUE(target.snapshot);
         EXPECT_EQ(target.snapshot->table_id,preview.base.table_id);
         EXPECT_EQ(target.snapshot->catalog_revision,7); EXPECT_EQ(target.snapshot->snapshot_id,11);
         EXPECT_EQ(target.snapshot->metadata_uri,"/metadata/v7.json");
         EXPECT_EQ(statement.rewrite_partition,partition);
         EXPECT_EQ(statement.rewrite_files,(std::vector<std::string>{"/data/b.parquet","/data/a.parquet"}));
-        EXPECT_EQ(lemo::statement_query_schema(statement.query),preview.base.schema);
+        EXPECT_EQ(lemo::statement_query_schema(statement.query),expected);
         const auto wire=lemo::encode_statement(statement);
         EXPECT_EQ(lemo::encode_statement(lemo::decode_statement(wire)),wire);
         EXPECT_TRUE(statement.overwrite_partitions.empty()); EXPECT_FALSE(statement.cow_delete);
         EXPECT_FALSE(statement.cow_update); EXPECT_FALSE(statement.overwrite_scope);
         auto saved=preview;
         preview.base.schema.clear(); preview.files.clear(); preview.base.table_id="changed";
-        EXPECT_EQ(statement.insert_target->source_schema,saved.base.schema);
+        EXPECT_EQ(statement.insert_target->source_schema,expected);
         EXPECT_EQ(statement.insert_target->snapshot->table_id,saved.base.table_id);
         EXPECT_EQ(statement.rewrite_files,(std::vector<std::string>{"/data/b.parquet","/data/a.parquet"}));
         preview=std::move(saved);

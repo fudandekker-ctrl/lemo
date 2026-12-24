@@ -11,7 +11,7 @@ struct NdvIdentity {
     std::string revision;
     std::string coverage;
     uint32_t field_id = 0;
-    DataType type;
+    LogicalType type;
     std::string algorithm;
     std::string version;
 };
@@ -32,7 +32,7 @@ inline bool statistics_value_known(StatisticsEvidence evidence) {
 // Keep approximate values outside ColumnStatistics and its fact-only consumers.
 class Ndv {
 public:
-    static Ndv source(const TableStatistics &input, const ColumnField &field);
+    static Ndv source(const TableStatistics &input, const LogicalField &field);
     static Ndv estimate(const NdvEstimate &candidate, const NdvIdentity &expected,
                         uint64_t rows, uint64_t nulls);
 

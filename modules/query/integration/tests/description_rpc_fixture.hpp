@@ -43,7 +43,7 @@ public:
     Endpoint endpoint;
     std::atomic<unsigned> catalogs{0}, currents{0}, versions{0};
     std::atomic<bool> wrong_identity{false};
-    const Schema schema{{1, "value", {TypeKind::BigInt}, true}};
+    const LogicalSchema schema{{1, "value", {LogicalTypeId::BigInt}, true}};
     grpc::Status DescribeCatalog(grpc::ServerContext *, const wire::MetadataName *request,
                                  wire::MetadataCatalogDescription *reply) override {
         ++catalogs;

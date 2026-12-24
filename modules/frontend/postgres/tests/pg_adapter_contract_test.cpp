@@ -22,8 +22,8 @@ struct QueryFixture {
 
 TEST(PgAdapterContract, BindingIdentityAndFieldBounds) {
     lemo::SourceBinding source{"catalog.ns.orders",
-        {{9, "id", {lemo::TypeKind::Integer}, false},
-         {42, "amount", {lemo::TypeKind::Decimal, 12, 3}, true}},
+        {{9, "id", {lemo::LogicalTypeId::Integer}, false},
+         {42, "amount", {lemo::LogicalTypeId::Decimal, 12, 3}, true}},
         lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
     const auto wire = lemo::encode_source_binding(source);
     LemoPgError error{};
@@ -36,7 +36,7 @@ TEST(PgAdapterContract, BindingIdentityAndFieldBounds) {
     ASSERT_EQ(lemo_pg_field(plan.get(), 1, &field), 1);
     EXPECT_EQ(field.id, 42u);
     EXPECT_STREQ(field.name, "amount");
-    EXPECT_EQ(field.type, unsigned(lemo::TypeKind::Decimal));
+    EXPECT_EQ(field.type, unsigned(lemo::LogicalTypeId::Decimal));
     EXPECT_EQ(field.precision, 12u);
     EXPECT_EQ(field.scale, 3u);
     EXPECT_TRUE(field.nullable);
@@ -60,9 +60,9 @@ TEST(PgAdapterContract, BindingIdentityAndFieldBounds) {
 
 TEST(PgAdapterContract, AnalysisCountsTypesAndOutputBounds) {
     lemo::NativeAnalysisResult result{
-        {{"amount", {0, "DECIMAL(12,3)", lemo::DataType{lemo::TypeKind::Decimal, 12, 3}}},
+        {{"amount", {0, "DECIMAL(12,3)", lemo::LogicalType{lemo::LogicalTypeId::Decimal, 12, 3}}},
          {"opaque", {0, "HUGEINT", {}}}},
-        {{7, "HUGEINT", {}}, {11, "BOOLEAN", lemo::DataType{lemo::TypeKind::Boolean}}}};
+        {{7, "HUGEINT", {}}, {11, "BOOLEAN", lemo::LogicalType{lemo::LogicalTypeId::Boolean}}}};
     const auto wire = lemo::encode_native_analysis_result(result);
     LemoPgError error{};
     Analysis analysis(lemo_pg_native_analysis_result(wire.c_str(), &error), lemo_pg_native_analysis_result_free);
@@ -88,7 +88,7 @@ TEST(PgAdapterContract, AnalysisCountsTypesAndOutputBounds) {
     EXPECT_EQ(field.scale, 0u);
     ASSERT_EQ(lemo_pg_native_analysis_expression(analysis.get(), 1, &field, &kernel, &public_type), 1);
     EXPECT_EQ(field.id, 11u);
-    EXPECT_EQ(field.type, unsigned(lemo::TypeKind::Boolean));
+    EXPECT_EQ(field.type, unsigned(lemo::LogicalTypeId::Boolean));
     EXPECT_STREQ(field.name, "");
     EXPECT_EQ(public_type, 1);
     ASSERT_EQ(lemo_pg_native_analysis_expression(analysis.get(), 0, &field, &kernel, &public_type), 1);
@@ -135,27 +135,27 @@ TEST(PgAdapterContract, WireLimitsRejectAndRecover) {
 TEST(PgAdapterContract, DeleteAndUpdatePreserveStableFieldIdentity) {
     LemoPgError error{};
     const lemo::SourceBinding target{"orders",
-        {{42, "id", {lemo::TypeKind::BigInt}, false},
-         {99, "value", {lemo::TypeKind::BigInt}, true}},
+        {{42, "id", {lemo::LogicalTypeId::BigInt}, false},
+         {99, "value", {lemo::LogicalTypeId::BigInt}, true}},
         lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
     const auto source = lemo::encode_source_binding(target);
     for (int updating : {0, 1}) {
         auto query = lemo::rewrite_files_query(target);
         auto &block = query.native_blocks.front();
-        lemo::BoundExpression predicate{lemo::ExpressionKind::Compare, {lemo::TypeKind::Boolean}, true};
+        lemo::BoundExpression predicate{lemo::ExpressionKind::Compare, {lemo::LogicalTypeId::Boolean}, true};
         predicate.name = "=";
         predicate.children = {block.projections[0].expression, lemo::integer_expression(-7)};
         const auto match = std::make_shared<const lemo::BoundExpression>(predicate);
         if (updating) {
-            lemo::BoundExpression assignment{lemo::ExpressionKind::Case, {lemo::TypeKind::BigInt}, true};
+            lemo::BoundExpression assignment{lemo::ExpressionKind::Case, {lemo::LogicalTypeId::BigInt}, true};
             assignment.children = {match, lemo::integer_expression(9), block.projections[1].expression};
             block.projections[1].expression = std::make_shared<const lemo::BoundExpression>(assignment);
             block.projections.push_back({"match", match});
-            block.output_schema.push_back({100, "match", {lemo::TypeKind::Boolean}, false});
+            block.output_schema.push_back({100, "match", {lemo::LogicalTypeId::Boolean}, false});
         } else {
-            lemo::BoundExpression truth{lemo::ExpressionKind::BooleanLiteral, {lemo::TypeKind::Boolean}, false};
+            lemo::BoundExpression truth{lemo::ExpressionKind::BooleanLiteral, {lemo::LogicalTypeId::Boolean}, false};
             truth.integer = 1;
-            lemo::BoundExpression keep{lemo::ExpressionKind::Scalar, {lemo::TypeKind::Boolean}, false};
+            lemo::BoundExpression keep{lemo::ExpressionKind::Scalar, {lemo::LogicalTypeId::Boolean}, false};
             keep.name = "distinct_from";
             keep.children = {match, std::make_shared<const lemo::BoundExpression>(truth)};
             block.filter = std::make_shared<const lemo::BoundExpression>(keep);
@@ -181,7 +181,7 @@ TEST(PgAdapterContract, DeleteAndUpdatePreserveStableFieldIdentity) {
 }
 TEST(PgAdapterContract, InsertPartitionModesAndDecodedResultSchema) {
     const lemo::SourceBinding target{"orders",
-        {{42, "id", {lemo::TypeKind::BigInt}, false}},
+        {{42, "id", {lemo::LogicalTypeId::BigInt}, false}},
         lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
     const auto source = lemo::encode_source_binding(target);
     const auto query = lemo::encode_native_query(lemo::rewrite_files_query(target));

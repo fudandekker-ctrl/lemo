@@ -198,13 +198,13 @@ public:
             if (statistics_has_exact_range(column, field.type)) {
                 const auto type = decode_duckdb_type(field.type);
                 const auto endpoint = [&](int64_t value) {
-                    return field.type.kind == TypeKind::Date ?
+                    return field.type.kind == LogicalTypeId::Date ?
                         duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(value))) :
                         duckdb::Value::Numeric(type, value);
                 };
                 report.min = endpoint(*column.minimum); report.max = endpoint(*column.maximum);
             }
-            if ((field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) &&
+            if ((field.type.kind == LogicalTypeId::Varchar || field.type.kind == LogicalTypeId::Blob) &&
                     column.average_width && *column.average_width >= 0 && statistics_value_known(column.width_evidence)) {
                 const auto width = std::ceil(*column.average_width);
                 if (std::isfinite(width) && width >= 0 && width < double(std::numeric_limits<int64_t>::max()))
@@ -221,7 +221,7 @@ public:
         visitor->Trace(selected_batch_);
     }
 private:
-    const ColumnField *pruning_field() const {
+    const LogicalField *pruning_field() const {
         const auto base = execution::CurrentAccess::get().local(fields_.get<0>());
         const auto &definition = base->definition();
         const auto &catalog = fields_.get<4>().get();
@@ -233,7 +233,7 @@ private:
             witness.metadata_uri != snapshot.metadata_uri || witness.snapshot_id != snapshot.snapshot_id) return nullptr;
         const auto field = std::find_if(definition.schema.begin(), definition.schema.end(), [&](const auto &entry) {
             return entry.id == selected->second.field_id &&
-                (entry.type.kind == TypeKind::Integer || entry.type.kind == TypeKind::BigInt);
+                (entry.type.kind == LogicalTypeId::Integer || entry.type.kind == LogicalTypeId::BigInt);
         });
         return field == definition.schema.end() ? nullptr : &*field;
     }

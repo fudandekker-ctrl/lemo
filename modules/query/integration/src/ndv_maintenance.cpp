@@ -75,7 +75,7 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
                 return;
             }
             if (!expr->relation_id || expr->relation_id > owner.inputs.size() ||
-                expr->type != DataType{TypeKind::BigInt}) return;
+                expr->type != LogicalType{LogicalTypeId::BigInt}) return;
             const auto &input = owner.inputs[expr->relation_id - 1];
             if (input.kind != NativeQueryInputKind::Existing || input.query || !input.source ||
                 input.source > relations.size()) return;
@@ -221,7 +221,7 @@ struct NdvMaintenance::Impl {
         }
         const auto field = std::find_if(read.schema.begin(), read.schema.end(),
             [&](const auto &column) { return column.id == demand.field; });
-        if (field == read.schema.end() || field->type != DataType{TypeKind::BigInt})
+        if (field == read.schema.end() || field->type != LogicalType{LogicalTypeId::BigInt})
             throw std::runtime_error("invalid file NDV field");
         info.reason = "files_cached";
         for (size_t index = 0; index < batch.files.size(); ++index) {
@@ -471,7 +471,7 @@ std::map<std::string, FileGroupObservation> observe_ndv(
                 const auto &sample = files.files[index].sample;
                 if (!sample) continue;
                 const auto &path = read.files[index];
-                NdvIdentity identity{read.table_id, read.metadata, path, files.field, {TypeKind::BigInt},
+                NdvIdentity identity{read.table_id, read.metadata, path, files.field, {LogicalTypeId::BigInt},
                                      "approx_count_distinct", version};
                 observations.emplace(path, FileGroupObservation{{std::move(identity), sample->estimate},
                                                                 sample->rows, sample->rows - sample->non_null, sample->hll_p10});

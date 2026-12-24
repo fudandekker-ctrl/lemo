@@ -434,7 +434,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         fixed.begin()->second.observed_file_groups = std::move(file_groups);
                     auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
                         std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
-                        preparation.session, check_cancelled, plan.native_blocks.at(plan.native_root - 1).output_schema,
+                        preparation.session, check_cancelled, scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema),
                         fixed_jobs ? &*fixed_jobs : nullptr, table_write, false, recipe.get());
                     if (key && !recipe && key->settings == conf->get_all_confs()) {
                         auto issued = capture_result_recipe(lowered, conf);
@@ -460,7 +460,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                                 bind_independent_partition_pruning(retry, fixed, selectors);
                                 auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
                                     std::move(retry.configure), retry.identity, retry.session, check,
-                                    plan.native_blocks.at(plan.native_root - 1).output_schema, &retry_jobs, false, true);
+                                    scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema), &retry_jobs, false, true);
                                 bind_broadcast_scan_preparation(original, selectors, dynamic_pruning, native_options.optimizer);
                                 return retry_jobs.bind_fixed_read(std::move(original.query));
                             });

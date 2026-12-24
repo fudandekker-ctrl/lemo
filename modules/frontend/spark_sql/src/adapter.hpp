@@ -12,7 +12,7 @@ namespace lemo::spark_sql {
 inline constexpr std::string_view default_namespace = "default";
 inline constexpr std::string_view session_catalog = "spark_catalog";
 
-std::string spark_type_name(const DataType &type);
+std::string spark_type_name(const LogicalType &type);
 
 enum class Aggregate { CountStar, Count, CountIf, Sum, TrySum, Avg, TryAvg, Min, Max, BoolAnd, BoolOr, BitAnd, BitOr, BitXor, First, Last,
                        StddevSample, StddevPopulation, VarianceSample, VariancePopulation,
@@ -86,7 +86,7 @@ struct Projection {
     Expression literal;
     std::shared_ptr<const CaseExpression> conditional;
     std::shared_ptr<const Predicate> predicate;
-    std::optional<DataType> cast_target;
+    std::optional<LogicalType> cast_target;
     bool try_cast = false;
     std::optional<Arithmetic> arithmetic;
     std::optional<Subquery> subquery;

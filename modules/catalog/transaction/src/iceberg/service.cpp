@@ -295,7 +295,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto md = table->metadata();
         require(md->format_version == 2 && md->partition_specs.size() == 1,
                 "managed reads require Iceberg v2 with one partition specification");
-        const auto public_schema = iceberg_public_schema(*take(table->schema()));
+        auto [public_schema, storage_schema] = iceberg_schemas(*take(table->schema()));
         (void)partition_source(*take(table->spec()),public_schema);
         MetadataRead r;
         r.table = t;
@@ -305,9 +305,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         r.revision = take(s->revision_by_id(r.table_id, location));
         r.snapshot = std::max<int64_t>(0, md->current_snapshot_id);
         r.schema_id = md->current_schema_id;
-        r.schema = public_schema;
-        const auto storage_schema = iceberg_public_schema(*take(table->schema()),false);
-        if (storage_schema != managed_storage_schema(public_schema)) r.storage_schema = storage_schema;
+        r.schema = std::move(public_schema);
+        if (storage_schema != managed_storage_schema(r.schema)) r.storage_schema = std::move(storage_schema);
         if (snapshot_only) {
             require(!transaction_id.empty() && !equality && !md->table_uuid.empty(),
                     "snapshot-only read requires a fixed transaction without a file predicate");
@@ -325,12 +324,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
             builder->UseSnapshot(r.snapshot).Project(take(table->schema()));
             if (equality) {
                 const auto snapshot = take(md->SnapshotById(r.snapshot));
-                const auto scan_schema = iceberg_public_schema(*take(md->SchemaById(
-                    snapshot->schema_id.value_or(ice::Schema::kInitialSchemaId))));
+                const auto scan_schema = iceberg_schemas(*take(md->SchemaById(
+                    snapshot->schema_id.value_or(ice::Schema::kInitialSchemaId)))).logical;
                 for (const auto &field : r.schema) {
                     // UseSnapshot binds filters against the snapshot's Schema.
                     // A newly added column may only exist in the current Schema.
-                    if (field.id == equality->field_id && field.type.kind == TypeKind::BigInt &&
+                    if (field.id == equality->field_id && field.type.kind == LogicalTypeId::BigInt &&
                         std::find(scan_schema.begin(), scan_schema.end(), field) != scan_schema.end()) {
                         builder->Filter(ice::Expressions::Equal(field.name, ice::Literal::Long(equality->value)));
                         break;
@@ -389,7 +388,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             full.selected_file_rows != read.selected_file_rows || full.files != read.files) return {};
         auto field = std::find_if(full.schema.begin(), full.schema.end(),
                                   [field_id](const auto &column) { return column.id == field_id; });
-        if (field == full.schema.end() || field->type != DataType{TypeKind::BigInt}) return {};
+        if (field == full.schema.end() || field->type != LogicalType{LogicalTypeId::BigInt}) return {};
         return NdvScope{s, {read.transaction_id, full.table_id, full.metadata, version, full.snapshot,
                             static_cast<int64_t>(*full.selected_file_rows), full.schema_id, static_cast<int32_t>(field_id)},
                         {full.table_id, full.metadata, "whole-table", field_id, field->type,
@@ -459,14 +458,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     "write base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
         require(base->metadata()->current_schema_id == w.schema_id &&
-                    iceberg_public_schema(*take(base->schema())) == w.schema,
+                    iceberg_schemas(*take(base->schema())).logical == w.schema,
                 "target schema contract changed");
         auto head = take(s->GetTableMetadataLocation(w.table.ns, w.table.name));
         require(head.has_value(), "target removed");
         // Exact immutable version already loaded above. Only a changed head
         // requires another metadata read; the CAS still fences publication.
         auto current = *head==w.base_metadata?base:fixed(w.table, *head, s, storage);
-        if(current->metadata()->current_schema_id!=w.schema_id || iceberg_public_schema(*take(current->schema()))!=w.schema)
+        if(current->metadata()->current_schema_id!=w.schema_id || iceberg_schemas(*take(current->schema())).logical!=w.schema)
             throw MetadataError(MetadataErrorCode::Conflict,"concurrent schema change");
         if (w.overwrite && !w.is_partition_overwrite() && *head != w.base_metadata)
             throw MetadataError(MetadataErrorCode::Conflict, "overwrite conflict: base head changed");
@@ -527,7 +526,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::shared_ptr<ice::Expression> delete_filter(const MetadataWrite &w) {
         const auto &predicate = *w.cow_delete;
         const auto field = std::find_if(w.schema.begin(), w.schema.end(), [&](const auto &column) {
-            return column.id == predicate.field_id && column.type.kind == TypeKind::BigInt;
+            return column.id == predicate.field_id && column.type.kind == LogicalTypeId::BigInt;
         });
         require(field != w.schema.end(), "COW DELETE requires one BIGINT field");
         return ice::Expressions::Equal(field->name, ice::Literal::Long(predicate.value));
@@ -609,7 +608,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto target = validate_target(w, s, storage);
         const auto &table_location = target.location;
         const auto &spec = target.spec;
-        const auto storage_schema = iceberg_public_schema(*take(target.base->schema()),false);
+        const auto storage_schema = iceberg_schemas(*take(target.base->schema())).storage;
         const auto base_snapshot = target.base->metadata()->current_snapshot_id;
         const auto record = take(s->seal_record(ctx));
         require(record.has_value(), "write has no sealed files");
@@ -1173,7 +1172,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             const auto &table_location = target.location;
             const auto &spec = target.spec;
-            const auto storage_schema = iceberg_public_schema(*take(target.base->schema()),false);
+            const auto storage_schema = iceberg_schemas(*take(target.base->schema())).storage;
             const auto delete_inputs = position_delete_inputs(w, files, target.base);
             std::shared_ptr<ice::DataFile> rewrite_input;
             if (!w.rewrite_files.empty()) rewrite_input = rewrite_inputs(w,target.base).front();
@@ -1666,7 +1665,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             result.emplace_back(field.source_id(), field.day());
         return result;
     }
-    std::shared_ptr<ice::PartitionSpec> create_partition_spec(const Schema &schema, uint32_t source,
+    std::shared_ptr<ice::PartitionSpec> create_partition_spec(const LogicalSchema &schema, uint32_t source,
             bool by_day, const CreatePartitionFields &additional = {}) {
         const auto selected = additional.empty() && source ? CreatePartitionFields{{source, by_day}} : additional;
         if (selected.empty()) return ice::PartitionSpec::Unpartitioned();
@@ -1679,7 +1678,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto field = std::find_if(schema.begin(), schema.end(),
                 [id](const auto &column) { return column.id == id; });
             require(id && id <= INT32_MAX && field != schema.end() &&
-                (day ? (field->type.kind == TypeKind::Timestamp || field->type.kind == TypeKind::TimestampTz)
+                (day ? (field->type.kind == LogicalTypeId::Timestamp || field->type.kind == LogicalTypeId::TimestampTz)
                      : identity_partition_type(field->type.kind)), "unsupported partition source type");
             fields.emplace_back(static_cast<int32_t>(id),
                 ice::PartitionSpec::kLegacyPartitionDataIdStart + static_cast<int32_t>(fields.size()),
@@ -1689,8 +1688,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
         return take(ice::PartitionSpec::Make(*ice_schema(schema,true,sources), ice::PartitionSpec::kInitialSpecId,
             std::move(fields), false));
     }
-    CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
-        table_identifier(t);identifier(op);validate_schema(schema);
+    CommitContext create_context(const MetadataTable &t,const std::string &op,const LogicalSchema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
+        table_identifier(t);identifier(op);
+        const auto encoded = schema;
+        validate_schema(encoded);
         require(!router->external(t.catalog) && manager->get(t.catalog).managed,"create requires managed catalog");
         std::ostringstream payload;
         if(sql)payload<<(!fields.empty() ? (fields.size() == 2 ? "LEMO_SQL_CREATE 4 " : "LEMO_SQL_CREATE 5 ") : by_day ? "LEMO_SQL_CREATE 3 " :
@@ -1700,11 +1701,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
             for (const auto &[source, day] : fields) payload << source << ' ' << day << ' ';
         if(partition)payload<<partition<<' ';
         metadata_table(payload,t);
-        metadata_schema(payload,schema);
+        metadata_schema(payload,encoded);
         return {op,payload.str(),manager->get(t.catalog).id+"-"+op,t.ns,t.name};
     }
 
-    MetadataRead create_table(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
+    MetadataRead create_table(const MetadataTable &t,const std::string &op,const LogicalSchema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
         const auto ctx=create_context(t,op,schema,sql,partition,by_day,fields);
         auto s=store(t,ctx);
         if(!sql)take(s->begin_write(ctx));
@@ -1748,7 +1749,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto &action=request.action();
         auto table_mutex = table_lock(t);
         std::lock_guard table_guard(*table_mutex);
-        Schema schema;
+        LogicalSchema schema;
         for(const auto &field:admitted.create().columns())schema.push_back(protobuf::from_wire(field));
         const auto day_source=admitted.create().day_partition_source();
         const auto partition=day_source ? day_source : admitted.create().identity_partition_source();
@@ -1838,14 +1839,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         require(std::find(names.begin(),names.end(),t.ns)!=names.end(),"SQL CREATE requires an existing namespace");
                         if(take(store_->GetTableMetadataLocation(t.ns,t.name)))
                             throw MetadataError(MetadataErrorCode::Conflict,"SQL CREATE target already exists");
-                        Schema schema;
+                        LogicalSchema schema;
                         for(const auto &field:request.create().columns())schema.push_back(protobuf::from_wire(field));
                         const auto partition=by_day ? request.create().day_partition_source()
                                                     : request.create().identity_partition_source();
                         const auto fields = create_partition_fields(request.create());
                         (void)create_partition_spec(schema,partition,by_day,fields);
                         const auto ctx=create_context(t,request.operation(),schema,true,partition,by_day,fields);
-                        for(const auto &field:schema)(void)ice_type(field.type);
+                        for (const auto &field : schema) (void)ice_storage_type(managed_storage_type(field.type));
                         SqliteStore::SchemaClient client{request.operation(),request.origin(),request.mapping(),request.source(),request.SerializeAsString(),"create",""};
                         take(store_->prepare_schema_client(&ctx,client));
                         saved.push_back({t,std::move(client)});
@@ -1983,8 +1984,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if(state=="preparing")take(s->seal_write(ctx,"schema-add"));take(s->mark_committing(ctx));
         auto transaction=take(table->NewTransaction());
-        auto update=take(transaction->NewUpdateSchema());update->AddColumn(request.column_name(),type.kind == TypeKind::Time ? ice::int64() : std::move(native_type),
-            type.kind == TypeKind::Time ? "lemo.logical-type.v1:TIME" : managed_type_annotation(type));
+        auto update=take(transaction->NewUpdateSchema());update->AddColumn(request.column_name(),type.kind == LogicalTypeId::Time ? ice::int64() : std::move(native_type),
+            type.kind == LogicalTypeId::Time ? "lemo.logical-type.v1:TIME" : managed_type_annotation(type));
         take(update->Commit());auto committed=transaction->Commit();
         if(!committed) {
             if(take(s->receipt(ctx))) {state="committed";return committed_result(t,ctx,s);}
@@ -2187,8 +2188,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto table = fixed(t,*head,s);
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
-            const auto source = partition_source(*spec,base.schema);
-            if (request->has_partition() && (spec->fields().size() != 1 || !bigint_partition(source,base.schema)))
+            const auto &rewrite_schema = base.schema;
+            const auto source = partition_source(*spec,rewrite_schema);
+            if (request->has_partition() && (spec->fields().size() != 1 || !bigint_partition(source,rewrite_schema)))
                 throw MetadataError(MetadataErrorCode::Unsupported, "numeric rewrite selector requires BIGINT identity");
             require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
@@ -2279,7 +2281,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 for (const auto &[free, bin] : remaining)
                     consider(bins[bin],limit - free);
             }
-            if (!selected.empty() && spec->fields().size() == 1 && bigint_partition(source,base.schema)) {
+            if (!selected.empty() && spec->fields().size() == 1 && bigint_partition(source,rewrite_schema)) {
                 // The existing managed writer carries the selected identity value.
                 const auto values = selected.front()->partition.values();
                 const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
@@ -2559,7 +2561,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(schema_json != schemas.end(), "view current schema missing");
         current.set_version_id(version_id);
         current.set_timestamp_ms(version->at("timestamp-ms").get<int64_t>());
-        for (const auto &field : iceberg_public_schema(*take(ice::SchemaFromJson(*schema_json))))
+        const auto fields = iceberg_schemas(*take(ice::SchemaFromJson(*schema_json)));
+        for (const auto &field : fields.logical)
             *current.add_schema() = protobuf::to_wire(field);
         if (document.contains("properties")) {
             const auto &properties = document.at("properties");
@@ -2616,7 +2619,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto catalog_store = store(view);
             const auto mutex = table_lock(view);
             std::unique_lock view_guard(*mutex);
-            Schema schema;
+            LogicalSchema schema;
             for (const auto &field : request->schema()) {
                 const auto column = protobuf::from_wire(field);
                 require(column.id <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()),
@@ -2702,7 +2705,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             for (const auto id : request->fields()) {
                 require(id && id <= INT32_MAX && seen.insert(id).second &&
                         std::any_of(read.schema.begin(), read.schema.end(), [id](const auto &field) {
-                            return field.id == id && field.type == DataType{TypeKind::BigInt};
+                            return field.id == id && field.type == LogicalType{LogicalTypeId::BigInt};
                         }), "invalid NDV lookup field");
             }
             // Reconstruct the complete file bag only once. Each SQLite probe
@@ -2794,7 +2797,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     "invalid NDV publication");
             const auto read = protobuf::from_wire(request->input());
             NdvEstimate candidate{{read.table_id, read.metadata, "whole-table", request->field_id(),
-                                   {TypeKind::BigInt}, "approx_count_distinct", request->version()}, request->estimate()};
+                                   {LogicalTypeId::BigInt}, "approx_count_distinct", request->version()}, request->estimate()};
             publish_ndv(read, candidate, request->rows(), request->rows() - request->non_null(), [context] {
                 if (context->IsCancelled())
                     throw RpcStatusError({grpc::StatusCode::CANCELLED, "NDV publication cancelled"});

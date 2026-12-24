@@ -3,8 +3,8 @@
 
 namespace lemo::physical {
 // Stable wire slots are positional; ValueId stays in the owning physical plan.
-inline Schema physical_wire_schema(const Columns &columns) {
-    Schema result;
+inline StorageSchema physical_wire_schema(const Columns &columns) {
+    StorageSchema result;
     for (size_t i = 0; i < columns.size(); ++i)
         result.push_back({static_cast<uint32_t>(i + 1), "__physical_slot_" + std::to_string(i + 1),
             encode_duckdb_storage_type(columns[i].type), columns[i].nullable});
@@ -15,7 +15,7 @@ struct FragmentInput {
     uint32_t port = 0;
     OutputRef producer;
     Columns columns; // Consumer slots, addressed by target_ordinal.
-    Schema schema; // Full producer file Schema, addressed by source_ordinal.
+    StorageSchema schema; // Full producer file Schema, addressed by source_ordinal.
     SortKeys ordering; // Required at this materialized input, in producer slots.
     Columns source_columns;
     std::vector<SlotBinding> bindings;
@@ -37,7 +37,7 @@ struct FragmentRequest {
     std::vector<FragmentInput> inputs;
     std::optional<SourceId> source;
     std::optional<OrderSpec> synthetic_order;
-    Schema output_schema;
+    StorageSchema output_schema;
     bool public_result = false; // Only the selected result boundary may widen nullable.
     bool require_inline_inputs = false; // Narrow composition must not become intermediate materialization.
     std::vector<SlotBinding> result_bindings; // Node output slots -> public output slots.

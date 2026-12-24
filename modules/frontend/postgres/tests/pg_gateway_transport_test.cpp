@@ -8,8 +8,8 @@ using namespace lemo;
 namespace fs=std::filesystem;
 using Session=std::unique_ptr<void,decltype(&lemo_pg_session_free)>;
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
-Schema raw_schema() {
-    return {{1,"a",{TypeKind::BigInt},false},{2,"b",{TypeKind::BigInt},true}};
+LogicalSchema raw_schema() {
+    return {{1,"a",{LogicalTypeId::BigInt},false},{2,"b",{LogicalTypeId::BigInt},true}};
 }
 int wait(void *session,LemoPgError &error) {
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);

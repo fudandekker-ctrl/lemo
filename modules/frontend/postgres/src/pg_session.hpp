@@ -6,7 +6,7 @@ namespace lemo::pg_detail {
 inline std::atomic<unsigned> active_sessions{0};
 template<class Client> struct BasicSession {
     Client client;StatementPlan statement;NativeQuery &plan;std::string principal,id,operation=token(),cursor=token();
-    uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
+    uint32_t partitions;ResultLimits limits;LogicalSchema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     CancellationSource cancellation;
     bool pg_receipt=false;
@@ -63,7 +63,7 @@ template<class Client> struct BasicSession {
         auto bindings=call([&]{return client.read_context(principal,names);});
         require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,SourceBinding> fixed;
         for(size_t i=0;i<names.size();++i){auto seed=std::move(bindings[i]);require(seed.source_name==names[i],"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
-        auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
+        auto bind=[&](const std::string &name,const LogicalSchema &expected,std::optional<SourceSnapshot> &snapshot){
             const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");
             require(!snapshot || (seed.snapshot && snapshot->table_id==seed.snapshot->table_id),"source table identity changed; rebind and reprepare");snapshot=seed.snapshot;
         };

@@ -1343,6 +1343,172 @@
       "owner_line": "AQE完善"
     },
     {
+      "id": "TYPE-LOGICAL",
+      "title": "统一逻辑类型与 Catalog 字段定义",
+      "status": "方案成型",
+      "goal": "让 Catalog 和公共查询使用同一逻辑类型，保留字段值域与约束。",
+      "acceptance": "现有 19 种标量可精确表示，Catalog 与查询字段不接受计算专用值和存储载体，旧表与协议可读。",
+      "next": "按类型设计中的兼容与跨层验证记录核对交付版本。",
+      "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+      "published": false,
+      "delivery": "",
+      "owner_documents": [
+        "docs/design/types.md#type-logical"
+      ],
+      "detail_path": "docs/design/types.md#type-logical",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T47"
+      ],
+      "depends_on": [],
+      "source_id": "TYPE-LOGICAL",
+      "owner_line": "类型完善",
+      "type": "Feature",
+      "component": "类型与方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "owner": "类型完善",
+      "documents": [
+        "docs/design/types.md#type-logical"
+      ],
+      "completed_scope": "Catalog、建表与加列、视图、查询声明、统计和结果共用 LogicalType。公共字段限定为既有 19 种标量。"
+    },
+    {
+      "id": "TYPE-COMPUTE",
+      "title": "统一原生计算类型",
+      "status": "方案成型",
+      "goal": "直接用 DuckDB LogicalType 绑定计算，保留影响语义的逻辑参数。",
+      "acceptance": "表达式、算子及聚合签名沿用原生绑定，内部类型可独立存在，不依赖物理宽度推断语义。",
+      "next": "核对交付版本的计算绑定和中间结果往返证据。",
+      "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+      "published": false,
+      "delivery": "",
+      "owner_documents": [
+        "docs/design/types.md#type-compute"
+      ],
+      "detail_path": "docs/design/types.md#type-compute",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50"
+      ],
+      "depends_on": [
+        "TYPE-LOGICAL"
+      ],
+      "source_id": "TYPE-COMPUTE",
+      "owner_line": "类型完善",
+      "type": "Feature",
+      "component": "类型与方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "owner": "类型完善",
+      "documents": [
+        "docs/design/types.md#type-compute"
+      ],
+      "completed_scope": "绑定与执行使用 DuckDB 原生 LogicalType，保留参数、嵌套类型和聚合签名。公开结果单独转换。"
+    },
+    {
+      "id": "TYPE-STORAGE",
+      "title": "隔离存储类型并保证无损读写",
+      "status": "方案成型",
+      "goal": "分离表、文件与 Shuffle 载体和计算签名。",
+      "acceptance": "按固定版本恢复合法值、类型身份、精度和 NULL，拒绝不兼容表示和缺失标记。",
+      "next": "核对交付版本的历史表、标记错配和中间结果恢复证据。",
+      "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+      "published": false,
+      "delivery": "",
+      "owner_documents": [
+        "docs/design/types.md#type-storage"
+      ],
+      "detail_path": "docs/design/types.md#type-storage",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T48",
+        "T49"
+      ],
+      "depends_on": [
+        "TYPE-LOGICAL"
+      ],
+      "source_id": "TYPE-STORAGE",
+      "owner_line": "类型完善",
+      "type": "Feature",
+      "component": "类型与方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "owner": "类型完善",
+      "documents": [
+        "docs/design/types.md#type-storage"
+      ],
+      "completed_scope": "表文件与 Shuffle 使用 StorageType，显式映射逻辑值和计算值。固定读取与提交校验字段身份、值域和版本映射。"
+    },
+    {
+      "id": "TYPE-ADAPTER",
+      "title": "收敛方言类型适配",
+      "status": "方案成型",
+      "goal": "前端在方言声明及结果边界映射统一逻辑类型。",
+      "acceptance": "PG 参数、Describe、Portal 与结果一致，现有 Spark SQL 入口复用统一类型，无法表达的映射明确拒绝。",
+      "next": "核对交付版本的 PG 协议和 Spark SQL 端到端证据。",
+      "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+      "published": false,
+      "delivery": "",
+      "owner_documents": [
+        "docs/design/types.md#type-adapter"
+      ],
+      "detail_path": "docs/design/types.md#type-adapter",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "DIALECT-PG-TYPES",
+        "T49"
+      ],
+      "depends_on": [
+        "TYPE-LOGICAL"
+      ],
+      "source_id": "TYPE-ADAPTER",
+      "owner_line": "类型完善",
+      "type": "Feature",
+      "component": "类型与方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "owner": "类型完善",
+      "documents": [
+        "docs/design/types.md#type-adapter"
+      ],
+      "completed_scope": "PG 在适配层映射 OID 和类型参数，Spark SQL 入口复用公共逻辑字段。方言名称不进入 Catalog 类型定义。"
+    },
+    {
+      "id": "TYPE-CONSISTENCY",
+      "title": "验收三层类型隔离和兼容性",
+      "status": "方案成型",
+      "goal": "核实从声明、绑定、执行到物化与返回的类型身份。",
+      "acceptance": "跨层隐式混用已消除，现有声明范围内的历史数据、协议、计算和分布式交接有对应证据。",
+      "next": "核对主线集成后的编译、跨层回归及双 Worker 参与证据。",
+      "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+      "published": false,
+      "delivery": "",
+      "owner_documents": [
+        "docs/design/types.md#type-consistency"
+      ],
+      "detail_path": "docs/design/types.md#type-consistency",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T47",
+        "T48",
+        "T49",
+        "DIALECT-PG-TYPES"
+      ],
+      "depends_on": [
+        "TYPE-LOGICAL",
+        "TYPE-COMPUTE",
+        "TYPE-STORAGE",
+        "TYPE-ADAPTER"
+      ],
+      "source_id": "TYPE-CONSISTENCY",
+      "owner_line": "类型完善",
+      "type": "Task",
+      "component": "类型与方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "owner": "类型完善",
+      "documents": [
+        "docs/design/types.md#type-consistency"
+      ],
+      "completed_scope": "已移除跨层共用的 C++ DataType，保留旧协议编码。按入口最近一次完整结果去重，本地 141 个入口均有通过记录，范围见类型设计。"
+    },
+    {
       "id": "T47",
       "title": "既有类型能力核实与收尾清单",
       "risk": "R5",
@@ -5980,6 +6146,172 @@
         "documents": [
           "/Users/dekker/.codex/worktrees/develop-spark-20261125/lemo/docs/reference/spark-aqe.md"
         ]
+      },
+      {
+        "id": "TYPE-LOGICAL",
+        "title": "统一逻辑类型与 Catalog 字段定义",
+        "status": "方案成型",
+        "goal": "让 Catalog 和公共查询使用同一逻辑类型，保留字段值域与约束。",
+        "acceptance": "现有 19 种标量可精确表示，Catalog 与查询字段不接受计算专用值和存储载体，旧表与协议可读。",
+        "next": "按类型设计中的兼容与跨层验证记录核对交付版本。",
+        "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+        "published": false,
+        "delivery": "",
+        "owner_documents": [
+          "docs/design/types.md#type-logical"
+        ],
+        "detail_path": "docs/design/types.md#type-logical",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T47"
+        ],
+        "depends_on": [],
+        "source_id": "TYPE-LOGICAL",
+        "owner_line": "类型完善",
+        "type": "Feature",
+        "component": "类型与方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "owner": "类型完善",
+        "documents": [
+          "docs/design/types.md#type-logical"
+        ],
+        "completed_scope": "Catalog、建表与加列、视图、查询声明、统计和结果共用 LogicalType。公共字段限定为既有 19 种标量。"
+      },
+      {
+        "id": "TYPE-COMPUTE",
+        "title": "统一原生计算类型",
+        "status": "方案成型",
+        "goal": "直接用 DuckDB LogicalType 绑定计算，保留影响语义的逻辑参数。",
+        "acceptance": "表达式、算子及聚合签名沿用原生绑定，内部类型可独立存在，不依赖物理宽度推断语义。",
+        "next": "核对交付版本的计算绑定和中间结果往返证据。",
+        "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+        "published": false,
+        "delivery": "",
+        "owner_documents": [
+          "docs/design/types.md#type-compute"
+        ],
+        "detail_path": "docs/design/types.md#type-compute",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50"
+        ],
+        "depends_on": [
+          "TYPE-LOGICAL"
+        ],
+        "source_id": "TYPE-COMPUTE",
+        "owner_line": "类型完善",
+        "type": "Feature",
+        "component": "类型与方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "owner": "类型完善",
+        "documents": [
+          "docs/design/types.md#type-compute"
+        ],
+        "completed_scope": "绑定与执行使用 DuckDB 原生 LogicalType，保留参数、嵌套类型和聚合签名。公开结果单独转换。"
+      },
+      {
+        "id": "TYPE-STORAGE",
+        "title": "隔离存储类型并保证无损读写",
+        "status": "方案成型",
+        "goal": "分离表、文件与 Shuffle 载体和计算签名。",
+        "acceptance": "按固定版本恢复合法值、类型身份、精度和 NULL，拒绝不兼容表示和缺失标记。",
+        "next": "核对交付版本的历史表、标记错配和中间结果恢复证据。",
+        "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+        "published": false,
+        "delivery": "",
+        "owner_documents": [
+          "docs/design/types.md#type-storage"
+        ],
+        "detail_path": "docs/design/types.md#type-storage",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T48",
+          "T49"
+        ],
+        "depends_on": [
+          "TYPE-LOGICAL"
+        ],
+        "source_id": "TYPE-STORAGE",
+        "owner_line": "类型完善",
+        "type": "Feature",
+        "component": "类型与方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "owner": "类型完善",
+        "documents": [
+          "docs/design/types.md#type-storage"
+        ],
+        "completed_scope": "表文件与 Shuffle 使用 StorageType，显式映射逻辑值和计算值。固定读取与提交校验字段身份、值域和版本映射。"
+      },
+      {
+        "id": "TYPE-ADAPTER",
+        "title": "收敛方言类型适配",
+        "status": "方案成型",
+        "goal": "前端在方言声明及结果边界映射统一逻辑类型。",
+        "acceptance": "PG 参数、Describe、Portal 与结果一致，现有 Spark SQL 入口复用统一类型，无法表达的映射明确拒绝。",
+        "next": "核对交付版本的 PG 协议和 Spark SQL 端到端证据。",
+        "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+        "published": false,
+        "delivery": "",
+        "owner_documents": [
+          "docs/design/types.md#type-adapter"
+        ],
+        "detail_path": "docs/design/types.md#type-adapter",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "DIALECT-PG-TYPES",
+          "T49"
+        ],
+        "depends_on": [
+          "TYPE-LOGICAL"
+        ],
+        "source_id": "TYPE-ADAPTER",
+        "owner_line": "类型完善",
+        "type": "Feature",
+        "component": "类型与方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "owner": "类型完善",
+        "documents": [
+          "docs/design/types.md#type-adapter"
+        ],
+        "completed_scope": "PG 在适配层映射 OID 和类型参数，Spark SQL 入口复用公共逻辑字段。方言名称不进入 Catalog 类型定义。"
+      },
+      {
+        "id": "TYPE-CONSISTENCY",
+        "title": "验收三层类型隔离和兼容性",
+        "status": "方案成型",
+        "goal": "核实从声明、绑定、执行到物化与返回的类型身份。",
+        "acceptance": "跨层隐式混用已消除，现有声明范围内的历史数据、协议、计算和分布式交接有对应证据。",
+        "next": "核对主线集成后的编译、跨层回归及双 Worker 参与证据。",
+        "note": "仅覆盖既有类型和入口。各项独立验收，设计与代码接入不代表运行通过。",
+        "published": false,
+        "delivery": "",
+        "owner_documents": [
+          "docs/design/types.md#type-consistency"
+        ],
+        "detail_path": "docs/design/types.md#type-consistency",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T47",
+          "T48",
+          "T49",
+          "DIALECT-PG-TYPES"
+        ],
+        "depends_on": [
+          "TYPE-LOGICAL",
+          "TYPE-COMPUTE",
+          "TYPE-STORAGE",
+          "TYPE-ADAPTER"
+        ],
+        "source_id": "TYPE-CONSISTENCY",
+        "owner_line": "类型完善",
+        "type": "Task",
+        "component": "类型与方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "owner": "类型完善",
+        "documents": [
+          "docs/design/types.md#type-consistency"
+        ],
+        "completed_scope": "已移除跨层共用的 C++ DataType，保留旧协议编码。按入口最近一次完整结果去重，本地 141 个入口均有通过记录，范围见类型设计。"
       },
       {
         "id": "T47",

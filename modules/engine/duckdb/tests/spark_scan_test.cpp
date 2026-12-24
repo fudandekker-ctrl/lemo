@@ -101,7 +101,7 @@ Boundary boundary(uint32_t port) {
         e::SparkPlan::Expressions{}, std::nullopt, planning_node<Table>(schema));
     lemo::NativeTaskSource source{port, "same-table@snapshot-11",
         {{11, "raw_value", {}, true}, {27, "raw_key", {}, true},
-         {41, "unused", {lemo::TypeKind::Varchar}, true}}};
+         {41, "unused", {lemo::StorageTypeId::Varchar}, true}}};
     return {std::move(scan), std::move(source), {1, 0, 1}};
 }
 Checked compile(const e::SparkPlan::Ptr &root, const std::vector<Boundary> &boundaries, bool local_pipeline = true) {
@@ -120,7 +120,7 @@ Checked compile(const e::SparkPlan::Ptr &root, const std::vector<Boundary> &boun
     lemo::NativeLogicalPlan plan;
     plan.root = lemo::compile_native_task_region(connection, root, inputs, options);
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    lemo::Schema output;
+    lemo::StorageSchema output;
     for (const auto &attribute : root->output()) {
         plan.names.emplace_back(attribute->name());
         output.push_back({static_cast<uint32_t>(output.size() + 1), attribute->name(),
@@ -246,7 +246,7 @@ Boundary fixed_boundary(uint32_t port, const lemo::TableDefinition &fixed,
     auto relation = c::DataSourceRelation::create(access,table);
     auto scan = table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
     return {planning_node<v::BatchScanExec>(relation->output(), scan, e::SparkPlan::Expressions{},
-        std::nullopt, table), {port, "orders@fixed-snapshot", fixed.schema}, {}};
+        std::nullopt, table), {port, "orders@fixed-snapshot", scalar_storage_schema(fixed.schema)}, {}};
 }
 
 e::SparkPlan::Ptr fixed_pipeline(const Boundary &input) {
@@ -294,7 +294,7 @@ std::vector<lemo::NativeFileInput> worker_inputs(const lemo::PlanTask &task, lem
 void source_input_append_contracts() {
     std::vector<p::SourceRange> ranges{{"relative/../source.parquet", p::ReadRange{10,20}},
         {"s3://bucket/key", {}}, {"file:///kept/../verbatim.parquet", p::ReadRange{0,100}}};
-    const lemo::Schema schema{{71,"retained",{},true}};
+    const lemo::StorageSchema schema{{71,"retained",{},true}};
     lemo::PlanTask task; task.inputs.push_back({}); task.inputs[0].empty = true;
     task.input_ports.push_back({42,{0}});
     p::append_fixed_source_inputs(task.inputs, task.input_ports, {ranges,false},

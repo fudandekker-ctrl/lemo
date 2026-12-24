@@ -179,7 +179,9 @@ master 分配的查询 ID、表写 operation 和结果游标分别承担执行�
 <a id="type-computation-contract"></a>
 ## 数据与计算语义
 
-公共计划拥有稳定表/字段身份、Schema、类型、NULL 性、固定来源和必要的求值边界，不跨服务传递 PG OID、指针或 DuckDB 对象布局。固定 DuckDB 是类型与任务内计算的默认语义基准；已采用的 PG 行为和兼容例外须显式登记，不能静默切换结果。
+按[三层类型模型](types.md#type-model)，Catalog 用 Lemo 逻辑类型描述表字段，各前端负责方言类型映射。后端统一使用 DuckDB 计算类型，表格式适配层和 Shuffle 各自确定存储表示。公共声明、计算签名和存储布局使用不同的类型，跨层映射在各自的边界显式完成。
+
+公共计划拥有稳定表/字段身份、Schema、类型、NULL 性、固定来源和必要的求值边界，不跨服务传递 PG OID、指针或 DuckDB 对象布局。固定 DuckDB 是计算类型与任务内计算的默认语义基准。已采用的 PG 行为和兼容例外须显式登记，不能静默切换结果。
 
 多方言的目标职责与交接见[编译期方言语义绑定](planning/spark-framework.md#dialect-semantic-binding)：frontend 确定方言，计算差异归 DuckDB 及其版本化扩展，Lemo 消费固定语义做全局规划；该目标不表示现有入口已完整兼容各方言。
 

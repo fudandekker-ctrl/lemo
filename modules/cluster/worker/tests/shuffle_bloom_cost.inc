@@ -15,7 +15,7 @@ void finish_cost_worker(Worker &worker, const std::string &case_id, const char *
 
 void shuffle_bloom_cost(const fs::path &executable, const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
-    const Schema input{{1,"k",{},true},{2,"g",{},true},{3,"v",{},true}};
+    const StorageSchema input{{1,"k",{},true},{2,"g",{},true},{3,"v",{},true}};
     struct Layout {
         std::string name, keys;
         unsigned groups;
@@ -36,8 +36,8 @@ void shuffle_bloom_cost(const fs::path &executable, const fs::path &root) {
         const auto modulus = std::to_string(control ? 32768 : layout.groups/256);
         for (const bool wide : {false,true}) {
             if (control && wide) continue;
-            Schema partial{{1,"k",{},true},{2,"g",{},true},{3,"n",{},true}};
-            Schema output{{1,"k",{},true},{2,"n",{},true}};
+            StorageSchema partial{{1,"k",{},true},{2,"g",{},true},{3,"n",{},true}};
+            StorageSchema output{{1,"k",{},true},{2,"n",{},true}};
             if (wide) for (const auto *name : {"nn","lo","hi"}) {
                 partial.push_back({uint32_t(partial.size()+1),name,{},true});
                 output.push_back({uint32_t(output.size()+1),name,{},true});

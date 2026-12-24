@@ -12,7 +12,8 @@ int main(int argc, char **argv) {
         lemo::MetadataClient client(lemo::Endpoint::parse(argv[1]));
         const lemo::MetadataTable table{"local", "default", "orders"};
         const auto read = client.begin_read_transaction(table, "console-seed");
-        lemo::MetadataWrite write{table, "seed", "seed", read.table_id, read.metadata, false, read.schema_id, read.schema};
+        lemo::MetadataWrite write{table, "seed", "seed", read.table_id, read.metadata, false, read.schema_id,
+                                  read.schema};
         std::vector<lemo::MetadataFile> files;
         for (int i = 3; i < argc; ++i) {
             const auto path = std::filesystem::absolute(argv[i]);

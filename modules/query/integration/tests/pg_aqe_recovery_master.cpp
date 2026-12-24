@@ -704,7 +704,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, 
             return options;
         };
         auto execution = application.compile(query, std::move(fixed), std::move(preparation.conf), configure,
-            preparation.identity, preparation.session, check, query.native_blocks.at(query.native_root - 1).output_schema);
+            preparation.identity, preparation.session, check, scalar_storage_schema(query.native_blocks.at(query.native_root - 1).output_schema));
         require(bool(execution.query.result_action_factory), "PG fixture requires the Spark Result action");
         execution.query.result_action_factory = std::make_shared<RecoveryActionFactory>(
             std::move(execution.query.result_action_factory), std::move(recovery));

@@ -29,7 +29,7 @@ static int run_contract() {
     column.range_exact = false;
     check(!statistics_has_exact_range(column, {}));
     column.range_exact = true;
-    check(!statistics_has_exact_range(column, {TypeKind::Integer}));
+    check(!statistics_has_exact_range(column, {LogicalTypeId::Integer}));
     column.maximum.reset();
     check(!statistics_has_exact_range(column, {}));
     column.maximum = 7;
@@ -72,7 +72,7 @@ using namespace lemo;
 
 TEST(NdvContract, ExactZeroUnknownAndContradictions) {
     TableStatistics input{5, 0};
-    ColumnField key{7, "key", {TypeKind::BigInt}};
+    LogicalField key{7, "key", {LogicalTypeId::BigInt}};
     auto &column = input.columns[key.id];
     const auto read = [&] { return Ndv::source(input, key); };
     EXPECT_EQ(read().kind(), NdvKind::Unknown);
@@ -92,7 +92,7 @@ TEST(NdvContract, ExactZeroUnknownAndContradictions) {
     EXPECT_EQ(read().for_cost(), 2u);
     column.null_count = 6;
     EXPECT_FALSE(read().for_cost());
-    column.type = {TypeKind::Integer};
+    column.type = {LogicalTypeId::Integer};
     EXPECT_EQ(read().evidence().unavailable, StatisticsUnavailable::UnsupportedType);
 }
 
@@ -118,7 +118,7 @@ TEST(NdvContract, InexactEndpointsDoNotProveSingletonEvenAfterMerge) {
 }
 
 TEST(NdvContract, EstimateIsCostOnlyAndRequiresMatchingIdentity) {
-    const NdvIdentity expected{"table", "snapshot-2", "file-A:0-100", 7, {TypeKind::Integer}, "hll", "v1"};
+    const NdvIdentity expected{"table", "snapshot-2", "file-A:0-100", 7, {LogicalTypeId::Integer}, "hll", "v1"};
     const auto read = [&](NdvIdentity id) { return Ndv::estimate({id, 42}, expected, 100, 10); };
     const auto valid = read(expected);
     EXPECT_EQ(valid.kind(), NdvKind::Approximate);
@@ -136,7 +136,7 @@ TEST(NdvContract, EstimateIsCostOnlyAndRequiresMatchingIdentity) {
     changed.field_id++;
     EXPECT_FALSE(read(changed).for_cost());
     changed = expected;
-    changed.type = {TypeKind::BigInt};
+    changed.type = {LogicalTypeId::BigInt};
     EXPECT_FALSE(read(changed).for_cost());
     EXPECT_FALSE(Ndv::estimate({expected, 91}, expected, 100, 10).for_cost());
     EXPECT_FALSE(Ndv::estimate({expected, 0}, expected, 100, 10).for_cost());

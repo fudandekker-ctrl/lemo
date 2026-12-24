@@ -15,13 +15,13 @@ namespace lemo {
 namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
-DataType type(uint32_t kind){require(kind<=unsigned(TypeKind::Last),"unsupported PG adapter type");return kind==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(kind)};}
+LogicalType type(uint32_t kind){require(kind<=unsigned(LogicalTypeId::Last),"unsupported PG adapter type");return kind==1?LogicalType{LogicalTypeId::Decimal,38,0}:LogicalType{static_cast<LogicalTypeId>(kind)};}
 struct Adapter {
     const LemoPgQuery &q;
     std::vector<SourceBinding> seeds;
     unsigned entries=0;
     bool analysis_only=false;
-    std::vector<Schema> native_schemas;
+    std::vector<LogicalSchema> native_schemas;
     uint32_t native_block_index=0,native_subquery_rhs=0;
     explicit Adapter(const LemoPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
         require(q.native_blocks && q.sources<=128 && (!q.sources || q.bindings) && q.native_block,"invalid PG query dimensions");
@@ -47,7 +47,7 @@ struct Adapter {
             (!std::strcmp(e->value,"__lemo_native_outer_ref") || !std::strcmp(e->value,"__lemo_native_subquery") || !std::strcmp(e->value,"__lemo_native_subquery_column"))) {
             require(q.native_blocks && e->slot && !e->relation,"native scoped subquery ABI identity");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};value.name=e->value;value.integer=e->slot;
-            if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
             if(value.name=="__lemo_native_outer_ref") {
                 require(e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
                 auto owner=native_block_index;for(uint32_t level=0;level<e->slot;++level){require(owner && owner<=q.native_blocks,"native outer reference ABI depth");owner=q.native_block[owner-1].parent;}require(owner && owner<=q.native_blocks,"native outer reference ABI owner");
@@ -80,46 +80,46 @@ struct Adapter {
         if(e->kind==LEMO_PG_WINDOW) {
             require(!e->children && e->slot,"native window reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
-            if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
             value.name="__lemo_native_window";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_NATIVE_AGGREGATE) {
             require(!e->children && e->slot,"native aggregate reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
-            if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
             value.name="__lemo_native_aggregate";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_numeric")==0){
             require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
-            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__lemo_native_analysis_numeric";
-            value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
+            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};value.name="__lemo_native_analysis_numeric";
+            value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_expression")==0){
-            require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};value.name="__lemo_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
+            require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};value.name="__lemo_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_range_numeric")==0){
             require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
-            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__lemo_native_range_numeric";
-            value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},canonical_native_range_numeric(text(e->args[0]->value)),0,{}}));
+            BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};value.name="__lemo_native_range_numeric";
+            value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},canonical_native_range_numeric(text(e->args[0]->value)),0,{}}));
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_GROUPING){
-            require(e->children>=1 && e->children<=31 && e->type==unsigned(TypeKind::Integer),"native GROUPING signature");
-            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__lemo_native_grouping";
+            require(e->children>=1 && e->children<=31 && e->type==unsigned(LogicalTypeId::Integer),"native GROUPING signature");
+            BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Integer},false};value.name="__lemo_native_grouping";
             for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
-        if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
-        if(e->kind==LEMO_PG_CAST && value.type.kind==TypeKind::Decimal && e->children==1 &&
+        if(e->type==unsigned(LogicalTypeId::Decimal) && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
+        if(e->kind==LEMO_PG_CAST && value.type.kind==LogicalTypeId::Decimal && e->children==1 &&
             e->args[0]->kind==LEMO_PG_DECIMAL) {
             // The declared fixed cast is the public numeric boundary. Bind the
             // canonical numeric text directly at that boundary instead of first
             // inferring a narrower/different scale from this Portal's value.
-            BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},text(e->args[0]->value),0,{}};
+            BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},text(e->args[0]->value),0,{}};
             return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
         }
         for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
@@ -131,25 +131,25 @@ struct Adapter {
         case LEMO_PG_TEXT: {
             const auto literal=text(e->value);
             const auto target=value.type;
-            require(e->kind!=LEMO_PG_DATE || target.kind==TypeKind::Date,"native date literal type");
-            require(target.kind==TypeKind::Varchar || target.kind==TypeKind::Date || target.kind==TypeKind::Uuid ||
-                target.kind==TypeKind::Blob || target.kind==TypeKind::Timestamp || target.kind==TypeKind::Time ||
-                target.kind==TypeKind::TimestampTz,"native text literal type");
-            value.kind=ExpressionKind::TextLiteral;value.type={TypeKind::Varchar};value.nullable=false;value.name=literal;
+            require(e->kind!=LEMO_PG_DATE || target.kind==LogicalTypeId::Date,"native date literal type");
+            require(target.kind==LogicalTypeId::Varchar || target.kind==LogicalTypeId::Date || target.kind==LogicalTypeId::Uuid ||
+                target.kind==LogicalTypeId::Blob || target.kind==LogicalTypeId::Timestamp || target.kind==LogicalTypeId::Time ||
+                target.kind==LogicalTypeId::TimestampTz,"native text literal type");
+            value.kind=ExpressionKind::TextLiteral;value.type={LogicalTypeId::Varchar};value.nullable=false;value.name=literal;
             return cast_expression(std::make_shared<const BoundExpression>(std::move(value)),target);
         }
         case LEMO_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
         case LEMO_PG_DECIMAL: {
             const auto literal=text(e->value);
             if(e->precision) {
-                BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
+                BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},literal,0,{}};
                 return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
             }
             if(literal.find('.')!=std::string::npos)return decimal_expression(literal);
             // The admitted unconstrained integral NUMERIC parameter domain is
             // DECIMAL(38,0), including values without a decimal point.
-            BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
-            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),{TypeKind::Decimal,38,0});
+            BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},literal,0,{}};
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),{LogicalTypeId::Decimal,38,0});
         }
         case LEMO_PG_COMPARE:value.kind=ExpressionKind::Compare;value.name=text(e->value);break;
         case LEMO_PG_AND:value.kind=ExpressionKind::And;break;
@@ -175,9 +175,9 @@ struct Adapter {
         }
         return std::make_shared<const BoundExpression>(std::move(value));
     }
-    Schema composition_schema(const LemoPgField *fields,uint32_t count,bool allow_empty=false) {
-        require((allow_empty || count) && count<=10000 && (!count || fields),"native scoped Schema dimensions");Schema schema;
-        for(uint32_t i=0;i<count;++i){const auto &f=fields[i];auto t=type(f.type);if(f.type==1)t={TypeKind::Decimal,analysis_only && !f.precision?38:f.precision,f.scale};schema.push_back({f.id,text(f.name),t,bool(f.nullable)});}
+    LogicalSchema composition_schema(const LemoPgField *fields,uint32_t count,bool allow_empty=false) {
+        require((allow_empty || count) && count<=10000 && (!count || fields),"native scoped Schema dimensions");LogicalSchema schema;
+        for(uint32_t i=0;i<count;++i){const auto &f=fields[i];auto t=type(f.type);if(f.type==1)t={LogicalTypeId::Decimal,analysis_only && !f.precision?38:f.precision,f.scale};schema.push_back({f.id,text(f.name),t,bool(f.nullable)});}
         if(!schema.empty())validate_schema(schema);return schema;
     }
     NativeQueryGenerator native_generator(const LemoPgNativeGenerator &g){
@@ -223,7 +223,7 @@ struct Adapter {
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
-                window.function=text(w.function);window.type=type(w.type);if(w.type==1)window.type={TypeKind::Decimal,w.precision?w.precision:38,w.scale};
+                window.function=text(w.function);window.type=type(w.type);if(w.type==1)window.type={LogicalTypeId::Decimal,w.precision?w.precision:38,w.scale};
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
@@ -243,7 +243,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
                 require(a.arguments<=100 && (!a.arguments || a.argument),"native aggregate ABI arrays");
                 aggregate.function=text(a.function);aggregate.type=type(a.type);
-                if(a.type==1)aggregate.type={TypeKind::Decimal,a.precision?a.precision:38,a.scale};
+                if(a.type==1)aggregate.type={LogicalTypeId::Decimal,a.precision?a.precision:38,a.scale};
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);
@@ -357,25 +357,25 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
         // one value at the same declared boundary, not a computation change.
         const auto fixed_numeric_value=[](const lemo::Expression &value){
             using E=lemo::ExpressionKind;
-            if(value->type.kind!=lemo::TypeKind::Decimal)return false;
+            if(value->type.kind!=lemo::LogicalTypeId::Decimal)return false;
             if((value->kind==E::Null || value->kind==E::DecimalLiteral) && value->children.empty())return true;
             if(value->kind!=E::Cast || value->children.size()!=1)return false;
             const auto &child=value->children[0];
             return child && child->children.empty() &&
-                ((child->kind==E::TextLiteral && child->type.kind==lemo::TypeKind::Varchar) ||
+                ((child->kind==E::TextLiteral && child->type.kind==lemo::LogicalTypeId::Varchar) ||
                  ((child->kind==E::Null || child->kind==E::DecimalLiteral) && child->type==value->type));
         };
         if(a->type==b->type && fixed_numeric_value(a) && fixed_numeric_value(b))return true;
         const auto typed_text_value = [](const lemo::Expression &value) {
             using E = lemo::ExpressionKind;
-            using T = lemo::TypeKind;
+            using T = lemo::LogicalTypeId;
             const auto type = value->type.kind;
             if (type != T::Date && type != T::Uuid && type != T::Blob &&
                     type != T::Timestamp && type != T::Time && type != T::TimestampTz) return false;
             if (value->kind == E::Null) return value->children.empty();
             if (value->kind != E::Cast || value->children.size() != 1) return false;
             const auto &child = value->children.front();
-            return child && child->kind == E::TextLiteral && child->type == lemo::DataType{T::Varchar} &&
+            return child && child->kind == E::TextLiteral && child->type == lemo::LogicalType{T::Varchar} &&
                 child->children.empty();
         };
         if (a->type == b->type && typed_text_value(a) && typed_text_value(b)) return true;

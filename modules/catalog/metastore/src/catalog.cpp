@@ -178,7 +178,7 @@ CatalogSnapshot snapshot(Database &db, const std::string &id, int64_t revision) 
     Statement columns(db, "SELECT field_id,name,kind,precision,scale,nullable FROM columns WHERE table_id=? AND revision=? ORDER BY ordinal");
     columns.bind(1, id); columns.bind(2, revision);
     while (columns.next()) result.schema.push_back({static_cast<uint32_t>(columns.number(0)), columns.text(1),
-        {static_cast<TypeKind>(columns.number(2)), static_cast<uint32_t>(columns.number(3)), static_cast<uint32_t>(columns.number(4))},
+        {static_cast<LogicalTypeId>(columns.number(2)), static_cast<uint32_t>(columns.number(3)), static_cast<uint32_t>(columns.number(4))},
         columns.number(5) != 0});
     validate_schema(result.schema);
     return result;
@@ -365,10 +365,10 @@ std::optional<CatalogCommit> CatalogStore::write_request(const std::string &requ
     require(bool(in >> std::quoted(r.request_id) >> std::quoted(r.table_id) >> std::quoted(r.name) >>
                  r.expected_revision >> std::quoted(r.metadata_uri) >> count) && count <= 10000, "invalid stored request");
     for (size_t i = 0; i < count; ++i) {
-        ColumnField f; int kind;
+        LogicalField f; int kind;
         require(bool(in >> f.id >> std::quoted(f.name) >> kind >> f.type.precision >> f.type.scale >> f.nullable),
                 "invalid stored field");
-        f.type.kind = static_cast<TypeKind>(kind); r.schema.push_back(std::move(f));
+        f.type.kind = static_cast<LogicalTypeId>(kind); r.schema.push_back(std::move(f));
     }
     in >> std::ws; require(in.eof() && payload(r) == intent.text(0), "noncanonical stored request");
     validate_commit(r); return r;

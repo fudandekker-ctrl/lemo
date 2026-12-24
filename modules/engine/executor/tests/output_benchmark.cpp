@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
             });
             return root;
         }};
-        const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},false}};
+        const StorageSchema schema{{1,"k",{},false},{2,"s",{StorageTypeId::Varchar},false}};
         std::vector<fs::path> paths;
         for (size_t i=0;i<count;++i) paths.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
         const auto start=std::chrono::steady_clock::now();uint64_t written=0,bytes=0;

@@ -14,7 +14,7 @@ protected:
         std::string pattern = (fs::temp_directory_path() / "lemo-cluster-ut-XXXXXX").string();
         auto *made = mkdtemp(pattern.data());
     ASSERT_NE(made, nullptr); root = made;
-        const lemo::Schema schema{{1, "key", {lemo::TypeKind::Integer}, false}};
+        const lemo::StorageSchema schema{{1, "key", {lemo::StorageTypeId::Integer}, false}};
         request.spec.identity = {"query", 2, 0, 0}; lemo::NativeTaskFragment fragment;
         fragment.sources = {{7, "fixed-source", schema}}; request.spec.native_fragment = fragment;
         lemo::ScanKeyDomain domain; domain.target_port = 7; domain.schema = schema;

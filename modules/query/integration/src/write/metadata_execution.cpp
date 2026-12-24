@@ -178,7 +178,7 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
         throw ClusterQueryError("0A000", "day partition writes require append, typed date overwrite or file rewrite");
     if (!statement.overwrite_partitions.empty() &&
         (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
-            return field.id == partition_source && field.type.kind == TypeKind::BigInt;
+            return field.id == partition_source && field.type.kind == LogicalTypeId::BigInt;
         })))
         throw ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
     std::optional<MetadataPartitionValues> overwrite_values;
@@ -189,7 +189,7 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
             throw ClusterQueryError("0A000", "partition overwrite requires a supported partition specification");
         overwrite_values = MetadataPartitionValues{partition_source,
             bind_partition_values(*statement.overwrite_scope,
-                by_day ? DataType{TypeKind::Date} : field->type, planning_runtime)};
+                by_day ? LogicalType{LogicalTypeId::Date} : field->type, planning_runtime)};
         normalize_overwrite_values(*overwrite_values);
     }
     std::optional<MetadataIntegerEquality> delete_equality;

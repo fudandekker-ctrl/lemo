@@ -34,8 +34,8 @@ NativeQuery query() {
     result.native_root = 1;
     result.relational = LogicalPlan{};
     NativeQueryBlock block;
-    block.output_schema = {{1, "v", {TypeKind::BigInt}, false}};
-    BoundExpression value{ExpressionKind::Integer, {TypeKind::BigInt}, false};
+    block.output_schema = {{1, "v", {LogicalTypeId::BigInt}, false}};
+    BoundExpression value{ExpressionKind::Integer, {LogicalTypeId::BigInt}, false};
     value.integer = 1;
     block.projections = {{"v", std::make_shared<const BoundExpression>(value)}};
     result.native_blocks.push_back(std::move(block));
@@ -72,14 +72,14 @@ public:
             }, QueryConsumptionOptions{600000, 10},
             [this](const std::vector<std::string> &names,const std::string &principal,const PlanningCheck &check) {
                 resolve(principal,check);std::vector<SourceBinding> result;
-                for(const auto &name:names)result.push_back(source_binding(name,TableDefinition({},Schema{{1,"v",{TypeKind::BigInt},false}})));
+                for(const auto &name:names)result.push_back(source_binding(name,TableDefinition({},LogicalSchema{{1,"v",{LogicalTypeId::BigInt},false}})));
                 return result;
             },
             std::vector<ClusterCatalogSource>{}, ClusterWriteResolver{},
             [this](const NativeAnalysisRequest &, const std::string &principal, const PlanningCheck &check) {
                 resolve(principal, check);
                 NativeAnalysisResult result;
-                result.fields.push_back({"v", {0, "BIGINT", DataType{TypeKind::BigInt}}});
+                result.fields.push_back({"v", {0, "BIGINT", LogicalType{LogicalTypeId::BigInt}}});
                 return result;
             },ClusterSchemaResolver{},
             [this](const std::string &operation,const std::string &principal,const PlanningCheck &check) {

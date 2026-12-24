@@ -29,7 +29,7 @@ template<class Predicate> void eventually(Predicate ready, const char *message) 
     }
 }
 const std::string uuid = "11111111-1111-1111-1111-111111111111";
-const Schema schema{{1, "value", {TypeKind::BigInt}, true}};
+const LogicalSchema schema{{1, "value", {LogicalTypeId::BigInt}, true}};
 const std::string target_uri = "hdfs://cluster/table/metadata/v1.json";
 const std::string independent_uri = "hdfs://cluster/independent/metadata/v1.json";
 // Real read-manager journaling and transport, narrow TM peer: the peer retains
@@ -37,7 +37,7 @@ const std::string independent_uri = "hdfs://cluster/independent/metadata/v1.json
 class Peer final : public wire::Metadata::Service {
 public:
     Endpoint endpoint;
-    Peer() {
+    explicit Peer(const std::string &typed_uri = {}) : typed_uri_(typed_uri) {
         grpc::ServerBuilder builder; int port = 0;
         builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(this); server_ = builder.BuildAndStart();
@@ -52,14 +52,27 @@ public:
     grpc::Status BeginReadTransaction(grpc::ServerContext *, const wire::MetadataBeginReadTransactionRequest *in,
                                       wire::MetadataRead *out) override {
         const bool independent = in->table().name() == "independent";
-        if (!in->snapshot_only() || in->expected_table_id() != uuid || in->revision() != 7)
+        if ((!in->snapshot_only() && typed_uri_.empty()) || in->expected_table_id() != uuid || in->revision() != 7)
             return {grpc::StatusCode::INVALID_ARGUMENT, "wrong fixed read identity"};
         *out->mutable_table() = in->table(); out->set_transaction_id(in->transaction_id());
         out->set_table_id(uuid); out->set_revision(7); out->set_schema_id(1);
-        out->set_metadata(independent ? independent_uri : target_uri);
-        out->set_snapshot(independent ? 0 : 11); out->set_pinned_iceberg_uuid(uuid);
-        for (const auto &field : schema) *out->add_schema() = protobuf::to_wire(field);
-        std::lock_guard<std::mutex> lock(mutex_); holds_.insert(in->transaction_id()); ++begins_;
+        if (in->snapshot_only()) out->set_pinned_iceberg_uuid(uuid);
+        if (typed_uri_.empty()) {
+            out->set_metadata(independent ? independent_uri : target_uri);
+            out->set_snapshot(independent ? 0 : 11);
+            for (const auto &field : schema) *out->add_schema() = protobuf::to_wire(field);
+        } else {
+            out->set_metadata(typed_uri_);
+            out->set_schema_id(0);
+            *out->add_schema() = protobuf::to_wire(LogicalField{1, "clock", {LogicalTypeId::Time}, true});
+            const bool changed = !in->snapshot_only() && in->table().name() == "changed";
+            *out->add_storage_schema() = protobuf::to_wire(StorageField{1, "clock",
+                {changed ? StorageTypeId::Time : StorageTypeId::BigInt}, true});
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!in->snapshot_only() && !holds_.count(in->transaction_id()))
+            return {grpc::StatusCode::INVALID_ARGUMENT, "fallback changed read transaction"};
+        holds_.insert(in->transaction_id()); ++begins_;
         if (!independent) target_ = in->transaction_id();
         return grpc::Status::OK;
     }
@@ -71,6 +84,7 @@ private:
     grpc::Status finish(const wire::MetadataReadTransactionRequest &in) {
         std::lock_guard<std::mutex> lock(mutex_); holds_.erase(in.transaction_id()); return grpc::Status::OK;
     }
+    const std::string typed_uri_;
     std::mutex mutex_; unsigned begins_ = 0;
     std::set<std::string> holds_; std::string target_;
     std::unique_ptr<grpc::Server> server_;
@@ -103,27 +117,61 @@ public:
 private:
     CancellationSource &source_; unsigned phase_; LocalFileIO local_;
 };
+void check_pinned_time_layout(const fs::path &extensions, const fs::path &root,
+                              const CatalogSnapshot &typed, bool fallback, bool conflict) {
+    Peer peer(typed.metadata_uri);
+    MetadataReadManager manager(peer.endpoint, root / "typed-reads");
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); });
+    auto scope = manager.create();
+    scope->bind("typed-scan");
+    FixedSourceResolver resolver({}, {{"clock", conflict ? "catalog.ns.changed" : "catalog.ns.same"}},
+        peer.endpoint, extensions, true, [](const std::string &) { return std::optional<std::string>{}; });
+    bool rejected = false;
+    try {
+        auto result = resolver("clock", SourceSnapshot{uuid, 7, typed.metadata_uri, 0},
+                               SourceAccess::Read, scope, {}, true);
+        check(result.schema == typed.schema && result.parquet_read_schema ==
+            StorageSchema{{1, "clock", {StorageTypeId::BigInt}, true}}, "pinned TIME lost its integer layout");
+    } catch (const std::invalid_argument &error) {
+        const std::string expected = fallback ? "metadata scan fallback differs from pinned read" :
+                                                "metadata storage schema differs from pinned Iceberg layout";
+        if (error.what() != expected) throw;
+        rejected = true;
+    }
+    check(rejected == conflict, "pinned TIME layout was not checked against the actual source");
+    check(peer.begins() == (fallback ? 2u : 1u), "unexpected TIME scan replay count");
+    scope->finish(!rejected);
+    eventually([&] { return manager.query_drained("typed-scan"); }, "typed scan did not drain");
+    check(!peer.holds_target() && journals(root / "typed-reads") == 0, "typed scan retained read protection");
+    manager.stop();
+}
 void local_boundaries(const fs::path &extensions, const fs::path &root) {
     IcebergTableFormat format(extensions);
     // Empty fixed metadata exercises logical annotations independently of
     // Parquet data, partition pruning and the Catalog's physical type guess.
-    const auto typed_metadata = root / "logical-types.json";
+    const auto typed_metadata = root / "table/metadata/logical-types.json";
     const auto write_type = [&](const std::string &storage, const std::string &doc) {
         std::ofstream(typed_metadata) << "{\"format-version\":2,\"table-uuid\":\"" << uuid
+            << "\",\"location\":\"file://" << (root / "table").string()
             << "\",\"current-schema-id\":0,\"snapshots\":[],\"schemas\":[{\"schema-id\":0,\"fields\":["
             << "{\"id\":1,\"name\":\"clock\",\"required\":false,\"type\":\"" << storage
             << "\",\"doc\":\"" << doc << "\"}]}]}";
     };
     CatalogSnapshot typed{uuid, "logical", 1, "file://" + typed_metadata.string(),
-        {{1, "clock", {TypeKind::Time}, true}}};
+        {{1, "clock", {LogicalTypeId::Time}, true}}};
     for (const auto &storage : {std::string("long"), std::string("time")}) {
         write_type(storage, storage == "long" ? "lemo.logical-type.v1:TIME" : "");
         const auto empty = format.plan(typed, LocalFileIO{});
         check(empty.table.empty_source && empty.table.schema == typed.schema &&
             empty.table.parquet_read_schema.size() == 1 &&
-            empty.table.parquet_read_schema[0].type.kind == (storage == "long" ? TypeKind::BigInt : TypeKind::Time),
+            empty.table.parquet_read_schema[0].type.kind == (storage == "long" ? StorageTypeId::BigInt : StorageTypeId::Time),
             "fixed metadata must preserve its logical TIME and exact physical storage");
+        check_pinned_time_layout(extensions, root, typed, false, storage == "time");
     }
+    // Exceed LocalFileIO's metadata limit with valid JSON to replay the same read.
+    write_type("long", "lemo.logical-type.v1:TIME");
+    std::ofstream(typed_metadata, std::ios::app) << std::string(8 * 1024 * 1024, ' ');
+    for (bool conflict : {false, true}) check_pinned_time_layout(extensions, root, typed, true, conflict);
     for (const auto &invalid : {std::make_pair("int", "lemo.logical-type.v1:TIME"),
                                std::make_pair("long", "lemo.logical-type.v1:UNKNOWN")}) {
         write_type(invalid.first, invalid.second);

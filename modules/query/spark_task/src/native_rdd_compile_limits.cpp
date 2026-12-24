@@ -26,7 +26,7 @@ namespace d = duckdb;
 using namespace native_rdd_compile_detail;
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     const auto actual=e::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(rdd.region());
     if(const auto input=find_native_partition_input(*rdd.parent())) {
         require(actual && selection.inputs.empty(), "source TopK cannot acquire an external cutoff");
@@ -91,7 +91,7 @@ NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanni
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     require(rdd.take_ordered_origin() && selection.inputs.size()==1 && (selection.inputs[0].owner ? &*selection.inputs[0].owner : nullptr)==&rdd &&
         selection.inputs[0].boundary==rdd.region() && selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,
         "native TakeOrdered Shuffle requires its exact actual read boundary");
@@ -116,7 +116,7 @@ NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledPlannin
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     const auto node=e::CurrentAccess::get().cast<const e::CollectLimitExec>(rdd.region());
     if(const auto input=find_native_partition_input(*rdd.parent())) {
         require(node && selection.inputs.empty(), "source Collect cannot acquire an external cutoff");

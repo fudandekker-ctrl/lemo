@@ -15,12 +15,12 @@ std::optional<MetadataRead> recover_metadata_output(MetadataClient &,
     const std::filesystem::path &job, MetadataRecoveryAction);
 MetadataWrite read_metadata_write(const std::filesystem::path &job);
 struct ManagedIcebergWriteTarget {
-    Schema schema;
+    LogicalSchema schema;
     std::string location;
     MetadataPartitionSpec partition_spec;
     std::optional<MetadataIntegerEquality> delete_equality;
     std::function<MetadataWrite(const std::string &)> make_write;
-    Schema storage_schema = {};
+    StorageSchema storage_schema = {};
 };
 ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     MetadataClient &, const MetadataTable &, const StatementPlan &, NativePlanningRuntime &,

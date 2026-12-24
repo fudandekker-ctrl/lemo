@@ -8,7 +8,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     namespace d = duckdb;
     namespace codec = lemo::test::state_codec_contracts;
     d::DuckDB database(nullptr); d::Connection compiler(database);
-    const Schema schema{{1,"k",{},false},{2,"v",{TypeKind::Double},true}};
+    const StorageSchema schema{{1,"k",{},false},{2,"v",{StorageTypeId::Double},true}};
     const auto file = directory/"shared-region.parquet";
     codec::execute(compiler,"COPY (SELECT i::BIGINT k, i::DOUBLE v FROM range(4097) t(i)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
@@ -72,8 +72,8 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         check(count==0,"empty region manufactured output rows");
     }
     for (bool reversed : {false,true}) {
-        const Schema selected_schema=reversed ? Schema{{1,"a",{TypeKind::Double},true},{2,"b",{},false},{3,"c",{TypeKind::Double},true}} :
-            Schema{{1,"a",{},false},{2,"b",{TypeKind::Double},true},{3,"c",{},false}};
+        const StorageSchema selected_schema=reversed ? StorageSchema{{1,"a",{StorageTypeId::Double},true},{2,"b",{},false},{3,"c",{StorageTypeId::Double},true}} :
+            StorageSchema{{1,"a",{},false},{2,"b",{StorageTypeId::Double},true},{3,"c",{},false}};
         auto selected=lemo::test::bind_fragment(compiler,codec::parse(compiler,
             std::string("SELECT ")+(reversed?"v AS a,k AS b,v AS c":"k AS a,v AS b,k AS c")+" FROM lemo_fragment_input_1()"));
         auto selected_fragment=native_task_fragment(serialize_native_fragment(compiler,selected),
@@ -156,7 +156,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     auto forged = decode_native_region(region); forged.nodes[1].shared=false;
     codec::fails([&]{(void)make_native_region_base(forged,region.sources)->fragment();},"without native sharing");
     // Two actual Shuffle outputs with different schemas and bucket domains.
-    const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
+    const StorageSchema text_schema{{1,"k",{},false},{2,"s",{StorageTypeId::Varchar},true}};
     auto text_plan=lemo::test::bind_fragment(compiler,codec::parse(compiler,
         "SELECT k,CAST(v AS VARCHAR) s FROM lemo_fragment_input_1()"));
     const auto text=native_task_fragment(serialize_native_fragment(compiler,text_plan),

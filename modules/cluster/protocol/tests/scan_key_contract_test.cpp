@@ -4,7 +4,7 @@
 namespace {
 lemo::ScanKeyDomain domain() {
     lemo::ScanKeyDomain value; value.target_port = 7; value.target_column = 0; value.key_column = 0;
-    value.schema = {{1, "key", {lemo::TypeKind::Integer}, false}};
+    value.schema = {{1, "key", {lemo::StorageTypeId::Integer}, false}};
     lemo::ScanKeyBlock block; block.producer = {"query", 1, 2, 3}; block.incarnation = "inc"; block.port = 4; block.partition = 5;
     block.sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     block.file = {{"127.0.0.1", 12345}, "key-block", 3, {}, {}, lemo::InputOrigin::ExchangeOutput};
@@ -36,7 +36,7 @@ TEST_P(ScanKeyInvalid, RejectsInvalidCoverageIdentityOrBudget) {
     switch (GetParam().kind) {
         case 0: value.key_column = 1; break;
         case 1: value.schema.clear(); break;
-        case 2: value.schema[0].type.kind = lemo::TypeKind::Varchar; break;
+        case 2: value.schema[0].type.kind = lemo::StorageTypeId::Varchar; break;
         case 3: value.blocks.clear(); break;
         case 4: value.blocks[0].incarnation.clear(); break;
         case 5: value.blocks[0].sha256[0] = 'A'; break;

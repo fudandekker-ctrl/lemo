@@ -21,21 +21,21 @@
 #include <stdexcept>
 
 namespace lemo::spark_sql {
-std::string spark_type_name(const DataType &type) {
+std::string spark_type_name(const LogicalType &type) {
     switch (type.kind) {
-        case TypeKind::Varchar: return "string";
-        case TypeKind::Integer: return "int";
-        case TypeKind::Blob: return "binary";
-        case TypeKind::Timestamp: return "timestamp_ntz";
-        case TypeKind::TimestampTz: return "timestamp";
-        case TypeKind::BigInt:
-        case TypeKind::SmallInt:
-        case TypeKind::TinyInt:
-        case TypeKind::Float:
-        case TypeKind::Double:
-        case TypeKind::Decimal:
-        case TypeKind::Boolean:
-        case TypeKind::Date: {
+        case LogicalTypeId::Varchar: return "string";
+        case LogicalTypeId::Integer: return "int";
+        case LogicalTypeId::Blob: return "binary";
+        case LogicalTypeId::Timestamp: return "timestamp_ntz";
+        case LogicalTypeId::TimestampTz: return "timestamp";
+        case LogicalTypeId::BigInt:
+        case LogicalTypeId::SmallInt:
+        case LogicalTypeId::TinyInt:
+        case LogicalTypeId::Float:
+        case LogicalTypeId::Double:
+        case LogicalTypeId::Decimal:
+        case LogicalTypeId::Boolean:
+        case LogicalTypeId::Date: {
             auto name = type_sql(type);
             for (auto &character : name) {
                 if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
@@ -324,14 +324,14 @@ bool statistical_aggregate(Aggregate kind) {
 }
 
 Expression integer_literal(int64_t value, char suffix);
-bool signed_integer(TypeKind kind);
-Expression spark_cast(Expression value, DataType type);
-Expression spark_try_cast(Expression value, DataType type);
+bool signed_integer(LogicalTypeId kind);
+Expression spark_cast(Expression value, LogicalType type);
+Expression spark_try_cast(Expression value, LogicalType type);
 Expression binary_expression(std::string_view hex);
 Expression compose_arithmetic(Arithmetic operation, Expression left, Expression right,
                               bool require_exact_decimal = false);
-DataType spark_common_type(DataType left, DataType right);
-DataType spark_value_common_type(DataType left, DataType right);
+LogicalType spark_common_type(LogicalType left, LogicalType right);
+LogicalType spark_value_common_type(LogicalType left, LogicalType right);
 int64_t fold_slice_integer(const Expression &value, const char *message);
 bool contains_aggregate(const Projection &projection);
 
@@ -386,19 +386,19 @@ bool plain_group_column(const Projection &key) {
         key.arguments.empty() && key.scalar_function.empty();
 }
 
-std::string cast_display_type(const DataType &type) {
+std::string cast_display_type(const LogicalType &type) {
     switch (type.kind) {
-    case TypeKind::Integer: return "INT";
-    case TypeKind::Varchar: return "STRING";
-    case TypeKind::Blob: return "BINARY";
-    case TypeKind::Timestamp: return "TIMESTAMP_NTZ";
+    case LogicalTypeId::Integer: return "INT";
+    case LogicalTypeId::Varchar: return "STRING";
+    case LogicalTypeId::Blob: return "BINARY";
+    case LogicalTypeId::Timestamp: return "TIMESTAMP_NTZ";
     default: return type_sql(type);
     }
 }
 
 bool integer_group_key(const Projection &key) {
     return key.literal && key.literal->kind == ExpressionKind::Integer &&
-        key.literal->type.kind == TypeKind::Integer;
+        key.literal->type.kind == LogicalTypeId::Integer;
 }
 
 class Parser {
@@ -1541,21 +1541,21 @@ private:
         return table_query;
     }
 
-    DataType cast_type() {
-        if (keyword("TINYINT") || keyword("BYTE")) return {TypeKind::TinyInt};
-        if (keyword("SMALLINT") || keyword("SHORT")) return {TypeKind::SmallInt};
-        if (keyword("INT") || keyword("INTEGER")) return {TypeKind::Integer};
-        if (keyword("BIGINT") || keyword("LONG")) return {TypeKind::BigInt};
-        if (keyword("BOOLEAN")) return {TypeKind::Boolean};
-        if (keyword("STRING")) return {TypeKind::Varchar};
-        if (keyword("BINARY")) return {TypeKind::Blob};
-        if (keyword("FLOAT") || keyword("REAL")) return {TypeKind::Float};
-        if (keyword("DOUBLE")) return {TypeKind::Double};
-        if (keyword("DATE")) return {TypeKind::Date};
-        if (keyword("TIMESTAMP_NTZ")) return {TypeKind::Timestamp};
-        if (keyword("TIMESTAMP_LTZ")) return {TypeKind::TimestampTz};
+    LogicalType cast_type() {
+        if (keyword("TINYINT") || keyword("BYTE")) return {LogicalTypeId::TinyInt};
+        if (keyword("SMALLINT") || keyword("SHORT")) return {LogicalTypeId::SmallInt};
+        if (keyword("INT") || keyword("INTEGER")) return {LogicalTypeId::Integer};
+        if (keyword("BIGINT") || keyword("LONG")) return {LogicalTypeId::BigInt};
+        if (keyword("BOOLEAN")) return {LogicalTypeId::Boolean};
+        if (keyword("STRING")) return {LogicalTypeId::Varchar};
+        if (keyword("BINARY")) return {LogicalTypeId::Blob};
+        if (keyword("FLOAT") || keyword("REAL")) return {LogicalTypeId::Float};
+        if (keyword("DOUBLE")) return {LogicalTypeId::Double};
+        if (keyword("DATE")) return {LogicalTypeId::Date};
+        if (keyword("TIMESTAMP_NTZ")) return {LogicalTypeId::Timestamp};
+        if (keyword("TIMESTAMP_LTZ")) return {LogicalTypeId::TimestampTz};
         if (keyword("TIMESTAMP")) {
-            return {options_.timestamp_ntz.value_or(false) ? TypeKind::Timestamp : TypeKind::TimestampTz};
+            return {options_.timestamp_ntz.value_or(false) ? LogicalTypeId::Timestamp : LogicalTypeId::TimestampTz};
         }
         if (keyword("DECIMAL") || keyword("DEC") || keyword("NUMERIC")) {
             int64_t precision = 10;
@@ -1568,7 +1568,7 @@ private:
             if (precision < 1 || precision > 38 || scale < 0 || scale > precision) {
                 fail("invalid DECIMAL precision or scale");
             }
-            return {TypeKind::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(scale)};
+            return {LogicalTypeId::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(scale)};
         }
         fail("unsupported CAST target");
     }
@@ -1601,9 +1601,9 @@ private:
         Projection result;
         result.name = std::string(type) + " '" + normal + "'";
         auto value = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, normal, 0, {}});
+            ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, normal, 0, {}});
         result.literal = cast_expression(std::move(value),
-            {zoned ? TypeKind::TimestampTz : timestamp ? TypeKind::Timestamp : TypeKind::Date});
+            {zoned ? LogicalTypeId::TimestampTz : timestamp ? LogicalTypeId::Timestamp : LogicalTypeId::Date});
         return result;
     }
 
@@ -1734,7 +1734,7 @@ private:
         const auto width = std::max({size_t{1}, precision, scale});
         if (width > 38) fail("DECIMAL literal precision exceeds 38");
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::DecimalLiteral, {TypeKind::Decimal, static_cast<uint32_t>(width),
+            ExpressionKind::DecimalLiteral, {LogicalTypeId::Decimal, static_cast<uint32_t>(width),
             static_cast<uint32_t>(scale)}, false, 0, 0, {}, std::string(token), 0, {}});
     }
 
@@ -1770,7 +1770,7 @@ private:
         name = std::move(digits);
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::DecimalLiteral,
-            {TypeKind::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(result_scale)},
+            {LogicalTypeId::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(result_scale)},
             false, 0, 0, {}, name, 0, {}});
     }
 
@@ -1818,7 +1818,7 @@ private:
             }
             name = std::string(token);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::DoubleLiteral, {single ? TypeKind::Float : TypeKind::Double},
+                ExpressionKind::DoubleLiteral, {single ? LogicalTypeId::Float : LogicalTypeId::Double},
                 false, 0, 0, {}, name, 0, {}});
         }
         if (bd) sql_.remove_prefix(2);
@@ -2007,7 +2007,7 @@ private:
                     return NativeWindowBoundary::CurrentRow;
                 }
                 int64_t signed_offset = 0;
-                DataType offset_type{TypeKind::Integer};
+                LogicalType offset_type{LogicalTypeId::Integer};
                 const bool interval = !rows && !unbounded && keyword("INTERVAL");
                 if (interval) {
                     signed_offset = window_interval(calendar.emplace().unit);
@@ -2032,7 +2032,7 @@ private:
                         return preceding != negative ? NativeWindowBoundary::Preceding : NativeWindowBoundary::Following;
                     }
                     if (!value || !signed_integer(value->type.kind) ||
-                        (rows && value->type.kind != TypeKind::Integer)) fail(error);
+                        (rows && value->type.kind != LogicalTypeId::Integer)) fail(error);
                     signed_offset = fold_slice_integer(value, error);
                     if (signed_offset == std::numeric_limits<int64_t>::min()) fail(error);
                     offset_type = value->type;
@@ -2146,7 +2146,7 @@ private:
                 int64_t count = 1;
                 if (!take(')')) {
                     const auto argument = projection(false).literal;
-                    if (!argument || argument->type.kind != TypeKind::Integer) fail(error);
+                    if (!argument || argument->type.kind != LogicalTypeId::Integer) fail(error);
                     count = fold_slice_integer(argument, error);
                     if (count <= 0 || !take(')')) fail(error);
                 }
@@ -2340,7 +2340,7 @@ private:
         }
     }
 
-    Projection cast_projection(Projection input, DataType target, bool try_cast = false) {
+    Projection cast_projection(Projection input, LogicalType target, bool try_cast = false) {
         Projection result;
         result.name = plain_group_column(input) && !try_cast ? input.name :
             std::string(try_cast ? "TRY_CAST(" : "CAST(") + input.name + " AS " + cast_display_type(target) + ')';
@@ -2459,7 +2459,7 @@ private:
             result.name = catalog ? "current_catalog()" : "current_schema()";
             if (!take(')')) fail("current database, schema and catalog functions take no arguments");
             result.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {},
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {},
                 catalog ? std::string(session_catalog) : options_.current_namespace, 0, {}});
         } else if (function_ahead("CURRENT_TIMEZONE")) {
             keyword("CURRENT_TIMEZONE");
@@ -2469,7 +2469,7 @@ private:
             }
             result.name = "current_timezone()";
             result.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {},
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {},
                 options_.time_zone.value_or("UTC"), 0, {}});
         } else if (function_ahead("PI") || function_ahead("E")) {
             const bool pi = keyword("PI");
@@ -2478,7 +2478,7 @@ private:
             if (!take(')')) fail("PI and E take no arguments");
             result.name = pi ? "pi()" : "e()";
             result.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::DoubleLiteral, {TypeKind::Double}, false, 0, 0, {},
+                ExpressionKind::DoubleLiteral, {LogicalTypeId::Double}, false, 0, 0, {},
                 pi ? "3.141592653589793" : "2.718281828459045", 0, {}});
         } else if (function_ahead("ISNULL") || function_ahead("ISNOTNULL")) {
             const bool negated = keyword("ISNOTNULL");
@@ -2600,7 +2600,7 @@ private:
             } else {
                 auto argument = projection(false, depth + 1);
                 if (argument.untyped_null || (argument.literal && argument.literal->kind == ExpressionKind::Null &&
-                                             argument.literal->type.kind == TypeKind::Varchar)) {
+                                             argument.literal->type.kind == LogicalTypeId::Varchar)) {
                     result.scalar_function = "NULL_DATE_PART";
                 } else {
                     if (!argument.literal || argument.literal->kind != ExpressionKind::TextLiteral) {
@@ -2624,7 +2624,7 @@ private:
             if (take(',')) format = projection(allow_aggregate, depth + 1);
             if (!take(')')) fail("expected closing timestamp function parenthesis");
             result.name = "try_to_timestamp(" + input.name + (format ? ", " + format->name : "") + ')';
-            const DataType type{options_.timestamp_ntz.value_or(false) ? TypeKind::Timestamp : TypeKind::TimestampTz};
+            const LogicalType type{options_.timestamp_ntz.value_or(false) ? LogicalTypeId::Timestamp : LogicalTypeId::TimestampTz};
             const bool null_format = format && (format->untyped_null ||
                 (format->literal && format->literal->kind == ExpressionKind::Null));
             const auto pattern = format && format->literal && format->literal->kind == ExpressionKind::TextLiteral
@@ -2658,12 +2658,12 @@ private:
                             throw std::invalid_argument("invalid yyyy-MM-dd timestamp");
                         }
                     }
-                    text.name = normalize_timestamp_with_offset(text.name, type.kind == TypeKind::TimestampTz);
+                    text.name = normalize_timestamp_with_offset(text.name, type.kind == LogicalTypeId::TimestampTz);
                     result.literal = cast_expression(std::make_shared<const BoundExpression>(std::move(text)), type);
                 } catch (const std::invalid_argument &) {
                     result.literal = null_expression(type);
                 }
-            } else if (!format && type.kind == TypeKind::TimestampTz && input.literal &&
+            } else if (!format && type.kind == LogicalTypeId::TimestampTz && input.literal &&
                        input.literal->kind == ExpressionKind::Integer && signed_integer(input.literal->type.kind)) {
                 constexpr int64_t micros_per_second = 1000000;
                 const auto seconds = input.literal->integer;
@@ -2681,7 +2681,7 @@ private:
                     two_digits(utc.tm_mon + 1) + "-" + two_digits(utc.tm_mday) + " " +
                     two_digits(utc.tm_hour) + ":" + two_digits(utc.tm_min) + ":" + two_digits(utc.tm_sec) + "+00:00";
                 result.literal = cast_expression(std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::move(text), 0, {}}), type);
+                    ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::move(text), 0, {}}), type);
             } else {
                 fail("TRY_TO_TIMESTAMP currently requires a STRING literal or integer seconds for LTZ");
             }
@@ -2697,7 +2697,7 @@ private:
             const auto name = ntz ? "to_timestamp_ntz" : ltz ? "to_timestamp_ltz" : "to_timestamp";
             auto label = name + std::string("(") + input.name + ')';
             const bool local = ntz || (!ltz && options_.timestamp_ntz.value_or(false));
-            result = cast_projection(std::move(input), {local ? TypeKind::Timestamp : TypeKind::TimestampTz});
+            result = cast_projection(std::move(input), {local ? LogicalTypeId::Timestamp : LogicalTypeId::TimestampTz});
             result.name = std::move(label);
         } else if (const auto name = scalar_function_ahead(); !name.empty()) {
             keyword(name);
@@ -2925,13 +2925,13 @@ private:
             if (value.find('\0') != std::string::npos) fail("NUL in string literal is not supported");
             result.name = value.empty() ? "''" : value;
             result.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::move(value), 0, {}});
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::move(value), 0, {}});
         } else if (ahead("TRUE") || ahead("FALSE")) {
             const bool value = keyword("TRUE");
             if (!value) keyword("FALSE");
             result.name = value ? "true" : "false";
             result.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false, 0, 0, {}, {}, value, {}});
+                ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, value, {}});
         } else {
             const auto start = sql_;
             if (allow_aggregate && function_ahead("COUNT_IF")) {
@@ -2984,7 +2984,7 @@ private:
                         Projection policy;
                         policy.name = ignore ? "true" : "false";
                         policy.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                            ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false, 0, 0, {}, {}, ignore, {}});
+                            ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, ignore, {}});
                         if (result.arguments.size() == 2) result.arguments.back() = std::move(policy);
                         else result.arguments.push_back(std::move(policy));
                     };
@@ -3031,15 +3031,15 @@ private:
         return result;
     }
 
-    std::optional<std::pair<std::string_view, DataType>> cast_alias_ahead() {
-        static const std::pair<std::string_view, DataType> aliases[] = {
-            {"BOOLEAN", {TypeKind::Boolean}}, {"TINYINT", {TypeKind::TinyInt}},
-            {"SMALLINT", {TypeKind::SmallInt}}, {"INT", {TypeKind::Integer}},
-            {"BIGINT", {TypeKind::BigInt}}, {"FLOAT", {TypeKind::Float}},
-            {"DOUBLE", {TypeKind::Double}}, {"DECIMAL", {TypeKind::Decimal, 10, 0}},
-            {"DATE", {TypeKind::Date}}, {"TIMESTAMP", {TypeKind::TimestampTz}},
-            {"BINARY", {TypeKind::Blob}},
-            {"STRING", {TypeKind::Varchar}},
+    std::optional<std::pair<std::string_view, LogicalType>> cast_alias_ahead() {
+        static const std::pair<std::string_view, LogicalType> aliases[] = {
+            {"BOOLEAN", {LogicalTypeId::Boolean}}, {"TINYINT", {LogicalTypeId::TinyInt}},
+            {"SMALLINT", {LogicalTypeId::SmallInt}}, {"INT", {LogicalTypeId::Integer}},
+            {"BIGINT", {LogicalTypeId::BigInt}}, {"FLOAT", {LogicalTypeId::Float}},
+            {"DOUBLE", {LogicalTypeId::Double}}, {"DECIMAL", {LogicalTypeId::Decimal, 10, 0}},
+            {"DATE", {LogicalTypeId::Date}}, {"TIMESTAMP", {LogicalTypeId::TimestampTz}},
+            {"BINARY", {LogicalTypeId::Blob}},
+            {"STRING", {LogicalTypeId::Varchar}},
         };
         for (const auto &alias : aliases) {
             if (function_ahead(alias.first)) return alias;
@@ -3079,7 +3079,7 @@ private:
     Order order() {
         std::variant<Column, int32_t, Projection, std::monostate> output = std::monostate{};
         auto key = grouping_expression();
-        if (key.literal && key.literal->kind == ExpressionKind::Integer && key.literal->type.kind == TypeKind::Integer) {
+        if (key.literal && key.literal->kind == ExpressionKind::Integer && key.literal->type.kind == LogicalTypeId::Integer) {
             if (options_.order_by_ordinal.value_or(true)) {
                 output = static_cast<int32_t>(key.literal->integer);
             }
@@ -3211,7 +3211,7 @@ private:
             if (arguments.size() == 4) fail("RANGE accepts at most four arguments");
             const auto value = projection(false).literal;
             if (!value || !signed_integer(value->type.kind)) fail("RANGE requires constant integer arguments");
-            if (arguments.size() == 3 && value->type.kind != TypeKind::Integer) {
+            if (arguments.size() == 3 && value->type.kind != LogicalTypeId::Integer) {
                 fail("RANGE partition count must be INT");
             }
             arguments.push_back(fold_slice_integer(value, "invalid RANGE argument"));
@@ -3226,7 +3226,7 @@ private:
         // The native series uses an inclusive bound. Excluding the terminal
         // value is safe after the empty-domain check, even at BIGINT extrema.
         QueryTerm term;
-        term.generator = NativeQueryGenerator{{TypeKind::BigInt}, integer_literal(empty ? 1 : start, 'L'),
+        term.generator = NativeQueryGenerator{{LogicalTypeId::BigInt}, integer_literal(empty ? 1 : start, 'L'),
             integer_literal(empty ? 0 : step > 0 ? end - 1 : end + 1, 'L'),
             integer_literal(empty ? 1 : step, 'L')};
         return append(std::move(term));
@@ -3416,7 +3416,7 @@ private:
             if (plain_group_column(*operand)) invalid("IS_UNFOLDABLE");
             fail(message.c_str());
         }
-        if (value->type.kind != TypeKind::Integer) invalid("DATA_TYPE");
+        if (value->type.kind != LogicalTypeId::Integer) invalid("DATA_TYPE");
         if (value->kind == ExpressionKind::Null) invalid("IS_NULL");
         const auto count = fold_slice_integer(value, message.c_str());
         if (count < 0) invalid("IS_NEGATIVE");
@@ -3556,7 +3556,7 @@ private:
                 auto escape = string_token();
                 Projection argument;
                 argument.literal = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::move(escape), 0, {}});
+                    ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::move(escape), 0, {}});
                 if (prepare_like_escape(result.arguments[1], argument)) {
                     result.arguments.push_back(std::move(argument));
                 }
@@ -3584,37 +3584,37 @@ private:
     std::vector<std::pair<std::string, uint32_t>> ctes_;
 };
 
-bool signed_integer(TypeKind kind) {
-    return kind == TypeKind::TinyInt || kind == TypeKind::SmallInt ||
-           kind == TypeKind::Integer || kind == TypeKind::BigInt;
+bool signed_integer(LogicalTypeId kind) {
+    return kind == LogicalTypeId::TinyInt || kind == LogicalTypeId::SmallInt ||
+           kind == LogicalTypeId::Integer || kind == LogicalTypeId::BigInt;
 }
 
-bool date_timestamp_pair(TypeKind left, TypeKind right) {
-    return (left == TypeKind::Date && right == TypeKind::Timestamp) ||
-        (left == TypeKind::Timestamp && right == TypeKind::Date);
+bool date_timestamp_pair(LogicalTypeId left, LogicalTypeId right) {
+    return (left == LogicalTypeId::Date && right == LogicalTypeId::Timestamp) ||
+        (left == LogicalTypeId::Timestamp && right == LogicalTypeId::Date);
 }
 
-bool widens_to_timestamp_ltz(TypeKind source, TypeKind target) {
-    return target == TypeKind::TimestampTz &&
-           (source == TypeKind::Date || source == TypeKind::Timestamp);
+bool widens_to_timestamp_ltz(LogicalTypeId source, LogicalTypeId target) {
+    return target == LogicalTypeId::TimestampTz &&
+           (source == LogicalTypeId::Date || source == LogicalTypeId::Timestamp);
 }
 
-DataType spark_sum_type(DataType input) {
-    if (input.kind == TypeKind::Decimal) return {TypeKind::Decimal, std::min(input.precision + 10, 38u), input.scale};
-    if (signed_integer(input.kind)) return {TypeKind::BigInt};
-    return {TypeKind::Double};
+LogicalType spark_sum_type(LogicalType input) {
+    if (input.kind == LogicalTypeId::Decimal) return {LogicalTypeId::Decimal, std::min(input.precision + 10, 38u), input.scale};
+    if (signed_integer(input.kind)) return {LogicalTypeId::BigInt};
+    return {LogicalTypeId::Double};
 }
 
-bool floating_point(TypeKind kind) {
-    return kind == TypeKind::Float || kind == TypeKind::Double;
+bool floating_point(LogicalTypeId kind) {
+    return kind == LogicalTypeId::Float || kind == LogicalTypeId::Double;
 }
 
-DataType decimal_integer_type(DataType type) {
+LogicalType decimal_integer_type(LogicalType type) {
     switch (type.kind) {
-        case TypeKind::TinyInt: return {TypeKind::Decimal, 3, 0};
-        case TypeKind::SmallInt: return {TypeKind::Decimal, 5, 0};
-        case TypeKind::Integer: return {TypeKind::Decimal, 10, 0};
-        case TypeKind::BigInt: return {TypeKind::Decimal, 20, 0};
+        case LogicalTypeId::TinyInt: return {LogicalTypeId::Decimal, 3, 0};
+        case LogicalTypeId::SmallInt: return {LogicalTypeId::Decimal, 5, 0};
+        case LogicalTypeId::Integer: return {LogicalTypeId::Decimal, 10, 0};
+        case LogicalTypeId::BigInt: return {LogicalTypeId::Decimal, 20, 0};
         default: return type;
     }
 }
@@ -3626,8 +3626,8 @@ Expression binary_expression(std::string_view hex) {
         escaped.append(hex, i, 2);
     }
     auto input = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::move(escaped), 0, {}});
-    return cast_expression(std::move(input), {TypeKind::Blob});
+        ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::move(escaped), 0, {}});
+    return cast_expression(std::move(input), {LogicalTypeId::Blob});
 }
 
 int64_t fold_slice_integer(const Expression &value, const char *message) {
@@ -3661,8 +3661,8 @@ int64_t fold_slice_integer(const Expression &value, const char *message) {
     } else {
         throw std::invalid_argument(message);
     }
-    const auto bits = value->type.kind == TypeKind::TinyInt ? 8 :
-        value->type.kind == TypeKind::SmallInt ? 16 : value->type.kind == TypeKind::Integer ? 32 : 64;
+    const auto bits = value->type.kind == LogicalTypeId::TinyInt ? 8 :
+        value->type.kind == LogicalTypeId::SmallInt ? 16 : value->type.kind == LogicalTypeId::Integer ? 32 : 64;
     if (bits < 64) {
         const auto upper = int64_t{1} << (bits - 1);
         if (result < -upper || result >= upper) throw std::invalid_argument(message);
@@ -3671,20 +3671,20 @@ int64_t fold_slice_integer(const Expression &value, const char *message) {
 }
 
 Expression date_shift_expression(Expression source, Expression days, bool subtract) {
-    if (!days) days = null_expression({TypeKind::Integer});
-    if (days->type.kind != TypeKind::Integer && days->type.kind != TypeKind::SmallInt &&
-        days->type.kind != TypeKind::TinyInt) {
+    if (!days) days = null_expression({LogicalTypeId::Integer});
+    if (days->type.kind != LogicalTypeId::Integer && days->type.kind != LogicalTypeId::SmallInt &&
+        days->type.kind != LogicalTypeId::TinyInt) {
         throw std::invalid_argument("date shift day count requires INT, SMALLINT or TINYINT");
     }
     return std::make_shared<const BoundExpression>(BoundExpression{
-        subtract ? ExpressionKind::Subtract : ExpressionKind::Add, {TypeKind::Date}, true,
+        subtract ? ExpressionKind::Subtract : ExpressionKind::Add, {LogicalTypeId::Date}, true,
         0, 0, {}, {}, 0, {std::move(source), std::move(days)}});
 }
 
 Expression guard_floating_zero_divisor(Expression left, Expression right, Expression result) {
     const auto type = result->type;
-    const DataType boolean{TypeKind::Boolean};
-    const DataType integer{TypeKind::Integer};
+    const LogicalType boolean{LogicalTypeId::Boolean};
+    const LogicalType integer{LogicalTypeId::Integer};
     auto zero = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::DoubleLiteral, type, false, 0, 0, {}, "0", 0, {}});
     auto divisor_is_zero = std::make_shared<const BoundExpression>(BoundExpression{
@@ -3711,7 +3711,7 @@ Expression null_on_zero_divisor(const Expression &right, Expression result) {
     const auto type = result->type;
     auto zero = cast_expression(integer_literal(0, '\0'), right->type);
     auto condition = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Compare, {TypeKind::Boolean}, right->nullable, 0, 0, {}, "=", 0,
+        ExpressionKind::Compare, {LogicalTypeId::Boolean}, right->nullable, 0, 0, {}, "=", 0,
         {right, std::move(zero)}});
     return std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Case, type, true, 0, 0, {}, {}, 0,
@@ -3720,7 +3720,7 @@ Expression null_on_zero_divisor(const Expression &right, Expression result) {
 
 Expression positive_modulo(Expression remainder, Expression divisor) {
     const auto type = remainder->type;
-    const DataType boolean{TypeKind::Boolean};
+    const LogicalType boolean{LogicalTypeId::Boolean};
     const auto compare = [&](const char *op, Expression left, Expression right) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Compare, boolean, true, 0, 0, {}, op, 0, {std::move(left), std::move(right)}});
@@ -3733,8 +3733,8 @@ Expression positive_modulo(Expression remainder, Expression divisor) {
     };
     const auto zero = cast_expression(integer_literal(0, '\0'), type);
     Expression adjusted;
-    if (type.kind == TypeKind::SmallInt || type.kind == TypeKind::TinyInt) {
-        const DataType integer{TypeKind::Integer};
+    if (type.kind == LogicalTypeId::SmallInt || type.kind == LogicalTypeId::TinyInt) {
+        const LogicalType integer{LogicalTypeId::Integer};
         auto wide_divisor = cast_expression(divisor, integer);
         auto sum = compose_arithmetic(Arithmetic::Add, cast_expression(remainder, integer), wide_divisor);
         adjusted = cast_expression(compose_arithmetic(Arithmetic::Remainder, std::move(sum), wide_divisor), type);
@@ -3743,7 +3743,7 @@ Expression positive_modulo(Expression remainder, Expression divisor) {
         if (signed_integer(type.kind)) {
             // Spark uses JVM signed addition for this intermediate. Only a
             // negative divisor can wrap when the remainder is already negative.
-            auto minimum = cast_expression(integer_literal(type.kind == TypeKind::BigInt ? INT64_MIN : INT32_MIN, 'L'), type);
+            auto minimum = cast_expression(integer_literal(type.kind == LogicalTypeId::BigInt ? INT64_MIN : INT32_MIN, 'L'), type);
             auto limit = compose_arithmetic(Arithmetic::Subtract, minimum, divisor);
             auto remainder_offset = compose_arithmetic(Arithmetic::Subtract, remainder, minimum);
             auto divisor_offset = compose_arithmetic(Arithmetic::Subtract, divisor, minimum);
@@ -3759,8 +3759,8 @@ Expression positive_modulo(Expression remainder, Expression divisor) {
 
 Expression compose_arithmetic(Arithmetic operation, Expression left, Expression right, bool require_exact_decimal) {
     if (operation == Arithmetic::TryAdd || operation == Arithmetic::TrySubtract) {
-        const bool left_date = left && left->type.kind == TypeKind::Date;
-        const bool right_date = right && right->type.kind == TypeKind::Date;
+        const bool left_date = left && left->type.kind == LogicalTypeId::Date;
+        const bool right_date = right && right->type.kind == LogicalTypeId::Date;
         if ((operation == Arithmetic::TryAdd && left_date != right_date) ||
             (operation == Arithmetic::TrySubtract && left_date && !right_date)) {
             if (!left_date) std::swap(left, right);
@@ -3769,13 +3769,13 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
     }
     if (operation == Arithmetic::TryAdd || operation == Arithmetic::TrySubtract ||
         operation == Arithmetic::TryMultiply) {
-        if (!left && !right) return null_expression({TypeKind::Integer});
+        if (!left && !right) return null_expression({LogicalTypeId::Integer});
         const auto promote_string = [](Expression &text, const Expression &numeric) {
-            if (!text || !numeric || text->type.kind != TypeKind::Varchar) return;
+            if (!text || !numeric || text->type.kind != LogicalTypeId::Varchar) return;
             if (signed_integer(numeric->type.kind)) {
-                text = spark_cast(std::move(text), {TypeKind::BigInt});
-            } else if (floating_point(numeric->type.kind) || numeric->type.kind == TypeKind::Decimal) {
-                text = spark_cast(std::move(text), {TypeKind::Double});
+                text = spark_cast(std::move(text), {LogicalTypeId::BigInt});
+            } else if (floating_point(numeric->type.kind) || numeric->type.kind == LogicalTypeId::Decimal) {
+                text = spark_cast(std::move(text), {LogicalTypeId::Double});
             }
         };
         promote_string(left, right);
@@ -3784,15 +3784,15 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
         const auto right_type = right ? right->type : left_type;
         const auto base_operation = operation == Arithmetic::TryAdd ? Arithmetic::Add :
             operation == Arithmetic::TrySubtract ? Arithmetic::Subtract : Arithmetic::Multiply;
-        const auto numeric = [](TypeKind kind) {
-            return signed_integer(kind) || floating_point(kind) || kind == TypeKind::Decimal;
+        const auto numeric = [](LogicalTypeId kind) {
+            return signed_integer(kind) || floating_point(kind) || kind == LogicalTypeId::Decimal;
         };
         if ((floating_point(left_type.kind) || floating_point(right_type.kind)) &&
             numeric(left_type.kind) && numeric(right_type.kind)) {
             if (!left || !right) return null_expression(spark_common_type(left_type, right_type));
             return compose_arithmetic(base_operation, std::move(left), std::move(right));
         }
-        if ((left_type.kind == TypeKind::Decimal || right_type.kind == TypeKind::Decimal) &&
+        if ((left_type.kind == LogicalTypeId::Decimal || right_type.kind == LogicalTypeId::Decimal) &&
             numeric(left_type.kind) && numeric(right_type.kind)) {
             return compose_arithmetic(base_operation, std::move(left), std::move(right), true);
         }
@@ -3801,18 +3801,18 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
         }
         const auto result_type = spark_common_type(left_type, right_type);
         if (!left || !right) return null_expression(result_type);
-        const DataType wide{TypeKind::Decimal, 19, 0};
+        const LogicalType wide{LogicalTypeId::Decimal, 19, 0};
         auto result = compose_arithmetic(base_operation, spark_cast(std::move(left), wide),
                                          spark_cast(std::move(right), wide));
-        const auto bounds = [](TypeKind kind) -> std::pair<int64_t, int64_t> {
+        const auto bounds = [](LogicalTypeId kind) -> std::pair<int64_t, int64_t> {
             switch (kind) {
-            case TypeKind::TinyInt: return {INT8_MIN, INT8_MAX};
-            case TypeKind::SmallInt: return {INT16_MIN, INT16_MAX};
-            case TypeKind::Integer: return {INT32_MIN, INT32_MAX};
+            case LogicalTypeId::TinyInt: return {INT8_MIN, INT8_MAX};
+            case LogicalTypeId::SmallInt: return {INT16_MIN, INT16_MAX};
+            case LogicalTypeId::Integer: return {INT32_MIN, INT32_MAX};
             default: return {INT64_MIN, INT64_MAX};
             }
         }(result_type.kind);
-        const DataType boolean{TypeKind::Boolean};
+        const LogicalType boolean{LogicalTypeId::Boolean};
         const auto overflow = [&](const char *comparison, int64_t limit) {
             auto bound = spark_cast(integer_literal(limit, 'L'), result->type);
             return std::make_shared<const BoundExpression>(BoundExpression{
@@ -3827,31 +3827,31 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
             {std::move(outside), null_expression(result_type), spark_cast(result, result_type)}});
     }
     if (operation == Arithmetic::Divide || operation == Arithmetic::TryDivide) {
-        const DataType real{TypeKind::Double};
-        const auto left_kind = left ? left->type.kind : TypeKind::Double;
-        const auto right_kind = right ? right->type.kind : TypeKind::Double;
-        const auto division_input = [](TypeKind kind) {
-            return signed_integer(kind) || floating_point(kind) || kind == TypeKind::Decimal ||
-                kind == TypeKind::Varchar;
+        const LogicalType real{LogicalTypeId::Double};
+        const auto left_kind = left ? left->type.kind : LogicalTypeId::Double;
+        const auto right_kind = right ? right->type.kind : LogicalTypeId::Double;
+        const auto division_input = [](LogicalTypeId kind) {
+            return signed_integer(kind) || floating_point(kind) || kind == LogicalTypeId::Decimal ||
+                kind == LogicalTypeId::Varchar;
         };
         if (!division_input(left_kind) || !division_input(right_kind)) {
             throw std::invalid_argument("division requires numeric or STRING operands");
         }
         const auto promotes_to_double = [](const Expression &value) {
-            return value && (floating_point(value->type.kind) || value->type.kind == TypeKind::Varchar);
+            return value && (floating_point(value->type.kind) || value->type.kind == LogicalTypeId::Varchar);
         };
-        if ((left_kind == TypeKind::Decimal || right_kind == TypeKind::Decimal) &&
+        if ((left_kind == LogicalTypeId::Decimal || right_kind == LogicalTypeId::Decimal) &&
             !promotes_to_double(left) && !promotes_to_double(right)) {
             throw std::invalid_argument("exact DECIMAL division is not supported");
         }
         // A nonzero integer literal remains nonzero after conversion to DOUBLE.
         const bool nonzero_literal = right && right->kind == ExpressionKind::Integer && right->integer != 0;
         // Spark ANSI string promotion precedes division's numeric conversion.
-        if (left_kind == TypeKind::Varchar && signed_integer(right_kind)) {
-            left = spark_cast(std::move(left), {TypeKind::BigInt});
+        if (left_kind == LogicalTypeId::Varchar && signed_integer(right_kind)) {
+            left = spark_cast(std::move(left), {LogicalTypeId::BigInt});
         }
-        if (right_kind == TypeKind::Varchar && signed_integer(left_kind)) {
-            right = spark_cast(std::move(right), {TypeKind::BigInt});
+        if (right_kind == LogicalTypeId::Varchar && signed_integer(left_kind)) {
+            right = spark_cast(std::move(right), {LogicalTypeId::BigInt});
         }
         left = left ? spark_cast(std::move(left), real) : null_expression(real);
         right = right ? spark_cast(std::move(right), real) : null_expression(real);
@@ -3862,8 +3862,8 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
         if (operation == Arithmetic::TryDivide) return null_on_zero_divisor(right, std::move(quotient));
         return guard_floating_zero_divisor(std::move(left), std::move(right), std::move(quotient));
     }
-    const bool left_date = left && left->type.kind == TypeKind::Date;
-    const bool right_date = right && right->type.kind == TypeKind::Date;
+    const bool left_date = left && left->type.kind == LogicalTypeId::Date;
+    const bool right_date = right && right->type.kind == LogicalTypeId::Date;
     if (operation == Arithmetic::Add && (left_date || right_date)) {
         if (!left_date) std::swap(left, right);
         return date_shift_expression(std::move(left), std::move(right), false);
@@ -3874,10 +3874,10 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
     if (!left && !right && operation != Arithmetic::IntegralDivide) {
         throw std::invalid_argument("arithmetic with two NULL operands requires an explicit type");
     }
-    if (!left) left = null_expression(right ? right->type : DataType{TypeKind::BigInt});
+    if (!left) left = null_expression(right ? right->type : LogicalType{LogicalTypeId::BigInt});
     if (!right) right = null_expression(left->type);
-    const auto decimal_input = [](TypeKind kind) { return kind == TypeKind::Decimal || signed_integer(kind); };
-    const bool decimal_operands = (left->type.kind == TypeKind::Decimal || right->type.kind == TypeKind::Decimal) &&
+    const auto decimal_input = [](LogicalTypeId kind) { return kind == LogicalTypeId::Decimal || signed_integer(kind); };
+    const bool decimal_operands = (left->type.kind == LogicalTypeId::Decimal || right->type.kind == LogicalTypeId::Decimal) &&
         decimal_input(left->type.kind) && decimal_input(right->type.kind);
     if (decimal_operands && (operation == Arithmetic::Remainder || operation == Arithmetic::TryRemainder ||
                              operation == Arithmetic::PositiveModulo)) {
@@ -3890,8 +3890,8 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
         if (width > 38 || (width == 38 && operation == Arithmetic::PositiveModulo)) {
             throw std::invalid_argument("exact DECIMAL remainder intermediate exceeds supported precision");
         }
-        const DataType aligned{TypeKind::Decimal, width, scale};
-        const DataType target{TypeKind::Decimal, std::min(left_integral, right_integral) + scale, scale};
+        const LogicalType aligned{LogicalTypeId::Decimal, width, scale};
+        const LogicalType target{LogicalTypeId::Decimal, std::min(left_integral, right_integral) + scale, scale};
         left = spark_cast(std::move(left), aligned);
         right = spark_cast(std::move(right), aligned);
         Expression remainder = std::make_shared<const BoundExpression>(BoundExpression{
@@ -3934,19 +3934,19 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
             }
             result_scale = std::max(scale - (precision - 38), 6u);
         }
-        const DataType type{TypeKind::Decimal, std::min(precision, 38u), result_scale};
+        const LogicalType type{LogicalTypeId::Decimal, std::min(precision, 38u), result_scale};
         const auto kind = multiply ? ExpressionKind::Multiply :
             operation == Arithmetic::Add ? ExpressionKind::Add : ExpressionKind::Subtract;
         // The native binder owns the intermediate type. Expose the Spark
         // precision through a separate cast, including when it is DECIMAL(38,0).
         auto result = std::make_shared<const BoundExpression>(BoundExpression{
-            kind, {TypeKind::Decimal, 38, 0}, left->nullable || right->nullable,
+            kind, {LogicalTypeId::Decimal, 38, 0}, left->nullable || right->nullable,
             0, 0, {}, {}, 0, {std::move(left), std::move(right)}});
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::move(result)}});
     }
-    const auto numeric = [](TypeKind kind) {
-        return signed_integer(kind) || floating_point(kind) || kind == TypeKind::Decimal;
+    const auto numeric = [](LogicalTypeId kind) {
+        return signed_integer(kind) || floating_point(kind) || kind == LogicalTypeId::Decimal;
     };
     const bool approximate = operation != Arithmetic::IntegralDivide &&
         (floating_point(left->type.kind) || floating_point(right->type.kind)) &&
@@ -3956,7 +3956,7 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
     }
     if (operation == Arithmetic::IntegralDivide) {
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Divide, {TypeKind::BigInt}, true, 0, 0, {}, {}, 0, {std::move(left), std::move(right)}});
+            ExpressionKind::Divide, {LogicalTypeId::BigInt}, true, 0, 0, {}, {}, 0, {std::move(left), std::move(right)}});
     }
     const auto kind = operation == Arithmetic::Add ? ExpressionKind::Add :
         operation == Arithmetic::Subtract ? ExpressionKind::Subtract : ExpressionKind::Multiply;
@@ -3979,7 +3979,7 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
 }
 
 Expression trim_cast_text(const Expression &value, bool trim_delete = true) {
-    const DataType string{TypeKind::Varchar};
+    const LogicalType string{LogicalTypeId::Varchar};
     // The composition wire disallows NUL. Trim the remaining ASCII controls.
     std::string trim_characters;
     for (char byte = 1; byte <= ' '; ++byte) trim_characters.push_back(byte);
@@ -3991,13 +3991,13 @@ Expression trim_cast_text(const Expression &value, bool trim_delete = true) {
         {value, std::move(characters)}});
 }
 
-Expression spark_checked_text_cast(Expression value, DataType type, bool null_on_invalid = false) {
-    const DataType string{TypeKind::Varchar};
-    const DataType boolean{TypeKind::Boolean};
+Expression spark_checked_text_cast(Expression value, LogicalType type, bool null_on_invalid = false) {
+    const LogicalType string{LogicalTypeId::Varchar};
+    const LogicalType boolean{LogicalTypeId::Boolean};
     const bool integer = signed_integer(type.kind);
     auto trimmed = trim_cast_text(value, integer);
     const char *validator = integer ? "is_integer_text" :
-        type.kind == TypeKind::Decimal ? "is_fixed_point_text" :
+        type.kind == LogicalTypeId::Decimal ? "is_fixed_point_text" :
         "is_floating_point_text";
     auto matches = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Scalar, boolean, value->nullable, 0, 0, {}, validator, 0, {trimmed}});
@@ -4015,8 +4015,8 @@ Expression spark_checked_text_cast(Expression value, DataType type, bool null_on
 }
 
 Expression spark_boolean_cast(Expression value, bool null_on_invalid = false) {
-    const DataType string{TypeKind::Varchar};
-    const DataType boolean{TypeKind::Boolean};
+    const LogicalType string{LogicalTypeId::Varchar};
+    const LogicalType boolean{LogicalTypeId::Boolean};
     const auto text = [&](std::string contents) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::TextLiteral, string, false, 0, 0, {}, std::move(contents), 0, {}});
@@ -4047,16 +4047,16 @@ Expression spark_boolean_cast(Expression value, bool null_on_invalid = false) {
 }
 
 Expression spark_double_to_float(const Expression &value) {
-    const DataType real{TypeKind::Float};
-    const DataType boolean{TypeKind::Boolean};
-    const auto literal = [](DataType type, const char *text) {
+    const LogicalType real{LogicalTypeId::Float};
+    const LogicalType boolean{LogicalTypeId::Boolean};
+    const auto literal = [](LogicalType type, const char *text) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::DoubleLiteral, type, false, 0, 0, {}, text, 0, {}});
     };
     const auto compare = [&](const char *operation, const char *limit) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Compare, boolean, value->nullable, 0, 0, {}, operation, 0,
-            {value, literal({TypeKind::Double}, limit)}});
+            {value, literal({LogicalTypeId::Double}, limit)}});
     };
     // 0x1.ffffffp127 is halfway between the largest finite FLOAT and 2^128.
     // At the midpoint round-to-nearest-even produces Infinity.
@@ -4070,19 +4070,19 @@ Expression spark_double_to_float(const Expression &value) {
          std::move(negative_overflow), literal(real, "-Infinity"), cast_expression(value, real)}});
 }
 
-Expression spark_floating_integer_cast(Expression value, DataType type) {
+Expression spark_floating_integer_cast(Expression value, LogicalType type) {
     auto truncated = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Scalar, value->type, value->nullable, 0, 0, {}, "trunc", 0, {value}});
     auto checked = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::move(truncated)}});
-    if (type.kind != TypeKind::BigInt) return checked;
+    if (type.kind != LogicalTypeId::BigInt) return checked;
 
     // Spark compares against Long.MAX_VALUE rounded to double, then applies
     // Java's saturating cast at that single representable boundary.
     auto upper_bound = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::DoubleLiteral, value->type, false, 0, 0, {}, "9223372036854775808", 0, {}});
     auto at_upper_bound = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Compare, {TypeKind::Boolean}, value->nullable, 0, 0, {}, "=", 0,
+        ExpressionKind::Compare, {LogicalTypeId::Boolean}, value->nullable, 0, 0, {}, "=", 0,
         {std::move(value), std::move(upper_bound)}});
     return std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Case, type, true, 0, 0, {}, {}, 0,
@@ -4091,23 +4091,23 @@ Expression spark_floating_integer_cast(Expression value, DataType type) {
 
 Expression decode_utf8(Expression input) {
     return std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Scalar, {TypeKind::Varchar}, input->nullable, 0, 0, {}, "decode_utf8", 0,
+        ExpressionKind::Scalar, {LogicalTypeId::Varchar}, input->nullable, 0, 0, {}, "decode_utf8", 0,
         {std::move(input)}});
 }
 
-Expression spark_cast(Expression value, DataType type) {
+Expression spark_cast(Expression value, LogicalType type) {
     if (value->type == type) return value;
     if (value->kind == ExpressionKind::Null) return null_expression(type);
-    if (value->type.kind == TypeKind::Blob && type.kind == TypeKind::Varchar) {
+    if (value->type.kind == LogicalTypeId::Blob && type.kind == LogicalTypeId::Varchar) {
         return decode_utf8(std::move(value));
     }
     if (widens_to_timestamp_ltz(value->type.kind, type.kind)) {
         // Interpret local fields in the Spark SQL CLI's UTC session.
-        const DataType text{TypeKind::Varchar};
+        const LogicalType text{LogicalTypeId::Varchar};
         const auto offset = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::TextLiteral, text, false, 0, 0, {}, "+00", 0, {}});
-        if (value->type.kind == TypeKind::Date) {
-            value = spark_cast(std::move(value), {TypeKind::Timestamp});
+        if (value->type.kind == LogicalTypeId::Date) {
+            value = spark_cast(std::move(value), {LogicalTypeId::Timestamp});
         }
         auto local = spark_cast(std::move(value), text);
         auto zoned = std::make_shared<const BoundExpression>(BoundExpression{
@@ -4115,41 +4115,41 @@ Expression spark_cast(Expression value, DataType type) {
             {std::move(local), offset}});
         return cast_expression(std::move(zoned), type);
     }
-    if (value->type.kind == TypeKind::Date && type.kind == TypeKind::Varchar) {
+    if (value->type.kind == LogicalTypeId::Date && type.kind == LogicalTypeId::Varchar) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Scalar, type, value->nullable, 0, 0, {}, "format_spark_date", 0, {value}});
     }
-    if (value->type.kind == TypeKind::Double && type.kind == TypeKind::Float) {
+    if (value->type.kind == LogicalTypeId::Double && type.kind == LogicalTypeId::Float) {
         return spark_double_to_float(value);
     }
-    if (value->type.kind == TypeKind::Decimal && type.kind == TypeKind::Float) {
+    if (value->type.kind == LogicalTypeId::Decimal && type.kind == LogicalTypeId::Float) {
         // Preserve the exact decimal through conversion so the native FLOAT
         // parser rounds once, as Spark's BigDecimal.floatValue does.
-        auto text = cast_expression(std::move(value), {TypeKind::Varchar});
+        auto text = cast_expression(std::move(value), {LogicalTypeId::Varchar});
         return cast_expression(std::move(text), type);
     }
     if (floating_point(value->type.kind) && signed_integer(type.kind)) {
         return spark_floating_integer_cast(std::move(value), type);
     }
-    if (value->type.kind == TypeKind::Varchar && type.kind == TypeKind::Boolean) {
+    if (value->type.kind == LogicalTypeId::Varchar && type.kind == LogicalTypeId::Boolean) {
         return spark_boolean_cast(std::move(value));
     }
-    if (value->type.kind == TypeKind::Varchar &&
-        (signed_integer(type.kind) || type.kind == TypeKind::Decimal || floating_point(type.kind))) {
+    if (value->type.kind == LogicalTypeId::Varchar &&
+        (signed_integer(type.kind) || type.kind == LogicalTypeId::Decimal || floating_point(type.kind))) {
         return spark_checked_text_cast(std::move(value), type);
     }
-    if (value->type.kind == TypeKind::Varchar && type.kind == TypeKind::Blob) {
+    if (value->type.kind == LogicalTypeId::Varchar && type.kind == LogicalTypeId::Blob) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Scalar, type, value->nullable, 0, 0, {}, "encode_utf8", 0, {value}});
     }
-    if (value->type.kind == TypeKind::Decimal && signed_integer(type.kind)) {
-        if (type.kind != TypeKind::BigInt && value->type.scale != 0 && value->type.precision > 15) {
+    if (value->type.kind == LogicalTypeId::Decimal && signed_integer(type.kind)) {
+        if (type.kind != LogicalTypeId::BigInt && value->type.scale != 0 && value->type.precision > 15) {
             // Spark's expanded Decimal can round through Double for narrow integer casts.
             throw std::invalid_argument("CAST from fractional DECIMAL with precision greater than 15 "
                                         "to TINYINT, SMALLINT or INT is not supported");
         }
         if (value->type.scale != 0) {
-            const DataType integral_decimal{TypeKind::Decimal, value->type.precision, 0};
+            const LogicalType integral_decimal{LogicalTypeId::Decimal, value->type.precision, 0};
             value = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Scalar, integral_decimal, value->nullable, 0, 0, {},
                 "trunc", 0, {value}});
@@ -4158,50 +4158,50 @@ Expression spark_cast(Expression value, DataType type) {
             ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::move(value)}});
     }
     if (value->kind == ExpressionKind::TextLiteral &&
-        (type.kind == TypeKind::Date || type.kind == TypeKind::Timestamp || type.kind == TypeKind::TimestampTz)) {
+        (type.kind == LogicalTypeId::Date || type.kind == LogicalTypeId::Timestamp || type.kind == LogicalTypeId::TimestampTz)) {
         auto text = *value;
         try {
-            text.name = type.kind == TypeKind::Date ? normalize_temporal_text(text.name, false) :
-                normalize_timestamp_with_offset(text.name, type.kind == TypeKind::TimestampTz);
+            text.name = type.kind == LogicalTypeId::Date ? normalize_temporal_text(text.name, false) :
+                normalize_timestamp_with_offset(text.name, type.kind == LogicalTypeId::TimestampTz);
         } catch (const std::invalid_argument &) {
             // Keep failure in the runtime Cast so an unused CASE branch can short-circuit.
             text.name = "invalid Spark temporal input: " + text.name;
         }
         return cast_expression(std::make_shared<const BoundExpression>(std::move(text)), type);
     }
-    if (value->type.kind == TypeKind::Varchar && type.kind == TypeKind::Date) {
+    if (value->type.kind == LogicalTypeId::Varchar && type.kind == LogicalTypeId::Date) {
         auto normalized = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Scalar, {TypeKind::Varchar}, value->nullable, 0, 0, {},
+            ExpressionKind::Scalar, {LogicalTypeId::Varchar}, value->nullable, 0, 0, {},
             "normalize_date_text", 0, {trim_cast_text(value, true)}});
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::move(normalized)}});
     }
     const bool integer_input = signed_integer(value->type.kind);
-    const bool boolean_input = value->type.kind == TypeKind::Boolean;
-    if (boolean_input && type.kind == TypeKind::Decimal) {
+    const bool boolean_input = value->type.kind == LogicalTypeId::Boolean;
+    if (boolean_input && type.kind == LogicalTypeId::Decimal) {
         // Convert the Boolean value to 0 or 1 before applying decimal scale.
-        return spark_cast(spark_cast(std::move(value), {TypeKind::Integer}), type);
+        return spark_cast(spark_cast(std::move(value), {LogicalTypeId::Integer}), type);
     }
-    const bool numeric_input = integer_input || value->type.kind == TypeKind::Decimal ||
+    const bool numeric_input = integer_input || value->type.kind == LogicalTypeId::Decimal ||
         floating_point(value->type.kind);
-    const bool boolean_numeric_cast = (type.kind == TypeKind::Boolean && numeric_input) ||
+    const bool boolean_numeric_cast = (type.kind == LogicalTypeId::Boolean && numeric_input) ||
         (boolean_input && (signed_integer(type.kind) || floating_point(type.kind)));
-    const bool approximate_numeric_target = (type.kind == TypeKind::Double && numeric_input) ||
-        (type.kind == TypeKind::Float && integer_input);
-    const bool decimal_target = type.kind == TypeKind::Decimal &&
-        (integer_input || value->type.kind == TypeKind::Decimal);
-    const bool local_datetime = value->type.kind == TypeKind::Date || value->type.kind == TypeKind::Timestamp;
-    const bool exact_text_target = type.kind == TypeKind::Varchar &&
-        (integer_input || value->type.kind == TypeKind::Boolean || value->type.kind == TypeKind::Decimal ||
+    const bool approximate_numeric_target = (type.kind == LogicalTypeId::Double && numeric_input) ||
+        (type.kind == LogicalTypeId::Float && integer_input);
+    const bool decimal_target = type.kind == LogicalTypeId::Decimal &&
+        (integer_input || value->type.kind == LogicalTypeId::Decimal);
+    const bool local_datetime = value->type.kind == LogicalTypeId::Date || value->type.kind == LogicalTypeId::Timestamp;
+    const bool exact_text_target = type.kind == LogicalTypeId::Varchar &&
+        (integer_input || value->type.kind == LogicalTypeId::Boolean || value->type.kind == LogicalTypeId::Decimal ||
          local_datetime);
     const bool local_datetime_target = local_datetime &&
-        (type.kind == TypeKind::Date || type.kind == TypeKind::Timestamp);
+        (type.kind == LogicalTypeId::Date || type.kind == LogicalTypeId::Timestamp);
     if (!(integer_input && signed_integer(type.kind)) && !approximate_numeric_target &&
         !decimal_target && !exact_text_target && !boolean_numeric_cast &&
         !local_datetime_target) {
         throw std::invalid_argument("CAST conversion is not supported for these types");
     }
-    const bool decimal_text = exact_text_target && value->type.kind == TypeKind::Decimal;
+    const bool decimal_text = exact_text_target && value->type.kind == LogicalTypeId::Decimal;
     // Catalyst's bound Cast advertises nullable output on the shared plan.
     auto result = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::move(value)}});
@@ -4213,13 +4213,13 @@ Expression spark_cast(Expression value, DataType type) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::TextLiteral, type, false, 0, 0, {}, std::move(contents), 0, {}});
     };
-    const DataType integer{TypeKind::Integer};
+    const LogicalType integer{LogicalTypeId::Integer};
     const auto point = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Scalar, integer, true, 0, 0, {}, "strpos", 0, {result, text(".")}});
     const auto one = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Integer, integer, false, 0, 0, {}, {}, 1, {}});
     const auto starts_with_point = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Compare, {TypeKind::Boolean}, true, 0, 0, {}, "=", 0, {point, one}});
+        ExpressionKind::Compare, {LogicalTypeId::Boolean}, true, 0, 0, {}, "=", 0, {point, one}});
     const auto positive = std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Scalar, type, true, 0, 0, {}, "concat_operator", 0, {text("0"), result}});
     const auto other = std::make_shared<const BoundExpression>(BoundExpression{
@@ -4228,43 +4228,43 @@ Expression spark_cast(Expression value, DataType type) {
         ExpressionKind::Case, type, true, 0, 0, {}, {}, 0, {starts_with_point, positive, other}});
 }
 
-Expression spark_try_cast(Expression value, DataType type) {
+Expression spark_try_cast(Expression value, LogicalType type) {
     if (value->type == type) return value;
     if (value->kind == ExpressionKind::Null) return null_expression(type);
-    if (value->type.kind == TypeKind::Varchar && type.kind == TypeKind::Boolean) {
+    if (value->type.kind == LogicalTypeId::Varchar && type.kind == LogicalTypeId::Boolean) {
         return spark_boolean_cast(std::move(value), true);
     }
-    if (value->type.kind == TypeKind::Varchar && floating_point(type.kind)) {
+    if (value->type.kind == LogicalTypeId::Varchar && floating_point(type.kind)) {
         return spark_checked_text_cast(std::move(value), type, true);
     }
-    if ((value->type.kind == TypeKind::Boolean && signed_integer(type.kind)) ||
-        (value->type.kind == TypeKind::Varchar && type.kind == TypeKind::Blob) ||
+    if ((value->type.kind == LogicalTypeId::Boolean && signed_integer(type.kind)) ||
+        (value->type.kind == LogicalTypeId::Varchar && type.kind == LogicalTypeId::Blob) ||
         ((signed_integer(value->type.kind) || floating_point(value->type.kind)) && floating_point(type.kind))) {
         return spark_cast(std::move(value), type);
     }
     if (floating_point(value->type.kind) && signed_integer(type.kind)) {
         const auto input_type = value->type;
-        const DataType boolean{TypeKind::Boolean};
+        const LogicalType boolean{LogicalTypeId::Boolean};
         const auto bound = [&](const char *op, const char *limit) {
             auto literal = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::DoubleLiteral, input_type, false, 0, 0, {}, limit, 0, {}});
             return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Compare, boolean, value->nullable, 0, 0, {}, op, 0, {value, std::move(literal)}});
         };
-        const auto limits = [](TypeKind kind) -> std::pair<const char *, const char *> {
+        const auto limits = [](LogicalTypeId kind) -> std::pair<const char *, const char *> {
             switch (kind) {
-            case TypeKind::TinyInt: return {"-129", "128"};
-            case TypeKind::SmallInt: return {"-32769", "32768"};
-            case TypeKind::Integer: return {"-2147483649", "2147483648"};
+            case LogicalTypeId::TinyInt: return {"-129", "128"};
+            case LogicalTypeId::SmallInt: return {"-32769", "32768"};
+            case LogicalTypeId::Integer: return {"-2147483649", "2147483648"};
             default: return {"-9223372036854775808", "9223372036854775808"};
             }
         }(type.kind);
         // Use DOUBLE for the guard so the exclusive INT lower limit remains
         // distinguishable from INT_MIN even when the input is FLOAT.
-        if (input_type.kind == TypeKind::Float) {
-            return spark_try_cast(cast_expression(std::move(value), {TypeKind::Double}), type);
+        if (input_type.kind == LogicalTypeId::Float) {
+            return spark_try_cast(cast_expression(std::move(value), {LogicalTypeId::Double}), type);
         }
-        const bool bigint = type.kind == TypeKind::BigInt;
+        const bool bigint = type.kind == LogicalTypeId::BigInt;
         auto within_range = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::And, boolean, value->nullable, 0, 0, {}, {}, 0,
             {bound(bigint ? ">=" : ">", limits.first), bound(bigint ? "<=" : "<", limits.second)}});
@@ -4272,22 +4272,22 @@ Expression spark_try_cast(Expression value, DataType type) {
             ExpressionKind::Case, type, true, 0, 0, {}, {}, 0,
             {std::move(within_range), spark_floating_integer_cast(std::move(value), type), null_expression(type)}});
     }
-    const bool decimal = value->type.kind == TypeKind::Decimal;
+    const bool decimal = value->type.kind == LogicalTypeId::Decimal;
     if (!signed_integer(type.kind) ||
-        (!signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar && !decimal)) {
+        (!signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar && !decimal)) {
         throw std::invalid_argument("TRY_CAST conversion is not supported for these types");
     }
-    if (decimal && type.kind != TypeKind::BigInt && value->type.scale != 0 && value->type.precision > 15) {
+    if (decimal && type.kind != LogicalTypeId::BigInt && value->type.scale != 0 && value->type.precision > 15) {
         throw std::invalid_argument("TRY_CAST of expanded fractional DECIMAL to a narrow integer is not supported");
     }
-    const DataType boolean{TypeKind::Boolean};
-    const DataType string{TypeKind::Varchar};
-    const DataType wide{TypeKind::Decimal, decimal ? std::max(19u, value->type.precision) : 19u, 0};
+    const LogicalType boolean{LogicalTypeId::Boolean};
+    const LogicalType string{LogicalTypeId::Varchar};
+    const LogicalType wide{LogicalTypeId::Decimal, decimal ? std::max(19u, value->type.precision) : 19u, 0};
     const auto text = [&](const char *contents) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::TextLiteral, string, false, 0, 0, {}, contents, 0, {}});
     };
-    const auto scalar = [](const char *name, DataType result, std::vector<Expression> arguments) {
+    const auto scalar = [](const char *name, LogicalType result, std::vector<Expression> arguments) {
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Scalar, result, true, 0, 0, {}, name, 0, std::move(arguments)});
     };
@@ -4300,7 +4300,7 @@ Expression spark_try_cast(Expression value, DataType type) {
             ExpressionKind::Case, then->type, true, 0, 0, {}, {}, 0,
             {std::move(test), std::move(then), std::move(otherwise)}});
     };
-    if (value->type.kind == TypeKind::Varchar) {
+    if (value->type.kind == LogicalTypeId::Varchar) {
         auto trimmed = trim_cast_text(value);
         auto digits = scalar("ltrim", string, {trimmed, text("+-0")});
         auto negative = compare("=", scalar("left", string, {trimmed, integer_literal(1, '\0')}), text("-"));
@@ -4309,19 +4309,19 @@ Expression spark_try_cast(Expression value, DataType type) {
         auto valid = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::And, boolean, true, 0, 0, {}, {}, 0,
             {scalar("is_integer_text", boolean, {trimmed}),
-             compare("<=", scalar("length", {TypeKind::Integer}, {digits}), integer_literal(19, '\0'))}});
+             compare("<=", scalar("length", {LogicalTypeId::Integer}, {digits}), integer_literal(19, '\0'))}});
         value = cast_expression(choose(std::move(valid), std::move(normalized), null_expression(string)), wide);
     } else if (decimal && value->type.scale != 0) {
-        const DataType integral{TypeKind::Decimal, value->type.precision, 0};
+        const LogicalType integral{LogicalTypeId::Decimal, value->type.precision, 0};
         value = cast_expression(scalar("trunc", integral, {value}), wide);
     } else {
         value = cast_expression(std::move(value), wide);
     }
-    const auto bounds = [](TypeKind kind) -> std::pair<int64_t, int64_t> {
+    const auto bounds = [](LogicalTypeId kind) -> std::pair<int64_t, int64_t> {
         switch (kind) {
-        case TypeKind::TinyInt: return {INT8_MIN, INT8_MAX};
-        case TypeKind::SmallInt: return {INT16_MIN, INT16_MAX};
-        case TypeKind::Integer: return {INT32_MIN, INT32_MAX};
+        case LogicalTypeId::TinyInt: return {INT8_MIN, INT8_MAX};
+        case LogicalTypeId::SmallInt: return {INT16_MIN, INT16_MAX};
+        case LogicalTypeId::Integer: return {INT32_MIN, INT32_MAX};
         default: return {INT64_MIN, INT64_MAX};
         }
     }(type.kind);
@@ -4338,15 +4338,15 @@ Expression integer_literal(int64_t value, char suffix) {
         if (value < std::numeric_limits<int8_t>::min() || value > std::numeric_limits<int8_t>::max()) {
             throw std::invalid_argument("TINYINT literal out of range");
         }
-        expression->type = {TypeKind::TinyInt};
+        expression->type = {LogicalTypeId::TinyInt};
     } else if (suffix == 'S') {
         if (value < std::numeric_limits<int16_t>::min() || value > std::numeric_limits<int16_t>::max()) {
             throw std::invalid_argument("SMALLINT literal out of range");
         }
-        expression->type = {TypeKind::SmallInt};
+        expression->type = {LogicalTypeId::SmallInt};
     } else if (!suffix && value >= std::numeric_limits<int32_t>::min() &&
                value <= std::numeric_limits<int32_t>::max()) {
-        expression->type = {TypeKind::Integer};
+        expression->type = {LogicalTypeId::Integer};
     }
     return expression;
 }
@@ -4506,12 +4506,12 @@ Expression query_clock_literal(std::string_view function, std::optional<std::str
         const auto fraction = duration_cast<microseconds>(instant - seconds_part).count();
         timestamp = std::string(formatted) + "." + std::to_string(1000000 + fraction).substr(1);
     }
-    const auto kind = function == "current_date" ? TypeKind::Date :
-        function == "localtimestamp" ? TypeKind::Timestamp : TypeKind::TimestampTz;
-    auto text = kind == TypeKind::Date ? timestamp->substr(0, 10) :
-        kind == TypeKind::TimestampTz ? *timestamp + "+00" : *timestamp;
+    const auto kind = function == "current_date" ? LogicalTypeId::Date :
+        function == "localtimestamp" ? LogicalTypeId::Timestamp : LogicalTypeId::TimestampTz;
+    auto text = kind == LogicalTypeId::Date ? timestamp->substr(0, 10) :
+        kind == LogicalTypeId::TimestampTz ? *timestamp + "+00" : *timestamp;
     auto literal = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::move(text), 0, {}});
+        ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::move(text), 0, {}});
     return cast_expression(std::move(literal), {kind});
 }
 
@@ -4542,12 +4542,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 [&](const auto &value) { return value.source_name == relation.source; });
             if (binding == bindings.end()) throw std::invalid_argument("missing source binding: " + relation.source);
             validate_source_binding(*binding);
-            TableDefinition fixed({}, binding->source_schema);
+            input.schema = binding->source_schema;
+            TableDefinition fixed({}, input.schema);
             fixed.snapshot = binding->snapshot;
             const auto id = static_cast<uint32_t>(query.relational->relations.size() + 1);
             query.relational->relations.push_back({id, relation.source, relation.alias, std::move(fixed)});
             input.source = id;
-            input.schema = binding->source_schema;
             input_outputs_metadata.push_back(nullptr);
         }
         block.joins.push_back({static_cast<uint32_t>(block.inputs.size()), 0, 0, NativeJoinKind::Inner, {}});
@@ -4682,28 +4682,28 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         return false;
     };
     auto promote_comparison = [&](Expression &left, Expression &right) {
-        const auto numeric = [](TypeKind kind) {
-            return signed_integer(kind) || floating_point(kind) || kind == TypeKind::Decimal;
+        const auto numeric = [](LogicalTypeId kind) {
+            return signed_integer(kind) || floating_point(kind) || kind == LogicalTypeId::Decimal;
         };
         if (is_void(left) || is_void(right)) return;
         const auto left_kind = left->type.kind;
         const auto right_kind = right->type.kind;
         if (widens_to_timestamp_ltz(left_kind, right_kind) ||
             widens_to_timestamp_ltz(right_kind, left_kind)) {
-            const DataType common{TypeKind::TimestampTz};
+            const LogicalType common{LogicalTypeId::TimestampTz};
             left = spark_cast(std::move(left), common);
             right = spark_cast(std::move(right), common);
             return;
         }
-        if (left_kind == TypeKind::Varchar || right_kind == TypeKind::Varchar) {
-            const auto other = left_kind == TypeKind::Varchar ? right_kind : left_kind;
-            const auto &text = left_kind == TypeKind::Varchar ? left : right;
-            const bool timestamp_literal = (other == TypeKind::Timestamp || other == TypeKind::TimestampTz) &&
+        if (left_kind == LogicalTypeId::Varchar || right_kind == LogicalTypeId::Varchar) {
+            const auto other = left_kind == LogicalTypeId::Varchar ? right_kind : left_kind;
+            const auto &text = left_kind == LogicalTypeId::Varchar ? left : right;
+            const bool timestamp_literal = (other == LogicalTypeId::Timestamp || other == LogicalTypeId::TimestampTz) &&
                 (text->kind == ExpressionKind::TextLiteral || text->kind == ExpressionKind::Null);
-            if (numeric(other) || other == TypeKind::Boolean || other == TypeKind::Date ||
-                other == TypeKind::Blob || timestamp_literal) {
-                const DataType common{signed_integer(other) ? TypeKind::BigInt :
-                    numeric(other) ? TypeKind::Double : other};
+            if (numeric(other) || other == LogicalTypeId::Boolean || other == LogicalTypeId::Date ||
+                other == LogicalTypeId::Blob || timestamp_literal) {
+                const LogicalType common{signed_integer(other) ? LogicalTypeId::BigInt :
+                    numeric(other) ? LogicalTypeId::Double : other};
                 left = spark_cast(std::move(left), common);
                 right = spark_cast(std::move(right), common);
             }
@@ -4735,12 +4735,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             promote_comparison(operand, rhs);
             const auto nullable = operand->nullable || rhs->nullable;
             test = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, nullable, 0, 0, {},
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, nullable, 0, 0, {},
                 "=", 0,
                 {std::move(operand), std::move(rhs)}});
         }
         child.parent = static_cast<uint32_t>(query.native_blocks.size());
-        const auto type = scalar ? child.output_schema.front().type : DataType{TypeKind::Boolean};
+        const auto type = scalar ? child.output_schema.front().type : LogicalType{LogicalTypeId::Boolean};
         const bool nullable = scalar || bool(test);
         block.subqueries.push_back({subquery.kind, child_id, std::move(test)});
         return std::make_shared<const BoundExpression>(BoundExpression{
@@ -4751,7 +4751,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
     auto resolve_nullable = [](const Projection &projection, const ResolveOperand &resolve) {
         return projection.untyped_null ? Expression{} : resolve(projection);
     };
-    auto coerce_void = [&](Expression value, const DataType &type) {
+    auto coerce_void = [&](Expression value, const LogicalType &type) {
         if (!value) return null_expression(type);
         return is_void(value) && value->type != type ? cast_expression(std::move(value), type) : value;
     };
@@ -4764,30 +4764,30 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             if (is_void(right)) right.reset();
             return compose_arithmetic(operation, std::move(left), std::move(right));
         }
-        const bool left_date = !is_void(left) && left->type.kind == TypeKind::Date;
-        const bool right_date = !is_void(right) && right->type.kind == TypeKind::Date;
+        const bool left_date = !is_void(left) && left->type.kind == LogicalTypeId::Date;
+        const bool right_date = !is_void(right) && right->type.kind == LogicalTypeId::Date;
         if (left_date && is_void(right) && (operation == Arithmetic::Add || operation == Arithmetic::Subtract ||
                                             operation == Arithmetic::TryAdd || operation == Arithmetic::TrySubtract)) {
-            right = coerce_void(std::move(right), {TypeKind::Integer});
+            right = coerce_void(std::move(right), {LogicalTypeId::Integer});
         } else if (right_date && is_void(left) && (operation == Arithmetic::Add || operation == Arithmetic::TryAdd)) {
-            left = coerce_void(std::move(left), {TypeKind::Integer});
+            left = coerce_void(std::move(left), {LogicalTypeId::Integer});
         } else if (!is_void(left)) right = coerce_void(std::move(right), left->type);
         else if (!is_void(right)) left = coerce_void(std::move(left), right->type);
         else if (*projection.arithmetic == Arithmetic::IntegralDivide) {
-            left = coerce_void(std::move(left), {TypeKind::BigInt});
-            right = coerce_void(std::move(right), {TypeKind::BigInt});
+            left = coerce_void(std::move(left), {LogicalTypeId::BigInt});
+            right = coerce_void(std::move(right), {LogicalTypeId::BigInt});
         }
         return compose_arithmetic(*projection.arithmetic, std::move(left), std::move(right));
     };
     auto bind_coalesce = [&](const Projection &projection, const ResolveOperand &resolve) {
         std::vector<Expression> args;
-        std::optional<DataType> type;
+        std::optional<LogicalType> type;
         for (const auto &argument : projection.arguments) {
             auto value = resolve_nullable(argument, resolve);
             if (!is_void(value)) type = type ? spark_value_common_type(*type, value->type) : value->type;
             args.push_back(std::move(value));
         }
-        const auto result_type = type.value_or(DataType{TypeKind::Boolean});
+        const auto result_type = type.value_or(LogicalType{LogicalTypeId::Boolean});
         bool nullable = true;
         for (auto &value : args) {
             value = is_void(value) ? coerce_void(std::move(value), result_type) :
@@ -4804,13 +4804,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         auto left = resolve_nullable(projection.arguments.at(0), resolve);
         auto right = resolve_nullable(projection.arguments.at(1), resolve);
         const bool void_left = is_void(left);
-        const auto type = !void_left ? left->type : !is_void(right) ? right->type : DataType{TypeKind::Boolean};
+        const auto type = !void_left ? left->type : !is_void(right) ? right->type : LogicalType{LogicalTypeId::Boolean};
         auto comparison_left = left;
         auto comparison_right = right;
         promote_comparison(comparison_left, comparison_right);
         if (comparison_left != left || comparison_right != right) {
             auto equal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean},
+                ExpressionKind::Compare, {LogicalTypeId::Boolean},
                 comparison_left->nullable || comparison_right->nullable, 0, 0, {}, "=", 0,
                 {std::move(comparison_left), std::move(comparison_right)}});
             return std::make_shared<const BoundExpression>(BoundExpression{
@@ -4824,15 +4824,15 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (void_left) void_results.insert(result);
         return result;
     };
-    auto bind_extract = [](std::string_view field, Expression source, DataType result_type) {
+    auto bind_extract = [](std::string_view field, Expression source, LogicalType result_type) {
         auto selector = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, std::string(field), 0, {}});
+            ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, std::string(field), 0, {}});
         return std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Scalar, result_type, true, 0, 0, {}, "date_extract", 0,
             {std::move(selector), std::move(source)}});
     };
     const auto binary_substring = [&](Expression source, Expression position, Expression length) {
-        const DataType blob{TypeKind::Blob}, text{TypeKind::Varchar}, wide{TypeKind::BigInt}, boolean{TypeKind::Boolean};
+        const LogicalType blob{LogicalTypeId::Blob}, text{LogicalTypeId::Varchar}, wide{LogicalTypeId::BigInt}, boolean{LogicalTypeId::Boolean};
         const auto twice = [&](const Expression &value) {
             return compose_arithmetic(Arithmetic::Multiply, spark_cast(value, wide), integer_literal(2, 'L'));
         };
@@ -4885,19 +4885,19 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         const auto function = projection.scalar_function;
         if (function == "isnan" || function == "nanvl") {
             const bool test_only = function == "isnan";
-            const DataType boolean{TypeKind::Boolean};
+            const LogicalType boolean{LogicalTypeId::Boolean};
             auto left = resolve_nullable(projection.arguments[0], resolve);
             auto right = test_only ? Expression{} : resolve_nullable(projection.arguments[1], resolve);
             const auto accepts = [&](const Expression &value) {
                 if (is_void(value)) return true;
                 const auto kind = value->type.kind;
-                return floating_point(kind) || signed_integer(kind) || kind == TypeKind::Decimal ||
-                    kind == TypeKind::Varchar;
+                return floating_point(kind) || signed_integer(kind) || kind == LogicalTypeId::Decimal ||
+                    kind == LogicalTypeId::Varchar;
             };
             if (!accepts(left) || !accepts(right)) throw std::invalid_argument("NaN function requires numeric or STRING operands");
-            const bool keep_float = !is_void(left) && left->type.kind == TypeKind::Float &&
-                (is_void(right) || right->type.kind == TypeKind::Float);
-            const DataType type{keep_float ? TypeKind::Float : TypeKind::Double};
+            const bool keep_float = !is_void(left) && left->type.kind == LogicalTypeId::Float &&
+                (is_void(right) || right->type.kind == LogicalTypeId::Float);
+            const LogicalType type{keep_float ? LogicalTypeId::Float : LogicalTypeId::Double};
             left = is_void(left) ? coerce_void(std::move(left), type) : spark_cast(std::move(left), type);
             auto nan = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::DoubleLiteral, type, false, 0, 0, {}, "NaN", 0, {}});
@@ -4917,13 +4917,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(is_nan), std::move(right), std::move(left)}});
         }
         if (function == "nullifzero" || function == "zeroifnull") {
-            const DataType integer{TypeKind::Integer};
+            const LogicalType integer{LogicalTypeId::Integer};
             auto input = resolve_nullable(projection.arguments.front(), resolve);
             auto zero = integer_literal(0, 0);
             const bool untyped = is_void(input);
             auto type = untyped ? integer : input->type;
             if (function == "zeroifnull") {
-                type = type.kind == TypeKind::Varchar ? DataType{TypeKind::BigInt} : spark_common_type(type, integer);
+                type = type.kind == LogicalTypeId::Varchar ? LogicalType{LogicalTypeId::BigInt} : spark_common_type(type, integer);
                 input = untyped ? coerce_void(std::move(input), type) : spark_cast(std::move(input), type);
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Coalesce, type, false, 0, 0, {}, {}, 0,
@@ -4933,7 +4933,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             auto comparable = input;
             promote_comparison(comparable, zero);
             auto is_zero = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, comparable->nullable, 0, 0, {}, "=", 0,
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, comparable->nullable, 0, 0, {}, "=", 0,
                 {std::move(comparable), std::move(zero)}});
             auto result = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Case, type, true, 0, 0, {}, {}, 0,
@@ -4944,22 +4944,22 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (function == "typeof") {
             const auto value = resolve_nullable(projection.arguments.front(), resolve);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {},
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {},
                 is_void(value) ? "void" : spark_type_name(value->type), 0, {}});
         }
         const auto math_argument = [&](const Projection &argument) {
-            const DataType real{TypeKind::Double};
+            const LogicalType real{LogicalTypeId::Double};
             auto value = coerce_void(resolve_nullable(argument, resolve), real);
             const auto kind = value->type.kind;
-            if (!signed_integer(kind) && !floating_point(kind) && kind != TypeKind::Decimal && kind != TypeKind::Varchar) {
+            if (!signed_integer(kind) && !floating_point(kind) && kind != LogicalTypeId::Decimal && kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument(std::string(function) + " requires a numeric operand");
             }
             return spark_cast(std::move(value), real);
         };
         if (function == "floor" || function == "ceil") {
-            const DataType wide{TypeKind::BigInt};
-            const DataType real{TypeKind::Double};
-            const DataType boolean{TypeKind::Boolean};
+            const LogicalType wide{LogicalTypeId::BigInt};
+            const LogicalType real{LogicalTypeId::Double};
+            const LogicalType boolean{LogicalTypeId::Boolean};
             auto value = resolve_nullable(projection.arguments.front(), resolve);
             const bool untyped = is_void(value);
             value = coerce_void(std::move(value), real);
@@ -4967,15 +4967,15 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             if (projection.arguments.size() == 2) {
                 const auto &scale_expression = projection.arguments[1].literal;
                 constexpr const char *scale_error = "42K08: [NON_FOLDABLE_ARGUMENT] rounding scale requires a constant INT";
-                if (!scale_expression || scale_expression->type.kind != TypeKind::Integer) {
+                if (!scale_expression || scale_expression->type.kind != LogicalTypeId::Integer) {
                     throw std::invalid_argument(scale_error);
                 }
                 const auto scale = fold_slice_integer(scale_expression, scale_error);
                 auto input_type = decimal_integer_type(type);
-                if (untyped || type.kind == TypeKind::Varchar) input_type = {TypeKind::Decimal, 38, 18};
-                else if (type.kind == TypeKind::Float) input_type = {TypeKind::Decimal, 14, 7};
-                else if (type.kind == TypeKind::Double) input_type = {TypeKind::Decimal, 30, 15};
-                if (input_type.kind != TypeKind::Decimal) {
+                if (untyped || type.kind == LogicalTypeId::Varchar) input_type = {LogicalTypeId::Decimal, 38, 18};
+                else if (type.kind == LogicalTypeId::Float) input_type = {LogicalTypeId::Decimal, 14, 7};
+                else if (type.kind == LogicalTypeId::Double) input_type = {LogicalTypeId::Decimal, 30, 15};
+                if (input_type.kind != LogicalTypeId::Decimal) {
                     throw std::invalid_argument("rounding with scale requires a numeric operand");
                 }
                 value = floating_point(type.kind) ? cast_expression(std::move(value), input_type) :
@@ -4984,7 +4984,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 const auto integral = input_type.precision - input_type.scale + 1;
                 const auto precision = scale < 0 ? std::max(integral, static_cast<uint32_t>(1 - scale)) :
                     integral + output_scale;
-                const DataType output{TypeKind::Decimal, std::min(precision, 38u), output_scale};
+                const LogicalType output{LogicalTypeId::Decimal, std::min(precision, 38u), output_scale};
                 const bool ceiling = function == "ceil";
                 if (scale < -37) {
                     // At this scale any nonzero rounded result is outside DECIMAL(38,0).
@@ -4995,7 +4995,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     auto input_is_null = std::make_shared<const BoundExpression>(BoundExpression{
                         ExpressionKind::IsNull, boolean, false, 0, 0, {}, {}, 0, {std::move(value)}});
                     auto overflowing_text = std::make_shared<const BoundExpression>(BoundExpression{
-                        ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {},
+                        ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {},
                         "1" + std::string(38, '0'), 0, {}});
                     return std::make_shared<const BoundExpression>(BoundExpression{
                         ExpressionKind::Case, output, true, 0, 0, {}, {}, 0,
@@ -5004,19 +5004,19 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 }
                 if (scale >= input_type.scale) return cast_expression(std::move(value), output);
                 auto truncated = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Scalar, {TypeKind::Decimal, 38, 0}, true, 0, 0, {}, "trunc", 0,
+                    ExpressionKind::Scalar, {LogicalTypeId::Decimal, 38, 0}, true, 0, 0, {}, "trunc", 0,
                     {value, integer_literal(scale, 0)}});
                 auto adjust = std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Compare, boolean, true, 0, 0, {}, ceiling ? ">" : "<", 0,
                     {std::move(value), cast_expression(truncated, input_type)}});
                 const auto step = scale <= 0 ? "1" + std::string(static_cast<size_t>(-scale), '0') :
                     "0." + std::string(static_cast<size_t>(scale - 1), '0') + "1";
-                const DataType step_type{TypeKind::Decimal,
+                const LogicalType step_type{LogicalTypeId::Decimal,
                     static_cast<uint32_t>(scale < 0 ? 1 - scale : 1 + scale), output_scale};
                 auto unit = std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::DecimalLiteral, step_type, false, 0, 0, {}, step, 0, {}});
                 auto rounded = std::make_shared<const BoundExpression>(BoundExpression{
-                    ceiling ? ExpressionKind::Add : ExpressionKind::Subtract, {TypeKind::Decimal, 38, 0},
+                    ceiling ? ExpressionKind::Add : ExpressionKind::Subtract, {LogicalTypeId::Decimal, 38, 0},
                     true, 0, 0, {}, {}, 0, {truncated, std::move(unit)}});
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Case, output, true, 0, 0, {}, {}, 0,
@@ -5024,16 +5024,16 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                      cast_expression(std::move(truncated), output)}});
             }
             if (signed_integer(type.kind)) return spark_cast(std::move(value), wide);
-            const auto round = [&](Expression operand, DataType result_type) {
+            const auto round = [&](Expression operand, LogicalType result_type) {
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Scalar, result_type, true, 0, 0, {}, std::string(function), 0, {std::move(operand)}});
             };
-            if (type.kind == TypeKind::Decimal) {
+            if (type.kind == LogicalTypeId::Decimal) {
                 if (!type.scale) return value;
-                return cast_expression(round(std::move(value), {TypeKind::Decimal, 38, 0}),
-                                       {TypeKind::Decimal, type.precision - type.scale + 1, 0});
+                return cast_expression(round(std::move(value), {LogicalTypeId::Decimal, 38, 0}),
+                                       {LogicalTypeId::Decimal, type.precision - type.scale + 1, 0});
             }
-            if (!floating_point(type.kind) && type.kind != TypeKind::Varchar) {
+            if (!floating_point(type.kind) && type.kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument(std::string(function) + " requires a numeric operand");
             }
             value = spark_cast(std::move(value), real);
@@ -5051,8 +5051,8 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     cast_expression(round(value, real), wide)}});
         }
         if (function == "log_with_base" || function == "pow") {
-            const DataType real{TypeKind::Double};
-            const DataType boolean{TypeKind::Boolean};
+            const LogicalType real{LogicalTypeId::Double};
+            const LogicalType boolean{LogicalTypeId::Boolean};
             const auto base = math_argument(projection.arguments[0]);
             const auto value = math_argument(projection.arguments[1]);
             const auto literal = [&](const char *text) {
@@ -5099,26 +5099,26 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                  compare(base, "=", "1"), std::move(unit_base), std::move(ratio)}});
         }
         if (function == "abs" || function == "positive" || function == "negative") {
-            auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), {TypeKind::Double});
-            if (value->type.kind == TypeKind::Varchar) value = spark_cast(std::move(value), {TypeKind::Double});
+            auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), {LogicalTypeId::Double});
+            if (value->type.kind == LogicalTypeId::Varchar) value = spark_cast(std::move(value), {LogicalTypeId::Double});
             const auto type = value->type;
-            if (!signed_integer(type.kind) && !floating_point(type.kind) && type.kind != TypeKind::Decimal) {
+            if (!signed_integer(type.kind) && !floating_point(type.kind) && type.kind != LogicalTypeId::Decimal) {
                 const auto name = function == "abs" ? "ABS" : function == "positive" ? "POSITIVE" : "NEGATIVE";
                 throw std::invalid_argument(std::string(name) + " requires a numeric operand");
             }
             if (function == "positive") return value;
             if (function == "negative") {
                 const auto literal_kind = floating_point(type.kind) ? ExpressionKind::DoubleLiteral :
-                    type.kind == TypeKind::Decimal ? ExpressionKind::DecimalLiteral : ExpressionKind::Integer;
-                const auto factor_type = type.kind == TypeKind::Decimal ? DataType{TypeKind::Decimal, 1, 0} : type;
+                    type.kind == LogicalTypeId::Decimal ? ExpressionKind::DecimalLiteral : ExpressionKind::Integer;
+                const auto factor_type = type.kind == LogicalTypeId::Decimal ? LogicalType{LogicalTypeId::Decimal, 1, 0} : type;
                 const auto factor = std::make_shared<const BoundExpression>(BoundExpression{
                     literal_kind, factor_type, false, 0, 0, {}, literal_kind == ExpressionKind::Integer ? "" : "-1",
                     literal_kind == ExpressionKind::Integer ? -1 : 0, {}});
-                const auto product_type = type.kind == TypeKind::Decimal ? DataType{TypeKind::Decimal, 38, 0} : type;
+                const auto product_type = type.kind == LogicalTypeId::Decimal ? LogicalType{LogicalTypeId::Decimal, 38, 0} : type;
                 auto product = std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Multiply, product_type, true, 0, 0, {}, {}, 0,
                     {std::move(value), factor}});
-                if (type.kind != TypeKind::Decimal) return product;
+                if (type.kind != LogicalTypeId::Decimal) return product;
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Cast, type, product->nullable, 0, 0, {}, {}, 0, {std::move(product)}});
             }
@@ -5126,7 +5126,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 ExpressionKind::Scalar, type, true, 0, 0, {}, "abs", 0, {std::move(value)}});
         }
         if (function == "DEGREES" || function == "RADIANS") {
-            const DataType real{TypeKind::Double};
+            const LogicalType real{LogicalTypeId::Double};
             auto value = math_argument(projection.arguments.front());
             const auto multiplier = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::DoubleLiteral, real, false, 0, 0, {},
@@ -5136,9 +5136,9 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(value), multiplier}});
         }
         if (function == "FACTORIAL") {
-            const DataType integer{TypeKind::Integer}, wide{TypeKind::BigInt}, boolean{TypeKind::Boolean};
+            const LogicalType integer{LogicalTypeId::Integer}, wide{LogicalTypeId::BigInt}, boolean{LogicalTypeId::Boolean};
             auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), integer);
-            if (!signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar) {
+            if (!signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument("FACTORIAL requires an integral or STRING argument");
             }
             value = spark_cast(std::move(value), integer);
@@ -5156,7 +5156,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 ExpressionKind::Case, wide, true, 0, 0, {}, {}, 0, std::move(branches)});
         }
         if (function == "RINT") {
-            const DataType real{TypeKind::Double}, boolean{TypeKind::Boolean};
+            const LogicalType real{LogicalTypeId::Double}, boolean{LogicalTypeId::Boolean};
             auto value = math_argument(projection.arguments.front());
             const auto literal = [&](const char *number) {
                 return std::make_shared<const BoundExpression>(BoundExpression{
@@ -5186,8 +5186,8 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         }
         const bool logarithm = function == "ln" || function == "log10";
         if (function == "sign" || function == "sqrt" || function == "cbrt" || function == "exp" || logarithm) {
-            const DataType real{TypeKind::Double};
-            const DataType boolean{TypeKind::Boolean};
+            const LogicalType real{LogicalTypeId::Double};
+            const LogicalType boolean{LogicalTypeId::Boolean};
             auto value = math_argument(projection.arguments.front());
             if (function != "sign") {
                 auto result = std::make_shared<const BoundExpression>(BoundExpression{
@@ -5211,7 +5211,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     ExpressionKind::Compare, boolean, true, 0, 0, {}, "=", 0, {value, std::move(literal)}});
             };
             auto sign = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::TinyInt}, true, 0, 0, {}, "sign", 0, {value}});
+                ExpressionKind::Scalar, {LogicalTypeId::TinyInt}, true, 0, 0, {}, "sign", 0, {value}});
             auto special = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Or, boolean, true, 0, 0, {}, {}, 0, {equal_to("0"), equal_to("NaN")}});
             return std::make_shared<const BoundExpression>(BoundExpression{
@@ -5219,30 +5219,30 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(special), std::move(value), cast_expression(std::move(sign), real)}});
         }
         if (function == "make_date") {
-            const DataType integer{TypeKind::Integer};
+            const LogicalType integer{LogicalTypeId::Integer};
             std::vector<Expression> arguments;
             bool nullable = false;
             for (const auto &argument : projection.arguments) {
                 auto value = coerce_void(resolve_nullable(argument, resolve), integer);
-                if (!signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar) {
+                if (!signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar) {
                     throw std::invalid_argument("MAKE_DATE requires integral or STRING operands");
                 }
-                value = spark_cast(spark_cast(std::move(value), integer), {TypeKind::BigInt});
+                value = spark_cast(spark_cast(std::move(value), integer), {LogicalTypeId::BigInt});
                 nullable = nullable || value->nullable;
                 arguments.push_back(std::move(value));
             }
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Date}, nullable, 0, 0, {}, "make_date", 0, std::move(arguments)});
+                ExpressionKind::Scalar, {LogicalTypeId::Date}, nullable, 0, 0, {}, "make_date", 0, std::move(arguments)});
         }
         if (function == "ADD_MONTHS") {
-            const DataType date{TypeKind::Date};
-            const DataType integer{TypeKind::Integer};
-            const DataType wide{TypeKind::BigInt};
-            const DataType real{TypeKind::Double};
-            const DataType extracted_type{TypeKind::Decimal, 38, 0};
+            const LogicalType date{LogicalTypeId::Date};
+            const LogicalType integer{LogicalTypeId::Integer};
+            const LogicalType wide{LogicalTypeId::BigInt};
+            const LogicalType real{LogicalTypeId::Double};
+            const LogicalType extracted_type{LogicalTypeId::Decimal, 38, 0};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments[0], resolve), date), date);
             auto months = coerce_void(resolve_nullable(projection.arguments[1], resolve), integer);
-            if (!signed_integer(months->type.kind) && months->type.kind != TypeKind::Varchar) {
+            if (!signed_integer(months->type.kind) && months->type.kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument("ADD_MONTHS requires an integral or STRING month count");
             }
             months = spark_cast(spark_cast(std::move(months), integer), wide);
@@ -5280,11 +5280,11 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             return make_date(std::move(day));
         }
         if (function == "TRUNC_DATE") {
-            const DataType date{TypeKind::Date};
-            const DataType text{TypeKind::Varchar};
-            const DataType integer{TypeKind::Integer};
-            const DataType wide{TypeKind::BigInt};
-            const DataType extracted_type{TypeKind::Decimal, 38, 0};
+            const LogicalType date{LogicalTypeId::Date};
+            const LogicalType text{LogicalTypeId::Varchar};
+            const LogicalType integer{LogicalTypeId::Integer};
+            const LogicalType wide{LogicalTypeId::BigInt};
+            const LogicalType extracted_type{LogicalTypeId::Decimal, 38, 0};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments[0], resolve), date), date);
             auto format = spark_cast(coerce_void(resolve_nullable(projection.arguments[1], resolve), text), text);
             format = std::make_shared<const BoundExpression>(BoundExpression{
@@ -5307,7 +5307,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                         ExpressionKind::TextLiteral, text, false, 0, 0, {}, unit, 0, {}}));
                 }
                 branches.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Scalar, {TypeKind::Boolean}, format->nullable, 0, 0, {}, "in", 0,
+                    ExpressionKind::Scalar, {LogicalTypeId::Boolean}, format->nullable, 0, 0, {}, "in", 0,
                     std::move(arguments)}));
                 branches.push_back(std::move(result));
             };
@@ -5324,32 +5324,32 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 ExpressionKind::Case, date, true, 0, 0, {}, {}, 0, std::move(branches)});
         }
         if (function == "last_day" || function == "to_date") {
-            const DataType date{TypeKind::Date};
+            const LogicalType date{LogicalTypeId::Date};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments.front(), resolve), date), date);
             if (function == "to_date") return value;
             return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Scalar, date, value->nullable, 0, 0, {}, "last_day", 0, {value}});
         }
         if (function == "LOWER" || function == "UPPER" || function == "reverse_codepoints") {
-            const DataType string{TypeKind::Varchar};
+            const LogicalType string{LogicalTypeId::Varchar};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments.front(), resolve), string), string);
             return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Scalar, string, value->nullable, 0, 0, {},
                 ascii_lower(std::string(function)), 0, {value}});
         }
         if (function == "find_in_set") {
-            const DataType string{TypeKind::Varchar};
+            const LogicalType string{LogicalTypeId::Varchar};
             const auto text = [&](size_t index) {
                 return spark_cast(coerce_void(resolve_nullable(projection.arguments[index], resolve), string), string);
             };
             auto word = text(0);
             auto set = text(1);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Integer}, word->nullable || set->nullable,
+                ExpressionKind::Scalar, {LogicalTypeId::Integer}, word->nullable || set->nullable,
                 0, 0, {}, "find_in_set", 0, {word, set}});
         }
         if (function == "to_binary" || function == "try_to_binary") {
-            const DataType text{TypeKind::Varchar}, binary{TypeKind::Blob};
+            const LogicalType text{LogicalTypeId::Varchar}, binary{LogicalTypeId::Blob};
             auto input = spark_cast(coerce_void(resolve_nullable(projection.arguments.front(), resolve), text), text);
             const bool attempt = function == "try_to_binary";
             std::string format = "hex";
@@ -5366,7 +5366,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     // The implicit STRING conversion cannot produce a supported format from an integer.
                     format = std::to_string(argument->integer);
                 } else if (argument->kind != ExpressionKind::TextLiteral) {
-                    if (projection.arguments[1].literal && argument->type.kind != TypeKind::Varchar) {
+                    if (projection.arguments[1].literal && argument->type.kind != LogicalTypeId::Varchar) {
                         throw std::invalid_argument("42K09: [DATATYPE_MISMATCH.INVALID_ARG_VALUE] "
                             "binary conversion format must be a STRING");
                     }
@@ -5388,7 +5388,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 "TO_BINARY format must be HEX, UTF-8, UTF8 or BASE64");
         }
         if (function == "encode") {
-            const DataType text{TypeKind::Varchar}, binary{TypeKind::Blob};
+            const LogicalType text{LogicalTypeId::Varchar}, binary{LogicalTypeId::Blob};
             auto input = spark_cast(coerce_void(resolve_nullable(projection.arguments[0], resolve), text), text);
             const auto charset = resolve_nullable(projection.arguments[1], resolve);
             if (is_void(charset) || charset->kind == ExpressionKind::Null) return null_expression(binary);
@@ -5398,7 +5398,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             return spark_cast(std::move(input), binary);
         }
         if (function == "decode") {
-            const DataType text{TypeKind::Varchar}, binary{TypeKind::Blob};
+            const LogicalType text{LogicalTypeId::Varchar}, binary{LogicalTypeId::Blob};
             auto input = spark_cast(coerce_void(resolve_nullable(projection.arguments[0], resolve), binary), binary);
             const auto charset = resolve_nullable(projection.arguments[1], resolve);
             if (is_void(charset) || charset->kind == ExpressionKind::Null) return null_expression(text);
@@ -5408,41 +5408,41 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             return decode_utf8(std::move(input));
         }
         if (function == "base64" || function == "base64_chunked") {
-            const DataType binary{TypeKind::Blob};
+            const LogicalType binary{LogicalTypeId::Blob};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments.front(), resolve), binary), binary);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Varchar}, value->nullable, 0, 0, {},
+                ExpressionKind::Scalar, {LogicalTypeId::Varchar}, value->nullable, 0, 0, {},
                 std::string(function), 0, {value}});
         }
         if (function == "unhex") {
-            const DataType string{TypeKind::Varchar};
+            const LogicalType string{LogicalTypeId::Varchar};
             auto value = spark_cast(coerce_void(resolve_nullable(projection.arguments.front(), resolve), string), string);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Blob}, true, 0, 0, {}, "unhex", 0, {std::move(value)}});
+                ExpressionKind::Scalar, {LogicalTypeId::Blob}, true, 0, 0, {}, "unhex", 0, {std::move(value)}});
         }
         if (function == "bin") {
-            const DataType integer{TypeKind::BigInt};
+            const LogicalType integer{LogicalTypeId::BigInt};
             auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), integer);
-            if (!signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar) {
+            if (!signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument("BIN requires an integral or STRING operand");
             }
             value = spark_cast(std::move(value), integer);
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Varchar}, value->nullable, 0, 0, {}, "bin", 0, {value}});
+                ExpressionKind::Scalar, {LogicalTypeId::Varchar}, value->nullable, 0, 0, {}, "bin", 0, {value}});
         }
         if (function == "hex") {
-            const DataType string{TypeKind::Varchar};
+            const LogicalType string{LogicalTypeId::Varchar};
             auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), string);
             if (signed_integer(value->type.kind)) {
-                value = spark_cast(std::move(value), {TypeKind::BigInt});
-            } else if (value->type.kind != TypeKind::Varchar && value->type.kind != TypeKind::Blob) {
+                value = spark_cast(std::move(value), {LogicalTypeId::BigInt});
+            } else if (value->type.kind != LogicalTypeId::Varchar && value->type.kind != LogicalTypeId::Blob) {
                 throw std::invalid_argument("HEX requires an integral, STRING or BINARY operand");
             }
             return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Scalar, string, value->nullable, 0, 0, {}, "hex", 0, {std::move(value)}});
         }
         if (string_match_function(function)) {
-            const DataType string{TypeKind::Varchar}, integer{TypeKind::Integer}, boolean{TypeKind::Boolean};
+            const LogicalType string{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer}, boolean{LogicalTypeId::Boolean};
             auto text = [&](size_t index) {
                 return spark_cast(coerce_void(resolve_nullable(projection.arguments[index], resolve), string), string);
             };
@@ -5468,7 +5468,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(position), integer_literal(prefix ? 1 : 0, 0)}});
         }
         if (function == "chr") {
-            const DataType string{TypeKind::Varchar}, integer{TypeKind::Integer}, wide{TypeKind::BigInt};
+            const LogicalType string{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer}, wide{LogicalTypeId::BigInt};
             auto value = coerce_void(resolve_nullable(projection.arguments.front(), resolve), wide);
             if (value->kind == ExpressionKind::TextLiteral) {
                 value = integer_literal(parse_integer_literal<int64_t>(value->name, "invalid CHR value"), 'L');
@@ -5486,7 +5486,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             value = spark_cast(std::move(value), wide);
             const bool nullable = value->nullable;
             auto negative = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, nullable, 0, 0, {}, "<", 0,
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, nullable, 0, 0, {}, "<", 0,
                 {value, integer_literal(0, 'L')}});
             auto low_byte = compose_arithmetic(Arithmetic::Remainder, value, integer_literal(256, 'L'));
             auto encoded = chr(spark_cast(std::move(low_byte), integer));
@@ -5495,7 +5495,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(negative), std::move(empty), std::move(encoded)}});
         }
         if (function == "lpad" || function == "rpad" || function == "repeat" || function == "space") {
-            const DataType string{TypeKind::Varchar}, integer{TypeKind::Integer};
+            const LogicalType string{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer};
             const bool is_padding = function == "lpad" || function == "rpad";
             auto literal = [&](std::string value) {
                 return std::make_shared<const BoundExpression>(BoundExpression{
@@ -5504,7 +5504,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             auto source = function == "space" ? literal(" ") : resolve_nullable(projection.arguments[0], resolve);
             auto pad = projection.arguments.size() == 3 ? resolve_nullable(projection.arguments[2], resolve) : Expression{};
             const auto is_binary = [&](const Expression &value) {
-                return !is_void(value) && value->type.kind == TypeKind::Blob;
+                return !is_void(value) && value->type.kind == LogicalTypeId::Blob;
             };
             const bool binary = is_padding && is_binary(source) &&
                 (projection.arguments.size() == 2 || is_binary(pad));
@@ -5519,12 +5519,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const auto finish = [&](Expression value) {
                 if (!binary) return value;
                 return std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Scalar, {TypeKind::Blob}, value->nullable, 0, 0, {}, "unhex", 0,
+                    ExpressionKind::Scalar, {LogicalTypeId::Blob}, value->nullable, 0, 0, {}, "unhex", 0,
                     {std::move(value)}});
             };
             source = as_text(std::move(source));
             auto count = coerce_void(resolve_nullable(projection.arguments[function == "space" ? 0 : 1], resolve), integer);
-            if (binary && !signed_integer(count->type.kind) && count->type.kind != TypeKind::Varchar) {
+            if (binary && !signed_integer(count->type.kind) && count->type.kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument("binary padding requires an integral or STRING count");
             }
             count = !binary && count->kind == ExpressionKind::TextLiteral
@@ -5533,13 +5533,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const auto zero = integer_literal(0, 0);
             const auto nonnegative = [&](const Expression &value) {
                 auto negative = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Compare, {TypeKind::Boolean}, value->nullable, 0, 0, {}, "<", 0, {value, zero}});
+                    ExpressionKind::Compare, {LogicalTypeId::Boolean}, value->nullable, 0, 0, {}, "<", 0, {value, zero}});
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Case, integer, value->nullable, 0, 0, {}, {}, 0,
                     {std::move(negative), zero, value}});
             };
             if (binary) {
-                const DataType wide{TypeKind::BigInt};
+                const LogicalType wide{LogicalTypeId::BigInt};
                 count = spark_cast(compose_arithmetic(Arithmetic::Multiply,
                     spark_cast(nonnegative(count), wide), integer_literal(2, 'L')), integer);
             }
@@ -5563,13 +5563,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {source, integer_literal(1, 0), std::move(length)}});
             if (pad->kind == ExpressionKind::TextLiteral) return finish(truncated);
             auto empty = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, pad->nullable, 0, 0, {}, "=", 0, {pad, literal("")}});
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, pad->nullable, 0, 0, {}, "=", 0, {pad, literal("")}});
             return finish(std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Case, string, nullable || pad->nullable, 0, 0, {}, {}, 0,
                 {std::move(empty), std::move(truncated), padding}}));
         }
         if (projection.scalar_function == "locate") {
-            const DataType string{TypeKind::Varchar}, integer{TypeKind::Integer};
+            const LogicalType string{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer};
             auto text = [&](size_t index) {
                 auto value = coerce_void(resolve_nullable(projection.arguments[index], resolve), string);
                 return spark_cast(std::move(value), string);
@@ -5593,12 +5593,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             auto comparison = [&](Expression left, std::string operation, Expression right) {
                 const bool maybe_null = left->nullable || right->nullable;
                 return std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Compare, {TypeKind::Boolean}, maybe_null, 0, 0, {}, std::move(operation), 0,
+                    ExpressionKind::Compare, {LogicalTypeId::Boolean}, maybe_null, 0, 0, {}, std::move(operation), 0,
                     {std::move(left), std::move(right)}});
             };
             auto is_null = [](Expression value) {
                 return std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {std::move(value)}});
+                    ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {std::move(value)}});
             };
             auto remainder = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Scalar, string, true, 0, 0, {}, "substring", 0, {source, start}});
@@ -5616,20 +5616,20 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                  std::move(adjusted)}});
         }
         if (function == "overlay") {
-            const DataType text{TypeKind::Varchar}, integer{TypeKind::Integer}, wide{TypeKind::BigInt};
+            const LogicalType text{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer}, wide{LogicalTypeId::BigInt};
             auto input = resolve_nullable(projection.arguments[0], resolve);
             auto replacement = resolve_nullable(projection.arguments[1], resolve);
             const auto is_binary = [&](const Expression &value) {
-                return !is_void(value) && value->type.kind == TypeKind::Blob;
+                return !is_void(value) && value->type.kind == LogicalTypeId::Blob;
             };
             const bool binary = is_binary(input) || is_binary(replacement);
             if (binary && (!is_binary(input) || !is_binary(replacement))) {
                 throw std::invalid_argument("OVERLAY requires both values to be BINARY or both to be STRING");
             }
-            const DataType result_type{binary ? TypeKind::Blob : TypeKind::Varchar};
+            const LogicalType result_type{binary ? LogicalTypeId::Blob : LogicalTypeId::Varchar};
             const auto count = [&](size_t index) {
                 auto value = coerce_void(resolve_nullable(projection.arguments[index], resolve), integer);
-                if (binary && !signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar) {
+                if (binary && !signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar) {
                     throw std::invalid_argument("binary OVERLAY requires integral or STRING counts");
                 }
                 return spark_cast(std::move(value), integer);
@@ -5656,7 +5656,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     length = std::move(specified);
                 } else {
                     auto use_default = std::make_shared<const BoundExpression>(BoundExpression{
-                        ExpressionKind::Compare, {TypeKind::Boolean}, specified->nullable, 0, 0, {}, "<", 0,
+                        ExpressionKind::Compare, {LogicalTypeId::Boolean}, specified->nullable, 0, 0, {}, "<", 0,
                         {specified, zero}});
                     length = std::make_shared<const BoundExpression>(BoundExpression{
                         ExpressionKind::Case, integer, specified->nullable || replacement->nullable, 0, 0, {}, {}, 0,
@@ -5685,7 +5685,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const auto one = integer_literal(1, 0);
             auto prefix_length = wrapped(Arithmetic::Subtract, position, one);
             auto negative_prefix = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, {TypeKind::Boolean}, prefix_length->nullable, 0, 0, {}, "<", 0,
+                ExpressionKind::Compare, {LogicalTypeId::Boolean}, prefix_length->nullable, 0, 0, {}, "<", 0,
                 {prefix_length, zero}});
             Expression prefix_count = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Case, integer, prefix_length->nullable, 0, 0, {}, {}, 0,
@@ -5711,17 +5711,17 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         }
         if (projection.scalar_function == "substring" || projection.scalar_function == "left" ||
             projection.scalar_function == "right") {
-            const DataType string{TypeKind::Varchar}, integer{TypeKind::Integer};
+            const LogicalType string{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer};
             auto source = resolve_nullable(projection.arguments[0], resolve);
             const bool binary = projection.scalar_function == "substring" &&
-                !is_void(source) && source->type.kind == TypeKind::Blob;
+                !is_void(source) && source->type.kind == LogicalTypeId::Blob;
             if (!binary) {
                 source = is_void(source) ? coerce_void(std::move(source), string) : spark_cast(std::move(source), string);
             }
             auto count = [&](size_t index) {
                 auto value = coerce_void(resolve_nullable(projection.arguments[index], resolve), integer);
                 if (binary) {
-                    if (!signed_integer(value->type.kind) && value->type.kind != TypeKind::Varchar) {
+                    if (!signed_integer(value->type.kind) && value->type.kind != LogicalTypeId::Varchar) {
                         throw std::invalid_argument("binary substring requires integral or STRING counts");
                     }
                     return spark_cast(std::move(value), integer);
@@ -5739,7 +5739,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 }
                 const bool nullable = value->nullable;
                 auto test = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Compare, {TypeKind::Boolean}, nullable, 0, 0, {}, position ? "=" : "<", 0,
+                    ExpressionKind::Compare, {LogicalTypeId::Boolean}, nullable, 0, 0, {}, position ? "=" : "<", 0,
                     {value, zero}});
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::Case, integer, nullable, 0, 0, {}, {}, 0,
@@ -5759,16 +5759,16 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 {std::move(source), std::move(position), std::move(length)}});
         }
         if (projection.scalar_function == "CONCAT" || projection.scalar_function == "CONCAT_WS") {
-            const DataType string{TypeKind::Varchar};
+            const LogicalType string{LogicalTypeId::Varchar};
             std::vector<Expression> arguments;
             const bool separated = projection.scalar_function == "CONCAT_WS";
             bool binary = !separated && !projection.arguments.empty();
             for (const auto &argument : projection.arguments) {
                 auto value = resolve_nullable(argument, resolve);
-                binary &= !is_void(value) && value->type.kind == TypeKind::Blob;
+                binary &= !is_void(value) && value->type.kind == LogicalTypeId::Blob;
                 arguments.push_back(std::move(value));
             }
-            const auto type = binary ? DataType{TypeKind::Blob} : string;
+            const auto type = binary ? LogicalType{LogicalTypeId::Blob} : string;
             for (auto &value : arguments) {
                 if (is_void(value)) value = coerce_void(std::move(value), type);
                 else value = spark_cast(std::move(value), type);
@@ -5801,36 +5801,36 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             return std::move(arguments.front());
         }
         if (projection.scalar_function == "DATE_FROM_UNIX_DATE") {
-            const DataType integer{TypeKind::Integer};
+            const LogicalType integer{LogicalTypeId::Integer};
             auto days = coerce_void(resolve_nullable(projection.arguments[0], resolve), integer);
             const auto kind = days->type.kind;
-            if (kind != TypeKind::Integer && kind != TypeKind::SmallInt &&
-                kind != TypeKind::TinyInt && kind != TypeKind::Varchar) {
+            if (kind != LogicalTypeId::Integer && kind != LogicalTypeId::SmallInt &&
+                kind != LogicalTypeId::TinyInt && kind != LogicalTypeId::Varchar) {
                 throw std::invalid_argument("DATE_FROM_UNIX_DATE requires INT, SMALLINT, TINYINT or STRING");
             }
             auto epoch = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, "1970-01-01", 0, {}});
-            return date_shift_expression(spark_cast(std::move(epoch), {TypeKind::Date}),
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, "1970-01-01", 0, {}});
+            return date_shift_expression(spark_cast(std::move(epoch), {LogicalTypeId::Date}),
                                          spark_cast(std::move(days), integer), false);
         }
         if (projection.scalar_function == "UNIX_DATE") {
-            const DataType date{TypeKind::Date};
-            const DataType real{TypeKind::Double};
+            const LogicalType date{LogicalTypeId::Date};
+            const LogicalType real{LogicalTypeId::Double};
             auto value = coerce_void(resolve_nullable(projection.arguments[0], resolve), date);
-            if (value->type.kind != TypeKind::Date) {
+            if (value->type.kind != LogicalTypeId::Date) {
                 throw std::invalid_argument("UNIX_DATE requires DATE");
             }
             auto seconds = bind_extract("epoch", std::move(value), real);
             auto days = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Divide, real, true, 0, 0, {}, {}, 0,
                 {std::move(seconds), integer_literal(86400, 0)}});
-            return cast_expression(std::move(days), {TypeKind::Integer});
+            return cast_expression(std::move(days), {LogicalTypeId::Integer});
         }
         if (date_diff_function(projection.scalar_function)) {
-            const DataType date{TypeKind::Date};
-            const DataType real{TypeKind::Double};
-            const DataType integer{TypeKind::Integer};
-            const DataType wide{TypeKind::BigInt};
+            const LogicalType date{LogicalTypeId::Date};
+            const LogicalType real{LogicalTypeId::Double};
+            const LogicalType integer{LogicalTypeId::Integer};
+            const LogicalType wide{LogicalTypeId::BigInt};
             auto epoch_seconds = [&](const Projection &operand) {
                 auto value = resolve_nullable(operand, resolve);
                 value = is_void(value) ? coerce_void(std::move(value), date) : spark_cast(std::move(value), date);
@@ -5848,7 +5848,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             constexpr int64_t period = int64_t{1} << 32;
             const auto compare = [&](const char *op, int64_t boundary) {
                 return std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Compare, {TypeKind::Boolean}, true, 0, 0, {}, op, 0,
+                    ExpressionKind::Compare, {LogicalTypeId::Boolean}, true, 0, 0, {}, op, 0,
                     {difference, integer_expression(boundary)}});
             };
             const auto shift = [&](ExpressionKind operation) {
@@ -5856,7 +5856,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     operation, wide, true, 0, 0, {}, {}, 0, {difference, integer_expression(period)}});
             };
             auto end_is_null = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {std::move(end)}});
+                ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {std::move(end)}});
             auto wrapped = std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Case, wide, true, 0, 0, {}, {}, 0,
                 {std::move(end_is_null), null_expression(wide),
@@ -5865,56 +5865,56 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             return cast_expression(std::move(wrapped), integer);
         }
         if (date_shift_function(projection.scalar_function)) {
-            const DataType date{TypeKind::Date};
-            const DataType integer{TypeKind::Integer};
+            const LogicalType date{LogicalTypeId::Date};
+            const LogicalType integer{LogicalTypeId::Integer};
             auto source = resolve_nullable(projection.arguments[0], resolve);
             source = is_void(source) ? coerce_void(std::move(source), date) : spark_cast(std::move(source), date);
             auto days = resolve_nullable(projection.arguments[1], resolve);
             days = coerce_void(std::move(days), integer);
-            if (days->type.kind == TypeKind::Varchar) {
+            if (days->type.kind == LogicalTypeId::Varchar) {
                 days = spark_cast(std::move(days), integer);
             }
             auto shifted = date_shift_expression(source, std::move(days), projection.scalar_function == "DATE_SUB");
             if (!source->nullable) return shifted;
             auto source_is_null = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {std::move(source)}});
+                ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {std::move(source)}});
             return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::Case, date, true, 0, 0, {}, {}, 0,
                 {std::move(source_is_null), null_expression(date), std::move(shifted)}});
         }
         if (projection.scalar_function == "NULL_DATE_PART") {
             (void)resolve_nullable(projection.arguments.front(), resolve);
-            return null_expression({TypeKind::Double});
+            return null_expression({LogicalTypeId::Double});
         }
         if (const auto field = temporal_field(projection.scalar_function); !field.empty()) {
             const bool fractional_seconds = field == "microseconds";
             const bool time_field = field == "hour" || field == "minute" || field == "second" || fractional_seconds;
-            const DataType input_type{time_field ? TypeKind::Timestamp : TypeKind::Date};
-            const DataType integer{TypeKind::Integer};
-            const DataType result_type = fractional_seconds ? DataType{TypeKind::Decimal, 8, 6} : integer;
+            const LogicalType input_type{time_field ? LogicalTypeId::Timestamp : LogicalTypeId::Date};
+            const LogicalType integer{LogicalTypeId::Integer};
+            const LogicalType result_type = fractional_seconds ? LogicalType{LogicalTypeId::Decimal, 8, 6} : integer;
             auto source = resolve_nullable(projection.arguments.front(), resolve);
             if (time_field && (is_void(source) || source->kind == ExpressionKind::Null)) {
                 return null_expression(result_type);
             }
-            if (time_field && source->type.kind != TypeKind::Date && source->type.kind != TypeKind::Timestamp) {
+            if (time_field && source->type.kind != LogicalTypeId::Date && source->type.kind != LogicalTypeId::Timestamp) {
                 throw std::invalid_argument("time field requires DATE or TIMESTAMP_NTZ");
             }
             source = is_void(source) ? coerce_void(std::move(source), input_type) :
                 spark_cast(std::move(source), input_type);
-            const auto native_type = time_field ? DataType{TypeKind::BigInt} : DataType{TypeKind::Decimal, 38, 0};
+            const auto native_type = time_field ? LogicalType{LogicalTypeId::BigInt} : LogicalType{LogicalTypeId::Decimal, 38, 0};
             auto extracted = bind_extract(field, std::move(source), native_type);
             if (fractional_seconds) {
                 // The quotient is in [0, 60), where DOUBLE preserves enough
                 // precision to round back to the exact microsecond.
                 auto seconds = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Divide, {TypeKind::Double}, true, 0, 0, {}, {}, 0,
+                    ExpressionKind::Divide, {LogicalTypeId::Double}, true, 0, 0, {}, {}, 0,
                     {std::move(extracted), integer_literal(1000000, 0)}});
                 return cast_expression(std::move(seconds), result_type);
             }
             auto result = cast_expression(std::move(extracted), integer);
             if (projection.scalar_function == "MONTHNAME" || projection.scalar_function == "DAYNAME") {
                 const bool month = projection.scalar_function == "MONTHNAME";
-                const DataType text{TypeKind::Varchar};
+                const LogicalType text{LogicalTypeId::Varchar};
                 // DuckDB numbers months from one and weekdays from Sunday at zero.
                 auto names = std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::TextLiteral, text, false, 0, 0, {},
@@ -5944,27 +5944,27 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         bool nullable = false;
         for (const auto &argument : projection.arguments) {
             auto value = resolve_nullable(argument, resolve);
-            value = coerce_void(std::move(value), {TypeKind::Varchar});
-            if (!(accepts_binary && value->type.kind == TypeKind::Blob)) {
-                value = spark_cast(std::move(value), {TypeKind::Varchar});
+            value = coerce_void(std::move(value), {LogicalTypeId::Varchar});
+            if (!(accepts_binary && value->type.kind == LogicalTypeId::Blob)) {
+                value = spark_cast(std::move(value), {LogicalTypeId::Varchar});
             }
             nullable |= value->nullable;
             if (projection.case_insensitive_like && (like_any || like_all || arguments.size() < 2)) {
                 value = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Scalar, {TypeKind::Varchar}, value->nullable, 0, 0, {}, "lower", 0,
+                    ExpressionKind::Scalar, {LogicalTypeId::Varchar}, value->nullable, 0, 0, {}, "lower", 0,
                     {std::move(value)}});
             }
             arguments.push_back(std::move(value));
         }
         if (replace && arguments.size() == 2) {
             arguments.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, {}, 0, {}}));
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, {}, 0, {}}));
         }
         if (trim && arguments.size() == 1) {
             arguments.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::TextLiteral, {TypeKind::Varchar}, false, 0, 0, {}, " ", 0, {}}));
+                ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, " ", 0, {}}));
         }
-        const DataType result_type{replace || trim ? TypeKind::Varchar : like ? TypeKind::Boolean : TypeKind::Integer};
+        const LogicalType result_type{replace || trim ? LogicalTypeId::Varchar : like ? LogicalTypeId::Boolean : LogicalTypeId::Integer};
         if (like_any || like_all) {
             const auto function = projection.scalar_function == "not_like_any" || projection.scalar_function == "not_like_all"
                 ? "not_like" : "like";
@@ -6012,33 +6012,33 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
     };
     const auto numeric_or_void = [&](const Expression &value) {
         return is_void(value) || signed_integer(value->type.kind) || floating_point(value->type.kind) ||
-            value->type.kind == TypeKind::Decimal;
+            value->type.kind == LogicalTypeId::Decimal;
     };
     const auto real_value = [&](const Expression &value) {
         return !is_void(value) && floating_point(value->type.kind);
     };
     auto compare = [&](Expression lhs, const std::string &operation, Expression rhs) -> Expression {
-        const auto type = !is_void(lhs) ? lhs->type : !is_void(rhs) ? rhs->type : DataType{TypeKind::Boolean};
+        const auto type = !is_void(lhs) ? lhs->type : !is_void(rhs) ? rhs->type : LogicalType{LogicalTypeId::Boolean};
         promote_comparison(lhs, rhs);
         lhs = coerce_void(std::move(lhs), type);
         rhs = coerce_void(std::move(rhs), type);
         if (operation == "<=>" || operation == "distinct_from") {
             auto distinct = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Boolean}, false, 0, 0, {},
+                ExpressionKind::Scalar, {LogicalTypeId::Boolean}, false, 0, 0, {},
                 "distinct_from", 0, {std::move(lhs), std::move(rhs)}});
             if (operation == "distinct_from") return distinct;
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Boolean}, false, 0, 0, {},
+                ExpressionKind::Scalar, {LogicalTypeId::Boolean}, false, 0, 0, {},
                 "not", 0, {std::move(distinct)}});
         }
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Compare, {TypeKind::Boolean}, lhs->nullable || rhs->nullable,
+            ExpressionKind::Compare, {LogicalTypeId::Boolean}, lhs->nullable || rhs->nullable,
             0, 0, {}, operation, 0, {std::move(lhs), std::move(rhs)}});
     };
     auto negate_predicate = [](Expression value, bool negated) -> Expression {
         if (!negated) return value;
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Scalar, {TypeKind::Boolean}, value->nullable, 0, 0, {},
+            ExpressionKind::Scalar, {LogicalTypeId::Boolean}, value->nullable, 0, 0, {},
             "not", 0, {std::move(value)}});
     };
     bind_predicate =
@@ -6057,13 +6057,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 args.push_back(resolve_nullable(candidate, operand));
             }
             const auto typed = std::find_if(args.begin(), args.end(), [&](const auto &arg) { return !is_void(arg); });
-            auto type = typed != args.end() ? (*typed)->type : DataType{TypeKind::Boolean};
+            auto type = typed != args.end() ? (*typed)->type : LogicalType{LogicalTypeId::Boolean};
             const bool promote_real = std::any_of(args.begin(), args.end(), real_value) &&
                 std::all_of(args.begin(), args.end(), numeric_or_void);
             if (promote_real && std::any_of(args.begin(), args.end(), [&](const auto &arg) {
-                return !is_void(arg) && arg->type.kind != TypeKind::Float;
+                return !is_void(arg) && arg->type.kind != LogicalTypeId::Float;
             })) {
-                type = {TypeKind::Double};
+                type = {LogicalTypeId::Double};
             }
             bool nullable = false;
             for (auto &arg : args) {
@@ -6072,7 +6072,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 nullable |= arg->nullable;
             }
             return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, {TypeKind::Boolean}, nullable, 0, 0, {},
+                ExpressionKind::Scalar, {LogicalTypeId::Boolean}, nullable, 0, 0, {},
                 membership->negated ? "not_in" : "in", 0, std::move(args)});
         }
         if (const auto *between = std::get_if<Between>(&node.value)) {
@@ -6080,7 +6080,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             auto lower = compare(value, ">=", resolve_nullable(between->lower, operand));
             auto upper = compare(value, "<=", resolve_nullable(between->upper, operand));
             auto range = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::And, {TypeKind::Boolean}, lower->nullable || upper->nullable, 0, 0, {},
+                ExpressionKind::And, {LogicalTypeId::Boolean}, lower->nullable || upper->nullable, 0, 0, {},
                 {}, 0, {std::move(lower), std::move(upper)}});
             return negate_predicate(std::move(range), between->negated);
         }
@@ -6088,25 +6088,25 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const auto &input = node.children.front();
             const auto *projection = std::get_if<Projection>(&input.value);
             auto value = projection
-                ? (projection->untyped_null ? null_expression({TypeKind::Boolean}) : operand(*projection))
+                ? (projection->untyped_null ? null_expression({LogicalTypeId::Boolean}) : operand(*projection))
                 : bind_predicate(input, operand);
-            if (test->kind != IsTest::Kind::Null && value->type.kind != TypeKind::Boolean) {
+            if (test->kind != IsTest::Kind::Null && value->type.kind != LogicalTypeId::Boolean) {
                 throw std::invalid_argument("truth test requires a BOOLEAN operand");
             }
             if (test->kind == IsTest::Kind::True || test->kind == IsTest::Kind::False) {
                 auto expected = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false, 0, 0, {}, {},
+                    ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false, 0, 0, {}, {},
                     test->kind == IsTest::Kind::True, {}});
                 return negate_predicate(compare(std::move(value), "<=>", std::move(expected)), test->negated);
             }
             return std::make_shared<const BoundExpression>(BoundExpression{
                 test->negated ? ExpressionKind::IsNotNull : ExpressionKind::IsNull,
-                {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {std::move(value)}});
+                {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {std::move(value)}});
         }
         if (const auto *bare = std::get_if<Projection>(&node.value)) {
             auto value = resolve_nullable(*bare, operand);
-            if (!value) return null_expression({TypeKind::Boolean});
-            if (value->type.kind != TypeKind::Boolean) {
+            if (!value) return null_expression({LogicalTypeId::Boolean});
+            if (value->type.kind != LogicalTypeId::Boolean) {
                 throw std::invalid_argument("predicate must be BOOLEAN");
             }
             return value;
@@ -6120,13 +6120,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (op == BooleanOperator::And) kind = ExpressionKind::And;
         if (op == BooleanOperator::Or) kind = ExpressionKind::Or;
         return std::make_shared<const BoundExpression>(BoundExpression{
-            kind, {TypeKind::Boolean}, nullable, 0, 0, {},
+            kind, {LogicalTypeId::Boolean}, nullable, 0, 0, {},
             op == BooleanOperator::Not ? "not" : "", 0, std::move(children)});
     };
     bind_case = [&](const CaseExpression &conditional, const ResolveOperand &operand) -> Expression {
         const auto base = conditional.operand ? resolve_nullable(*conditional.operand, operand) : Expression{};
         std::vector<Expression> children;
-        std::optional<DataType> type;
+        std::optional<LogicalType> type;
         auto append_result = [&](const std::optional<Projection> &branch) {
             auto value = branch ? resolve_nullable(*branch, operand) : Expression{};
             if (!is_void(value)) type = type ? spark_value_common_type(*type, value->type) : value->type;
@@ -6140,7 +6140,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             append_result(branch.result);
         }
         append_result(conditional.fallback);
-        const auto result_type = type.value_or(DataType{TypeKind::Boolean});
+        const auto result_type = type.value_or(LogicalType{LogicalTypeId::Boolean});
         bool nullable = false;
         for (size_t i = 1; i < children.size(); i += 2) {
             auto &value = children[i];
@@ -6192,7 +6192,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         visible = std::move(merged);
         if (terms.size() == 1) return terms.front();
         return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::And, {TypeKind::Boolean}, nullable, 0, 0, {}, {}, 0, std::move(terms)});
+            ExpressionKind::And, {LogicalTypeId::Boolean}, nullable, 0, 0, {}, {}, 0, std::move(terms)});
     };
     if (statement.from) {
         add_relation(*statement.from);
@@ -6220,7 +6220,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             if (common.empty()) {
                 visible.insert(visible.end(), outputs.begin(), outputs.end());
                 condition = std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false, 0, 0, {}, {}, 1, {}});
+                    ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 1, {}});
             } else {
                 condition = bind_using(common, std::move(outputs), join.kind);
             }
@@ -6286,9 +6286,9 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (contains_aggregate(projection)) {
             throw std::invalid_argument("42903: [GROUP_BY_AGGREGATE] GROUP BY cannot reference an aggregate");
         }
-        if (projection.untyped_null) return null_expression({TypeKind::Boolean});
+        if (projection.untyped_null) return null_expression({LogicalTypeId::Boolean});
         auto value = resolve(projection);
-        if (!projection.literal || value->type.kind != TypeKind::Integer) return value;
+        if (!projection.literal || value->type.kind != LogicalTypeId::Integer) return value;
         // This is the resolved grouping value, so preserve it across the
         // analyzer's ordinal substitution for bare INTEGER literals.
         return std::make_shared<const BoundExpression>(BoundExpression{
@@ -6415,11 +6415,11 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         const bool count_if = kind == Aggregate::CountIf;
         const bool boolean_aggregate = kind == Aggregate::BoolAnd || kind == Aggregate::BoolOr;
         NativeQueryAggregate aggregate{star ? "count_star" : "count",
-                                       {TypeKind::BigInt}, {}, projection.distinct, {}};
+                                       {LogicalTypeId::BigInt}, {}, projection.distinct, {}};
         if (count_if || boolean_aggregate) {
-            const DataType boolean{TypeKind::Boolean};
+            const LogicalType boolean{LogicalTypeId::Boolean};
             auto value = coerce_void(resolve_nullable(projection.arguments.front(), row_operand), boolean);
-            if (value->type.kind == TypeKind::Varchar) value = spark_cast(std::move(value), boolean);
+            if (value->type.kind == LogicalTypeId::Varchar) value = spark_cast(std::move(value), boolean);
             if (value->type != boolean) {
                 throw std::invalid_argument(count_if ? "COUNT_IF requires a BOOLEAN operand" :
                     "boolean aggregate requires a BOOLEAN operand");
@@ -6433,22 +6433,22 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             }
             aggregate.arguments.push_back(std::move(value));
         } else if (kind == Aggregate::BitAnd || kind == Aggregate::BitOr || kind == Aggregate::BitXor) {
-            auto value = coerce_void(resolve_nullable(projection.arguments.front(), row_operand), {TypeKind::Integer});
+            auto value = coerce_void(resolve_nullable(projection.arguments.front(), row_operand), {LogicalTypeId::Integer});
             if (!signed_integer(value->type.kind)) {
                 throw std::invalid_argument("bit aggregate requires an integral operand");
             }
             aggregate.arguments.push_back(std::move(value));
         } else if (statistical_aggregate(kind)) {
-            const DataType target{TypeKind::Double};
+            const LogicalType target{LogicalTypeId::Double};
             for (const auto &argument : projection.arguments) {
                 auto value = coerce_void(resolve_nullable(argument, row_operand), target);
                 const auto input = value->type.kind;
                 if (!signed_integer(input) && !floating_point(input) &&
-                    input != TypeKind::Decimal && input != TypeKind::Varchar) {
+                    input != LogicalTypeId::Decimal && input != LogicalTypeId::Varchar) {
                     throw std::invalid_argument(projection.name + " requires an operand coercible to DOUBLE");
                 }
                 // Spark's REGR_COUNT accepts NumericType and deduplicates the exact pair.
-                aggregate.arguments.push_back(kind == Aggregate::RegrCount && input != TypeKind::Varchar
+                aggregate.arguments.push_back(kind == Aggregate::RegrCount && input != LogicalTypeId::Varchar
                     ? std::move(value) : spark_cast(std::move(value), target));
             }
             if (kind == Aggregate::RegrR2) {
@@ -6459,7 +6459,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 // Carry Spark's policy explicitly through the shared query descriptor;
                 // PG's two-argument CORR intentionally retains DuckDB's NaN policy.
                 aggregate.arguments.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false,
+                    ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false,
                     0, 0, {}, {}, true, {}}));
             }
         } else {
@@ -6498,8 +6498,8 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 // COUNT needs only NULL membership. Give an untyped NULL a
                 // physical type without changing the result or tuple arity.
                 auto value = kind == Aggregate::Count
-                    ? coerce_void(resolve_nullable(argument, row_operand), {TypeKind::Integer})
-                    : (sum || average) ? coerce_void(resolve_nullable(argument, row_operand), {TypeKind::Double})
+                    ? coerce_void(resolve_nullable(argument, row_operand), {LogicalTypeId::Integer})
+                    : (sum || average) ? coerce_void(resolve_nullable(argument, row_operand), {LogicalTypeId::Double})
                     : row_operand(argument);
                 aggregate.arguments.push_back(std::move(value));
             }
@@ -6518,37 +6518,37 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             aggregate.type = input->type;
             if (sum) {
                 const auto input_type = input->type;
-                if (kind == Aggregate::TrySum && input_type.kind == TypeKind::Decimal) {
+                if (kind == Aggregate::TrySum && input_type.kind == LogicalTypeId::Decimal) {
                     throw std::invalid_argument("DECIMAL TRY_SUM requires a safe native accumulator");
                 }
                 if (floating_point(input_type.kind)) {
-                    aggregate.type = {TypeKind::Double};
+                    aggregate.type = {LogicalTypeId::Double};
                     aggregate.arguments.front() = spark_cast(input, aggregate.type);
-                } else if (signed_integer(input_type.kind) || input_type.kind == TypeKind::Decimal) {
-                    aggregate.type = {TypeKind::Decimal, 38, input_type.scale};
+                } else if (signed_integer(input_type.kind) || input_type.kind == LogicalTypeId::Decimal) {
+                    aggregate.type = {LogicalTypeId::Decimal, 38, input_type.scale};
                 } else {
                     throw std::invalid_argument("SUM requires numeric input");
                 }
             }
             if (average) {
                 const auto input_kind = input->type.kind;
-                aggregate.type = {TypeKind::Double};
-                if (floating_point(input_kind) || input_kind == TypeKind::Varchar) {
+                aggregate.type = {LogicalTypeId::Double};
+                if (floating_point(input_kind) || input_kind == LogicalTypeId::Varchar) {
                     aggregate.arguments.front() = spark_cast(input, aggregate.type);
                 } else if (!signed_integer(input_kind)) {
                     throw std::invalid_argument("AVG requires integral, floating-point or STRING input");
                 }
             }
-            if (kind == Aggregate::RegrCount) aggregate.type = {TypeKind::BigInt};
+            if (kind == Aggregate::RegrCount) aggregate.type = {LogicalTypeId::BigInt};
         }
         return aggregate;
     };
     const auto guard_regression = [](Expression result, Expression sxx) -> Expression {
-        const DataType real{TypeKind::Double};
+        const LogicalType real{LogicalTypeId::Double};
         auto zero = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::DoubleLiteral, real, false, 0, 0, {}, "0", 0, {}});
         auto is_constant = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Compare, {TypeKind::Boolean}, true, 0, 0, {}, "=", 0,
+            ExpressionKind::Compare, {LogicalTypeId::Boolean}, true, 0, 0, {}, "=", 0,
             {std::move(sxx), std::move(zero)}});
         auto null = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Null, real, true, 0, 0, {}, {}, 0, {}});
@@ -6639,7 +6639,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (block.grouping_sets.empty()) {
             throw std::invalid_argument("GROUPING and GROUPING_ID require grouping sets");
         }
-        const DataType id_type{TypeKind::BigInt};
+        const LogicalType id_type{LogicalTypeId::BigInt};
         std::vector<Expression> keys;
         for (const auto &reference : indicator.keys) {
             auto key = group_projection(reference, row_operand);
@@ -6656,9 +6656,9 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         }
         if (keys.size() > 31) throw std::invalid_argument("GROUPING_ID supports up to 31 keys");
         auto marker = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Scalar, {TypeKind::Integer}, false, 0, 0, {},
+            ExpressionKind::Scalar, {LogicalTypeId::Integer}, false, 0, 0, {},
             "__lemo_native_grouping", 0, std::move(keys)});
-        return spark_cast(std::move(marker), indicator.all_keys ? id_type : DataType{TypeKind::TinyInt});
+        return spark_cast(std::move(marker), indicator.all_keys ? id_type : LogicalType{LogicalTypeId::TinyInt});
     };
     const auto grouping_id_column = [&](const Column &reference) -> Expression {
         if (!block.grouping_sets.empty() && reference.qualifier.empty() &&
@@ -6683,7 +6683,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
     };
     auto bind_window_keys = [&](NativeQueryWindow &call, const WindowSpecification &window) {
         auto key = [&](const Projection &projection) {
-            auto value = projection.untyped_null ? null_expression({TypeKind::Boolean}) : row_operand(projection);
+            auto value = projection.untyped_null ? null_expression({LogicalTypeId::Boolean}) : row_operand(projection);
             if (block.aggregation && !valid_grouped_window_input(value)) {
                 throw std::invalid_argument("window key must appear in GROUP BY");
             }
@@ -6701,7 +6701,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         const bool cume_dist = ranking.function == "cume_dist";
         const bool fractional = cume_dist || ranking.function == "percent_rank";
         const bool tile = bool(ranking.buckets);
-        call.type = {tile ? TypeKind::Integer : fractional ? TypeKind::Double : TypeKind::BigInt};
+        call.type = {tile ? LogicalTypeId::Integer : fractional ? LogicalTypeId::Double : LogicalTypeId::BigInt};
         if (tile) call.arguments.push_back(ranking.buckets);
         call.frame_unit = cume_dist ? NativeWindowFrameUnit::Range : NativeWindowFrameUnit::Rows;
         if (window.order.empty()) throw std::invalid_argument("ranking window requires ORDER BY");
@@ -6717,7 +6717,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             // physical attribute conservatively permits NULL.
             ExpressionKind::Scalar, type, tile, 0, 0, {}, "__lemo_native_window",
             static_cast<int64_t>(block.windows.size()), {}});
-        return fractional || tile ? result : spark_cast(std::move(result), {TypeKind::Integer});
+        return fractional || tile ? result : spark_cast(std::move(result), {LogicalTypeId::Integer});
     };
     const auto constant_null_count_input = [](const Expression &value) {
         if (value->kind == ExpressionKind::Null) return true;
@@ -6782,13 +6782,13 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         bind_window_keys(call, window);
         if (window.start_calendar || window.end_calendar) {
             const auto type = call.order.front().expression->type.kind;
-            if (type != TypeKind::Date && type != TypeKind::Timestamp) {
+            if (type != LogicalTypeId::Date && type != LogicalTypeId::Timestamp) {
                 throw std::invalid_argument("interval RANGE requires DATE or TIMESTAMP_NTZ ORDER BY");
             }
             const auto bind_interval = [&](const std::optional<WindowCalendarOffset> &offset, NativeWindowBoundary bound)
                     -> std::optional<CalendarOffset> {
                 if (!offset) return {};
-                if (type == TypeKind::Date && offset->unit == WindowCalendarOffset::Unit::DayTime) {
+                if (type == LogicalTypeId::Date && offset->unit == WindowCalendarOffset::Unit::DayTime) {
                     throw std::invalid_argument("DATE RANGE interval must use only DAY");
                 }
                 return bound == NativeWindowBoundary::CurrentRow ? std::nullopt : std::optional{offset->value};
@@ -6806,7 +6806,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     return std::make_shared<const BoundExpression>(BoundExpression{
                         ExpressionKind::DoubleLiteral, type, false, 0, 0, {}, text, 0, {}});
                 }
-                if (type.kind == TypeKind::Decimal) {
+                if (type.kind == LogicalTypeId::Decimal) {
                     const auto text = value->kind == ExpressionKind::DecimalLiteral ? value->name :
                         std::to_string(value->integer);
                     const auto point = std::min(text.find('.'), text.size());
@@ -6818,21 +6818,21 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                     return std::make_shared<const BoundExpression>(BoundExpression{
                         ExpressionKind::DecimalLiteral, type, false, 0, 0, {}, text, 0, {}});
                 }
-                if (type.kind == TypeKind::Varchar || type.kind == TypeKind::Boolean) {
+                if (type.kind == LogicalTypeId::Varchar || type.kind == LogicalTypeId::Boolean) {
                     throw std::invalid_argument(
                         "42K09: [DATATYPE_MISMATCH.SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE] "
                         "RANGE frame boundary cannot have type " + cast_display_type(type));
                 }
-                if (type.kind == TypeKind::Blob || type.kind == TypeKind::Timestamp ||
-                    type.kind == TypeKind::TimestampTz) {
+                if (type.kind == LogicalTypeId::Blob || type.kind == LogicalTypeId::Timestamp ||
+                    type.kind == LogicalTypeId::TimestampTz) {
                     throw std::invalid_argument("42K09: [DATATYPE_MISMATCH.RANGE_FRAME_INVALID_TYPE] "
                         "numeric RANGE frame boundary is incompatible with ORDER BY " + cast_display_type(type));
                 }
                 if (value->kind == ExpressionKind::DecimalLiteral) {
                     throw std::invalid_argument("decimal RANGE offset requires a DECIMAL or floating-point ORDER BY expression");
                 }
-                if (type.kind == TypeKind::Date) {
-                    if (value->type.kind != TypeKind::Integer) {
+                if (type.kind == LogicalTypeId::Date) {
+                    if (value->type.kind != LogicalTypeId::Integer) {
                         throw std::invalid_argument("DATE RANGE offset must have type INT");
                     }
                     return value;
@@ -6925,7 +6925,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         auto name = projection.alias.value_or(projection.name);
         if (projection.untyped_null) {
             // A VOID column carries only NULLs through the shared typed schema.
-            project(name, null_expression({TypeKind::Boolean}), true);
+            project(name, null_expression({LogicalTypeId::Boolean}), true);
         } else if (projection.aggregate && !projection.aggregate_window) {
             auto value = bind_aggregate(projection, &name);
             project(name, std::move(value));
@@ -7005,7 +7005,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (!input || !block.aggregation) return input;
         return grouped(input) ? grouping_output(std::move(input)) : Expression{};
     }, [&](const Projection &operand) {
-        auto key = operand.untyped_null ? null_expression({TypeKind::Boolean}) : sort_operand(operand);
+        auto key = operand.untyped_null ? null_expression({LogicalTypeId::Boolean}) : sort_operand(operand);
         if (block.aggregation) check_grouped_output(key, false);
         return key;
     });
@@ -7065,22 +7065,22 @@ void bind_terminal(NativeQueryBlock &block, const Select &statement, const std::
     block.has_slice = block.limit.has_value() || block.offset != 0;
 }
 
-DataType set_type(const DataType &left, const DataType &right) {
+LogicalType set_type(const LogicalType &left, const LogicalType &right) {
     if (left == right) return left;
     if (signed_integer(left.kind) && signed_integer(right.kind)) {
-        for (auto kind : {TypeKind::BigInt, TypeKind::Integer, TypeKind::SmallInt, TypeKind::TinyInt}) {
+        for (auto kind : {LogicalTypeId::BigInt, LogicalTypeId::Integer, LogicalTypeId::SmallInt, LogicalTypeId::TinyInt}) {
             if (left.kind == kind || right.kind == kind) return {kind};
         }
     }
-    if (left.kind == TypeKind::Decimal && right.kind == TypeKind::Decimal) {
+    if (left.kind == LogicalTypeId::Decimal && right.kind == LogicalTypeId::Decimal) {
         const auto scale = std::max(left.scale, right.scale);
         const auto integral = std::max(left.precision - left.scale, right.precision - right.scale);
-        if (integral + scale <= 38) return {TypeKind::Decimal, integral + scale, scale};
+        if (integral + scale <= 38) return {LogicalTypeId::Decimal, integral + scale, scale};
     }
     throw std::invalid_argument("set operation column types are incompatible");
 }
 
-std::vector<BoundProjection> set_columns(const Schema &schema) {
+std::vector<BoundProjection> set_columns(const LogicalSchema &schema) {
     std::vector<BoundProjection> outputs;
     for (const auto &field : schema) {
         outputs.push_back({field.name, bind_column(1, "set_output", schema, field.name)});
@@ -7088,35 +7088,35 @@ std::vector<BoundProjection> set_columns(const Schema &schema) {
     return outputs;
 }
 
-DataType spark_common_type(DataType left, DataType right) {
+LogicalType spark_common_type(LogicalType left, LogicalType right) {
     if (left == right) return left;
-    if (date_timestamp_pair(left.kind, right.kind)) return {TypeKind::Timestamp};
+    if (date_timestamp_pair(left.kind, right.kind)) return {LogicalTypeId::Timestamp};
     if (floating_point(left.kind) || floating_point(right.kind)) {
-        const auto numeric = [](TypeKind kind) {
-            return signed_integer(kind) || kind == TypeKind::Decimal || floating_point(kind);
+        const auto numeric = [](LogicalTypeId kind) {
+            return signed_integer(kind) || kind == LogicalTypeId::Decimal || floating_point(kind);
         };
-        if (numeric(left.kind) && numeric(right.kind)) return {TypeKind::Double};
+        if (numeric(left.kind) && numeric(right.kind)) return {LogicalTypeId::Double};
     }
-    if (left.kind == TypeKind::Decimal || right.kind == TypeKind::Decimal) {
+    if (left.kind == LogicalTypeId::Decimal || right.kind == LogicalTypeId::Decimal) {
         return set_type(decimal_integer_type(left), decimal_integer_type(right));
     }
     return set_type(left, right);
 }
 
-DataType spark_value_common_type(DataType left, DataType right) {
+LogicalType spark_value_common_type(LogicalType left, LogicalType right) {
     if (widens_to_timestamp_ltz(left.kind, right.kind) ||
         widens_to_timestamp_ltz(right.kind, left.kind)) {
-        return {TypeKind::TimestampTz};
+        return {LogicalTypeId::TimestampTz};
     }
     return spark_common_type(left, right);
 }
 
-DataType spark_set_type(DataType left, DataType right) {
-    if (left.kind == TypeKind::Varchar || right.kind == TypeKind::Varchar) {
-        const auto other = left.kind == TypeKind::Varchar ? right : left;
-        if (signed_integer(other.kind)) return {TypeKind::BigInt};
-        if (floating_point(other.kind) || other.kind == TypeKind::Decimal) return {TypeKind::Double};
-        if (other.kind == TypeKind::Boolean || other.kind == TypeKind::Date || other.kind == TypeKind::Blob) {
+LogicalType spark_set_type(LogicalType left, LogicalType right) {
+    if (left.kind == LogicalTypeId::Varchar || right.kind == LogicalTypeId::Varchar) {
+        const auto other = left.kind == LogicalTypeId::Varchar ? right : left;
+        if (signed_integer(other.kind)) return {LogicalTypeId::BigInt};
+        if (floating_point(other.kind) || other.kind == LogicalTypeId::Decimal) return {LogicalTypeId::Double};
+        if (other.kind == LogicalTypeId::Boolean || other.kind == LogicalTypeId::Date || other.kind == LogicalTypeId::Blob) {
             return other;
         }
     }
@@ -7128,7 +7128,7 @@ void bind_range(NativeQueryBlock &block, const NativeQueryGenerator &generator,
     NativeQueryInput input;
     input.kind = NativeQueryInputKind::IntegerSeries;
     input.alias = "set_output";
-    input.schema = {{1, "id", {TypeKind::BigInt}, false}};
+    input.schema = {{1, "id", {LogicalTypeId::BigInt}, false}};
     input.generator = generator;
     block.output_schema = input.schema;
     block.projections = set_columns(input.schema);
@@ -7145,7 +7145,7 @@ void bind_values(NativeQueryBlock &block, const std::vector<std::vector<Expressi
     input.alias = "set_output";
     const auto width = rows.front().size();
     for (size_t i = 0; i < width; ++i) {
-        std::optional<DataType> type;
+        std::optional<LogicalType> type;
         bool nullable = false;
         for (const auto &row : rows) {
             if (row[i]) {
@@ -7155,7 +7155,7 @@ void bind_values(NativeQueryBlock &block, const std::vector<std::vector<Expressi
         }
         void_columns.push_back(!type);
         input.schema.push_back({static_cast<uint32_t>(i + 1), "col" + std::to_string(i + 1),
-                                type.value_or(DataType{TypeKind::Boolean}), nullable});
+                                type.value_or(LogicalType{LogicalTypeId::Boolean}), nullable});
     }
     for (const auto &row : rows) {
         auto &bound = input.rows.emplace_back();
@@ -7174,13 +7174,13 @@ void bind_values(NativeQueryBlock &block, const std::vector<std::vector<Expressi
     block.join_root = 1;
 }
 
-uint32_t align_set_branch(NativeQuery &query, uint32_t child, const Schema &target,
+uint32_t align_set_branch(NativeQuery &query, uint32_t child, const LogicalSchema &target,
                           const std::vector<bool> &void_columns) {
     const auto &schema = query.native_blocks.at(child - 1).output_schema;
     const auto needs_projection = [&](size_t index) {
         return schema[index].type != target[index].type &&
-            (void_columns[index] || schema[index].type.kind == TypeKind::Varchar ||
-             target[index].type.kind == TypeKind::Decimal ||
+            (void_columns[index] || schema[index].type.kind == LogicalTypeId::Varchar ||
+             target[index].type.kind == LogicalTypeId::Decimal ||
              floating_point(target[index].type.kind) ||
              widens_to_timestamp_ltz(schema[index].type.kind, target[index].type.kind) ||
              date_timestamp_pair(schema[index].type.kind, target[index].type.kind));
@@ -7363,27 +7363,27 @@ BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &
     return result;
 }
 
-static bool strict_insert_assignment(const DataType &source, const DataType &target) {
-    constexpr TypeKind precedence[] = {TypeKind::TinyInt, TypeKind::SmallInt, TypeKind::Integer,
-                                       TypeKind::BigInt, TypeKind::Float, TypeKind::Double};
+static bool strict_insert_assignment(const LogicalType &source, const LogicalType &target) {
+    constexpr LogicalTypeId precedence[] = {LogicalTypeId::TinyInt, LogicalTypeId::SmallInt, LogicalTypeId::Integer,
+                                       LogicalTypeId::BigInt, LogicalTypeId::Float, LogicalTypeId::Double};
     constexpr uint32_t integral_precision[] = {3, 5, 10, 20};
     const auto source_rank = std::find(std::begin(precedence), std::end(precedence), source.kind) -
         std::begin(precedence);
     const auto target_rank = std::find(std::begin(precedence), std::end(precedence), target.kind) -
         std::begin(precedence);
-    if (target.kind == TypeKind::Decimal) {
-        if (source.kind == TypeKind::Decimal) {
+    if (target.kind == LogicalTypeId::Decimal) {
+        if (source.kind == LogicalTypeId::Decimal) {
             return source.scale <= target.scale &&
                 source.precision - source.scale <= target.precision - target.scale;
         }
         return source_rank < 4 && integral_precision[source_rank] <= target.precision - target.scale;
     }
-    if (source.kind == TypeKind::Decimal && target_rank < 4) {
+    if (source.kind == LogicalTypeId::Decimal && target_rank < 4) {
         return source.scale == 0 && source.precision < integral_precision[target_rank];
     }
-    return (source_rank < target_rank && target_rank < 6) || target.kind == TypeKind::Varchar ||
+    return (source_rank < target_rank && target_rank < 6) || target.kind == LogicalTypeId::Varchar ||
         widens_to_timestamp_ltz(source.kind, target.kind) ||
-        (source.kind == TypeKind::Date && target.kind == TypeKind::Timestamp);
+        (source.kind == LogicalTypeId::Date && target.kind == LogicalTypeId::Timestamp);
 }
 
 StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQuery &insert) {
@@ -7476,7 +7476,7 @@ StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQu
         auto columns = set_columns(schema);
         for (size_t i = 0; i < source_order.size(); ++i) {
             const auto source = source_order[i];
-            const auto &field = target.source_schema[i];
+            const auto field = target.source_schema[i];
             if (source == missing) {
                 block.output_schema.push_back({static_cast<uint32_t>(i + 1), field.name, field.type, true});
                 block.projections.push_back({field.name, null_expression(field.type)});
@@ -7485,18 +7485,18 @@ StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQu
             auto expression = std::move(columns[source].expression);
             const auto &type = field.type;
             const bool untyped_null = input.void_output_columns.at(source);
-            const auto numeric = [](TypeKind kind) {
-                return signed_integer(kind) || floating_point(kind) || kind == TypeKind::Decimal;
+            const auto numeric = [](LogicalTypeId kind) {
+                return signed_integer(kind) || floating_point(kind) || kind == LogicalTypeId::Decimal;
             };
-            const auto datetime = [](TypeKind kind) {
-                return kind == TypeKind::Date || kind == TypeKind::Timestamp;
+            const auto datetime = [](LogicalTypeId kind) {
+                return kind == LogicalTypeId::Date || kind == LogicalTypeId::Timestamp;
             };
             const auto source_kind = expression->type.kind;
             const bool datetime_assignment = (datetime(source_kind) && datetime(type.kind)) ||
                 widens_to_timestamp_ltz(source_kind, type.kind);
             const bool assignable = insert.store_assignment_policy == StoreAssignmentPolicy::Strict
                 ? strict_insert_assignment(expression->type, type)
-                : type.kind == TypeKind::Varchar || (numeric(source_kind) && numeric(type.kind)) ||
+                : type.kind == LogicalTypeId::Varchar || (numeric(source_kind) && numeric(type.kind)) ||
                     datetime_assignment;
             if (!untyped_null && expression->type != type && !assignable) {
                 throw std::invalid_argument(

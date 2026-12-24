@@ -93,7 +93,7 @@ bool nested_storage_type(const d::LogicalType &type, d::LogicalType &storage, un
             return true;
         }
         try {
-            storage = native_boundary_storage_type(type);
+            storage = native_boundary_vector_type(type);
             (void)encode_duckdb_type(storage);
             return true;
         }
@@ -244,7 +244,10 @@ bool native_value_codec_type(const d::LogicalType &type) {
     });
 }
 bool native_routing_value_type(const d::LogicalType &type) { return private_value_type(type); }
-d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
+StorageType native_boundary_storage_type(const d::LogicalType &type) {
+    return encode_duckdb_storage_type(native_boundary_vector_type(type));
+}
+d::LogicalType native_boundary_vector_type(const d::LogicalType &type) {
     if (!native_value_codec_type(type)) return type;
     // Pinned DuckDB stores both HUGEINT and UUID as hugeint_t. UUID's
     // Parquet path is a reversible 16-byte column, unlike HUGEINT -> DOUBLE.
@@ -334,7 +337,7 @@ void check_boundary_metadata(const std::string &metadata,const d::vector<d::Logi
 }
 namespace {
 d::LogicalType cached_storage_descriptor(const d::LogicalType &type) {
-    try {return native_boundary_storage_type(type);}
+    try {return native_boundary_vector_type(type);}
     catch(const UnsupportedTypeEncoding &){return d::LogicalType(d::LogicalTypeId::INVALID);}
 }
 }
@@ -410,7 +413,7 @@ void decode_boundary_into(d::DataChunk &input,const std::vector<d::LogicalType> 
     reset_boundary_wrapper(output,types,input.size());
     for(d::idx_t column=0;column<types.size();++column) {
         const auto &type=types[column];
-        const auto storage_type=storage[column].id()==d::LogicalTypeId::INVALID?native_boundary_storage_type(type):storage[column];
+        const auto storage_type=storage[column].id()==d::LogicalTypeId::INVALID?native_boundary_vector_type(type):storage[column];
         if(!native_value_codec_type(type)) {
             require(input.data[column].GetType().EqualsIncludingCollation(type),"native boundary column type mismatch");
             output.data[column].Reference(input.data[column]);continue;
@@ -428,7 +431,7 @@ void decode_boundary_into(d::DataChunk &input,const std::vector<d::LogicalType> 
 }
 d::DataChunk &NativeBoundaryEncoder::encode(d::DataChunk &input) {
     if(!prepared_) {
-        for(const auto &value:input.data){native_types_.push_back(value.GetType());storage_types_.push_back(native_boundary_storage_type(value.GetType()));}
+        for(const auto &value:input.data){native_types_.push_back(value.GetType());storage_types_.push_back(native_boundary_vector_type(value.GetType()));}
         prepared_=true;
     }
     require(input.ColumnCount()==native_types_.size(),"native boundary width changed");
@@ -451,7 +454,7 @@ d::unique_ptr<d::DataChunk> encode_native_boundary(d::DataChunk &input) {
     auto &batch=encoder.encode(input);result->Move(batch);return result;
 }
 d::unique_ptr<d::DataChunk> decode_native_boundary(d::DataChunk &input,const std::vector<d::LogicalType> &types) {
-    std::vector<d::LogicalType> storage;for(const auto &type:types)storage.push_back(native_boundary_storage_type(type));
+    std::vector<d::LogicalType> storage;for(const auto &type:types)storage.push_back(native_boundary_vector_type(type));
     auto result=d::make_uniq<d::DataChunk>();decode_boundary_into(input,types,storage,false,*result);return result;
 }
 void NativeBoundaryDecoder::decode_into(d::DataChunk &input,d::DataChunk &output) const {

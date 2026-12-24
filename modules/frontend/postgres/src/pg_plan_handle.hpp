@@ -5,7 +5,7 @@ namespace lemo {
 struct PlanHandle {
     NativeQuery plan;
     std::optional<SourceBinding> binding;
-    Schema schema;
+    LogicalSchema schema;
     std::string wire;
 };
 } // namespace lemo

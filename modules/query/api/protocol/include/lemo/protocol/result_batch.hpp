@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/common/result_batch.hpp"
-#include "lemo/common/schema.hpp"
+#include "lemo/common/table_types.hpp"
 #include <stdexcept>
 #include <utility>
 
@@ -13,12 +13,12 @@ public:
 };
 struct ResultDescriptor {
     std::string token;
-    Schema schema;
+    LogicalSchema schema;
     ResultLimits limits;
 };
 // The final physical result may conservatively widen bind-time nullability.
 // Every other layout property, and already-nullable columns, stays fixed.
-inline bool result_schema_matches_binding(const Schema &actual, const Schema &bound) {
+inline bool result_schema_matches_binding(const LogicalSchema &actual, const LogicalSchema &bound) {
     if (actual.size() != bound.size()) return false;
     for (size_t i = 0; i < actual.size(); ++i) {
         if (bound[i].nullable && !actual[i].nullable) return false;

@@ -28,7 +28,7 @@ CompletionInput completion_input(bool with_metrics=true) {
         test::native_query::SparkHost context;
         d::DuckDB database(nullptr);
         d::Connection connection(database);
-        NativeTaskSource source{1,"metrics-contract-input",{{1,"k",{TypeKind::BigInt},true}}};
+        NativeTaskSource source{1,"metrics-contract-input",{{1,"k",{StorageTypeId::BigInt},true}}};
         register_native_fragment_source(connection,native_source_definition(source));
         d::Parser parser(*connection.context);
         parser.ParseQuery("SELECT k FROM lemo_fragment_input_1()");

@@ -8,7 +8,7 @@ namespace p = lemo::physical;
 
 class RuntimeFilterCompilationContracts : public ::testing::Test {
 protected:
-    const Schema schema{{11, "k", {TypeKind::BigInt}, true}};
+    const StorageSchema schema{{11, "k", {StorageTypeId::BigInt}, true}};
     p::DraftPhysicalPlan draft{{p::PlanId(1), 0}, p::SessionId(1)};
     p::LoweringResult lowered;
     std::vector<runtime_filter::SourceBinding> sources;
@@ -137,7 +137,7 @@ TEST_F(RuntimeFilterCompilationContracts, WideOrInternalSchemasAreOptionalFallba
         SCOPED_TRACE(mode); lowered = original; sources = original_sources;
         auto &fields = mode < 2 ? sources[0].proxy.schema : lowered.execution.stages[0].native_fragment->output_schema;
         if (mode % 2 == 0) fields.resize(257, schema[0]);
-        else fields[0].type.kind = TypeKind::InternalList;
+        else fields[0].type.kind = StorageTypeId::InternalList;
         EXPECT_FALSE(bool(compile()));
     }
     lowered = original; sources = original_sources; EXPECT_TRUE(bool(compile()));
@@ -206,7 +206,7 @@ TEST_F(RuntimeFilterCompilationContracts, LocalPruningRefusesPartialForeignOrMis
             const auto selector = selectors.begin()->second; selectors.clear();
             selectors.emplace(std::make_pair("foreign", "file:///metadata-1"), selector);
         }
-        if (mode == 7) lowered.execution.stages[0].native_fragment->output_schema[0].type.kind = TypeKind::Integer;
+        if (mode == 7) lowered.execution.stages[0].native_fragment->output_schema[0].type.kind = StorageTypeId::Integer;
         EXPECT_FALSE(bool(compile()));
         EXPECT_EQ(selections, 0u);
     }

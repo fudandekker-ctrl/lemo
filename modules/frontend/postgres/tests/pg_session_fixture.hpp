@@ -43,7 +43,7 @@ struct TransportState {
     bool defer_cancel_completion=false;
     bool receipt_mode=false;
     QueryStatus status{"query-1","succeeded","result",{}, {}};
-    Schema schema;
+    LogicalSchema schema;
     std::optional<ResultLimits> descriptor_limits;
     std::optional<WriteResult> write;
     unsigned read_failures=0, open_failures=0, release_failures=0;

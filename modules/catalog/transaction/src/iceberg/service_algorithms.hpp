@@ -91,7 +91,7 @@ NdvDecision choose_ndv(const MetadataRead &read, const NdvPolicy &policy,
     if (read.files.size() > policy.max_files) return {NdvReason::FileBudget};
     std::set<uint32_t> eligible;
     for (const auto &field : read.schema) {
-        if (field.id && field.id <= INT32_MAX && field.type == DataType{TypeKind::BigInt})
+        if (field.id && field.id <= INT32_MAX && field.type == LogicalType{LogicalTypeId::BigInt})
             eligible.insert(field.id);
     }
     auto reason = NdvReason::NoEligibleField;
@@ -250,45 +250,49 @@ inline ice::TableIdentifier table_identifier(const MetadataTable &t) {
     identifier(t.name);
     return {{{t.ns}}, t.name};
 }
-inline std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &logical) {
-    const auto t = managed_storage_type(logical);
+inline std::shared_ptr<ice::PrimitiveType> ice_storage_type(StorageType t) {
     switch (t.kind) {
-    case TypeKind::BigInt:
+    case StorageTypeId::BigInt:
         return ice::int64();
-    case TypeKind::Integer:
+    case StorageTypeId::Integer:
         return ice::int32();
-    case TypeKind::Boolean:
+    case StorageTypeId::Boolean:
         return ice::boolean();
-    case TypeKind::Varchar:
+    case StorageTypeId::Varchar:
         return ice::string();
-    case TypeKind::Date:
+    case StorageTypeId::Date:
         return ice::date();
-    case TypeKind::Float:
+    case StorageTypeId::Float:
         return ice::float32();
-    case TypeKind::Double:
+    case StorageTypeId::Double:
         return ice::float64();
-    case TypeKind::Blob:
+    case StorageTypeId::Blob:
         return ice::binary();
-    case TypeKind::Timestamp:
+    case StorageTypeId::Timestamp:
         return ice::timestamp();
-    case TypeKind::TimestampTz:
+    case StorageTypeId::TimestampTz:
         return ice::timestamp_tz();
-    case TypeKind::Time:
+    case StorageTypeId::Time:
         return ice::time();
-    case TypeKind::Uuid:
+    case StorageTypeId::Uuid:
         return ice::uuid();
-    case TypeKind::Decimal:
+    case StorageTypeId::Decimal:
         return ice::decimal(t.precision, t.scale);
     default:
         throw MetadataError(MetadataErrorCode::Unsupported, "type not supported by the Iceberg SQL bridge");
     }
 }
-inline std::shared_ptr<ice::Schema> ice_schema(const Schema &schema, bool extended_time = false,
+inline std::shared_ptr<ice::PrimitiveType> ice_type(const LogicalType &logical) {
+    if (static_cast<unsigned>(logical.kind) > static_cast<unsigned>(LogicalTypeId::Last))
+        throw MetadataError(MetadataErrorCode::Unsupported, "type not supported by the Iceberg SQL bridge");
+    return ice_storage_type(managed_storage_type(logical));
+}
+inline std::shared_ptr<ice::Schema> ice_schema(const LogicalSchema &schema, bool extended_time = false,
         const std::set<uint32_t> &standard_time = {}) {
     std::vector<ice::SchemaField> fields;
     for (const auto &f : schema) {
-        const bool microseconds = extended_time && f.type.kind == TypeKind::Time && !standard_time.count(f.id);
-        fields.emplace_back(f.id, f.name, microseconds ? ice::int64() : ice_type(f.type), f.nullable,
+        const bool microseconds = extended_time && f.type.kind == LogicalTypeId::Time && !standard_time.count(f.id);
+        fields.emplace_back(f.id, f.name, microseconds ? ice::int64() : ice_storage_type(managed_storage_type(f.type)), f.nullable,
             microseconds ? "lemo.logical-type.v1:TIME" : managed_type_annotation(f.type));
     }
     return std::make_shared<ice::Schema>(std::move(fields), 0);
@@ -570,11 +574,11 @@ inline std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
     const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
     return key ? std::optional<int64_t>(*key) : std::nullopt;
 }
-inline bool identity_partition_type(TypeKind kind) {
-    return kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::Date ||
-        kind == TypeKind::Varchar || kind == TypeKind::Boolean || kind == TypeKind::Decimal ||
-        kind == TypeKind::Timestamp || kind == TypeKind::TimestampTz || kind == TypeKind::Blob ||
-        kind == TypeKind::Float || kind == TypeKind::Double || kind == TypeKind::Time || kind == TypeKind::Uuid;
+inline bool identity_partition_type(LogicalTypeId kind) {
+    return kind == LogicalTypeId::BigInt || kind == LogicalTypeId::Integer || kind == LogicalTypeId::Date ||
+        kind == LogicalTypeId::Varchar || kind == LogicalTypeId::Boolean || kind == LogicalTypeId::Decimal ||
+        kind == LogicalTypeId::Timestamp || kind == LogicalTypeId::TimestampTz || kind == LogicalTypeId::Blob ||
+        kind == LogicalTypeId::Float || kind == LogicalTypeId::Double || kind == LogicalTypeId::Time || kind == LogicalTypeId::Uuid;
 }
 inline bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSpec &spec,
     const std::optional<int64_t> &partition) {
@@ -625,7 +629,7 @@ inline bool day_partition(const ice::PartitionSpec &spec) {
     const auto fields = spec.fields();
     return fields.size() == 1 && fields.front().transform()->transform_type() == ice::TransformType::kDay;
 }
-inline uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) {
+inline uint32_t partition_source(const ice::PartitionSpec &spec, const LogicalSchema &schema) {
     const auto fields = spec.fields();
     if (fields.empty()) return 0;
     require(fields.size() <= schema.size(), "managed partition layout exceeds schema width");
@@ -639,15 +643,15 @@ inline uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &s
         });
         require(source_id > 0 && source != schema.end() &&
                     ((transform == ice::TransformType::kDay &&
-                      (source->type.kind == TypeKind::Timestamp || source->type.kind == TypeKind::TimestampTz)) ||
+                      (source->type.kind == LogicalTypeId::Timestamp || source->type.kind == LogicalTypeId::TimestampTz)) ||
                      (transform == ice::TransformType::kIdentity && identity_partition_type(source->type.kind))),
                 "unsupported managed partition transform or source type");
     }
     return static_cast<uint32_t>(fields.front().source_id());
 }
-inline bool bigint_partition(uint32_t source, const Schema &schema) {
+inline bool bigint_partition(uint32_t source, const LogicalSchema &schema) {
     return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
-        return field.id == source && field.type.kind == TypeKind::BigInt;
+        return field.id == source && field.type.kind == LogicalTypeId::BigInt;
     });
 }
 inline std::pair<int64_t, int64_t> overwrite_day_bounds(int32_t day) {
@@ -665,26 +669,26 @@ inline std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &w
         [&](const auto &column) { return column.id == scope.source_id; });
     require(field != write.schema.end() && identity_partition_type(field->type.kind),
         "typed overwrite source is not a supported partition field");
-    auto type = ice_type(by_day ? DataType{TypeKind::Date} : field->type);
+    auto type = ice_storage_type(by_day ? StorageType{StorageTypeId::Date} : managed_storage_type(field->type));
     std::vector<ice::Literal> result;
     for (const auto &bytes : scope.values) {
         if (!bytes) { result.push_back(ice::Literal::Null(type)); continue; }
         auto value = take(ice::Literal::Deserialize(
             std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes->data()), bytes->size()), type));
         if (by_day) (void)overwrite_day_bounds(std::get<int32_t>(value.value()));
-        if (field->type.kind == TypeKind::Time) {
+        if (field->type.kind == LogicalTypeId::Time) {
             const auto micros = std::get<int64_t>(value.value());
             require(micros >= 0 && micros < 86400000000LL, "overwrite TIME outside a day");
         }
-        if (field->type.kind == TypeKind::Decimal) {
+        if (field->type.kind == LogicalTypeId::Decimal) {
             ice::int128_t limit = 1;
             for (uint32_t i = 0; i < field->type.precision; ++i) limit *= 10;
             const auto unscaled = std::get<ice::Decimal>(value.value()).value();
             require(unscaled > -limit && unscaled < limit, "overwrite DECIMAL exceeds its precision");
         }
-        if (field->type.kind == TypeKind::Float)
+        if (field->type.kind == LogicalTypeId::Float)
             value = ice::Literal::Float(float_from_bits<float>(iceberg_float_bits(std::get<float>(value.value()))));
-        if (field->type.kind == TypeKind::Double)
+        if (field->type.kind == LogicalTypeId::Double)
             value = ice::Literal::Double(float_from_bits<double>(iceberg_float_bits(std::get<double>(value.value()))));
         const auto canonical = take(value.Serialize());
         require(std::string(canonical.begin(), canonical.end()) == *bytes,
@@ -694,7 +698,7 @@ inline std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &w
     return result;
 }
 inline std::shared_ptr<ice::Expression> day_overwrite_filter(
-    const ColumnField &field, const std::vector<ice::Literal> &days) {
+    const LogicalField &field, const std::vector<ice::Literal> &days) {
     std::vector<std::shared_ptr<ice::Expression>> filters;
     for (const auto &day : days) {
         if (day.IsNull()) {
@@ -703,7 +707,7 @@ inline std::shared_ptr<ice::Expression> day_overwrite_filter(
         }
         const auto [start, end] = overwrite_day_bounds(std::get<int32_t>(day.value()));
         const auto timestamp = [&](int64_t micros) {
-            return field.type.kind == TypeKind::TimestampTz ? ice::Literal::TimestampTz(micros)
+            return field.type.kind == LogicalTypeId::TimestampTz ? ice::Literal::TimestampTz(micros)
                                                            : ice::Literal::Timestamp(micros);
         };
         filters.push_back(ice::Expressions::And(
@@ -856,10 +860,10 @@ inline const ice::DataFile &validate_position_delete_rows(::parquet::ParquetFile
 }
 
 inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
-                                                const Schema &schema, const ice::PartitionSpec &spec,
+                                                const LogicalSchema &schema, const ice::PartitionSpec &spec,
                                                 const std::shared_ptr<Warehouse> &warehouse = {},
                                                 std::string *validated_identity = nullptr,
-                                                const PositionDeleteInputs *delete_inputs = nullptr, const Schema *storage_schema = nullptr) {
+                                                const PositionDeleteInputs *delete_inputs = nullptr, const StorageSchema *storage_schema = nullptr) {
     if (f.position_delete) {
         require(delete_inputs && f.bytes <= INT64_MAX, "position delete requires a pinned input inventory");
         const bool remote = warehouse && warehouse->remote();
@@ -922,11 +926,15 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
     file->partition_spec_id = spec.spec_id();
     file->record_count = f.rows;
     file->file_size_in_bytes = f.bytes;
+    require(!storage_schema || storage_schema->size() == schema.size(), "Parquet storage schema width mismatch");
     for (size_t i = 0; i < schema.size(); ++i) {
-        auto field = schema[i];
-        field.type = storage_schema ? storage_schema->at(i).type : managed_storage_type(field.type);
-        const bool extended_time = schema[i].type.kind == TypeKind::Time && field.type.kind == TypeKind::BigInt;
-        const bool adapted_integer = !extended_time && field.type != schema[i].type;
+        const auto &logical_field = schema[i];
+        require(!storage_schema || matches_managed_field(logical_field, storage_schema->at(i)),
+                "Parquet storage field differs from logical schema");
+        const auto storage = storage_schema ? storage_schema->at(i).type : managed_storage_type(logical_field.type);
+        const StorageField field{logical_field.id, logical_field.name, storage, logical_field.nullable};
+        const bool extended_time = logical_field.type.kind == LogicalTypeId::Time && storage.kind == StorageTypeId::BigInt;
+        const bool adapted_integer = !extended_time && managed_logical_type(storage, {}) != logical_field.type;
         const auto partition = std::find_if(partition_fields.begin(), partition_fields.end(), [&](const auto &entry) {
             return static_cast<uint32_t>(entry.source_id()) == field.id;
         });
@@ -952,49 +960,49 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             return integer.is_signed() && integer.bit_width() == width;
         };
         switch (field.type.kind) {
-        case TypeKind::BigInt:
+        case StorageTypeId::BigInt:
             type = col->physical_type() == ::parquet::Type::INT64 && plain_int(64);
             break;
-        case TypeKind::Integer:
+        case StorageTypeId::Integer:
             type = col->physical_type() == ::parquet::Type::INT32 && plain_int(32);
             break;
-        case TypeKind::Date:
+        case StorageTypeId::Date:
             type = col->physical_type() == ::parquet::Type::INT32 && logical && logical->is_date();
             break;
-        case TypeKind::Boolean:
+        case StorageTypeId::Boolean:
             type = col->physical_type() == ::parquet::Type::BOOLEAN;
             break;
-        case TypeKind::Varchar:
+        case StorageTypeId::Varchar:
             type = col->physical_type() == ::parquet::Type::BYTE_ARRAY && logical && logical->is_string();
             break;
-        case TypeKind::Blob:
+        case StorageTypeId::Blob:
             type = col->physical_type() == ::parquet::Type::BYTE_ARRAY && (!logical || logical->is_none());
             break;
-        case TypeKind::Time:
+        case StorageTypeId::Time:
             if (col->physical_type() == ::parquet::Type::INT64 && logical && logical->is_time()) {
                 const auto &time = static_cast<const ::parquet::TimeLogicalType &>(*logical);
                 type = time.time_unit() == ::parquet::LogicalType::TimeUnit::MICROS && !time.is_adjusted_to_utc();
             }
             break;
-        case TypeKind::Uuid:
+        case StorageTypeId::Uuid:
             type = col->physical_type() == ::parquet::Type::FIXED_LEN_BYTE_ARRAY && col->type_length() == 16 &&
                 logical && logical->is_UUID();
             break;
-        case TypeKind::Float:
+        case StorageTypeId::Float:
             type = col->physical_type() == ::parquet::Type::FLOAT && (!logical || logical->is_none());
             break;
-        case TypeKind::Double:
+        case StorageTypeId::Double:
             type = col->physical_type() == ::parquet::Type::DOUBLE && (!logical || logical->is_none());
             break;
-        case TypeKind::Timestamp:
-        case TypeKind::TimestampTz:
+        case StorageTypeId::Timestamp:
+        case StorageTypeId::TimestampTz:
             if (col->physical_type() == ::parquet::Type::INT64 && logical && logical->is_timestamp()) {
                 const auto &timestamp = static_cast<const ::parquet::TimestampLogicalType &>(*logical);
                 type = timestamp.time_unit() == ::parquet::LogicalType::TimeUnit::MICROS &&
-                    timestamp.is_adjusted_to_utc() == (field.type.kind == TypeKind::TimestampTz);
+                    timestamp.is_adjusted_to_utc() == (field.type.kind == StorageTypeId::TimestampTz);
             }
             break;
-        case TypeKind::Decimal:
+        case StorageTypeId::Decimal:
             if (logical && logical->is_decimal()) {
                 const auto &decimal = static_cast<const ::parquet::DecimalLogicalType &>(*logical);
                 type = decimal.precision() == static_cast<int>(field.type.precision) &&
@@ -1011,21 +1019,21 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
         require(type, "Parquet physical/logical type mismatch");
         int64_t nulls = 0, values = 0, size = 0;
         bool known = true;
-        const bool date_partition = partition_id == field.id && field.type.kind == TypeKind::Date;
-        const bool uuid_partition = partition_id == field.id && field.type.kind == TypeKind::Uuid;
-        const bool time_column = field.type.kind == TypeKind::Time;
-        const bool int32_partition = partition_id == field.id && field.type.kind == TypeKind::Integer;
+        const bool date_partition = partition_id == field.id && field.type.kind == StorageTypeId::Date;
+        const bool uuid_partition = partition_id == field.id && field.type.kind == StorageTypeId::Uuid;
+        const bool time_column = field.type.kind == StorageTypeId::Time;
+        const bool int32_partition = partition_id == field.id && field.type.kind == StorageTypeId::Integer;
         const bool bytes_partition = partition_id == field.id &&
-            (field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob || uuid_partition);
+            (field.type.kind == StorageTypeId::Varchar || field.type.kind == StorageTypeId::Blob || uuid_partition);
         const bool timestamp_partition = partition_id == field.id &&
-            (field.type.kind == TypeKind::Timestamp || field.type.kind == TypeKind::TimestampTz);
+            (field.type.kind == StorageTypeId::Timestamp || field.type.kind == StorageTypeId::TimestampTz);
         const bool float_partition = partition_id == field.id &&
-            (field.type.kind == TypeKind::Float || field.type.kind == TypeKind::Double);
+            (field.type.kind == StorageTypeId::Float || field.type.kind == StorageTypeId::Double);
         std::optional<std::string> bytes_value;
         std::optional<ice::Literal> float_value;
-        const bool boolean_partition = partition_id == field.id && field.type.kind == TypeKind::Boolean;
-        const bool decimal_partition = partition_id == field.id && field.type.kind == TypeKind::Decimal;
-        bool complete_bounds = extended_time || adapted_integer || field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
+        const bool boolean_partition = partition_id == field.id && field.type.kind == StorageTypeId::Boolean;
+        const bool decimal_partition = partition_id == field.id && field.type.kind == StorageTypeId::Decimal;
+        bool complete_bounds = extended_time || adapted_integer || field.type.kind == StorageTypeId::BigInt || date_partition || int32_partition ||
             boolean_partition || decimal_partition || timestamp_partition || time_column;
         const auto literal = [&](ice::int128_t value) {
             if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
@@ -1033,7 +1041,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             if (time_column) return ice::Literal::Time(static_cast<int64_t>(value));
             if (boolean_partition) return ice::Literal::Boolean(value != 0);
             if (decimal_partition) return ice::Literal::Decimal(value, field.type.precision, field.type.scale);
-            if (timestamp_partition) return field.type.kind == TypeKind::Timestamp
+            if (timestamp_partition) return field.type.kind == StorageTypeId::Timestamp
                 ? ice::Literal::Timestamp(static_cast<int64_t>(value))
                 : ice::Literal::TimestampTz(static_cast<int64_t>(value));
             return ice::Literal::Long(static_cast<int64_t>(value));
@@ -1059,7 +1067,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 (stats && stats->HasNullCount() && stats->null_count() == row_group->num_rows()))
                 continue;
             if (float_partition) {
-                auto value = field.type.kind == TypeKind::Float
+                auto value = field.type.kind == StorageTypeId::Float
                     ? float_partition_value<float>(*chunk) : float_partition_value<double>(*chunk);
                 require(!float_value || *float_value == value, "partition file must contain one floating-point identity value");
                 float_value = std::move(value);
@@ -1095,7 +1103,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 continue;
             }
             ice::int128_t min_value, max_value;
-            if (decimal_partition || (adapted_integer && field.type.kind == TypeKind::Decimal)) {
+            if (decimal_partition || (adapted_integer && field.type.kind == StorageTypeId::Decimal)) {
                 std::tie(min_value, max_value) = decimal_bounds(*stats, *col);
                 require(ice::Decimal(min_value).FitsInPrecision(field.type.precision) &&
                         ice::Decimal(max_value).FitsInPrecision(field.type.precision),
@@ -1104,7 +1112,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 const auto &boolean = static_cast<const ::parquet::BoolStatistics &>(*stats);
                 min_value = boolean.min();
                 max_value = boolean.max();
-            } else if (date_partition || int32_partition || (adapted_integer && field.type.kind == TypeKind::Integer)) {
+            } else if (date_partition || int32_partition || (adapted_integer && field.type.kind == StorageTypeId::Integer)) {
                 const auto &integer = static_cast<const ::parquet::Int32Statistics &>(*stats);
                 min_value = integer.min();
                 max_value = integer.max();
@@ -1128,13 +1136,13 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             require(known && complete_bounds && lower && upper,
                     "managed integer column lacks complete range evidence");
             ice::int128_t minimum = 0, maximum = 0;
-            switch (schema[i].type.kind) {
-            case TypeKind::TinyInt: minimum = INT8_MIN; maximum = INT8_MAX; break;
-            case TypeKind::SmallInt: minimum = INT16_MIN; maximum = INT16_MAX; break;
-            case TypeKind::UTinyInt: maximum = UINT8_MAX; break;
-            case TypeKind::USmallInt: maximum = UINT16_MAX; break;
-            case TypeKind::UInteger: maximum = UINT32_MAX; break;
-            case TypeKind::UBigInt: maximum = static_cast<ice::int128_t>(UINT64_MAX); break;
+            switch (logical_field.type.kind) {
+            case LogicalTypeId::TinyInt: minimum = INT8_MIN; maximum = INT8_MAX; break;
+            case LogicalTypeId::SmallInt: minimum = INT16_MIN; maximum = INT16_MAX; break;
+            case LogicalTypeId::UTinyInt: maximum = UINT8_MAX; break;
+            case LogicalTypeId::USmallInt: maximum = UINT16_MAX; break;
+            case LogicalTypeId::UInteger: maximum = UINT32_MAX; break;
+            case LogicalTypeId::UBigInt: maximum = static_cast<ice::int128_t>(UINT64_MAX); break;
             default: throw std::logic_error("unknown managed integer range");
             }
             require(*lower >= minimum && *upper <= maximum,
@@ -1148,8 +1156,8 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             require(known, "partition file lacks NULL evidence");
             if (nulls == md->num_rows()) {
                 add_partition_value(partition_by_day
-                    ? ice::Literal::Null(ice_type({TypeKind::Date}))
-                    : ice::Literal::Null(ice_type(field.type)));
+                    ? ice::Literal::Null(ice_storage_type({StorageTypeId::Date}))
+                    : ice::Literal::Null(ice_storage_type(field.type)));
             } else if (bytes_partition) {
                 require(nulls == 0 && bytes_value.has_value(), "partition file must contain one byte sequence");
                 if (uuid_partition) {
@@ -1157,7 +1165,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                         reinterpret_cast<const uint8_t *>(bytes_value->data()), bytes_value->size());
                     add_partition_value(ice::Literal::UUID(take(ice::Uuid::FromBytes(bytes))));
                 } else {
-                    add_partition_value(field.type.kind == TypeKind::Blob
+                    add_partition_value(field.type.kind == StorageTypeId::Blob
                         ? ice::Literal::Binary(std::vector<uint8_t>(bytes_value->begin(), bytes_value->end()))
                         : ice::Literal::String(std::move(*bytes_value)));
                 }
@@ -1215,8 +1223,8 @@ public:
     }
 };
 inline ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
-    const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse,
-    const PositionDeleteInputs *delete_inputs = nullptr, const Schema *storage_schema = nullptr) {
+    const LogicalSchema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse,
+    const PositionDeleteInputs *delete_inputs = nullptr, const StorageSchema *storage_schema = nullptr) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
     const auto flag=lemo::get_environment("LEMO_METADATA_PARALLEL_VALIDATION_ENABLED");
@@ -1269,7 +1277,7 @@ struct Command {
     MetadataProperties properties;
     int64_t revision=0;
     std::optional<MetadataIntegerEquality> equality;
-    Schema schema;
+    LogicalSchema schema;
     MetadataWrite write;
     std::vector<MetadataFile> files;
     std::string worker, previous_worker;
@@ -1295,8 +1303,8 @@ inline void validate_command(const Command &call) {
         require(!key.empty() && key!="exists" && key!="location","invalid metadata property key");
     }
     if (call.action=="create" || !call.write.schema.empty()) {
-        const auto &schema=call.action=="create"?call.schema:call.write.schema;
-        require(schema.size()<=1000,"metadata schema too wide");
+        const auto &schema = call.action == "create" ? call.schema : call.write.schema;
+        require(schema.size() <= 1000, "metadata schema too wide");
         validate_schema(schema);
     }
     for (const auto &file:call.files) {

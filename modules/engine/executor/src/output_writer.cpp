@@ -62,7 +62,7 @@ struct ParquetOutputWriter::Impl {
     uint32_t split_capacity = STANDARD_VECTOR_SIZE;
     std::unique_ptr<PartitionRowSplitter> splitter;
 
-    Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
+    Impl(DuckDBExecutor &executor, StorageSchema fields, std::vector<std::filesystem::path> paths,
          std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output,
          std::vector<size_t> exact_partition_statistics_columns)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
@@ -405,7 +405,7 @@ struct ParquetOutputWriter::Impl {
         return result;
     }
 };
-ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
+ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, StorageSchema schema,
     std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output,
     std::vector<size_t> exact_partition_statistics_columns)
     : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store),shuffle_output,std::move(exact_partition_statistics_columns))) {}

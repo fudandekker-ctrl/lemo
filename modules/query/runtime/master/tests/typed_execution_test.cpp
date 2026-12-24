@@ -49,8 +49,8 @@ void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(m
 // work definition instead of letting the distributed compiler choose a topology.
 ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &right, uint32_t join_buckets = 3, uint32_t aggregate_buckets = 5) {
     require(!left.empty(),"native fixture requires left inputs");
-    const Schema source_schema{{17,"k",{},true},{18,"v",{},true}};
-    const Schema joined_schema{{101,"k",{},true},{102,"v",{},true}};
+    const LogicalSchema source_schema{{17,"k",{},true},{18,"v",{},true}};
+    const LogicalSchema joined_schema{{101,"k",{},true},{102,"v",{},true}};
     const TableDefinition source(left,source_schema);
     auto scan_query=test::scan_query_fixture("native_scan",source);
     scan_query.native_blocks.front().output_schema=source_schema;
@@ -89,7 +89,7 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     auto aggregate_query=test::scan_query_fixture("native_joined",joined);
     auto &block=aggregate_query.native_blocks.front();block.aggregation=true;
     const auto key=test::query_column(aggregate_query,1,"k");block.groups={key};
-    const DataType decimal{TypeKind::Decimal,38,0};
+    const LogicalType decimal{LogicalTypeId::Decimal,38,0};
     block.aggregates={{"sum",decimal,{test::query_column(aggregate_query,1,"v")}}};
     BoundExpression checked{ExpressionKind::Cast,decimal,true};checked.children={test::aggregate_reference(decimal,1)};
     test::query_outputs(aggregate_query,{{"k",key},{"total",std::make_shared<const BoundExpression>(checked)}});
@@ -606,7 +606,7 @@ void source_partition_spec_contract(const fs::path &root) {
     require(removed && repaired == 1,"Range Hash must repair exactly the lost producer partition");
 }
 void global_ntile_range_contract(const fs::path &root) {
-    const Schema schema{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}};
+    const LogicalSchema schema{{1,"k",{LogicalTypeId::BigInt},false},{2,"v",{LogicalTypeId::BigInt},false}};
     const TableDefinition table({root/"ntile-a.parquet",root/"ntile-b.parquet"},schema);
     auto scan=test::scan_query_fixture("ntile_input",table);
     scan.native_blocks.front().output_schema=schema;
@@ -625,7 +625,7 @@ void global_ntile_range_contract(const fs::path &root) {
         task.output_ports={{0,OutputLayout::Range,2,0,1}};
         writer.tasks.push_back(std::move(task));
     }
-    const NativeTaskSource source{1,"ntile-range",schema};
+    const NativeTaskSource source{1,"ntile-range",scalar_storage_schema(schema)};
     duckdb::DuckDB database(nullptr);
     duckdb::Connection connection(database);
     const auto definition=native_source_definition(source);
@@ -681,7 +681,7 @@ void shuffle_read_contract(const fs::path &root) {
         auto plan = native_fixture({root/"read-left.parquet"},root/"read-right.parquet");
         auto &sink = plan.stages.back();
         if (row_local) {
-            const Schema schema{{101,"k",{},true},{102,"v",{},true}};
+            const LogicalSchema schema{{101,"k",{},true},{102,"v",{},true}};
             const TableDefinition source({root/"read-left.parquet"},schema);
             auto query = test::scan_query_fixture("read_source",source);
             query.native_blocks.front().output_schema = schema;
@@ -926,7 +926,7 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
 // Fixed runtime fixture: two ports read disjoint pieces of one selected Exchange.
 // This describes one test topology and performs no planning or optimization.
 ExecutionPlan diamond_plan(const fs::path &a,const fs::path &b) {
-    const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+    const LogicalSchema schema{{17,"k",{},true},{18,"v",{},true}};
     const TableDefinition source({a,b},schema);
     auto query=test::scan_query_fixture("diamond_source",source);query.native_blocks[0].output_schema=schema;
     PlanStage producer;producer.id=0;producer.native_fragment=test::fixed_task_fragment(query,{{"diamond_source",source}});
@@ -1052,7 +1052,7 @@ int main() {
             require(rejected, "large Shuffle admission skipped input coverage validation");
         }
         {
-            const Schema schema{{1,"v",{},false}};
+            const LogicalSchema schema{{1,"v",{},false}};
             const TableDefinition source({root/"coverage-0.parquet",root/"coverage-1.parquet"},schema);
             auto query=test::scan_query_fixture("coverage_input",source);query.native_blocks.front().output_schema=schema;
             PlanStage producer;producer.id=0;producer.native_fragment=test::fixed_task_fragment(query,{{"coverage_input",source}});
@@ -1238,7 +1238,7 @@ int main() {
             require(cache->release(),"retired cache generation retained its Worker registration");
         }
         {
-            auto mapped=native_plan;const Schema ids{{7,"k",{TypeKind::BigInt},true},{12,"v",{TypeKind::BigInt},true}};
+            auto mapped=native_plan;const StorageSchema ids{{7,"k",{StorageTypeId::BigInt},true},{12,"v",{StorageTypeId::BigInt},true}};
             for(auto &stage:mapped.stages)for(auto &task:stage.tasks)for(auto &input:task.inputs)if(!input.producer)input.parquet_read_schema=ids;
             const auto wire=encode_plan(mapped,"mapped-schema");
             require(encode_plan(decode_plan(wire,"mapped-schema"),"mapped-schema")==wire,"mapped plan roundtrip lost read Schema");
@@ -1399,13 +1399,13 @@ int main() {
             const auto result = std::find_if(writing.stages.begin(), writing.stages.end(),
                 [&](const auto &stage) { return stage.id == writing.result_stage; });
             require(result != writing.stages.end(), "table fixture result missing");
-            plan_table_output(writing, stage_output_schema(*result, writing.result_port));
+            plan_table_output(writing, logical_scalar_schema(stage_output_schema(*result, writing.result_port)));
             auto partitioned = writing;
             auto &partitioned_stage = *std::find_if(partitioned.stages.begin(), partitioned.stages.end(),
                 [&](const auto &stage) { return stage.id == partitioned.result_stage; });
             auto &output = *partitioned_stage.table_output;
             const auto field = std::find_if(output.schema.begin(), output.schema.end(),
-                [](const auto &column) { return column.type.kind == TypeKind::BigInt; });
+                [](const auto &column) { return column.type.kind == LogicalTypeId::BigInt; });
             require(field != output.schema.end(), "partitioned table fixture requires a BIGINT column");
             output.destination = "/warehouse/table/data/partition-plan";
             output.partition_spec = IcebergWritePartitionSpec{7, field->id, 1000, field->name, "identity"};

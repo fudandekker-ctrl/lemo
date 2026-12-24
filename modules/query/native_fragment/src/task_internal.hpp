@@ -13,7 +13,7 @@ struct RegionIndexes {
 };
 using RegionPlans = std::map<uint32_t, std::shared_ptr<NativeLogicalPlan>>;
 NativeFragmentSource native_source(const NativeTaskSource &source);
-bool wire_type_matches(const DataType &wire,const d::LogicalType &type);
+bool wire_type_matches(const StorageType &wire,const d::LogicalType &type);
 
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,

@@ -154,31 +154,31 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     size_t read_fields=0;
     for(const auto &input:spec.inputs) {
         require(input.parquet_read_schema.size()<=100000-read_fields,"read schema budget exceeded");read_fields+=input.parquet_read_schema.size();
-        if(!input.parquet_read_schema.empty()){validate_schema(input.parquet_read_schema);require(input.parquet_read_schema.size()<=1000,"read schema too wide");}
+        if(!input.parquet_read_schema.empty()){validate_table_storage_schema(input.parquet_read_schema);require(input.parquet_read_schema.size()<=1000,"read schema too wide");}
         if(!input.uri.empty()) require(input.path.empty() && !input.bytes,"invalid native object input");
         else if(input.empty) require(input.path.empty() && !input.bytes,"invalid native empty input");
         else check_path(input.path);
     }
 }
 
-template<class Writer> void schema(Writer &out, const char *name, const Schema &columns) {
+template<class Writer> void schema(Writer &out, const char *name, const StorageSchema &columns) {
     out << name << ' ' << columns.size() << '\n';
     for (const auto &column : columns)
         out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
             << ' ' << column.type.precision << ' ' << column.type.scale << storage_type_suffix(column.type) << ' ' << column.nullable << '\n';
 }
-Schema schema(std::istream &in, const char *name, bool allow_empty = false) {
+StorageSchema schema(std::istream &in, const char *name, bool allow_empty = false) {
     field(in, name);
     const auto count = number(in, max_entries);
-    Schema columns;
+    StorageSchema columns;
     for (uint64_t i = 0; i < count; ++i) {
         field(in, "column");
         const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
         const auto column_name = quoted(in);
-        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::InternalList)));
+        const auto kind = static_cast<StorageTypeId>(number(in, static_cast<uint32_t>(StorageTypeId::InternalList)));
         const auto precision = static_cast<uint32_t>(number(in, 38));
         const auto scale = static_cast<uint32_t>(number(in, 38));
-        DataType type{kind, precision, scale};
+        StorageType type{kind, precision, scale};
         read_storage_type_suffix(in, type);
         const bool nullable = number(in, 1);
         columns.push_back({id, column_name, std::move(type), nullable});
@@ -587,7 +587,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     }
     if (fragment.format_version == 101) {
         require(fragment.sources.size() == 1 && !fragment.output_schema.empty() &&
-            fragment.output_schema.front().type.kind == TypeKind::BigInt && !fragment.output_schema.front().nullable &&
+            fragment.output_schema.front().type.kind == StorageTypeId::BigInt && !fragment.output_schema.front().nullable &&
             fragment.partitioning == NativePartitionContract{NativePartitionScope::RowLocal, {}} &&
             fragment.window && !fragment.window_ranges && !fragment.window_values &&
             !fragment.state_codec && !fragment.composition && !fragment.any_join && !fragment.set_operations &&
@@ -783,7 +783,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         for(size_t i=0;i<r.keys.size();++i)require(r.keys[i].column_index<r.data_columns && !r.key_types[i].empty() && r.key_types[i].size()<=1024*1024,"GlobalRank key type proof");
         require(fragment.partitioning.scope==(apply?NativePartitionScope::MapPipeline:prefix?NativePartitionScope::Single:NativePartitionScope::RowLocal) && fragment.partitioning.keys.empty() && !fragment.partitioning.broadcast && (!apply || (fragment.partitioning.probe_port==r.data_port && fragment.partitioning.build_ports==std::vector<uint32_t>{r.metadata_port})),"GlobalRank phase distribution");
         require(!fragment.offset && !fragment.range && !fragment.topn && !fragment.join_keys && fragment.output_lineage.empty() && !fragment.generators && !fragment.values && !fragment.subqueries && !fragment.composition && !fragment.any_join && !fragment.set_operations && !fragment.window_values && !fragment.window_ranges && fragment.window==(local || prefix) && fragment.state_codec==(fragment.format_version==48),"GlobalRank mixed capability");
-        const auto meta=[&](const Schema &schema,size_t size){require(schema.size()==size,"GlobalRank metadata width");for(const auto &f:schema)require(f.type==DataType{} && !f.nullable,"GlobalRank metadata type");};
+        const auto meta=[&](const StorageSchema &schema,size_t size){require(schema.size()==size,"GlobalRank metadata width");for(const auto &f:schema)require(f.type==StorageType{} && !f.nullable,"GlobalRank metadata type");};
         for(const auto &source:fragment.sources) {
             if(source.port==r.metadata_port)meta(source.schema,4);
             else if(prefix)meta(source.schema,3);
@@ -792,13 +792,13 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         if(prefix)meta(fragment.output_schema,4);
         else if(r.role==NativeRankRole::Count)meta(fragment.output_schema,3);
         else require(fragment.output_schema.size()==r.data_columns+(apply?r.functions.size():4),"GlobalRank output width");
-        const auto helpers=[&](const Schema &schema){for(size_t i=r.data_columns;i<r.data_columns+4;++i)require(schema.at(i).type==DataType{} && !schema.at(i).nullable,"GlobalRank helper type/nullability");};
+        const auto helpers=[&](const StorageSchema &schema){for(size_t i=r.data_columns;i<r.data_columns+4;++i)require(schema.at(i).type==StorageType{} && !schema.at(i).nullable,"GlobalRank helper type/nullability");};
         if(!prefix) {
             const auto data=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &v){return v.port==r.data_port;});
             if(!local)helpers(data->schema);
             if(local)helpers(fragment.output_schema);
             if(local || apply)for(size_t i=0;i<r.data_columns;++i)require(fragment.output_schema[i].type==data->schema[i].type && fragment.output_schema[i].nullable==data->schema[i].nullable,"GlobalRank retained data signature");
-            if(apply)for(size_t i=0;i<r.functions.size();++i)require(fragment.output_schema[r.data_columns+i].type==((r.functions[i].kind==NativeRankKind::PercentRank || r.functions[i].kind==NativeRankKind::CumeDist)?DataType{TypeKind::Double}:DataType{}),"GlobalRank result type");
+            if(apply)for(size_t i=0;i<r.functions.size();++i)require(fragment.output_schema[r.data_columns+i].type==((r.functions[i].kind==NativeRankKind::PercentRank || r.functions[i].kind==NativeRankKind::CumeDist)?StorageType{StorageTypeId::Double}:StorageType{}),"GlobalRank result type");
         }
     }
     const bool offset_format = fragment.format_version==43 || fragment.format_version==44;
@@ -818,8 +818,8 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
             !fragment.set_operations && !fragment.window_ranges && !fragment.window_values &&
             fragment.window==prefix && !fragment.window_frames && fragment.state_codec==(fragment.format_version==44), "Offset mixed graph capability");
         require(offset.keys.size()<=10000 && offset.key_types.size()==offset.keys.size() && (apply || offset.keys.empty()), "Offset sort dimensions");
-        const auto metadata_schema = [&](const Schema &schema) {
-            require(schema.size()==2 && schema[0].type==DataType{} && schema[1].type==DataType{} &&
+        const auto metadata_schema = [&](const StorageSchema &schema) {
+            require(schema.size()==2 && schema[0].type==StorageType{} && schema[1].type==StorageType{} &&
                 !schema[0].nullable && !schema[1].nullable, "Offset metadata schema");
         };
         if (!apply) metadata_schema(fragment.output_schema);
@@ -920,19 +920,19 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         require(range.buckets && range.buckets<=4096 && range.data_port && range.data_port!=range.bounds_port && fragment.sources.size()==(route?2u:1u) && !range.keys.empty() && range.keys.size()<=10000,"native Range dimensions");
         const auto data=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source){return source.port==range.data_port;});require(data!=fragment.sources.end(),"native Range data source missing");
         for(const auto &key:range.keys)require(key.column_index<data->schema.size(),"native Range key column");
-        if(!bounds_role){const auto &bucket_schema=route?fragment.output_schema:data->schema;require(range.bucket_column<bucket_schema.size() && range.bucket_column+1==bucket_schema.size() && bucket_schema[range.bucket_column].type==DataType{} && !bucket_schema[range.bucket_column].nullable,"native Range bucket column");}
+        if(!bounds_role){const auto &bucket_schema=route?fragment.output_schema:data->schema;require(range.bucket_column<bucket_schema.size() && range.bucket_column+1==bucket_schema.size() && bucket_schema[range.bucket_column].type==StorageType{} && !bucket_schema[range.bucket_column].nullable,"native Range bucket column");}
         else if(!range.sampled)require(range.keys.size()==1 && (!merged || (range.keys[0].column_index==0 && data->schema.size()==2 && data->schema[0].type==data->schema[1].type)) && !range.bucket_column && fragment.output_schema.size()==2 && fragment.output_schema[0].type==data->schema[range.keys[0].column_index].type && fragment.output_schema[1].type==fragment.output_schema[0].type,"native Range Bounds output");
         if(range.sampled) {
             require(range.buckets>1 && range.role!=NativeRangeRole::Sort && range.role!=NativeRangeRole::Bounds &&
                 fragment.output_schema.size()==(route?range.bucket_column+1:2),"sampled Range phase/schema");
-            const auto sample_schema=[](const Schema &schema) {
-                return schema.size()==2 && schema[0].type==DataType{TypeKind::Blob} && schema[1].type==DataType{TypeKind::Double};
+            const auto sample_schema=[](const StorageSchema &schema) {
+                return schema.size()==2 && schema[0].type==StorageType{StorageTypeId::Blob} && schema[1].type==StorageType{StorageTypeId::Double};
             };
-            const auto bounds_schema=[&](const Schema &schema) {
-                if(schema.size()!=2 || schema[1].type!=DataType{} || schema[0].type.kind!=TypeKind::InternalStruct)return false;
+            const auto bounds_schema=[&](const StorageSchema &schema) {
+                if(schema.size()!=2 || schema[1].type!=StorageType{} || schema[0].type.kind!=StorageTypeId::InternalStruct)return false;
                 const auto &type=schema[0].type;
                 if(type.children.size()!=range.buckets-1 || type.child_names.size()!=type.children.size())return false;
-                for(size_t i=0;i<type.children.size();++i)if(type.children[i]!=DataType{TypeKind::Blob} ||
+                for(size_t i=0;i<type.children.size();++i)if(type.children[i]!=StorageType{StorageTypeId::Blob} ||
                     type.child_names[i]!="b"+std::to_string(i+1))return false;
                 return true;
             };
@@ -1030,7 +1030,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     // empty tree or a format68 standalone collection with Task Partition binding.
     if (partition.scope == NativePartitionScope::RowLocal) require(fragment.sources.size() <= 1, "row-local source count");
     std::set<uint32_t> distinct_ports;
-    std::optional<DataType> key_type;
+    std::optional<StorageType> key_type;
     for (const auto &key : partition.keys) {
         const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(), [&](const auto &s) { return s.port == key.port; });
         require(source != fragment.sources.end() &&
@@ -1038,8 +1038,8 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         const auto field = std::find_if(source->schema.begin(), source->schema.end(), [&](const auto &f) { return f.id == key.field; });
         require(field != source->schema.end(), "native partition field");
         const auto kind = field->type.kind;
-        require(fragment.format_version==89 || fragment.format_version==97 || fragment.format_version==62 || partition.scope == NativePartitionScope::HashAggregate || partition.scope == NativePartitionScope::HashDistinct || partition.scope == NativePartitionScope::HashWindow || partition.scope == NativePartitionScope::HashSet || fragment.join_keys || kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::SmallInt || kind == TypeKind::TinyInt ||
-            kind == TypeKind::UBigInt || kind == TypeKind::UInteger || kind == TypeKind::USmallInt || kind == TypeKind::UTinyInt,
+        require(fragment.format_version==89 || fragment.format_version==97 || fragment.format_version==62 || partition.scope == NativePartitionScope::HashAggregate || partition.scope == NativePartitionScope::HashDistinct || partition.scope == NativePartitionScope::HashWindow || partition.scope == NativePartitionScope::HashSet || fragment.join_keys || kind == StorageTypeId::BigInt || kind == StorageTypeId::Integer || kind == StorageTypeId::SmallInt || kind == StorageTypeId::TinyInt ||
+            kind == StorageTypeId::UBigInt || kind == StorageTypeId::UInteger || kind == StorageTypeId::USmallInt || kind == StorageTypeId::UTinyInt,
             "native partition key type");
         if (fragment.format_version!=97 && fragment.format_version!=62 && !composite_join && !composite_set && partition.scope != NativePartitionScope::HashAggregate && partition.scope != NativePartitionScope::HashDistinct && partition.scope != NativePartitionScope::HashWindow) {
             require(!key_type || *key_type == field->type, "native partition key type mismatch"); key_type = field->type;
@@ -1049,7 +1049,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         const auto width=partition.keys.size()/2;
         const auto left_port=partition.keys.front().port,right_port=partition.keys[width].port;
         require(left_port!=right_port,"composite Join tuple sides overlap");
-        const auto type=[&](const NativeHashKey &key)->const DataType & {
+        const auto type=[&](const NativeHashKey &key)->const StorageType & {
             const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source){return source.port==key.port;});
             const auto field=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &field){return field.id==key.field;});
             return field->type;
@@ -1109,7 +1109,7 @@ static NativeSampleSpec read_sample_controls(std::istream &in) {
 }
 
 static void validate_region_graph(const NativeTaskRegion &region, const std::vector<NativeTaskSource> &sources,
-    const Schema &output, const CheckedChildren *children) {
+    const StorageSchema &output, const CheckedChildren *children) {
     require(!region.nodes.empty() && region.nodes.size()<=128, "region computation count");
     require(!region.outputs.empty(), "region requires explicit outputs");
     require(region.version == 3 || region.version == 4, "unsupported Region version");
@@ -1304,7 +1304,7 @@ static uint32_t native_validation_class_impl(const NativeTaskFragment &fragment,
     if(fragment.format_version==32)return 42;
     if(fragment.format_version==46)return 56;
 
-    const auto nested = [](const Schema &schema) {
+    const auto nested = [](const StorageSchema &schema) {
         return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return internal_storage_type(field.type); });
     };
     const bool nested_storage = nested(fragment.output_schema) || std::any_of(fragment.sources.begin(), fragment.sources.end(),
@@ -1423,8 +1423,8 @@ static NativeTaskFragment build_range_sample(const NativeTaskFragment &input, co
     NativeTaskFragment result;result.format_version=general?90:(input.sources.empty()?84:86);result.sources=input.sources;result.engine_version=input.engine_version;result.build_id=input.build_id;
     result.payload=payload.str();
     require(result.payload.size()<=native_fragment_payload_limit(result.format_version),"Range sample computation payload limit");
-    result.output_schema={{1,"__spark_partition",{TypeKind::Integer},false},
-        {2,"__spark_key",{TypeKind::Blob},false},{3,"__spark_count",{TypeKind::BigInt},false}};
+    result.output_schema={{1,"__spark_partition",{StorageTypeId::Integer},false},
+        {2,"__spark_key",{StorageTypeId::Blob},false},{3,"__spark_count",{StorageTypeId::BigInt},false}};
     result.partitioning.scope=NativePartitionScope::RowLocal;
     return result;
 }
@@ -1824,7 +1824,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     if (spec.table_output) {
         const auto &table = *spec.table_output;
         out << "table_port " << table.port << '\n';
-        schema(out, "table_schema", table.schema);
+        schema(out, "table_schema", scalar_storage_schema(table.schema));
         schema(out, "table_storage_schema", table.storage_schema);
         out << "preserve_input_file " << table.preserve_input_file << '\n';
         out << "table_destination " << std::quoted(table.destination) << '\n';
@@ -1900,7 +1900,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     if (number(in, 1)) {
         TableOutput table;
         field(in, "table_port"); table.port = number(in, UINT32_MAX);
-        table.schema = schema(in, "table_schema");
+        table.schema = logical_scalar_schema(schema(in, "table_schema"));
         table.storage_schema = schema(in, "table_storage_schema", true);
         field(in,"preserve_input_file");table.preserve_input_file=number(in,1);
         field(in, "table_destination"); table.destination = quoted(in);

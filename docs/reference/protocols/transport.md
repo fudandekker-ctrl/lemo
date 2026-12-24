@@ -12,7 +12,7 @@ Shuffle 输出资格核验使用 Cluster 的 `CheckShuffleOutput(ShuffleBlockIde
 
 业务接口由按模块源定义组装的 `transport.proto` 的 `Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 服务声明，计划、表达式、Schema、Task 和结果清单使用 构建组装的 `values.proto` 的结构化消息。每项操作有自己的请求和响应；不存在 command/body 或 status/body 通用信封。PG 的本地 C ABI、保存计划、检查点及事务日志继续使用其各自的本地格式，不作为 RPC 正文传输。
 
-基础 `DataType` 的内部枚举固定为 STRUCT=19、LIST=20。STRUCT 的 `child_names(4)` 与 `children(5)` 等长；LIST 只有一个无名 `children`，`child_names` 必须为空。解码继续校验整棵类型树的深度、节点和参数，公共 SQL/PG Schema 仍拒绝内部类型。枚举与字段号不重排；缺少 LIST=20 的旧制品会拒绝 LIST，因此节点仍须使用匹配制品。这项值转换合同不授予跨 Task LIST 执行能力，实际准入仍由 [Task 协议](task.md)与原生片段合同决定。
+Protobuf 消息 `DataType` 沿用既有字段号。[值适配器](../../../modules/foundation/transport/src/value_wire.cpp)按上下文解码，`from_wire` 返回逻辑标量，`storage_from_wire` 返回存储描述。存储的内部枚举固定为 STRUCT=19、LIST=20。STRUCT 的 `child_names(4)` 与 `children(5)` 等长；LIST 只有一个无名 `children`，`child_names` 必须为空。解码继续校验整棵类型树的深度、节点和参数，公共 SQL/PG Schema 仍拒绝内部类型。枚举与字段号不重排；缺少 LIST=20 的旧制品会拒绝 LIST，因此节点仍须使用匹配制品。这项值转换合同不授予跨 Task LIST 执行能力，实际准入仍由 [Task 协议](task.md)与原生片段合同决定。
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
 

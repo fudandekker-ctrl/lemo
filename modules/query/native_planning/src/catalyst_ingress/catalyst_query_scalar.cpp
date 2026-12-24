@@ -346,7 +346,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
             if (value->kind==ExpressionKind::Add) return c::NodeFactory<c::DateAdd>::make(access,left,right);
             return c::NodeFactory<c::DateSub>::make(access,left,right);
         }
-        if (value->kind != ExpressionKind::Divide && value->type == DataType{TypeKind::Decimal,38,0}) {
+        if (value->kind != ExpressionKind::Divide && value->type == LogicalType{LogicalTypeId::Decimal,38,0}) {
             // Freeze exact integral widening before binding. A Cast around
             // the literal would be folded later, invalidating the frozen
             // arithmetic definition's proof of the original operand.
@@ -845,7 +845,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(value->children.size()==2,"Catalyst ingress DATE EXTRACT arity");
         const auto &descriptor=value->children[0];
         require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
-            descriptor->type==DataType{TypeKind::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
+            descriptor->type==LogicalType{LogicalTypeId::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
         auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
         require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
             !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
@@ -1324,9 +1324,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         c::Expression::Ptr scale=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
         if(value->children.size()==2) {
             const auto &descriptor=value->children[1];auto literal=descriptor;
-            if(literal->kind==ExpressionKind::Cast && literal->type==DataType{TypeKind::Integer} && literal->children.size()==1)
+            if(literal->kind==ExpressionKind::Cast && literal->type==LogicalType{LogicalTypeId::Integer} && literal->children.size()==1)
                 literal=literal->children[0];
-            const bool frozen=descriptor->type==DataType{TypeKind::Integer} &&
+            const bool frozen=descriptor->type==LogicalType{LogicalTypeId::Integer} &&
                 (literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null) &&
                 decode_duckdb_type(literal->type).IsIntegral() &&
                 (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX));
@@ -1427,11 +1427,11 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
 
 bool Builder::offset_descriptor(const Expression &value) const {
     return value && (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract) &&
-        value->type==DataType{TypeKind::BigInt} && value->children.size()==2 &&
+        value->type==LogicalType{LogicalTypeId::BigInt} && value->children.size()==2 &&
         value->children[0] && value->children[0]->kind==ExpressionKind::Column && value->children[0]->children.empty() &&
-        value->children[0]->type==DataType{TypeKind::BigInt} && value->children[1] &&
+        value->children[0]->type==LogicalType{LogicalTypeId::BigInt} && value->children[1] &&
         value->children[1]->kind==ExpressionKind::Integer && value->children[1]->children.empty() &&
-        (value->children[1]->type.kind==TypeKind::Integer || value->children[1]->type.kind==TypeKind::BigInt);
+        (value->children[1]->type.kind==LogicalTypeId::Integer || value->children[1]->type.kind==LogicalTypeId::BigInt);
 }
 
 c::Expression::Ptr Builder::column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
@@ -1440,7 +1440,7 @@ c::Expression::Ptr Builder::column_offset(const Expression &descriptor,const c::
     require(descriptor && (descriptor->kind==ExpressionKind::Add || descriptor->kind==ExpressionKind::Subtract) &&
         descriptor->children.size()==2 && descriptor->children[0] && descriptor->children[1] &&
         descriptor->children[1]->kind==ExpressionKind::Integer && descriptor->children[1]->children.empty() &&
-        (descriptor->children[1]->type.kind==TypeKind::Integer || descriptor->children[1]->type.kind==TypeKind::BigInt) &&
+        (descriptor->children[1]->type.kind==LogicalTypeId::Integer || descriptor->children[1]->type.kind==LogicalTypeId::BigInt) &&
         decode_duckdb_type(descriptor->type)==d::LogicalType::BIGINT,
         "Catalyst ingress arithmetic requires BIGINT column +/- integer constant");
     const auto &column=descriptor->children[0];

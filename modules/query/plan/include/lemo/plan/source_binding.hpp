@@ -1,10 +1,11 @@
 #pragma once
+#include "lemo/common/table_types.hpp"
 #include "lemo/plan/logical.hpp"
 namespace lemo {
 // Fixed metadata only. A binding is neither a query nor an executable plan.
 struct SourceBinding {
     std::string source_name;
-    Schema source_schema;
+    LogicalSchema source_schema;
     std::optional<SourceSnapshot> snapshot;
 };
 SourceBinding source_binding(const std::string &, const TableDefinition &);

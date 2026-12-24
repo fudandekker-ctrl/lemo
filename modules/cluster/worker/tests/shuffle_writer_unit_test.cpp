@@ -32,9 +32,9 @@ protected:
     }
 };
 TEST_P(ShuffleWriterUnit, RoutesNullAndDuplicateRowsWithExactOutputCoordinates) {
-    lemo::DuckDBExecutor executor((root / "spill").string()); lemo::Schema schema{{1, "value", {lemo::TypeKind::BigInt}, true}};
+    lemo::DuckDBExecutor executor((root / "spill").string()); lemo::StorageSchema schema{{1, "value", {lemo::StorageTypeId::BigInt}, true}};
     const auto layout = GetParam().layout;
-    if (layout == lemo::OutputLayout::Range) schema.push_back({2, "bucket", {lemo::TypeKind::BigInt}, false});
+    if (layout == lemo::OutputLayout::Range) schema.push_back({2, "bucket", {lemo::StorageTypeId::BigInt}, false});
     lemo::TaskOutputPort port{7, layout, 2, 0, layout == lemo::OutputLayout::Range ? 2u : layout == lemo::OutputLayout::RoundRobin ? 0u : 1u};
     struct WriterTrace {
         lemo::test::WorkerLogCapture logs{std::cout};

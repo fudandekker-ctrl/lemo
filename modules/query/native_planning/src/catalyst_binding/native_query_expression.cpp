@@ -33,7 +33,7 @@
 namespace lemo::native_query_detail {
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(DataType type) {return decode_duckdb_type(type);}
+d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
 d::unique_ptr<d::ParsedExpression> range_calendar(const CalendarOffset &value,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &factor) {
     require(value.infinity==0,"native RANGE interval infinity is unsupported");
@@ -178,15 +178,15 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     if(value->kind==E::BooleanLiteral)return d::ConstantExpression::FromValue(d::Value::BOOLEAN(value->integer));
     if(value->kind==E::TextLiteral)return d::ConstantExpression::FromValue(d::Value(value->name));
     if(value->kind==E::Null) {
-        const auto type=native_source_definition({1,"literal",{{1,"v",value->type,true}}}).types[0];
+        const auto type=decode_duckdb_type(value->type);
         return d::ConstantExpression::FromValue(d::Value(type));
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     for(const auto &child:value->children)args.push_back(expression(child,unqualified,windows,aggregates,binder_types,scope));
     if(value->kind==E::Add || value->kind==E::Subtract || value->kind==E::Multiply || value->kind==E::Divide) {
-        const auto integer=[](TypeKind kind) {
-            return kind==TypeKind::TinyInt || kind==TypeKind::SmallInt || kind==TypeKind::Integer || kind==TypeKind::BigInt ||
-                kind==TypeKind::UTinyInt || kind==TypeKind::USmallInt || kind==TypeKind::UInteger || kind==TypeKind::UBigInt;
+        const auto integer=[](LogicalTypeId kind) {
+            return kind==LogicalTypeId::TinyInt || kind==LogicalTypeId::SmallInt || kind==LogicalTypeId::Integer || kind==LogicalTypeId::BigInt ||
+                kind==LogicalTypeId::UTinyInt || kind==LogicalTypeId::USmallInt || kind==LogicalTypeId::UInteger || kind==LogicalTypeId::UBigInt;
         };
         const char *name=value->kind==E::Add?"+":value->kind==E::Subtract?"-":value->kind==E::Multiply?"*":
             binder_types?"/":integer(value->type.kind)?"//":"/";
@@ -236,7 +236,7 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         // PG length(bytea) and octet_length(bytea) count bytes. DuckDB's
         // length has no BLOB overload; use the same native kernel as Length.
         if(contract.family==ScalarFamily::TextMeasure && value->children.size()==1 &&
-                value->children[0]->type.kind==TypeKind::Blob &&
+                value->children[0]->type.kind==LogicalTypeId::Blob &&
                 (value->name=="length" || value->name=="octet_length"))name="octet_length";
         auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
         if(binder_types) {
@@ -246,19 +246,19 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
                 return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
             return result;
         }
-        if(value->type.kind==TypeKind::Decimal)return result;
+        if(value->type.kind==LogicalTypeId::Decimal)return result;
         return d::make_uniq<d::CastExpression>(value_type(value->type),std::move(result));
     }
     if(value->kind==E::Cast) {
         require(args.size()==1,"native cast arity");
         if (value->name == "__lemo_bigint_to_text") {
-            require(value->type == DataType{TypeKind::Varchar}, "native BIGINT to TEXT result type");
+            require(value->type == LogicalType{LogicalTypeId::Varchar}, "native BIGINT to TEXT result type");
             const d::Identifier name("__lemo_bigint_to_text");
             auto function = d::make_uniq<d::FunctionExpression>(name, std::move(args));
             function->SetQualifiedName(d::QualifiedName("system", "main", name));
             return function;
         }
-        const auto type=native_source_definition({1,"cast",{{1,"v",value->type,true}}}).types[0];
+        const auto type=decode_duckdb_type(value->type);
         return d::make_uniq<d::CastExpression>(type,std::move(args[0]));
     }
     if(value->kind==E::And || value->kind==E::Or)

@@ -10,12 +10,14 @@ public:
     explicit UnsupportedTypeEncoding(const duckdb::LogicalType &type)
         : std::invalid_argument("unsupported encoded DuckDB type: " + type.ToString()) {}
 };
-// DataType is the engine-free ingress/wire/storage encoding. Backend plans use
-// LogicalType directly; these conversions do not infer or widen SQL types.
-duckdb::LogicalType decode_duckdb_type(const DataType &encoded);
-DataType encode_duckdb_type(const duckdb::LogicalType &type);
+// The engine's complete LogicalType is the computation type. No Lemo
+// counterpart to DuckDB PhysicalType is needed.
+using ComputeType = duckdb::LogicalType;
+ComputeType decode_duckdb_type(const StorageType &encoded);
+duckdb::LogicalType decode_duckdb_type(const LogicalType &encoded);
+LogicalType encode_duckdb_type(const duckdb::LogicalType &type);
 // Restricted internal storage; does not expand public type encoding.
-DataType encode_duckdb_storage_type(const duckdb::LogicalType &type);
+StorageType encode_duckdb_storage_type(const duckdb::LogicalType &type);
 bool same_duckdb_types(const std::vector<duckdb::LogicalType> &left,
     const std::vector<duckdb::LogicalType> &right);
 
@@ -26,6 +28,7 @@ struct DuckDBColumn {
     bool nullable = true;
 };
 using DuckDBSchema = std::vector<DuckDBColumn>;
-DuckDBSchema decode_duckdb_schema(const Schema &encoded);
-Schema encode_duckdb_schema(const DuckDBSchema &schema);
+DuckDBSchema decode_duckdb_schema(const LogicalSchema &encoded);
+DuckDBSchema decode_duckdb_schema(const StorageSchema &encoded);
+LogicalSchema encode_duckdb_schema(const DuckDBSchema &schema);
 } // namespace lemo

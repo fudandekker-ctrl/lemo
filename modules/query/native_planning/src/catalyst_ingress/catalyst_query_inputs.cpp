@@ -156,7 +156,7 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{value,ordinal},c::NodeFactory<c::OneRowRelation>::make(access));
     c::Expression::Ptr public_value=value;
-    if(input.generator->type==DataType{TypeKind::Integer}) {
+    if(input.generator->type==LogicalType{LogicalTypeId::Integer}) {
         public_value=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));consume_entries(1);
     }

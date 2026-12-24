@@ -6,13 +6,13 @@
 namespace lemo {
 NativeFragmentSource native_source_definition(const NativeTaskSource &source);
 // Intermediate fragment fields use fresh, positional IDs and names; nullable is conservative.
-Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
+StorageSchema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
-    std::vector<NativeTaskSource> sources, Schema output_schema);
+    std::vector<NativeTaskSource> sources, StorageSchema output_schema);
 // Compiler finalization: all capability revisions precede the one protocol
 // validation that publishes this immutable computation. No unchecked value escapes.
 std::shared_ptr<const TaskComputationBase> finalize_native_task_fragment(const NativeFragment &fragment,
-    std::vector<NativeTaskSource> sources, Schema output_schema);
+    std::vector<NativeTaskSource> sources, StorageSchema output_schema);
 NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
 class NativeBoundaryDecoder;
 // Task-local preparation counters and immutable physical-file facts. No bound
@@ -39,12 +39,12 @@ struct NativeFileInput {
     std::vector<std::shared_ptr<const void>> physical_files = {}; // Verified immutable blocks only.
     struct KeyDomain {
         uint32_t target_column = 0, key_column = 0;
-        Schema schema;
+        StorageSchema schema;
         std::vector<std::string> locations;
         bool empty = false;
     };
     std::vector<KeyDomain> key_domains;
-    Schema parquet_read_schema; // Explicit Iceberg IDs, independent of intermediate field identities.
+    StorageSchema parquet_read_schema; // Explicit Iceberg IDs, independent of intermediate field identities.
     std::map<std::string, std::string> native_catalogs;
 };
 struct NativeTaskOutputSink {

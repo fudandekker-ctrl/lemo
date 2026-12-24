@@ -171,7 +171,7 @@ public:
             metadata_table(identity, table);
             identity << std::quoted(read.table_id);
             metadata_schema(schema, read.schema);
-            if (!read.storage_schema.empty()) metadata_schema(schema, read.storage_schema);
+            if (!read.storage_schema.empty()) metadata_schema(schema, logical_scalar_schema(read.storage_schema));
             record.field("scope_id", scope_id).field("table_sha256", fingerprint_bytes(identity.str()).sha256)
                 .field("metadata_sha256", fingerprint_bytes(read.metadata).sha256)
                 .field("revision", uint64_t(read.revision)).field("snapshot_id", uint64_t(read.snapshot))
@@ -478,7 +478,7 @@ CompiledQuery MetadataReadPlanningJobs::prepare(CompiledQuery job, bool allow_sh
             const auto &fixed=version->snapshot;
             const auto read=scope->acquire(version->table,fixed.catalog_revision,fixed.table_id,{},true,check_cancelled_);
             check_cancelled_();
-            require(same_version(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema==version->schema,
+            require(same_version(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema == version->schema,
                 "preparation read differs from the already fixed version/schema");
         }
         check_cancelled_();

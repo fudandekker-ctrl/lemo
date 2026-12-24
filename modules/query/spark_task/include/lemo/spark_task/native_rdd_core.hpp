@@ -185,16 +185,16 @@ class NativeCartesianMapRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const { return dependency_; }
-    const Schema &input_schema() const { return schema_; }
+    const StorageSchema &input_schema() const { return schema_; }
     std::string formatted_class_name() const override { return "NativeCartesianMapRDD"; }
 protected:
     Partitions get_partitions() const override { return *parent_->partitions(); }
 private:
     friend class NativeCartesianMapPlanningRDD;
-    NativeCartesianMapRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>, Schema);
+    NativeCartesianMapRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>, StorageSchema);
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
-    const Schema schema_;
+    const StorageSchema schema_;
 };
 class NativeCartesianRDDPartition final : public rdd::Partition {
 public:
@@ -231,7 +231,7 @@ public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const { return dependency_; }
     const std::shared_ptr<const NativeShuffleHandle> &handle() const { return handle_; }
-    const Schema &input_schema() const { return input_schema_; }
+    const StorageSchema &input_schema() const { return input_schema_; }
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &partition_specs() const { return specs_; }
     rdd::Partitioner::Ptr partitioner() const override { return partitioner_; }
     // Rectangular reads carry no reducer partitioner guarantee.
@@ -244,12 +244,12 @@ private:
     friend class NativeShuffledPlanningRDD;
     friend class NativeWindowPlanningRDD;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>,
-        std::shared_ptr<const NativeRDDPlanningServices>, Schema,
+        std::shared_ptr<const NativeRDDPlanningServices>, StorageSchema,
         std::optional<execution::PartitionSpecs> = {}, bool rectangular_read = false);
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
     const std::shared_ptr<const NativeShuffleHandle> handle_;
-    const Schema input_schema_;
+    const StorageSchema input_schema_;
     std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> specs_;
     rdd::Partitioner::Ptr partitioner_;
     Partitions partitions_;
@@ -259,14 +259,14 @@ private:
 class NativeBroadcastBuild final {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const noexcept { return parent_; }
-    const Schema &schema() const noexcept { return schema_; }
+    const StorageSchema &schema() const noexcept { return schema_; }
 private:
     friend class NativeSparkPlanRDDBackend;
     friend class NativeWindowPlanningRDD;
-    NativeBroadcastBuild(std::shared_ptr<NativeBatchRDD> parent, Schema schema)
+    NativeBroadcastBuild(std::shared_ptr<NativeBatchRDD> parent, StorageSchema schema)
         : parent_(std::move(parent)), schema_(std::move(schema)) {}
     std::shared_ptr<NativeBatchRDD> parent_;
-    Schema schema_;
+    StorageSchema schema_;
 };
 class NativeBroadcastJoinRDD final : public NativeBatchRDD {
 public:

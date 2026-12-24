@@ -174,7 +174,7 @@ inline constexpr const char *native_fragment_build_id = native_engine_build_id;
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;
-    Schema schema;
+    StorageSchema schema;
 };
 // Values only: no DuckDB objects or execution locations in the native computation contract.
 struct NativeTaskFragment {
@@ -183,7 +183,7 @@ struct NativeTaskFragment {
     std::string build_id;
     std::string payload;
     std::vector<NativeTaskSource> sources;
-    Schema output_schema;
+    StorageSchema output_schema;
     NativePartitionContract partitioning = {};
     bool state_codec = false;
     std::optional<NativeTopNContract> topn;

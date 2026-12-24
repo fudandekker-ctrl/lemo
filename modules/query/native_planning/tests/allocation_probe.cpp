@@ -101,7 +101,7 @@ void probe_worker_native_shuffle(const fs::path &out) {
         "ELSE repeat(md5(i::VARCHAR), 16) END AS payload FROM range(" + std::to_string(expected_rows) + ") t(i)";
     writer.query("COPY (" + source_sql + ") TO " +
                  sql_string(input.string()) + " (FORMAT PARQUET)");
-    const Schema schema{{1, "k", {}, false}, {2, "payload", {TypeKind::Varchar}, true}};
+    const LogicalSchema schema{{1, "k", {}, false}, {2, "payload", {LogicalTypeId::Varchar}, true}};
     const auto make_task = [&](const fs::path &path, bool output) {
         const TableDefinition table({path}, schema);
         const auto query = test::scan_query_fixture("shuffle_input", table);
@@ -382,7 +382,7 @@ int main() {
                     NativeFragmentSource source;
                     source.port = 127;
                     source.identity = "state-shuffle-probe";
-                    Schema schema = fragment.output_schema;
+                    LogicalSchema schema = fragment.output_schema;
                     source.types = logical.types;
                     for (const auto &field : schema) source.names.push_back(field.name);
                     register_native_fragment_source(connection, source);

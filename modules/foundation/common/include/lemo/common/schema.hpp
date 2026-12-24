@@ -1,41 +1,20 @@
 #pragma once
-#include <cstdint>
-#include <string>
-#include <vector>
+#include "lemo/common/table_types.hpp"
 #include <iosfwd>
 
 namespace lemo {
-// Stable engine-free ingress, protocol and persisted-schema representation.
-// Backend computational plans use duckdb::LogicalType (duckdb/types.hpp).
-enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, TinyInt, UTinyInt, USmallInt, UInteger, UBigInt, InternalStruct, InternalList, Last = UBigInt };
-struct DataType {
-    TypeKind kind = TypeKind::BigInt;
-    uint32_t precision = 0;
-    uint32_t scale = 0;
-    // Internal Task storage only; never a public SQL/PG type.
-    std::vector<std::string> child_names = {};
-    std::vector<DataType> children = {};
-};
-// Scalar wire text is unchanged; internal nested storage adds a recursive suffix.
-std::string storage_type_suffix(const DataType &type);
-void read_storage_type_suffix(std::istream &in, DataType &type);
-bool internal_storage_type(const DataType &type);
-bool operator==(const DataType &a, const DataType &b);
-bool operator!=(const DataType &a, const DataType &b);
-std::string type_sql(const DataType &type);
-// Exact signed/DECIMAL domain for compact and unsigned integers.
-DataType widened_integer_type(DataType type);
-struct ColumnField {
-    uint32_t id;
-    std::string name;
-    DataType type;
-    bool nullable = true;
-};
-using Schema = std::vector<ColumnField>;
-bool operator==(const ColumnField &a, const ColumnField &b);
-void validate_schema(const Schema &schema);
-void validate_storage_schema(const Schema &schema);
-const ColumnField &find_column(const Schema &schema, const std::string &name);
-std::string describe_schema(const Schema &schema);
+std::string storage_type_suffix(const StorageType &type);
+void read_storage_type_suffix(std::istream &in, StorageType &type);
+bool internal_storage_type(const StorageType &type);
+std::string type_sql(const StorageType &type);
+std::string type_sql(const LogicalType &type);
+LogicalType widened_integer_type(LogicalType type);
+void validate_schema(const LogicalSchema &schema);
+void validate_storage_schema(const StorageSchema &schema);
+void validate_table_storage_schema(const StorageSchema &schema);
+const LogicalField &find_column(const LogicalSchema &schema, const std::string &name);
+const StorageField &find_column(const StorageSchema &schema, const std::string &name);
+std::string describe_schema(const LogicalSchema &schema);
+std::string describe_schema(const StorageSchema &schema);
 std::string sql_identifier(const std::string &name);
 } // namespace lemo

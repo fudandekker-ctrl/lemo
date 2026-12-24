@@ -3124,7 +3124,7 @@ AggregateExpression、WindowExpression 与 SubqueryExpression 家族为先。
 | IntoClause / MergeSupportFunc / MergeAction / SetToDefault / CurrentOfExpr / InferenceElem / OnConflictExpr | 写入、MERGE、游标更新/冲突目标等所属语义 | 不适用本次只读关系目标，不以此宣称全部 PG 表达式支持 |
 
 PG 类型入口实际只在 `owned_type` 登记 int2/int4/int8、numeric、boolean、text、date、
-float4/float8、uuid、bytea、timestamp、time、timestamptz。后继 `DataType/Schema`、
+float4/float8、uuid、bytea、timestamp、time、timestamptz。后继 `LogicalType/LogicalSchema`、
 `decode_duckdb_type`、literal、Cast、函数和公开输出还须分别相符；登记不等于贯通。
 PG numeric 的无界/特殊值及 precision>38、非 C collation、数组/复合/域/enum、
 普通 INTERVAL 值等没有完整入口合同；RANGE 日历描述是特殊通路，不能当作普通

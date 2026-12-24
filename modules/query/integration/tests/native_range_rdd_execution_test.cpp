@@ -462,7 +462,7 @@ Built compile(Input input) {
         node->output_partitioning()->num_partitions()==expected_parts,"Range changed its actual partition domain");
     for(size_t i=0;i<parts->size();++i)check(parts->at(i)->index()==int32_t(i) &&
         bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i))),"Range lost real indexed Partitions");
-    const Schema storage{{37,"stored_id",encode_duckdb_type(d::LogicalType::BIGINT),false}};
+    const StorageSchema storage{{37,"stored_id",encode_duckdb_storage_type(d::LogicalType::BIGINT),false}};
     if(input.limit_mode) {
         auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
         e::SparkPlan::Ptr physical=input.limit_mode==1?e::SparkPlan::Ptr(make<e::LocalLimitExec>(input.limit,root->region())):
@@ -709,9 +709,9 @@ public:
         if(broadcast) {
             // This fixture broadcasts one public BIGINT Parquet column, not
             // a Shuffle's unused constant-projection Result suffix.
-            check(schema.size()==1 && schema.front().type.kind==TypeKind::BigInt,
+            check(schema.size()==1 && schema.front().type.kind==StorageTypeId::BigInt,
                 "Broadcast preparation changed its public scalar build schema");
-        } else check(schema.size()==1 && schema.front().type.kind==TypeKind::Integer,
+        } else check(schema.size()==1 && schema.front().type.kind==StorageTypeId::Integer,
             "Shuffle prefix Result description must never expose native aggregate carriers");
         if(prefix_calls==1 && state_replay_) for(bool snapshot:{false,true}) {
             NetworkOptions options;options.aqe_enabled=false;
@@ -972,7 +972,7 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
             };
             PreparedJobs jobs(directory.path/("dpp-"+suffix+(broadcast_only?"-baseline":dpp_enabled?"-enabled":"-disabled")),workers);
             auto compiled=app.compile(query,{{"probe",probe},{"dimension",fixed_dimension}},prepared.conf,configure,
-                prepared.identity,prepared.session,[]{},block.output_schema,&jobs);
+                prepared.identity,prepared.session,[]{},scalar_storage_schema(block.output_schema),&jobs);
             check(jobs.subquery_calls==(independent?1u:0u),
                 "the independent DPP case must run exactly one real preparation Result");
             check(jobs.adaptive_subquery_calls == size_t(independent && !integer),
@@ -1016,8 +1016,8 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         NativeReadPlanningApplication app(runtime,context);
         auto query=test::scan_query_fixture("orders",fixed);
         auto &block=query.native_blocks.front();const auto key=test::query_column(query,1,"key");
-        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
         block.order={{key,true,true}};
         NativePlanningOptions options;
         options.source_small_file_packing=false;
@@ -1902,7 +1902,7 @@ void fixed_broadcast_sort(bool aqe, bool right, Stream scenario) {
     };
     copy(file, "(3),(1),(NULL),(3),(2)");
     copy(build_file, "(1),(3),(3)");
-    const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"k",{LogicalTypeId::BigInt},true}};
     const bool multi = scenario == Stream::Multiple;
     const auto root = directory.path / ("ordered-broadcast-" + std::to_string(aqe) +
         "-" + std::to_string(right) + "-" + std::to_string(int(scenario)));
@@ -1994,8 +1994,8 @@ void fixed_inner_join(SingleJoinCase scenario, bool aqe, bool build_left = false
             " END)::BIGINT AS v FROM (VALUES " + rows +
             ") tuples(k)) TO " + sql_string(path.string()) + " (FORMAT PARQUET)");
         if (written->HasError()) written->ThrowError();
-        TableDefinition table(std::vector<fs::path>(multi ? 2 : 1, path), Schema{
-            {1,"k",{narrow ? TypeKind::Integer : TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+        TableDefinition table(std::vector<fs::path>(multi ? 2 : 1, path), LogicalSchema{
+            {1,"k",{narrow ? LogicalTypeId::Integer : LogicalTypeId::BigInt},true},{2,"v",{LogicalTypeId::BigInt},true}});
         table.snapshot = SourceSnapshot{name,17,name + "-metadata",19};
         table.selected_file_rows = count * table.files.size();
         return table;
@@ -2108,8 +2108,8 @@ void fixed_global_aggregate(AggregateInput input, bool aqe) {
     const bool local_join = input == AggregateInput::LocalJoin;
     const bool join = input == AggregateInput::Broadcast || input == AggregateInput::MultipleBroadcast || local_join;
     const bool explicit_source = input == AggregateInput::ExplicitSource;
-    const DataType bigint{TypeKind::BigInt};
-    TableDefinition source(std::vector<fs::path>(multi ? 2 : 1, path), Schema{{1,"k",bigint,true}});
+    const LogicalType bigint{LogicalTypeId::BigInt};
+    TableDefinition source(std::vector<fs::path>(multi ? 2 : 1, path), LogicalSchema{{1,"k",bigint,true}});
     source.snapshot = SourceSnapshot{"stream",17,"stream-metadata",19};
     source.selected_file_rows = multi ? 8 : 4;
     TableCatalog tables{{"probe",source}};
@@ -2209,8 +2209,8 @@ void fixed_grouped_probe(GroupedProbe scenario) {
     const bool multiple = scenario == GroupedProbe::Multiple;
     const bool nested = scenario != GroupedProbe::SingleJoin;
     const bool reuse = scenario != GroupedProbe::SeparateBuilds;
-    const DataType bigint{TypeKind::BigInt};
-    TableDefinition stream(std::vector<fs::path>(multiple ? 2 : 1, path), Schema{{1,"k",bigint,true}});
+    const LogicalType bigint{LogicalTypeId::BigInt};
+    TableDefinition stream(std::vector<fs::path>(multiple ? 2 : 1, path), LogicalSchema{{1,"k",bigint,true}});
     stream.snapshot = SourceSnapshot{"stream",17,"stream-metadata",19};
     stream.selected_file_rows = multiple ? 10 : 5;
     TableDefinition build({path}, stream.schema);
@@ -2401,14 +2401,14 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             files.push_back(path);
         }
         if(mode==7)files.push_back(files.front());
-        Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false},{3,"payload",{TypeKind::BigInt},false}};
+        LogicalSchema schema{{1,"k",{LogicalTypeId::BigInt},true},{2,"v",{LogicalTypeId::BigInt},false},{3,"payload",{LogicalTypeId::BigInt},false}};
         TableDefinition fixed(files,schema);
         if (mode == 5) {
             auto discovered = discover_parquet_table(files);
             fixed.file_row_groups = std::move(discovered.file_row_groups);
             fixed.file_statistics = std::move(discovered.file_statistics);
         }
-        if (mode == 6) fixed.parquet_read_schema = schema;
+        if (mode == 6) fixed.parquet_read_schema = scalar_storage_schema(schema);
         fixed.snapshot = SourceSnapshot{"fixed-sort",17,"fixed-metadata-17",19};
         auto query=test::scan_query_fixture("sort_input",fixed);auto &block=query.native_blocks.front();
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
@@ -2433,13 +2433,13 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             auto comparison=predicate==2?comparison_expression("<",integer_expression(threshold),expression):
                 comparison_expression(">",expression,integer_expression(threshold));
             if (predicate == 3) {
-                BoundExpression is_null{ExpressionKind::IsNull, {TypeKind::Boolean}, false};
+                BoundExpression is_null{ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false};
                 is_null.children = {key};
                 comparison = boolean_expression(ExpressionKind::Or,
                     {comparison, std::make_shared<const BoundExpression>(std::move(is_null))});
             }
             block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::And,
-                {TypeKind::Boolean},true,0,0,{},{},0,{block.filter,comparison}});
+                {LogicalTypeId::Boolean},true,0,0,{},{},0,{block.filter,comparison}});
             const std::string sql_expression=mode==11?"(v+1)":arithmetic==1?"(k+(-1::BIGINT))":"(k-(-9223372036854775800::BIGINT))";
             predicate_sql=predicate==2?std::to_string(threshold)+" < "+sql_expression:sql_expression+" > "+std::to_string(threshold);
             if(predicate==3)predicate_sql="("+predicate_sql+" OR k IS NULL)";
@@ -2597,7 +2597,7 @@ private:
             ++begins;*reply->mutable_table()=request->table();reply->set_transaction_id(request->transaction_id());
             reply->set_table_id("fixed-read");reply->set_revision(wrong_version?18:17);reply->set_snapshot(19);
             reply->set_metadata("fixed-metadata-17");
-            *reply->add_schema()=protobuf::to_wire(ColumnField{1,"k",{TypeKind::BigInt},true});
+            *reply->add_schema()=protobuf::to_wire(LogicalField{1,"k",{LogicalTypeId::BigInt},true});
         });
     }
     grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,
@@ -2643,7 +2643,7 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
         check(condition(),"read-scope fixture timed out waiting for recorded lifecycle boundary");
     };
     const auto table=resolve_metadata_table("table");
-    const SourceSnapshot fixed{"fixed-read",17,"fixed-metadata-17",19};const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    const SourceSnapshot fixed{"fixed-read",17,"fixed-metadata-17",19};const LogicalSchema schema{{1,"k",{LogicalTypeId::BigInt},true}};
     auto primary=manager.create();primary->acquire(table,17,fixed.table_id,{},true);primary->bind("read-main");
     ReadLifecycleJobs runner;MetadataReadPlanningJobs jobs(runner,&manager,{{table,fixed,schema}},{});
     auto job=[&] {CompiledQuery result(ExecutionPlan{});result.snapshots={fixed};return result;};
@@ -2728,7 +2728,7 @@ void native_disk_cache_reads(const Directory &directory) {
                 if (register_cache) options.register_disk_cache = "cached_table";
                 return options;
             }, {p::PlanId(native_physical::compilation_identity()),0},
-                p::SessionId(native_physical::compilation_identity()), [] {}, source.schema, &jobs).query;
+                p::SessionId(native_physical::compilation_identity()), [] {}, scalar_storage_schema(source.schema), &jobs).query;
         } catch (const std::exception &error) {
             throw std::runtime_error(std::string("cache compile, metadata=") +
                 (source.snapshot ? source.snapshot->metadata_uri : "<none>") +

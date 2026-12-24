@@ -23,13 +23,13 @@ NativeQuery rewrite_files_query(const SourceBinding &target) {
     NativeQueryInput input;
     input.source = 1;
     input.alias = "rewrite_input";
-    input.schema = target.source_schema;
+    input.schema = query.relational->relations.front().definition.schema;
     block.inputs.push_back(std::move(input));
     block.joins.push_back({1});
     block.join_root = 1;
-    block.output_schema = target.source_schema;
+    block.output_schema = block.inputs.front().schema;
     for (const auto &field : target.source_schema)
-        block.projections.push_back({field.name, bind_column(1, "rewrite_input", target.source_schema, field.name)});
+        block.projections.push_back({field.name, bind_column(1, "rewrite_input", block.output_schema, field.name)});
     query.native_root = 1;
     query.native_blocks.push_back(std::move(block));
     return query;
@@ -40,7 +40,7 @@ NativeQuery import_files_query(const SourceBinding &target) {
     input.snapshot.reset();
     return rewrite_files_query(input);
 }
-Schema statement_query_schema(const NativeQuery &p) {
+LogicalSchema statement_query_schema(const NativeQuery &p) {
     validate_native_query(p);
     return p.native_blocks.at(p.native_root-1).output_schema;
 }
@@ -83,7 +83,7 @@ std::vector<Expression> overwrite_scope_literals(const NativeQuery &query) {
     return result;
 }
 namespace {
-void validate_statement_body(const StatementPlan &s, const Schema &output) {
+void validate_statement_body(const StatementPlan &s, const LogicalSchema &output) {
     require(!s.preserve_import_file || s.import_files.size()==1,"preserved import requires exactly one file");
     if (!s.import_files.empty()) {
         require(s.insert_target && !s.cow_delete && !s.cow_update && !s.overwrite_scope &&
@@ -125,7 +125,7 @@ void validate_statement_body(const StatementPlan &s, const Schema &output) {
     if (s.cow_delete) {
         require(s.overwrite_partitions.empty(), "DELETE cannot overwrite partitions");
         require(std::any_of(target.source_schema.begin(), target.source_schema.end(), [&](const auto &f) {
-            return f.id == s.cow_delete->field_id && f.type.kind == TypeKind::BigInt;
+            return f.id == s.cow_delete->field_id && f.type.kind == LogicalTypeId::BigInt;
         }), "DELETE requires BIGINT field");
         require(s.query.native_blocks.size() == 1 && s.query.native_root == 1,
             "DELETE retained-row query must have one SELECT");
@@ -186,7 +186,7 @@ void validate_statement_body(const StatementPlan &s, const Schema &output) {
     validate_source_binding(target);
     require(target.snapshot && target.snapshot->catalog_revision < INT64_MAX,
             "INSERT requires fixed target binding");
-    if (s.cow_update) require(output.back().type.kind == TypeKind::Boolean, "UPDATE marker must be BOOLEAN");
+    if (s.cow_update) require(output.back().type.kind == LogicalTypeId::Boolean, "UPDATE marker must be BOOLEAN");
     require(output.size() == target.source_schema.size()+s.cow_update, "INSERT output width mismatch");
     for (size_t i = 0; i < target.source_schema.size(); ++i)
         require(output[i].type == target.source_schema[i].type, "INSERT output type mismatch");

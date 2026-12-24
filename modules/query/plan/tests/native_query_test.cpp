@@ -27,7 +27,7 @@ void check_rejected(const std::function<void()> &action, int line) {
 
 static int run_contract() {
     try {
-        for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+        for(bool parallel:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){
             const auto query=test::layered_project_set_query_fixture(parallel,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
             check(decoded.native_blocks[0].project_set_size()==2 && decoded.native_blocks[0].series_size()==size_t(parallel?3:2) && encode_native_query(decoded)==wire);
             check(decoded.native_blocks[0].additional_project_sets[0].generator.end->integer==1);
@@ -38,26 +38,26 @@ static int run_contract() {
             auto orphan=query;orphan.native_blocks[0].project_set.reset();rejects([&]{encode_native_query(orphan);});
             auto order=query;order.native_blocks[0].additional_project_sets[0].phase=NativeQueryProjectSetPhase::BeforeGroup;rejects([&]{encode_native_query(order);});
             auto budget=query;budget.native_blocks[0].additional_project_sets.assign(32,*query.native_blocks[0].project_set);rejects([&]{encode_native_query(budget);});
-            auto wrong=query;auto cast=std::make_shared<BoundExpression>(*wrong.native_blocks[0].additional_project_sets[0].generator.end);cast->type={TypeKind::Boolean};wrong.native_blocks[0].additional_project_sets[0].generator.end=cast;rejects([&]{encode_native_query(wrong);});
+            auto wrong=query;auto cast=std::make_shared<BoundExpression>(*wrong.native_blocks[0].additional_project_sets[0].generator.end);cast->type={LogicalTypeId::Boolean};wrong.native_blocks[0].additional_project_sets[0].generator.end=cast;rejects([&]{encode_native_query(wrong);});
             auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
         }
         {
             auto query=test::layered_project_set_query_fixture();auto child=query.native_blocks[0];child.parent=2;
-            NativeQueryBlock owner;owner.projections={{"value",integer_expression(42)}};owner.output_schema={{1,"value",{TypeKind::BigInt},false}};
+            NativeQueryBlock owner;owner.projections={{"value",integer_expression(42)}};owner.output_schema={{1,"value",{LogicalTypeId::BigInt},false}};
             owner.has_slice=true;owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-            BoundExpression count{ExpressionKind::Scalar,{TypeKind::BigInt},true};count.name="__lemo_native_subquery";count.integer=1;
+            BoundExpression count{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};count.name="__lemo_native_subquery";count.integer=1;
             owner.limit_expression=std::make_shared<const BoundExpression>(count);query.native_blocks={child,owner};query.native_root=2;
             const auto wire=encode_native_query(query);
             check(encode_native_query(decode_native_query(wire))==wire); // Local SRF slots are not lexical capture depths.
         }
         for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply})
-            for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+            for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){
                 const auto query=test::arithmetic_project_set_query_fixture(kind,NativeQueryProjectSetPhase::AfterWindow,type);
                 const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
                 check(decoded.native_blocks[0].project_set->generator.end->kind==kind && encode_native_query(decoded)==wire);
                 auto fixed=query;fixed.native_blocks[0].project_set->generator.end=fixed.native_blocks[0].project_set->generator.start;
                 check(!native_generator_has_row_arguments(fixed.native_blocks[0].project_set->generator));
-                auto invalid=query;auto arithmetic=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);arithmetic->children[1]=null_expression({TypeKind::Boolean});invalid.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(invalid);});
+                auto invalid=query;auto arithmetic=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);arithmetic->children[1]=null_expression({LogicalTypeId::Boolean});invalid.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(invalid);});
                 auto malformed=query;arithmetic=std::make_shared<BoundExpression>(*malformed.native_blocks[0].project_set->generator.end);arithmetic->children.pop_back();malformed.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(malformed);});
                 auto outside=query;arithmetic=std::make_shared<BoundExpression>(*outside.native_blocks[0].project_set->generator.end);auto column=std::make_shared<BoundExpression>(*arithmetic->children[0]);column->relation_id=2;arithmetic->children[0]=column;outside.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(outside);});
             }
@@ -124,7 +124,7 @@ static int run_contract() {
             check(decoded.native_blocks[0].project_set->size()==3 && encode_native_query(decoded)==wire);
             auto absent=query;absent.native_blocks[0].project_set->additional_generators.clear();rejects([&]{encode_native_query(absent);});
             auto marker=query;auto bad=std::make_shared<BoundExpression>(*marker.native_blocks[0].projections[1].expression);bad->integer=4;marker.native_blocks[0].projections[1].expression=bad;rejects([&]{encode_native_query(marker);});
-            auto type=query;auto wrong=std::make_shared<BoundExpression>(*type.native_blocks[0].projections[1].expression);wrong->type={TypeKind::Integer};type.native_blocks[0].projections[1].expression=wrong;type.native_blocks[0].output_schema[1].type=wrong->type;rejects([&]{encode_native_query(type);});
+            auto type=query;auto wrong=std::make_shared<BoundExpression>(*type.native_blocks[0].projections[1].expression);wrong->type={LogicalTypeId::Integer};type.native_blocks[0].projections[1].expression=wrong;type.native_blocks[0].output_schema[1].type=wrong->type;rejects([&]{encode_native_query(type);});
             auto ordinal=query;ordinal.native_blocks[0].project_set->additional_generators[0].ordinality=true;rejects([&]{encode_native_query(ordinal);});
             auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             auto forged=query;forged.native_blocks[0].project_set->additional_generators[0].end=bind_column(2,"bad",forged.native_blocks[0].inputs[0].schema,"k");rejects([&]{encode_native_query(forged);});
@@ -133,7 +133,7 @@ static int run_contract() {
             auto query=test::lateral_row_project_set_query_fixture(left);check(current_layout_roundtrips(decode_native_query(encode_native_query(query))));
             query.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(query);});
         }
-        for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+        for(bool left:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}) {
             auto query=test::ordinal_lateral_query_fixture(left,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
             check(decoded.native_blocks[0].inputs[1].lateral && decoded.native_blocks[0].inputs[1].generator->ordinality && encode_native_query(decoded)==wire);
             auto no_ordinal=query;no_ordinal.native_blocks[0].inputs[1].generator->ordinality=false;rejects([&]{encode_native_query(no_ordinal);});
@@ -146,10 +146,10 @@ static int run_contract() {
             check(current_layout_roundtrips(decode_native_query(encode_native_query(fixed)))); // Existing independent ordinal input remains legal.
         }
         for(unsigned depth:{2u,3u})for(bool parallel:{false,true}) {
-            const auto query=test::ancestor_ordinal_query_fixture(parallel,false,{TypeKind::BigInt},depth);
+            const auto query=test::ancestor_ordinal_query_fixture(parallel,false,{LogicalTypeId::BigInt},depth);
             const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);
         }
-        for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+        for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}) {
             const auto query=test::ancestor_ordinal_query_fixture(parallel,left,type);
             const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);
             auto unauthorized=query;unauthorized.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(unauthorized);});
@@ -212,10 +212,10 @@ static int run_contract() {
             check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[0].inputs[0].rows.size()==4);
         }
         {
-            auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
+            auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{LogicalTypeId::BigInt},false}}));
             auto &block=query.native_blocks[0];block.has_slice=true;
             block.limit_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3));
-            block.offset_expression=null_expression({TypeKind::BigInt});
+            block.offset_expression=null_expression({LogicalTypeId::BigInt});
             const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
             check(decoded.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
                 decoded.native_blocks[0].offset_expression->kind==ExpressionKind::Null && encode_native_query(decoded)==wire);
@@ -223,7 +223,7 @@ static int run_contract() {
             auto two=query;two.native_blocks[0].limit=3;rejects([&]{encode_native_query(two);});
             two=query;two.native_blocks[0].offset=1;rejects([&]{encode_native_query(two);});
             auto scope=query;scope.native_blocks[0].limit_expression=test::query_column(scope,1,"k");rejects([&]{encode_native_query(scope);});
-            auto type=query;type.native_blocks[0].limit_expression=null_expression({TypeKind::Integer});rejects([&]{encode_native_query(type);});
+            auto type=query;type.native_blocks[0].limit_expression=null_expression({LogicalTypeId::Integer});rejects([&]{encode_native_query(type);});
             auto missing=query;missing.native_blocks[0].has_slice=false;rejects([&]{encode_native_query(missing);});
             auto ties=query;ties.native_blocks[0].with_ties=true;ties.native_blocks[0].order={{integer_expression(1),false,false}};rejects([&]{encode_native_query(ties);});
             auto template_query=query;template_query.native_analysis_only=true;
@@ -233,12 +233,12 @@ static int run_contract() {
             auto lateral=test::lateral_query_fixture(true);lateral.native_blocks.back().has_slice=true;
             lateral.native_blocks.back().limit_expression=integer_expression(2);
             check(decode_native_query(encode_native_query(lateral)).native_blocks.back().inputs[1].lateral);
-            NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
+            NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{LogicalTypeId::BigInt},false}};
             auto root=query.native_blocks[0];root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
+            BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
             root.limit_expression=std::make_shared<const BoundExpression>(marker);query.native_blocks={rhs,root};query.native_root=2;
             check(encode_native_query(decode_native_query(encode_native_query(query)))==encode_native_query(query));
-            BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},false};outer.name="__lemo_native_outer_ref";outer.integer=1;
+            BoundExpression outer{ExpressionKind::Scalar,{LogicalTypeId::BigInt},false};outer.name="__lemo_native_outer_ref";outer.integer=1;
             outer.children={bind_column(1,"s1",root.inputs[0].schema,"k")};query.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(outer);
             rejects([&]{encode_native_query(query);});
         }
@@ -260,14 +260,14 @@ static int run_contract() {
             rejects([&]{ integer_series_cardinality(std::vector<Expression>{}); });
             rejects([&]{ integer_series_cardinality(std::vector<Expression>{
                 {}, integer_expression(3), integer_expression(1)}); });
-            BoundExpression nonliteral{ExpressionKind::Cast, {TypeKind::BigInt}, false};
+            BoundExpression nonliteral{ExpressionKind::Cast, {LogicalTypeId::BigInt}, false};
             nonliteral.children = {integer_expression(1)};
             rejects([&]{ integer_series_cardinality(std::vector<Expression>{
                 std::make_shared<const BoundExpression>(nonliteral), integer_expression(3), integer_expression(1)}); });
         }
 
         {
-            const Schema schema{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},true}};
+            const LogicalSchema schema{{1,"k",{LogicalTypeId::BigInt},false},{2,"v",{LogicalTypeId::BigInt},true}};
             const SourceBinding target{"written",schema,SourceSnapshot{"written-id",1,"/tmp/written-metadata",1}};
             StatementPlan insert{rewrite_files_query(target),target};
             auto overwrite=insert;overwrite.overwrite_partitions={1,2};
@@ -289,16 +289,16 @@ static int run_contract() {
             rejects([&]{validate_statement(wrong_import);});
             const auto key=test::query_column(insert.query,1,"k");
             const auto match=comparison_expression("=",key,integer_expression(7));
-            BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+            BoundExpression truth{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false};truth.integer=1;
             const auto yes=std::make_shared<const BoundExpression>(truth);
             auto deleted=insert;deleted.cow_delete=StatementPlan::DeleteEquality{1,7};
             deleted.query.native_blocks[0].filter=scalar_expression("distinct_from",{match,yes});
             auto updated=insert;updated.cow_delete=deleted.cow_delete;updated.cow_update=true;
-            BoundExpression assignment{ExpressionKind::Case,{TypeKind::BigInt},true};
+            BoundExpression assignment{ExpressionKind::Case,{LogicalTypeId::BigInt},true};
             assignment.children={match,integer_expression(9),test::query_column(insert.query,1,"v")};
             auto &block=updated.query.native_blocks[0];
             block.projections[1].expression=std::make_shared<const BoundExpression>(assignment);
-            block.projections.push_back({"match",match});block.output_schema.push_back({3,"match",{TypeKind::Boolean},false});
+            block.projections.push_back({"match",match});block.output_schema.push_back({3,"match",{LogicalTypeId::Boolean},false});
             for (const auto &statement : {insert,overwrite,deleted,updated,rewrite,partition_rewrite,importing}) {
                 validate_statement(statement);
                 const auto wire=encode_statement(statement);
@@ -310,7 +310,7 @@ static int run_contract() {
                 out<<"LEMO_STATEMENT 2 INSERT "<<std::quoted(encode_native_query(query))<<' '<<std::quoted(encode_source_binding(binding));
                 return out.str();
             };
-            auto wrong_type=target;wrong_type.source_schema[1].type={TypeKind::Boolean};
+            auto wrong_type=target;wrong_type.source_schema[1].type={LogicalTypeId::Boolean};
             rejects([&]{decode_statement(unchecked_insert(insert.query,wrong_type));});
             auto wrong_width=target;wrong_width.source_schema.pop_back();
             rejects([&]{decode_statement(unchecked_insert(insert.query,wrong_width));});
@@ -324,12 +324,12 @@ static int run_contract() {
         }
 
         {
-            const Schema fields{{1,"k",{},true}};
+            const LogicalSchema fields{{1,"k",{},true}};
             const TableCatalog tables{{"left",TableDefinition({},fields)},{"right",TableDefinition({},fields)}};
             auto extended=test::join_query_fixture(tables,"left","right");
             const auto left=test::query_column(extended,1,"k"),right=test::query_column(extended,2,"k");
             test::query_outputs(extended,{{"k",left}});
-            check(statement_query_schema(extended)==extended.native_blocks.at(extended.native_root-1).output_schema);
+            check(statement_query_schema(extended)==LogicalSchema{{1,"k",{LogicalTypeId::BigInt},true}});
             auto invalid_root=extended;invalid_root.native_root=0;rejects([&]{statement_query_schema(invalid_root);});
             rejects([&]{validate_native_query(invalid_root);});
             rejects([&]{encode_native_query(invalid_root);});
@@ -356,7 +356,7 @@ static int run_contract() {
             check(encode_native_query(decode_native_query(encode_native_query(computed)))==encode_native_query(computed));
             auto wrong=extended;wrong.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"unregistered",0,{left}});
             rejects([&]{encode_native_query(wrong);});
-            wrong=extended;wrong.native_blocks[0].output_schema[0].type={TypeKind::Boolean};
+            wrong=extended;wrong.native_blocks[0].output_schema[0].type={LogicalTypeId::Boolean};
             rejects([&]{encode_native_query(wrong);});
             auto terminal=extended;auto &block=terminal.native_blocks[0];
             block.order={{right,true,true}};block.has_slice=true;block.limit=7;block.offset=2;
@@ -434,7 +434,7 @@ static int run_contract() {
                     auto &invalid_count = wrong_count_type.native_blocks[0].aggregates[0];
                     invalid_count.arguments.push_back(left);
                     check(current_layout_roundtrips(wrong_count_type));
-                    invalid_count.type = {TypeKind::Integer};
+                    invalid_count.type = {LogicalTypeId::Integer};
                     try {
                         (void)encode_native_query(wrong_count_type);
                         throw std::runtime_error("native COUNT accepted a non-BIGINT return type");
@@ -448,8 +448,8 @@ static int run_contract() {
                     const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
                     auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_native_query(invalid_group);});
                     invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_native_query(invalid_group);});
-                    BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__lemo_native_grouping";grouping_call.children={left};
-                    gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={TypeKind::Integer};
+                    BoundExpression grouping_call{ExpressionKind::Scalar,{LogicalTypeId::Integer},false};grouping_call.name="__lemo_native_grouping";grouping_call.children={left};
+                    gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={LogicalTypeId::Integer};
                     check(encode_native_query(decode_native_query(encode_native_query(grouping)))==encode_native_query(grouping));
                     auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_native_query(misplaced_group);});
                     misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_native_query(misplaced_group);});
@@ -463,23 +463,23 @@ static int run_contract() {
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
                 auto &typed_block=typed.native_blocks[0];typed_block.materialized=false;
                 typed_block.projections.clear();typed_block.output_schema.clear();
-                const std::vector<std::pair<DataType,std::string>> typed_values{
-                    {{TypeKind::Date},"2024-02-29"},
-                    {{TypeKind::Uuid},"00112233-4455-6677-8899-aabbccddeeff"},
-                    {{TypeKind::Blob},"\\x00\\xff"},
-                    {{TypeKind::Timestamp},"2024-02-29 23:59:59.123456"},
-                    {{TypeKind::Time},"24:00:00.000000"},
-                    {{TypeKind::TimestampTz},"2024-02-29 23:59:59.123456+00"},
-                    {{TypeKind::Decimal,18,5},"12.34000"},
-                    {{TypeKind::Float},"1.234567"},{{TypeKind::Double},"1.23456789012345"}
+                const std::vector<std::pair<LogicalType,std::string>> typed_values{
+                    {{LogicalTypeId::Date},"2024-02-29"},
+                    {{LogicalTypeId::Uuid},"00112233-4455-6677-8899-aabbccddeeff"},
+                    {{LogicalTypeId::Blob},"\\x00\\xff"},
+                    {{LogicalTypeId::Timestamp},"2024-02-29 23:59:59.123456"},
+                    {{LogicalTypeId::Time},"24:00:00.000000"},
+                    {{LogicalTypeId::TimestampTz},"2024-02-29 23:59:59.123456+00"},
+                    {{LogicalTypeId::Decimal,18,5},"12.34000"},
+                    {{LogicalTypeId::Float},"1.234567"},{{LogicalTypeId::Double},"1.23456789012345"}
                 };
                 for(size_t i=0;i<typed_values.size();++i) {
                     const auto &value=typed_values[i];const auto name="value"+std::to_string(i),null_name="null"+std::to_string(i);
                     const auto literal=std::make_shared<const BoundExpression>(BoundExpression{
-                        ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},value.second});
+                        ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},value.second});
                     typed_block.projections.push_back({name,cast_expression(literal,value.first)});
                     typed_block.output_schema.push_back({static_cast<uint32_t>(2*i+1),name,value.first,false});
-                    typed_block.projections.push_back({null_name,cast_expression(null_expression({TypeKind::Varchar}),value.first)});
+                    typed_block.projections.push_back({null_name,cast_expression(null_expression({LogicalTypeId::Varchar}),value.first)});
                     typed_block.output_schema.push_back({static_cast<uint32_t>(2*i+2),null_name,value.first,true});
                 }
 
@@ -493,15 +493,15 @@ static int run_contract() {
                 bad=composed;bad.native_root=1;rejects([&]{encode_native_query(bad);});
                 auto windowed=composed;windowed.native_blocks={leaf};windowed.native_root=1;
                 auto &block=windowed.native_blocks[0];block.materialized=false;
-                NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
-                block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__lemo_native_window";reference.integer=1;
-                auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});
+                NativeQueryWindow rank;rank.function="row_number";rank.type={LogicalTypeId::BigInt};rank.partitions={left};rank.order={{left,false,true}};
+                block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{LogicalTypeId::BigInt},false};reference.name="__lemo_native_window";reference.integer=1;
+                auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{LogicalTypeId::BigInt},false});
                 const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
                 {
                     for(const auto &name:{"lag","lead","first_value","last_value","nth_value","ntile","stddev_samp","var_pop","covar_pop","corr","regr_avgx","regr_avgy","bool_and","bool_or"}){
                         auto newer=windowed;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
                         if(w.function=="nth_value" || w.function=="covar_pop" || w.function=="corr" || w.function=="regr_avgx" || w.function=="regr_avgy")w.arguments.push_back(integer_expression(2));
-                        if(w.function=="ntile")w.type={TypeKind::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={TypeKind::Boolean};
+                        if(w.function=="ntile")w.type={LogicalTypeId::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={LogicalTypeId::Boolean};
                         auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;
                         const auto wire=encode_native_query(newer);check(wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         w.arguments.clear();rejects([&]{encode_native_query(newer);});
@@ -531,11 +531,11 @@ static int run_contract() {
                     bad = ranged;
                     bad.native_blocks[0].windows[0].frame_unit = NativeWindowFrameUnit::Rows;
                     rejects([&] { encode_native_query(bad); });
-                    w.start_calendar->operation=5;w.start_calendar->months=0;w.start_calendar->days=0;w.start_calendar->micros=0;w.start_calendar->arguments={literal};w.start_calendar->factor=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
+                    w.start_calendar->operation=5;w.start_calendar->months=0;w.start_calendar->days=0;w.start_calendar->micros=0;w.start_calendar->arguments={literal};w.start_calendar->factor=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{LogicalTypeId::Double},false,0,0,{},"0.5",0,{}});
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     w.start_calendar->infinity=1;rejects([&]{encode_native_query(ranged);});w.start_calendar={};
-                    BoundExpression lexeme{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};lexeme.name="0.125";
-                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__lemo_native_range_numeric";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);
+                    BoundExpression lexeme{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};lexeme.name="0.125";
+                    BoundExpression numeric{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};numeric.name="__lemo_native_range_numeric";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};bad.native_blocks[0].windows[0].start=NativeWindowBoundary::UnboundedPreceding;bad.native_blocks[0].filter=comparison_expression("=",w.start_expression,w.start_expression);rejects([&]{encode_native_query(bad);});
@@ -543,9 +543,9 @@ static int run_contract() {
                 }
                 {
                     NativeAnalysisRequest request;auto &q=request.query;q.native_analysis_only=true;q.relational=LogicalPlan{};q.native_root=1;
-                    NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
-                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__lemo_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
-                    NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
+                    NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{LogicalTypeId::Decimal,38,0},true}};input.infer_numeric_columns={0};
+                    BoundExpression numeric{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};numeric.name="__lemo_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
+                    NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{LogicalTypeId::Decimal,38,0},true}};
                     auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__lemo_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
                     const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
@@ -557,10 +557,10 @@ static int run_contract() {
                     bad=request;observer.integer=1;observer.children={decimal_expression("2.00")};observer.type=observer.children[0]->type;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
                     bad=request;bad.query.native_analysis_only=false;rejects([&]{encode_native_query(bad.query);});
                     bad=request;bad.query.native_blocks[0].inputs[0].infer_numeric_columns={1};rejects([&]{encode_native_analysis(bad);});
-                    NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",DataType{TypeKind::Decimal,4,3}}}},{{1,"HUGEINT",{}},{2,"BIGINT",DataType{TypeKind::BigInt}}}};
+                    NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",LogicalType{LogicalTypeId::Decimal,4,3}}}},{{1,"HUGEINT",{}},{2,"BIGINT",LogicalType{LogicalTypeId::BigInt}}}};
                     const auto result_wire=encode_native_analysis_result(result);check(encode_native_analysis_result(decode_native_analysis_result(result_wire))==result_wire);
                     rejects([&]{decode_native_analysis_result(result_wire+" trailing");});
-                    auto invalid_result=result;invalid_result.fields[0].type.public_type=DataType{TypeKind::BigInt};rejects([&]{encode_native_analysis_result(invalid_result);});
+                    auto invalid_result=result;invalid_result.fields[0].type.public_type=LogicalType{LogicalTypeId::BigInt};rejects([&]{encode_native_analysis_result(invalid_result);});
                     auto malformed=result_wire;auto version=malformed.find("RESULT 1");malformed.replace(version,8,"RESULT 2");rejects([&]{decode_native_analysis_result(malformed);});
                     auto resolved=request.query;resolved.native_analysis_only=false;resolved.native_blocks[0].inputs[0].infer_numeric_columns.clear();resolved.native_blocks[0].projections[0].expression=c;resolved.native_blocks[0].groups={c};
                     const auto resolved_wire=encode_native_query(resolved);check(encode_native_query(decode_native_query(resolved_wire))==resolved_wire);
@@ -572,7 +572,7 @@ static int run_contract() {
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].partitions={ref};rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(invalid_window);});
-                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].type={TypeKind::Double};rejects([&]{encode_native_query(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].type={LogicalTypeId::Double};rejects([&]{encode_native_query(invalid_window);});
                 auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
                 const auto framed_wire=encode_native_query(framed);check(encode_native_query(decode_native_query(framed_wire))==framed_wire);
                 invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_native_query(invalid_window);});
@@ -609,8 +609,8 @@ static int run_contract() {
                 check(encode_native_query(mixed_set_value)==mixed_set_wire && mixed_set_value.native_blocks[0].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
                     mixed_set_value.native_blocks[0].windows[0].exclusion==NativeWindowExclusion::Ties);
                 for(const auto function:{"percent_rank","cume_dist"}){
-                    auto fractional=windowed;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
-                    auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};
+                    auto fractional=windowed;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={LogicalTypeId::Double};
+                    auto fraction_reference=reference;fraction_reference.type={LogicalTypeId::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={LogicalTypeId::Double};
                     const auto encoded=encode_native_query(fractional);check(encode_native_query(decode_native_query(encoded))==encoded);
                 }
 
@@ -632,7 +632,7 @@ TEST(NativeQueryContract, NativeQueryValidationAndWireRoundTrips) {
 
 TEST(NativeQueryContract, ExecutableEnvelopeRequiresQuotedPayloadAndCompleteInput) {
     TableDefinition source;
-    source.schema={{1,"value",{TypeKind::BigInt},true}};
+    source.schema={{1,"value",{LogicalTypeId::BigInt},true}};
     source.files={"/fixture/not-read.parquet"};
     const auto query=test::scan_query_fixture("fixture",source);
     const auto wire=encode_native_query(query);
@@ -647,7 +647,7 @@ TEST(NativeQueryContract, ExecutableEnvelopeRequiresQuotedPayloadAndCompleteInpu
 
 TEST(NativeQueryContract, ExecutableEnvelopeRejectsNulAndEnforcesExactFourMiBLimit) {
     TableDefinition source;
-    source.schema={{1,"value",{TypeKind::BigInt},true}};
+    source.schema={{1,"value",{LogicalTypeId::BigInt},true}};
     source.files={"/fixture/not-read.parquet"};
     const auto wire=encode_native_query(test::scan_query_fixture("fixture",source));
     auto nul=wire; nul.push_back('\0');
@@ -663,13 +663,15 @@ TEST(NativeQueryContract, ExecutableEnvelopeRejectsNulAndEnforcesExactFourMiBLim
 
 TEST(SourceBindingContract, FixedDescriptorCopiesSchemaSnapshotAndQuotedIdentity) {
     TableDefinition table;
-    table.schema={{7,"amount",{TypeKind::Decimal,18,3},false},{19,"value",{TypeKind::Varchar},true}};
+    table.schema={{7,"amount",{LogicalTypeId::Decimal,18,3},false},{19,"value",{LogicalTypeId::Varchar},true}};
     table.snapshot=SourceSnapshot{"table-id",7,"/metadata/version 7.json",0};
     const std::string name="fixed \"source\"";
     const auto binding=source_binding(name,table);
     const auto wire=encode_source_binding(binding);
     const auto decoded=decode_source_binding(wire);
-    EXPECT_EQ(decoded.source_name,name); EXPECT_EQ(decoded.source_schema,table.schema);
+    EXPECT_EQ(decoded.source_name,name); EXPECT_EQ(decoded.source_schema, (LogicalSchema{
+        {7, "amount", {LogicalTypeId::Decimal, 18, 3}, false},
+        {19, "value", {LogicalTypeId::Varchar}, true}}));
     ASSERT_TRUE(decoded.snapshot); EXPECT_EQ(decoded.snapshot->table_id,"table-id");
     EXPECT_EQ(decoded.snapshot->catalog_revision,7); EXPECT_EQ(decoded.snapshot->snapshot_id,0);
     EXPECT_EQ(decoded.snapshot->metadata_uri,"/metadata/version 7.json");
@@ -681,7 +683,7 @@ TEST(SourceBindingContract, FixedDescriptorCopiesSchemaSnapshotAndQuotedIdentity
     EXPECT_FALSE(decode_source_binding(encode_source_binding(unfixed)).snapshot);
 }
 TEST(SourceBindingContract, DescriptorValidationRejectsInvalidIdentityAndSnapshotBeforeEncoding) {
-    const SourceBinding valid{"source",{{1,"value",{TypeKind::BigInt},true}},
+    const SourceBinding valid{"source",{{1,"value",{LogicalTypeId::BigInt},true}},
         SourceSnapshot{"table",1,"/metadata/v1",0}};
     for (const auto &name : std::vector<std::string>{"",std::string("a\0b",3),std::string(16385,'x')}) {
         auto invalid=valid; invalid.source_name=name;
@@ -698,19 +700,32 @@ TEST(SourceBindingContract, DescriptorValidationRejectsInvalidIdentityAndSnapsho
         EXPECT_THROW(validate_source_binding(invalid),std::invalid_argument) << mode;
         EXPECT_THROW(encode_source_binding(invalid),std::invalid_argument) << mode;
     }
-    const DataType internal_list{TypeKind::InternalList,0,0,{},{{TypeKind::BigInt}}};
-    const DataType internal_struct{TypeKind::InternalStruct,0,0,{"field"},{{TypeKind::BigInt}}};
+    const StorageType internal_list{StorageTypeId::InternalList,0,0,{},{{StorageTypeId::BigInt}}};
+    const StorageType internal_struct{StorageTypeId::InternalStruct,0,0,{"field"},{{StorageTypeId::BigInt}}};
     for (const auto &type : {internal_list,internal_struct}) {
-        auto invalid=valid; invalid.source_schema[0].type=type;
-        EXPECT_NO_THROW(validate_storage_schema(invalid.source_schema));
-        EXPECT_THROW(validate_source_binding(invalid),std::invalid_argument);
-        EXPECT_THROW(encode_source_binding(invalid),std::invalid_argument);
+        StorageSchema internal{{1, "value", type, true}};
+        EXPECT_NO_THROW(validate_storage_schema(internal));
+        EXPECT_THROW(logical_scalar_schema(internal), std::invalid_argument);
+        auto invalid = valid;
+        invalid.source_schema[0].type.kind = static_cast<LogicalTypeId>(type.kind);
+        EXPECT_THROW(validate_source_binding(invalid), std::invalid_argument);
+        EXPECT_THROW(encode_source_binding(invalid), std::invalid_argument);
     }
     auto boundary=valid; boundary.source_name.assign(16384,'x');
     EXPECT_EQ(decode_source_binding(encode_source_binding(boundary)).source_name,boundary.source_name);
 }
+TEST(SourceBindingContract, LegacyWireDescribesLogicalFieldsWithStableIdsAndParameters) {
+    const std::string wire = "LEMO_SOURCE_BINDING 1 \"orders\" 2\n"
+                             "9 \"price\" 1 18 3 0\n42 \"label\" 3 0 0 1\n0\n";
+    const auto binding = decode_source_binding(wire);
+    const LogicalSchema expected{{9, "price", {LogicalTypeId::Decimal, 18, 3}, false},
+                                 {42, "label", {LogicalTypeId::Varchar}, true}};
+    EXPECT_EQ(binding.source_schema, expected);
+    EXPECT_EQ(encode_source_binding(binding), wire);
+    EXPECT_EQ(statement_query_schema(rewrite_files_query(binding)), expected);
+}
 TEST(SourceBindingContract, WireRejectsVersionTrailingNulAndOversizedEnvelope) {
-    const SourceBinding binding{"source",{{1,"value",{TypeKind::BigInt},true}},{}};
+    const SourceBinding binding{"source",{{1,"value",{LogicalTypeId::BigInt},true}},{}};
     const auto wire=encode_source_binding(binding);
     EXPECT_EQ(decode_source_binding(wire+" \t\n").source_name,"source");
     auto version=wire; const auto at=version.find("LEMO_SOURCE_BINDING 1"); ASSERT_EQ(at,0u);

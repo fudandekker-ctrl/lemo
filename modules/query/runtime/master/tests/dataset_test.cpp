@@ -342,8 +342,8 @@ void tracker_table_handoff() {
 }
 
 void native_range_contracts() {
-    const Schema data{{1,"k",{},true}},bounds{{1,"lo",{},true},{2,"hi",{},true}},routed{{1,"k",{},true},{2,"bucket",{},false}};
-    const auto fragment=[](Schema output,std::vector<NativeTaskSource> sources){NativeTaskFragment f;f.format_version=2;f.engine_version="v2.0.0";f.build_id=native_fragment_build_id;f.payload="range-master-contract";f.sources=std::move(sources);f.output_schema=std::move(output);f.partitioning={NativePartitionScope::RowLocal,{}};return f;};
+    const StorageSchema data{{1,"k",{},true}},bounds{{1,"lo",{},true},{2,"hi",{},true}},routed{{1,"k",{},true},{2,"bucket",{},false}};
+    const auto fragment=[](StorageSchema output,std::vector<NativeTaskSource> sources){NativeTaskFragment f;f.format_version=2;f.engine_version="v2.0.0";f.build_id=native_fragment_build_id;f.payload="range-master-contract";f.sources=std::move(sources);f.output_schema=std::move(output);f.partitioning={NativePartitionScope::RowLocal,{}};return f;};
     ExecutionPlan plan;plan.partition_count=2;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=4;
     PlanStage evaluated;evaluated.id=1;evaluated.native_fragment=fragment(data,{{1,"evaluated",data}});evaluated.exchanges={{1,0,ExchangeKind::Gather,1,0}};
     for(uint32_t id=0;id<2;++id){PlanTask task;task.id=id;PlanInput input;input.uri="file:///tmp/native-range-"+std::to_string(id);task.inputs={input};task.input_ports={{1,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};evaluated.tasks.push_back(task);}plan.stages.push_back(evaluated);
@@ -358,11 +358,11 @@ void native_range_contracts() {
     for(uint32_t bucket=0;bucket<2;++bucket){PlanTask task;task.id=bucket;for(uint32_t id=0;id<2;++id){PlanInput input;input.producer=ProducerPartition{3,id,bucket,0};task.inputs.push_back(input);}task.input_ports={{5,{0,1},PartitionReadKind::Shuffle,3}};task.output_ports={{0,OutputLayout::Single,1,0,0}};sort.tasks.push_back(task);}plan.stages.push_back(sort);
     validate_plan(plan);
     const auto native_bytes=encode_native_task_fragment(*plan.stages.back().native_fragment);
-    auto table_plan=plan;const Schema target{{107,"renamed",{},false}};plan_table_output(table_plan,target);
+    auto table_plan=plan;const LogicalSchema target{{107,"renamed",{},false}};plan_table_output(table_plan,target);
     check(table_plan.stages.back().table_output.has_value() && table_plan.stages.back().table_output->schema==target);
     check(encode_native_task_fragment(*table_plan.stages.back().native_fragment)==native_bytes);
     for(const auto &task:table_plan.stages.back().tasks){const auto spec=plan_task_spec(table_plan,table_plan.stages.back(),task,{"native-range-table",4,task.id,0},"/tmp/native-range-table");check(required_task_protocol(spec)==lemo::current_task_protocol && spec.table_output && spec.table_output->schema==target);}
-    auto wrong_target=target;wrong_target[0].type={TypeKind::Varchar};rejects([&]{auto candidate=plan;plan_table_output(candidate,wrong_target);});
+    auto wrong_target=target;wrong_target[0].type={LogicalTypeId::Varchar};rejects([&]{auto candidate=plan;plan_table_output(candidate,wrong_target);});
     auto bad=plan;bad.stages[3].tasks[0].inputs.pop_back();bad.stages[3].tasks[0].input_ports[0].inputs={0};rejects([&]{validate_plan(bad);});
     bad=plan;bad.stages[3].tasks[0].inputs[0].producer->partition=1;rejects([&]{validate_plan(bad);});
     bad=plan;std::swap(bad.stages[3].tasks[0],bad.stages[3].tasks[1]);rejects([&]{validate_plan(bad);});
@@ -924,7 +924,7 @@ struct SelectedOutputFixture {
     std::vector<ResultManifest> selected;
 
     SelectedOutputFixture() {
-        const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
+        const LogicalSchema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
         coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
         const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);

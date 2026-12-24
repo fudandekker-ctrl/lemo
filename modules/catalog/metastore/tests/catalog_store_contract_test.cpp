@@ -37,7 +37,7 @@ protected:
     }
     CatalogCommit request(std::string id = "write", int64_t revision = 0) const {
         return {id, "table-id", "orders", revision, "/metadata/" + id,
-                {{7, "key", {TypeKind::BigInt}, false}, {2, "amount", {TypeKind::Decimal, 12, 3}, true}}};
+                {{7, "key", {LogicalTypeId::BigInt}, false}, {2, "amount", {LogicalTypeId::Decimal, 12, 3}, true}}};
     }
     void sql(const std::string &command) const {
         sqlite3 *raw = nullptr;

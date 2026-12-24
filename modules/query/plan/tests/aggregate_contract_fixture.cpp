@@ -25,7 +25,7 @@ lemo::NativeQuery native_service(const lemo::SourceBinding &seed,const std::stri
         block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),name,expression->type,nullable});
         block.projections.push_back({name,expression});
     };
-    const auto aggregate=[&](const std::string &function,DataType type,std::vector<Expression> arguments,bool nullable) {
+    const auto aggregate=[&](const std::string &function,LogicalType type,std::vector<Expression> arguments,bool nullable) {
         block.aggregates.push_back({function,type,std::move(arguments),false,{}});
         BoundExpression reference{ExpressionKind::Scalar,type,nullable};reference.name="__lemo_native_aggregate";reference.integer=block.aggregates.size();
         return std::make_shared<const BoundExpression>(std::move(reference));
@@ -37,7 +37,7 @@ lemo::NativeQuery native_service(const lemo::SourceBinding &seed,const std::stri
         block.filter=comparison_expression(">",key,integer_expression(2));
     }
     if(shape!="service-join") {
-        const DataType decimal{TypeKind::Decimal,38,0};
+        const LogicalType decimal{LogicalTypeId::Decimal,38,0};
         // The descriptor type is nominal; Binder's integer SUM is HUGEINT.
         // Keep a real public boundary even when that nominal hint is DECIMAL.
         const auto sum=aggregate("sum",decimal,{amount},true);

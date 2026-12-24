@@ -648,7 +648,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             check(fragment.format_version==8 && fragment.window && !fragment.window_frames && !fragment.composition &&
                 fragment.partitioning.scope==NativePartitionScope::Single && fragment.sources.size()==1 && compiled.ports.size()==1 &&
                 compiled.output_layout->owner()==rdd && fragment.sources[0].schema==rdd->window_binding()->input_layout()->storage_schema() &&
-                fragment.output_schema.size()==3 && fragment.output_schema.back().type.kind==TypeKind::BigInt && !fragment.output_schema.back().nullable,
+                fragment.output_schema.size()==3 && fragment.output_schema.back().type.kind==StorageTypeId::BigInt && !fragment.output_schema.back().nullable,
                 "Window lost its existing Single format8 capability or actual root layout");
             const auto request=NativeRDDRegionSelection{rdd,{{rdd->region()->children()[0],parent,
                 prepare_native_rdd_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};

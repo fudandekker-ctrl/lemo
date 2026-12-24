@@ -57,7 +57,7 @@ class MetadataClient {
     std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns, int timeout_ms = 300000);
     MetadataTableInfo describe_table(const MetadataTable &, const CancellationContext & = {});
     bool table_exists(const MetadataTable &);
-    MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
+    MetadataRead create(const MetadataTable &, const std::string &operation, const LogicalSchema &);
     // nullopt means the complete current input could not be established.
     // Only hits appear in the map, including a valid all-null estimate of zero.
     struct FileNdv {

@@ -13,7 +13,7 @@ inline NativeQuery grouped_sum_query_fixture(const std::string &name, const Tabl
     block.aggregation = true;
     const auto key = query_column(query, 1, source.schema[0].name);
     block.groups = {key};
-    const DataType decimal{TypeKind::Decimal, 38, 0};
+    const LogicalType decimal{LogicalTypeId::Decimal, 38, 0};
     block.aggregates = {{"sum", decimal, {cast_expression(query_column(query, 1, source.schema[1].name), decimal)}}};
     query_outputs(query, {{"user_id", key}, {final ? "total" : "partial_sum", aggregate_reference(decimal, 1)}});
     return query;

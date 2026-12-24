@@ -89,21 +89,21 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
                 "preserved table output requires one complete unpartitioned source file");
         }
         if (!table.storage_schema.empty()) {
-            validate_schema(table.storage_schema);
+            validate_table_storage_schema(table.storage_schema);
             require(!table.destination.empty() && table.storage_schema.size()==table.schema.size(),
                 "invalid table storage Schema width/destination");
             for (size_t i=0;i<table.schema.size();++i) {
                 const auto &logical=table.schema[i];const auto &physical=table.storage_schema[i];
                 require(logical.id==physical.id && logical.name==physical.name && logical.nullable==physical.nullable,
                     "table storage Schema field identity differs");
-                bool compatible=logical.type==physical.type;
+                bool compatible=scalar_storage_type(logical.type)==physical.type;
                 switch(logical.type.kind) {
-                case TypeKind::TinyInt: case TypeKind::SmallInt: case TypeKind::UTinyInt: case TypeKind::USmallInt:
-                    compatible=compatible || physical.type==DataType{TypeKind::Integer};break;
-                case TypeKind::UInteger: case TypeKind::Time:
-                    compatible=compatible || physical.type==DataType{TypeKind::BigInt};break;
-                case TypeKind::UBigInt:
-                    compatible=compatible || physical.type==DataType{TypeKind::Decimal,20,0};break;
+                case LogicalTypeId::TinyInt: case LogicalTypeId::SmallInt: case LogicalTypeId::UTinyInt: case LogicalTypeId::USmallInt:
+                    compatible=compatible || physical.type==StorageType{StorageTypeId::Integer};break;
+                case LogicalTypeId::UInteger: case LogicalTypeId::Time:
+                    compatible=compatible || physical.type==StorageType{StorageTypeId::BigInt};break;
+                case LogicalTypeId::UBigInt:
+                    compatible=compatible || physical.type==StorageType{StorageTypeId::Decimal,20,0};break;
                 default:break;
                 }
                 require(compatible,"unsupported table storage type adaptation");
@@ -115,14 +115,14 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require((table.destination.rfind("hdfs://",0)==0 || table.destination.rfind("s3://",0)==0) &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,
                     "invalid managed upload registry");
-        const auto identity_partition_type = [](TypeKind kind) {
-            return kind == TypeKind::BigInt || kind == TypeKind::Integer ||
-                     kind == TypeKind::Date || kind == TypeKind::Varchar ||
-                     kind == TypeKind::Boolean || kind == TypeKind::Decimal ||
-                     kind == TypeKind::Float || kind == TypeKind::Double ||
-                     kind == TypeKind::Blob || kind == TypeKind::Timestamp ||
-                     kind == TypeKind::TimestampTz || kind == TypeKind::Time ||
-                     kind == TypeKind::Uuid;
+        const auto identity_partition_type = [](LogicalTypeId kind) {
+            return kind == LogicalTypeId::BigInt || kind == LogicalTypeId::Integer ||
+                     kind == LogicalTypeId::Date || kind == LogicalTypeId::Varchar ||
+                     kind == LogicalTypeId::Boolean || kind == LogicalTypeId::Decimal ||
+                     kind == LogicalTypeId::Float || kind == LogicalTypeId::Double ||
+                     kind == LogicalTypeId::Blob || kind == LogicalTypeId::Timestamp ||
+                     kind == LogicalTypeId::TimestampTz || kind == LogicalTypeId::Time ||
+                     kind == LogicalTypeId::Uuid;
         };
         if (table.partition_spec) {
             const auto &partition = *table.partition_spec;
@@ -145,8 +145,8 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
                     !extra.name.empty() && extra.name.size() <= 1024 && names.insert(extra.name).second &&
                     extra.name.find('\0') == std::string::npos &&
                     ((extra.transform == "identity" && identity_partition_type(source->type.kind)) ||
-                     (extra.transform == "day" && (source->type.kind == TypeKind::Timestamp ||
-                                                  source->type.kind == TypeKind::TimestampTz))),
+                     (extra.transform == "day" && (source->type.kind == LogicalTypeId::Timestamp ||
+                                                  source->type.kind == LogicalTypeId::TimestampTz))),
                     "invalid additional table partition field");
             }
         }
@@ -154,7 +154,7 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require(!table.destination.empty() && std::any_of(table.schema.begin(),table.schema.end(),[&](const auto &field) {
                 if (field.id != table.partition_source()) return false;
                 if (table.partition_spec && table.partition_spec->transform == "day")
-                    return field.type.kind == TypeKind::Timestamp || field.type.kind == TypeKind::TimestampTz;
+                    return field.type.kind == LogicalTypeId::Timestamp || field.type.kind == LogicalTypeId::TimestampTz;
                 return identity_partition_type(field.type.kind);
             }),"invalid table partition source");
         if(!table.destination.empty()) {
@@ -170,12 +170,12 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
         if (table.count_matched_rows)
             require(!table.partition_source() &&
                 fragment->output_schema.size() == table.schema.size()+1 &&
-                fragment->output_schema.back().type.kind == TypeKind::Boolean,
+                fragment->output_schema.back().type.kind == StorageTypeId::Boolean,
                 "invalid UPDATE output marker");
         require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
             table.schema.size()+table.count_matched_rows==fragment->output_schema.size(),"invalid native table output layout/width");
         for(size_t i=0;i<table.schema.size();++i)
-            require(table.schema[i].id<=INT32_MAX && table.schema[i].type==fragment->output_schema[i].type,
+            require(table.schema[i].id<=INT32_MAX && scalar_storage_type(table.schema[i].type)==fragment->output_schema[i].type,
                 "native table output target type/field ID mismatch");
     }
     std::set<uint32_t> ports, indices;
@@ -183,13 +183,13 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
         require(ports.insert(port.port).second && !port.inputs.empty(), "invalid native input port");
         require(std::any_of(fragment->sources.begin(), fragment->sources.end(),
             [&](const auto &source) { return source.port == port.port; }), "unknown native input port");
-        const Schema *read_schema=nullptr;
+        const StorageSchema *read_schema=nullptr;
         for (auto index : port.inputs) {
             require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
             const auto &input = spec.inputs[index];
             if(read_schema)require(*read_schema==input.parquet_read_schema,"mixed file read contracts");
             else read_schema=&input.parquet_read_schema;
-            if(!input.parquet_read_schema.empty())validate_schema(input.parquet_read_schema);
+            if(!input.parquet_read_schema.empty())validate_table_storage_schema(input.parquet_read_schema);
             if(input.range)require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),
                 "invalid native file range");
             if (!input.uri.empty()) {

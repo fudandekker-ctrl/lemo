@@ -143,7 +143,7 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         cartesian?fragment.partitioning.broadcast->build_port:fragment.partitioning.keys[1].port};
     struct Domain {uint32_t stage,port,buckets;std::vector<uint32_t> maps;};
     std::vector<Domain> domains;
-    std::optional<DataType> key_type;
+    std::optional<StorageType> key_type;
     for (size_t side=0;side<2;++side) {
         const auto &task=stage.tasks.front();
         const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
@@ -310,7 +310,7 @@ template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan,
     uint32_t producer_stages[2]={};
     std::set<Ref> seen_left;
     std::optional<uint32_t> buckets;
-    std::optional<DataType> key_type;
+    std::optional<StorageType> key_type;
     for(size_t side=0;side<2;++side) {
         const auto key=fragment.partitioning.keys.at(side);
         const auto &first=stage.tasks.front();
@@ -366,7 +366,7 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
 void validate_output_action(const ExecutionPlanSnapshot &plan, bool table_files) {
     check_output_action(plan.plan(),table_files);
 }
-Schema stage_output_schema(const PlanStage &stage, uint32_t port) {
+StorageSchema stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) {
         if(!port)return stage.native_fragment->output_schema;
         const auto checked=checked_stage_computation(stage,0);
@@ -767,7 +767,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 validate_schema(target);
                 require(stage.table_output->port==0 && source.size()==target.size()+stage.table_output->count_matched_rows,"native table output width/port mismatch");
                 for(size_t i=0;i<target.size();++i)
-                    require(source[i].type==target[i].type && target[i].id<=INT32_MAX,"native table output target type/field ID mismatch");
+                    require(source[i].type==scalar_storage_type(target[i].type) && target[i].id<=INT32_MAX,"native table output target type/field ID mismatch");
                 for(const auto &task:stage.tasks)
                     require(task.output_ports.size()==1 && task.output_ports[0].port==0 && task.output_ports[0].layout==OutputLayout::Single,"native table output requires one complete file per task");
             }
@@ -1449,7 +1449,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 const auto a = *task.inputs[data.inputs[0]].producer, b=*count_task->inputs[count_read.inputs[0]].producer;
                 require(a.stage_id==b.stage_id && a.task_id==b.task_id && a.port==b.port && a.partition==b.partition && a.task_id==task.id && !a.partition,
                     "Offset Count and Apply must read the same materialized partition");
-                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const Schema & {
+                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const StorageSchema & {
                     const auto source=std::find_if(f.sources.begin(),f.sources.end(),[&](const auto &value){return value.port==port;});
                     require(source!=f.sources.end(),"Offset input source missing");return source->schema;
                 };
@@ -1581,7 +1581,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 const auto a = *task.inputs[data.inputs[0]].producer, b=*count_task->inputs[count_read.inputs[0]].producer;
                 require(a.stage_id==b.stage_id && a.task_id==b.task_id && a.port==b.port && a.partition==b.partition && a.task_id==task.id && !a.partition,
                     "GlobalRank Count and Apply must read the same materialized partition");
-                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const Schema & {
+                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const StorageSchema & {
                     const auto source=std::find_if(f.sources.begin(),f.sources.end(),[&](const auto &value){return value.port==port;});
                     require(source!=f.sources.end(),"GlobalRank input source missing");return source->schema;
                 };
@@ -1743,7 +1743,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         ", actual kind " + std::to_string(static_cast<int>(port.kind)) +
                         ", exchange " + std::to_string(port.exchange) + ")");
             }
-            const Schema *input_schema = nullptr;
+            const StorageSchema *input_schema = nullptr;
 
                 const auto &sources = plan_native_fragment(stage, task).sources;
                 const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &s) { return s.port == port.port; });

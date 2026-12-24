@@ -55,7 +55,7 @@ struct PlanInput {
     std::optional<ProducerPartition> producer;
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
-    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
+    StorageSchema parquet_read_schema = {}; // Empty retains strict physical matching.
     std::optional<SharedShuffleRead> shuffle = {};
     std::optional<CachedPartitionRef> cache = {};
 };
@@ -155,7 +155,7 @@ inline ExecutionPlan copy_plan_header(const ExecutionPlan &plan) {
 // Validate the chosen action before dispatch/recovery. Table files are a
 // computation handoff, never evidence that a table transaction committed.
 void validate_output_action(const ExecutionPlan &plan, bool table_files);
-Schema stage_output_schema(const PlanStage &stage, uint32_t port = 0);
+StorageSchema stage_output_schema(const PlanStage &stage, uint32_t port = 0);
 // Derive the dispatched contract from the immutable task definition. Producer
 // locations remain placeholders until the coordinator selects valid Attempts.
 TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,

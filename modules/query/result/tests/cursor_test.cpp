@@ -16,8 +16,8 @@ namespace {
 using namespace lemo;
 using Batch = std::shared_ptr<const wire::ResultBatch>;
 ResultDescriptor descriptor() {
-    return {"cursor-contract", {{1, "left", {TypeKind::Varchar}, true},
-        {2, "right", {TypeKind::Varchar}, true}}, {2, 512}};
+    return {"cursor-contract", {{1, "left", {LogicalTypeId::Varchar}, true},
+        {2, "right", {LogicalTypeId::Varchar}, true}}, {2, 512}};
 }
 std::shared_ptr<wire::ResultBatch> batch(uint64_t sequence, bool end = false) {
     ResultBatch value; value.sequence = sequence; value.columns = 2; value.end = end;

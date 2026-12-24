@@ -23,8 +23,8 @@ public:
     static bool wants_direct_output(const NativeBatchPlanningRDD &);
     // Fixed-source compilation only; identity and complete selected inputs must
     // match. Values are retained only in this lexical compilation scope.
-    static bool find_compilation(const NativeRDDRegionSelection &, const Schema &, NativeRDDCompiledRegion &);
-    static void publish_compilation(const NativeRDDRegionSelection &, const Schema &, const NativeRDDCompiledRegion &);
+    static bool find_compilation(const NativeRDDRegionSelection &, const StorageSchema &, NativeRDDCompiledRegion &);
+    static void publish_compilation(const NativeRDDRegionSelection &, const StorageSchema &, const NativeRDDCompiledRegion &);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

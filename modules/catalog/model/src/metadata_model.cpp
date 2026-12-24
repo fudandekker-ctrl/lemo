@@ -1,4 +1,5 @@
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/catalog/managed_types.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
@@ -135,7 +136,8 @@ MetadataNamespace metadata_namespace(std::istream &in) {
     return n;
 }
 void metadata_table_info(std::ostream &out, const MetadataTableInfo &t) {
-    if (!t.storage_schema.empty()) {out << "physical_schema ";metadata_schema(out,t.storage_schema);}
+    validate_catalog_storage(t.schema, t.storage_schema);
+    if (!t.storage_schema.empty()) {out << "physical_schema ";metadata_schema(out,logical_scalar_schema(t.storage_schema));}
     metadata_table(out, t.table);
     out << std::quoted(t.table_id) << ' ' << std::quoted(t.format) << ' ' << std::quoted(t.ownership) << ' '
         << std::quoted(t.metadata) << ' ' << std::quoted(t.location) << ' ' << t.revision << ' '
@@ -147,36 +149,37 @@ MetadataTableInfo metadata_table_info(std::istream &in) {
     in >> std::ws;
     if (in.peek()=='p') {
         std::string marker;in >> marker;require(marker=="physical_schema");
-        t.storage_schema=metadata_schema(in);
+        t.storage_schema = scalar_storage_schema(metadata_schema(in));
     }
     t.table = metadata_table(in); t.table_id = text(in); t.format = text(in); t.ownership = text(in);
     t.metadata = text(in); t.location = text(in);
     require(bool(in >> t.revision >> t.snapshot >> t.schema_id));
     t.schema = metadata_schema(in);
+    validate_catalog_storage(t.schema, t.storage_schema);
     return t;
 }
 void metadata_table(std::ostream &out, const MetadataTable &v) {
     out << std::quoted(v.catalog) << ' ' << std::quoted(v.ns) << ' ' << std::quoted(v.name) << ' ';
 }
 MetadataTable metadata_table(std::istream &in) { return {text(in), text(in), text(in)}; }
-void metadata_schema(std::ostream &out, const Schema &schema) {
+void metadata_schema(std::ostream &out, const LogicalSchema &schema) {
     validate_schema(schema);
     out << schema.size() << ' ';
     for (const auto &f : schema)
         out << f.id << ' ' << std::quoted(f.name) << ' ' << static_cast<int>(f.type.kind) << ' '
             << f.type.precision << ' ' << f.type.scale << ' ' << f.nullable << ' ';
 }
-Schema metadata_schema(std::istream &in) {
+LogicalSchema metadata_schema(std::istream &in) {
     size_t count = 0;
     require(bool(in >> count) && count > 0 && count <= 1000);
-    Schema result;
+    LogicalSchema result;
     for (size_t i = 0; i < count; ++i) {
-        ColumnField f;
+        LogicalField f;
         int kind = 0;
         require(bool(in >> f.id));
         f.name = text(in);
-        require(bool(in >> kind >> f.type.precision >> f.type.scale >> f.nullable) && kind >= 0 && kind <= static_cast<int>(TypeKind::Last));
-        f.type.kind = static_cast<TypeKind>(kind);
+        require(bool(in >> kind >> f.type.precision >> f.type.scale >> f.nullable) && kind >= 0 && kind <= static_cast<int>(LogicalTypeId::Last));
+        f.type.kind = static_cast<LogicalTypeId>(kind);
         result.push_back(f);
     }
     validate_schema(result);
@@ -416,8 +419,9 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
     return files;
 }
 void metadata_read(std::ostream &out, const MetadataRead &r) {
+    validate_catalog_storage(r.schema, r.storage_schema);
     if (!r.storage_schema.empty()) {
-        out << "physical_schema "; metadata_schema(out,r.storage_schema);
+        out << "physical_schema "; metadata_schema(out,logical_scalar_schema(r.storage_schema));
     }
     metadata_table(out, r.table);
     out << std::quoted(r.transaction_id) << ' ' << std::quoted(r.table_id) << ' ' << std::quoted(r.metadata) << ' '
@@ -432,7 +436,7 @@ MetadataRead metadata_read(std::istream &in) {
     in >> std::ws;
     if (in.peek() == 'p') {
         std::string marker; in >> marker; require(marker == "physical_schema");
-        r.storage_schema = metadata_schema(in);
+        r.storage_schema = scalar_storage_schema(metadata_schema(in));
     }
     r.table = metadata_table(in);
     r.transaction_id = text(in);
@@ -440,6 +444,7 @@ MetadataRead metadata_read(std::istream &in) {
     r.metadata = text(in);
     require(bool(in >> r.snapshot >> r.schema_id >> r.revision));
     r.schema = metadata_schema(in);
+    validate_catalog_storage(r.schema, r.storage_schema);
     size_t count = 0;
     require(bool(in >> count) && count <= 100000);
     for (size_t i = 0; i < count; ++i)

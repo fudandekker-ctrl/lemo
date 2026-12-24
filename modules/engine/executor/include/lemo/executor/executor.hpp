@@ -119,7 +119,7 @@ private:
 };
 
 std::string sql_string(const std::string &value);
-void validate_chunk(duckdb_data_chunk chunk, const Schema &schema);
+void validate_chunk(duckdb_data_chunk chunk, const LogicalSchema &schema);
 void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema);
 
 } // namespace lemo

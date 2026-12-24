@@ -10,7 +10,7 @@
 
 ### 原生 Query 入口
 
-adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 与 frontend 不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
+adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。它与语句公开结果、OpenResult 返回的 ResultDescriptor 采用同一套[逻辑字段定义](types.md#type-model)。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 与 frontend 不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
 
 只读视图查询先保留原始函数权限，再等 PostgreSQL 展开视图后判定业务归属。改写后的权限节点由 PG 检查，默认以视图所有者身份核对基表权限，`security_invoker` 则核对调用者权限。规划器同时补收集改写展开的函数权限，Portal 在重新绑定时按原有合同复验。只有改写后指向已映射业务来源的视图进入原生执行。[PostgreSQL 17 视图权限](https://www.postgresql.org/docs/17/sql-createview.html#SQL-CREATEVIEW-NOTES)
 
@@ -126,7 +126,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 2. **统一定型。** 公共推导固定输入/结果、共同类型、CAST和nullable，再映射PG OID/typmod及sort/group属性。Statement Describe、Portal Describe和实际返回共用该签名；绑定参数不得使返回Schema随值改变，依赖参数值才能决定返回类型的签名须限制或重编译并遵守协议。无对应PG类型/编码的新类型须先完成映射或拒绝，不用text冒充。
 3. **常量与求值。** 先审计PG analyze/rewrite/planner各阶段的常量折叠和函数内联，再确定最早必要的规范化点。对数值舍入、除零、文本locale等差异，常量/列/参数应满足同一采用规则；不能通过先执行未知用户函数来验证。CASE/FILTER等受保护分支和函数参数求值次数必须保留；未能证明一致的入口明确限制。
    聚合参数、FILTER、DISTINCT 与显式消费边界须保持[既定求值语义](../reference/sql-foundations.md#aggregate-input-evaluation)；不得由前端规范化提前计算受保护表达式。SQL 显式排序/截断和 MATERIALIZED 共享边界必须保留。
-4. **会话与方言。** 方言别名、语法糖及默认参数在前端解析/规范化，公共计划保存解析后函数身份和精确类型；有语义影响的timezone、collation、日期解析等上下文按实际能力固定并随计划/执行传递，或在前端限制。缓存键/依赖及重放核对相关上下文；Worker不从本机会话重新猜方言，不解释业务SQL。当前仍只有PG入口及受限文本/日期语义，不宣称已有多方言模式。
+4. **会话与方言。** 方言别名、语法糖及默认参数在前端解析/规范化，公共计划保存解析后函数身份和精确类型；有语义影响的timezone、collation、日期解析等上下文按实际能力固定并随计划/执行传递，或在前端限制。缓存键/依赖及重放核对相关上下文；Worker不从本机会话重新猜方言，不解释业务SQL。PG 入口将 OID 和 typmod 映射到 Lemo 逻辑声明。现有 Spark SQL 入口在[适配层](../../modules/frontend/spark_sql/src/adapter.cpp)处理类型名称和赋值约束，复用同一份逻辑字段。各方言的运算规则另行验收。
 5. **来源与输出。** Catalog/原生外部格式提供固定Schema与字段身份；PG OID/typmod只是该Schema的接入表示。各来源读写能力分别登记，参数解码、文本/二进制结果编码处理NULL、非有限值及精度，不把传输格式误当计算语义。PG本地系统/会话查询继续原生PG执行，其范围与远端业务计算清楚区分。
 6. **函数与依赖。** 内置函数保留原声明ACL身份；安全SQL UDF仅在依赖/权限完成且可证明安全时展开为公共表达式。CREATE OR REPLACE、撤权、search_path及相关Schema变更要触发失效或执行前拒绝；原生UDF解析出实现摘要交Worker核对。定义权威、缓存失效和持久重放未闭环前不开放通用注册。
 

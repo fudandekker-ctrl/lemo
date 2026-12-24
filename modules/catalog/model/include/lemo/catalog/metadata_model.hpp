@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/common/schema.hpp"
+#include "lemo/common/table_types.hpp"
 #include "lemo/catalog/metadata_seal_limits.hpp"
 #include <filesystem>
 #include <iosfwd>
@@ -33,7 +33,7 @@ struct MetadataViewDefinition {
     std::string sql, dialect;
     std::optional<std::string> default_catalog;
     std::vector<std::string> default_namespace;
-    Schema schema;
+    LogicalSchema schema;
     MetadataProperties properties;
     MetadataViewPropertyUpdate property_update = MetadataViewPropertyUpdate::Merge;
 };
@@ -43,7 +43,7 @@ struct MetadataViewHead {
 struct MetadataViewCurrentVersion {
     int32_t version_id = 0;
     int64_t timestamp_ms = 0;
-    Schema schema;
+    LogicalSchema schema;
     MetadataProperties properties;
     std::optional<std::string> default_catalog;
     std::vector<std::string> default_namespace;
@@ -69,8 +69,8 @@ struct MetadataTableInfo {
     std::string table_id, format, ownership, metadata, location;
     int64_t revision = 0, snapshot = 0;
     int32_t schema_id = 0;
-    Schema schema;
-    Schema storage_schema = {};
+    LogicalSchema schema;
+    StorageSchema storage_schema = {};
 };
 // V2 descriptions are additive. V1 encodings and transaction requests stay unchanged.
 struct MetadataPartitionField {
@@ -118,11 +118,11 @@ struct MetadataRead {
     std::string transaction_id, table_id, metadata;
     int64_t snapshot = 0, revision = 0;
     int32_t schema_id = 0;
-    Schema schema;
+    LogicalSchema schema;
     std::vector<std::string> files;
     std::optional<uint64_t> deleted_rows;
     std::string pinned_iceberg_uuid = {};
-    Schema storage_schema = {}; // Actual versioned native Schema before logical annotations.
+    StorageSchema storage_schema = {}; // Actual versioned native Schema before logical annotations.
     // Only for an enumerated read. Counts file occurrences before residual predicates.
     std::optional<uint64_t> selected_file_rows = {};
     // Empty when unavailable, otherwise one manifest size per file occurrence.
@@ -184,7 +184,7 @@ struct MetadataWrite {
     std::string operation, query, table_id, base_metadata;
     bool overwrite = false;
     int32_t schema_id = 0;
-    Schema schema;
+    LogicalSchema schema;
     std::optional<int64_t> overwrite_partition = {}; // Legacy single-value envelope.
     std::optional<std::vector<int64_t>> overwrite_partitions = {};
     bool pg_receipt = false;
@@ -201,8 +201,8 @@ void validate_metadata_row_delta(const MetadataWrite &);
 void normalize_position_delete_references(MetadataPositionDeleteFile &);
 void normalize_overwrite_partitions(std::vector<int64_t> &);
 void normalize_overwrite_values(MetadataPartitionValues &);
-void metadata_schema(std::ostream &, const Schema &);
-Schema metadata_schema(std::istream &);
+void metadata_schema(std::ostream &, const LogicalSchema &);
+LogicalSchema metadata_schema(std::istream &);
 void metadata_table(std::ostream &, const MetadataTable &);
 MetadataTable metadata_table(std::istream &);
 void metadata_write(std::ostream &, const MetadataWrite &);
@@ -235,7 +235,7 @@ struct MetadataExpirationPreview { std::string metadata; std::vector<int64_t> ex
 struct MetadataMaintenance { std::string state, metadata, error; };
 struct MetadataAddColumn {
     MetadataTable table; std::string operation, table_id, metadata;
-    int32_t schema_id=0; std::string name; DataType type;
+    int32_t schema_id=0; std::string name; LogicalType type;
 };
 struct MetadataDropResult { std::string operation, table_id, metadata, mode, state, error; };
 } // namespace lemo

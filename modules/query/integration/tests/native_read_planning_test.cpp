@@ -247,7 +247,7 @@ void independent_query_planning_owners() {
     auto runtime = NativePlanningRuntime::create_native_safe();
     std::weak_ptr<NativePlanningRuntime> runtime_owner = runtime;
     auto application = make_native_read_application(runtime);
-    Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}};
     TableDefinition fixed({"independent-query-must-not-read.parquet"}, schema);
     const auto query = test::scan_query_fixture("orders", fixed);
     auto configuration = [](e::PlanningOwnerAccess &access) {
@@ -266,7 +266,7 @@ void independent_query_planning_owners() {
                     "independent owner activates the exact query configuration");
                 return configure_request(access);
             },
-            identity(), session_identity(), check_cancelled, schema, nullptr, table_write);
+            identity(), session_identity(), check_cancelled, scalar_storage_schema(schema), nullptr, table_write);
     };
     CancellationSource early;early.cancel();bool configured=false;
     rejects<Cancelled>([&]{compile([&](e::PlanningOwnerAccess &access) {
@@ -382,15 +382,15 @@ void application_release_keeps_actual_observer_owner() {
             NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
         expired_runtime = runtime;
         auto application = std::make_unique<NativeReadPlanningApplication>(runtime, context);
-        Schema schema{{1, "key", {TypeKind::BigInt}, false}, {2, "value", {TypeKind::BigInt}, true}};
+        LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}, {2, "value", {LogicalTypeId::BigInt}, true}};
         TableDefinition fixed({"observer-entry-a.parquet", "observer-entry-b.parquet"}, schema);
         auto query = test::scan_query_fixture("orders", fixed);
         auto &block = query.native_blocks.front();
         const auto key = test::query_column(query, 1, "key");
         block.aggregation = true;
         block.groups = {key};
-        block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-        test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+        test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
         NativeReadSessionOptions options;
         options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
         options.preparations.requirements.num_shuffle_partitions = 4;
@@ -400,7 +400,7 @@ void application_release_keeps_actual_observer_owner() {
                 NativeFixedSplitProvider::make(access, std::tuple<>{},
                     [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
                         return p::fixed_source_domain_partitions(domain); })}; },
-            identity(), session_identity(), [] {}, block.output_schema);
+            identity(), session_identity(), [] {}, scalar_storage_schema(block.output_schema));
         check(artifact.query.adaptive && artifact.query.adaptive->materialization_observer,
             "actual application compile registers its qualified Shuffle observer");
         check(bool(artifact.query.result_action_factory), "default read compilation installs its actual Result factory");
@@ -432,7 +432,7 @@ void application_release_keeps_actual_observer_owner() {
     check(expired_runtime.expired(), "last actual artifact/factory/observer release frees the original runtime");
 }
 void query_policy_configuration() {
-    const Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    const LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}};
     const TableDefinition fixed({"complete-a.parquet", "complete-b.parquet"}, schema);
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto application = make_native_read_application(runtime);
@@ -492,9 +492,9 @@ void query_policy_configuration() {
             const auto key = test::query_column(query, 1, "key");
             block.groups.clear();
             if (grouped) block.groups.push_back(key);
-            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-            if (grouped) test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
-            else test::query_outputs(query, {{"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+            if (grouped) test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
+            else test::query_outputs(query, {{"rows", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
             // Compile through the production adapter and actual native RDD binding.
             // These named files must not be opened during planning.
             auto compile = [&] {
@@ -520,7 +520,7 @@ void query_policy_configuration() {
     host.collect(); host.close();
 }
 void optimizer_rule_configuration() {
-    const TableDefinition fixed({"rules.parquet"}, {{1, "key", {TypeKind::BigInt}, false}});
+    const TableDefinition fixed({"rules.parquet"}, {{1, "key", {LogicalTypeId::BigInt}, false}});
     const auto query = test::scan_query_fixture("source", fixed);
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
@@ -562,7 +562,7 @@ void optimizer_rule_configuration() {
     host.collect(); host.close();
 }
 void initial_broadcast_configuration() {
-    const Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    const LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}};
     const TableDefinition fixed({"broadcast-configuration.parquet"}, schema);
     const auto query = test::scan_query_fixture("source", fixed);
     for (const auto count : {1u, 4096u}) {
@@ -793,16 +793,16 @@ void default_pipeline_composition() {
     auto context=NativeSparkContext::create_native_safe(&fixture_call_site,
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication application(runtime,context);
-    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"key",{LogicalTypeId::BigInt},true}};
     TableDefinition fixed({"default-source-must-not-open.parquet"},schema);
     auto query=test::scan_query_fixture("default_source",fixed);
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")}});
     query.native_blocks[0].parent=2;
     NativeQueryBlock outer;outer.parent=0;
     outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::BigInt},true,
+    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true,
         0,0,{},"__lemo_native_subquery",1,{}});
-    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{TypeKind::BigInt},true}};
+    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{LogicalTypeId::BigInt},true}};
     query.native_blocks.push_back(outer);query.native_root=2;
     const auto configuration_for=[](bool disable_cleanup) {
         return [disable_cleanup](e::PlanningOwnerAccess &access) {
@@ -837,18 +837,18 @@ void default_pipeline_composition() {
             const auto key=test::query_column(predicate_query,1,"key");
             if(correlated) {
                 auto outer_key=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                    {TypeKind::BigInt},true,0,0,{},"__lemo_native_outer_ref",1,{key}});
+                    {LogicalTypeId::BigInt},true,0,0,{},"__lemo_native_outer_ref",1,{key}});
                 blocks[0].filter=comparison_expression("=",key,outer_key);
             }
             auto rhs=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                {TypeKind::BigInt},true,0,0,{},"__lemo_native_subquery_column",1,{}});
+                {LogicalTypeId::BigInt},true,0,0,{},"__lemo_native_subquery_column",1,{}});
             root.subqueries={{kind,1,kind==NativeQuerySubqueryKind::Any?comparison_expression("=",key,rhs):Expression{}}};
             Expression marker=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                {TypeKind::Boolean},kind==NativeQuerySubqueryKind::Any,0,0,{},"__lemo_native_subquery",1,{}});
+                {LogicalTypeId::Boolean},kind==NativeQuerySubqueryKind::Any,0,0,{},"__lemo_native_subquery",1,{}});
             if(negate)marker=scalar_expression("not",{marker});
             if(value_position) {
                 root.projections={{"membership",marker}};
-                root.output_schema={{1,"membership",{TypeKind::Boolean},marker->nullable}};
+                root.output_schema={{1,"membership",{LogicalTypeId::Boolean},marker->nullable}};
             } else root.filter=marker;
             blocks.push_back(root);predicate_query.native_root=2;
             // Fixed FinishAnalysis rewrites non-correlated EXISTS to an
@@ -857,7 +857,7 @@ void default_pipeline_composition() {
             for(int count:collected_exists?std::vector<int>{0,1}:std::vector<int>{0}) {
                 ScalarPreparationFixture jobs(runtime,{count},ScalarPreparationFixture::Failure::None,"INTEGER");
                 auto planned=application.compile(predicate_query,{{"default_source",fixed}},conf,configuration,
-                    identity(),session_identity(),[]{},root.output_schema,&jobs);
+                    identity(),session_identity(),[]{},scalar_storage_schema(root.output_schema),&jobs);
                 check(planned.query.validation && planned.query.result_action_factory && planned.output_expr_ids.size()==1 &&
                     jobs.calls==size_t(collected_exists),
                     "default and optional-off IN/NOT IN/EXISTS retain validated artifacts and actual preparation");
@@ -866,11 +866,11 @@ void default_pipeline_composition() {
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
         for (auto kind : {NativeJoinKind::Right, NativeJoinKind::Full}) {
             const TableDefinition join_source({"outer-join-must-not-open.parquet"},
-                {{1,"k",{TypeKind::BigInt},true}});
+                {{1,"k",{LogicalTypeId::BigInt},true}});
             const TableCatalog inputs{{"outer_left",join_source},{"outer_right",join_source}};
             auto join_query = test::join_query_fixture(inputs,"outer_left","outer_right",kind);
             auto planned = application.compile(join_query,inputs,conf,configuration,
-                identity(),session_identity(),[]{},join_query.native_blocks[0].output_schema);
+                identity(),session_identity(),[]{},scalar_storage_schema(join_query.native_blocks[0].output_schema));
             std::function<bool(const NativeTaskFragment &)> qualified;
             qualified = [&](const NativeTaskFragment &fragment) {
                 if (fragment.format_version == (kind == NativeJoinKind::Right ? 92u : 93u))
@@ -887,13 +887,13 @@ void default_pipeline_composition() {
                 "default and optional-off Right/Full SMJ must pass formal RDD-to-EP validation");
         }
         {
-            const TableDefinition source({"full-bnlj-must-not-open.parquet"},{{1,"k",{TypeKind::BigInt},true}});
+            const TableDefinition source({"full-bnlj-must-not-open.parquet"},{{1,"k",{LogicalTypeId::BigInt},true}});
             const TableCatalog inputs{{"full_left",source},{"full_right",source}};
             auto full=test::join_query_fixture(inputs,"full_left","full_right",NativeJoinKind::Full);
             full.native_blocks[0].joins.back().condition=comparison_expression("<",
                 test::query_column(full,1,"k"),test::query_column(full,2,"k"));
             auto planned=application.compile(full,inputs,conf,configuration,identity(),session_identity(),[]{},
-                full.native_blocks[0].output_schema);
+                scalar_storage_schema(full.native_blocks[0].output_schema));
             unsigned numbered=0,matches=0;
             std::function<void(const NativeTaskFragment &)> phases=[&](const NativeTaskFragment &fragment) {
                 if(fragment.format_version==95){++numbered;check(native_task_validation_class(fragment)==106,"numbering Task gate");}
@@ -909,16 +909,16 @@ void default_pipeline_composition() {
                 test::query_column(unsafe,2,"k"));
             bool rejected=false;
             try{(void)application.compile(unsafe,inputs,conf,configuration,identity(),session_identity(),[]{},
-                unsafe.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
+                scalar_storage_schema(unsafe.native_blocks[0].output_schema));}catch(const std::exception &){rejected=true;}
             check(rejected,"Full BNLJ must retain the potentially throwing ON safety gate");
         }
         {
             const TableDefinition source({"aggregate-window-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(bool partitioned:{false,true})for(unsigned profile:{0u,1u,2u}) {
                 auto window=test::basic_aggregate_window_query(source,partitioned,profile);
                 auto planned=application.compile(window,{{"window_source",source}},conf,configuration,
-                    identity(),session_identity(),[]{},window.native_blocks[0].output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(window.native_blocks[0].output_schema));
                 bool native_window=false;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     native_window|=fragment.window;
@@ -932,13 +932,13 @@ void default_pipeline_composition() {
                     "default/optional-off six aggregate windows require formal complete Single/Hash consumers and native nullable/type facts");
                 auto mixed=window;mixed.native_blocks[0].windows[0].end=profile?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
                 auto split=application.compile(mixed,{{"window_source",source}},conf,configuration,
-                    identity(),session_identity(),[]{},mixed.native_blocks[0].output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(mixed.native_blocks[0].output_schema));
                 check(bool(split.query.validation),"mixed frames must use the existing mandatory frame preparation");
                 auto bounded=window;bounded.native_blocks[0].windows[0].start=NativeWindowBoundary::Preceding;
                 bounded.native_blocks[0].windows[0].start_offset=1;
                 auto compile_bounded = [&] {
                     return application.compile(bounded, {{"window_source", source}}, conf, configuration,
-                        identity(), session_identity(), [] {}, bounded.native_blocks[0].output_schema);
+                        identity(), session_identity(), [] {}, scalar_storage_schema(bounded.native_blocks[0].output_schema));
                 };
                 if (bounded.native_blocks[0].windows[0].frame_unit == NativeWindowFrameUnit::Range) {
                     bool refused = false;
@@ -961,7 +961,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"group-a-must-not-open.parquet","group-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(unsigned profile=0;profile<5;++profile)for(bool require_all:{false,true})for(bool grouped_optional_off:{false,true}) {
                 auto grouped=test::grouped_window_query(source,profile);
                 auto selected=sql::internal::SQLConf::create_native_safe();
@@ -970,7 +970,7 @@ void default_pipeline_composition() {
                 if(grouped_optional_off)selected->set_conf_string("spark.sql.optimizer.excludedRules",
                     "org.apache.spark.sql.catalyst.optimizer.CollapseWindow,org.apache.spark.sql.catalyst.optimizer.TransposeWindow");
                 auto planned=application.compile(grouped,{{"window_source",source}},selected,configuration,
-                    identity(),session_identity(),[]{},grouped.native_blocks[0].output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(grouped.native_blocks[0].output_schema));
                 size_t hashes=0;bool composite=false;
                 for(const auto &stage:planned.query.stages) {
                     for(const auto &exchange:stage.exchanges)if(exchange.kind==ExchangeKind::Hash)++hashes;
@@ -1003,7 +1003,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"outer-agg-a-must-not-open.parquet","outer-agg-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(unsigned profile=0;profile<9;++profile)for(bool replace:{false,true})for(bool require_all:{false,true}) {
                 auto query=test::window_aggregate_consumer_query(source,profile);
                 auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
@@ -1015,7 +1015,7 @@ void default_pipeline_composition() {
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
                 };
                 auto planned=application.compile(query,{{"window_aggregate",source}},selected,configured,
-                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
                 size_t hashes=0,partials=0;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     partials+=fragment.partitioning.scope==NativePartitionScope::PartialAggregate;
@@ -1035,7 +1035,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"union-join-a-must-not-open.parquet","union-join-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(bool hash:{false,true}) {
                 const auto selected=[&] {
                     auto result=sql::internal::SQLConf::create_native_safe();
@@ -1059,7 +1059,7 @@ void default_pipeline_composition() {
                     if(profile!=0 && profile!=6 && profile!=7 && profile!=11 && kind!=NativeJoinKind::Inner)continue;
                     const auto query=test::union_join_consumer_query(source,profile,kind);
                     auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
-                        identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                        identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
                     size_t hashes=0,joins=0,restored_joins=0;
                     duckdb::DuckDB database(nullptr);
                     std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
@@ -1116,7 +1116,7 @@ void default_pipeline_composition() {
                     bind_column(2,"r",outer.inputs[1].schema,"w"));
                 try {
                     const auto non_hash=application.compile(invalid,{{"union_bridge",source}},selected(),configured,
-                        identity(),session_identity(),[]{},outer.output_schema);
+                        identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema));
                     std::function<void(const NativeTaskFragment &)> reject_hash=[&](const NativeTaskFragment &fragment) {
                         check(fragment.partitioning.scope!=NativePartitionScope::HashJoin &&
                             fragment.format_version!=65 && fragment.format_version!=72 && fragment.format_version!=76 &&
@@ -1133,13 +1133,13 @@ void default_pipeline_composition() {
                 }
                 const auto valid=test::union_join_consumer_query(source,0,NativeJoinKind::Inner);
                 check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
-                    identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                    identity(),session_identity(),[]{},scalar_storage_schema(valid.native_blocks.back().output_schema)).query.validation!=nullptr,
                     "unqualified HUGEINT Join key must not poison later legal UNION payload compilation");
             }
         }
         {
             const TableDefinition source({"union-window-a-must-not-open.parquet","union-window-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
                 auto result=configuration(access);result.session.preparations.exchange_reuse=false;
                 result.session.preparations.requirements.num_shuffle_partitions=2;
@@ -1156,7 +1156,7 @@ void default_pipeline_composition() {
             for(unsigned profile=0;profile<12;++profile) {
                 const auto query=test::union_window_consumer_query(source,profile);
                 auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
-                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
                 size_t hashes=0,windows=0,wide_arguments=0;
                 duckdb::DuckDB database(nullptr);
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
@@ -1201,15 +1201,15 @@ void default_pipeline_composition() {
             const auto w=bind_column(1,"united",outer.inputs[0].schema,"w");
             for(auto &window:outer.windows)window.partitions={w};
             unsupported([&]{application.compile(invalid,{{"union_bridge",source}},selected(),configured,
-                identity(),session_identity(),[]{},outer.output_schema);});
+                identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema));});
             const auto valid=test::union_window_consumer_query(source,0);
             check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
-                identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                identity(),session_identity(),[]{},scalar_storage_schema(valid.native_blocks.back().output_schema)).query.validation!=nullptr,
                 "refused HUGEINT partition key must not poison legal Window payload consumption");
         }
         {
             const TableDefinition source({"union-aggregate-a-must-not-open.parquet","union-aggregate-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
                 auto result=configuration(access);result.session.preparations.exchange_reuse=false;
                 result.session.preparations.replace_hash_with_sort_aggregate=false;
@@ -1228,7 +1228,7 @@ void default_pipeline_composition() {
             for(unsigned profile=0;profile<11;++profile) {
                 const auto query=test::union_aggregate_consumer_query(source,profile);
                 auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
-                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
                 size_t hashes=0,partials=0;
                 std::vector<duckdb::LogicalType> exported,merged;
                 duckdb::DuckDB database(nullptr);
@@ -1294,19 +1294,19 @@ void default_pipeline_composition() {
                 if(distinct)outer.aggregates[2].distinct=true;
                 else {
                     outer.groups={w};outer.projections[0].expression=w;
-                    outer.output_schema[0].type={TypeKind::Decimal,38,0};
+                    outer.output_schema[0].type={LogicalTypeId::Decimal,38,0};
                 }
                 unsupported([&]{application.compile(query,{{"union_bridge",source}},selected(),configured,
-                    identity(),session_identity(),[]{},outer.output_schema);});
+                    identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema));});
             }
             const auto valid=test::union_aggregate_consumer_query(source,0);
             check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
-                identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                identity(),session_identity(),[]{},scalar_storage_schema(valid.native_blocks.back().output_schema)).query.validation!=nullptr,
                 "refused HUGEINT grouping must not poison subsequent legal payload aggregation");
         }
         {
             const TableDefinition source({"union-bridge-a-must-not-open.parquet","union-bridge-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
                 auto result=configuration(access);result.session.preparations.exchange_reuse=false;
                 result.session.preparations.requirements.num_shuffle_partitions=2;
@@ -1317,7 +1317,7 @@ void default_pipeline_composition() {
                 auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
                 const auto &schema=query.native_blocks[query.native_root-1].output_schema;
                 auto planned=application.compile(query,{{"union_bridge",source}},selected,configured,
-                    identity(),session_identity(),[]{},schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(schema));
                 size_t hashes=0,windows=0;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     windows+=fragment.window;
@@ -1345,7 +1345,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"window-set-a-must-not-open.parquet","window-set-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(bool replace:{false,true})for(bool require_all:{false,true}) {
                 auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
                 selected->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
@@ -1360,7 +1360,7 @@ void default_pipeline_composition() {
                 for(unsigned profile=0;profile<6;++profile) {
                     auto query=test::window_distinct_consumer_query(source,profile);
                     auto planned=application.compile(query,{{"window_set",source}},selected,configured,
-                        identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                        identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
                     size_t hashes=0,inherited=0;std::optional<NativeTaskFragment> certified;
                     std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                         if(fragment.partitioning.scope==NativePartitionScope::PartialGroups && !fragment.output_lineage.empty()) {
@@ -1404,7 +1404,7 @@ void default_pipeline_composition() {
                     if((replace || require_all) && profile>1)continue;
                     auto query=test::window_set_consumer_query(source,kind,profile);
                     auto planned=application.compile(query,{{"window_set",source}},selected,configured,
-                        identity(),session_identity(),[]{},query.native_blocks[2].output_schema);
+                        identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks[2].output_schema));
                     size_t hashes=0,windows=0,replications=0;
                     std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                         windows+=fragment.window;replications+=fragment.format_version==94;
@@ -1425,7 +1425,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"window-join-a-must-not-open.parquet","window-join-b-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)
             for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
                 if(profile>3 && kind!=NativeJoinKind::Inner)continue;
@@ -1454,7 +1454,7 @@ void default_pipeline_composition() {
                 auto planned = [&] {
                     try {
                         return application.compile(query, {{"window_join", source}}, selected, configured,
-                            identity(), session_identity(), [] {}, query.native_blocks.back().output_schema);
+                            identity(), session_identity(), [] {}, scalar_storage_schema(query.native_blocks.back().output_schema));
                     } catch (const std::exception &error) {
                         throw std::runtime_error("Window Join hash=" + std::to_string(hash) +
                             " profile=" + std::to_string(profile) + " kind=" + std::to_string(unsigned(kind)) +
@@ -1508,7 +1508,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"child-a-must-not-open.parquet","child-b-must-not-open.parquet"},
-                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+                {{1,"k",{LogicalTypeId::BigInt},true},{2,"v",{LogicalTypeId::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
                 auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=4;
                 result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
@@ -1516,7 +1516,7 @@ void default_pipeline_composition() {
             for(unsigned shape=0;shape<6;++shape) {
                 auto child=test::window_child_query(source,shape);
                 auto planned=application.compile(child,{{"window_child",source}},conf,configured,
-                    identity(),session_identity(),[]{},child.native_blocks[0].output_schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(child.native_blocks[0].output_schema));
                 bool window=false;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     window|=fragment.window;
@@ -1531,7 +1531,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"terminal-a-must-not-open.parquet","terminal-b-must-not-open.parquet"},
-                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+                {{1,"k",{LogicalTypeId::BigInt},true},{2,"v",{LogicalTypeId::BigInt},true}});
             for(unsigned profile=0;profile<8;++profile) {
                 auto query=test::window_terminal_query(source,profile);
                 NativePlanningOptions policy;
@@ -1547,7 +1547,7 @@ void default_pipeline_composition() {
                 auto planned = [&] {
                     try {
                         return application.compile(query,{{"window_terminal",source}},conf,configured,
-                            identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                            identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
                     } catch (const RangeSamplingRequired &required) {
                         throw std::runtime_error("Window terminal profile=" + std::to_string(profile) +
                             " optional_rules_disabled=" + std::to_string(exclude_optional) + ": " +
@@ -1583,7 +1583,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"bridge-a-must-not-open.parquet","bridge-b-must-not-open.parquet"},
-                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+                {{1,"k",{LogicalTypeId::BigInt},true},{2,"v",{LogicalTypeId::BigInt},true}});
             for(unsigned mode=0;mode<4;++mode)for(bool push_projection:{false,true}) {
                 auto query=test::window_terminal_bridge_query(source,mode);
                 auto selected=sql::internal::SQLConf::create_native_safe();
@@ -1596,7 +1596,7 @@ void default_pipeline_composition() {
                 };
                 RangeMetadataFixture jobs;
                 auto planned=application.compile(query,{{"window_terminal",source}},selected,configured,
-                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema,&jobs);
+                    identity(),session_identity(),[]{},scalar_storage_schema(query.native_blocks[0].output_schema),&jobs);
                 check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==2 &&
                     planned.public_schema.fields[1].data_type==duckdb::LogicalType::DECIMAL(38,0),
                     "Window SUM public bridge must remain legal with full, prefix or empty retained ordering and projection pushdown disabled");
@@ -1604,7 +1604,7 @@ void default_pipeline_composition() {
         }
         {
             const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
-                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+                {{1,"grp",{LogicalTypeId::BigInt},true},{2,"key",{LogicalTypeId::BigInt},true},{3,"value",{LogicalTypeId::BigInt},true}});
             auto window = test::ranked_filter_query(source, 3);
             const auto schema = window.native_blocks[0].output_schema;
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
@@ -1622,7 +1622,7 @@ void default_pipeline_composition() {
                 }
                 if(!excluded.empty())selected_conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
                 auto planned=application.compile(window,{{"window_source",source}},selected_conf,configured,
-                    identity(),session_identity(),[]{},schema);
+                    identity(),session_identity(),[]{},scalar_storage_schema(schema));
                 size_t candidates=0;bool full_window=false;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     if(fragment.format_version==89 || fragment.format_version==97)++candidates;
@@ -1645,7 +1645,7 @@ void default_pipeline_composition() {
             operation.output_schema = left.output_schema;
             set.native_blocks = {left,right,operation}; set.native_root = 3;
             auto planned = application.compile(set, {{"default_source",fixed}}, conf, configuration,
-                identity(),session_identity(),[]{},operation.output_schema);
+                identity(),session_identity(),[]{},scalar_storage_schema(operation.output_schema));
             std::function<bool(const NativeTaskFragment &)> has_replication;
             has_replication = [&](const NativeTaskFragment &fragment) {
                 if (fragment.format_version == 94) return native_task_validation_class(fragment) == 105;
@@ -1666,12 +1666,12 @@ void default_pipeline_composition() {
             if (count==2) {
                 bool failed=false;
                 try { (void)application.compile(query,{{"default_source",fixed}},conf,configuration,
-                    identity(),session_identity(),[]{},outer.output_schema,&jobs); }
+                    identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&jobs); }
                 catch(const ClusterQueryError &error) { failed=true;check(error.sqlstate=="21000","scalar cardinality preserves source SQLSTATE"); }
                 check(failed && jobs.calls==1,"scalar second-row witness must fail after one actual preparation");
             } else {
                 auto result=application.compile(query,{{"default_source",fixed}},conf,configuration,
-                    identity(),session_identity(),[]{},outer.output_schema,&jobs);
+                    identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&jobs);
                 check(result.query.validation && result.query.result_action_factory && jobs.calls==1 &&
                     result.public_schema.fields.size()==1,"default and excluded-rule scalar paths reach validated final artifacts");
             }
@@ -1682,11 +1682,11 @@ void default_pipeline_composition() {
             ScalarPreparationFixture jobs(runtime,{1},failure);
             if (failure==ScalarPreparationFixture::Failure::Cancel)
                 rejects<Cancelled>([&]{application.compile(query,{{"default_source",fixed}},conf,configuration,
-                    identity(),session_identity(),[]{},outer.output_schema,&jobs);});
+                    identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&jobs);});
             else {
                 bool failed=false;
                 try { (void)application.compile(query,{{"default_source",fixed}},conf,configuration,
-                    identity(),session_identity(),[]{},outer.output_schema,&jobs); }
+                    identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&jobs); }
                 catch(const ClusterQueryError &error) { failed=true;check(error.sqlstate=="22012","preparation failure preserves original SQLSTATE"); }
                 check(failed,"preparation execution failure reached caller");
             }
@@ -1703,7 +1703,7 @@ void default_pipeline_composition() {
         nested.native_blocks.push_back(root);nested.native_root=3;
         ScalarPreparationFixture jobs(runtime,{1,1});
         auto result=application.compile(nested,{{"default_source",fixed}},conf,configuration,
-            identity(),session_identity(),[]{},root.output_schema,&jobs);
+            identity(),session_identity(),[]{},scalar_storage_schema(root.output_schema),&jobs);
         check(result.query.validation && jobs.calls==2,"nested scalars use two dependency-ordered preparations");
     };
     auto defaults = std::async(std::launch::async, run_profile, false);
@@ -1716,14 +1716,14 @@ void preparation_result_consumption_contract() {
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     NativeReadPlanningApplication application(runtime,context);
     auto conf=sql::internal::SQLConf::create_native_safe();
-    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"key",{LogicalTypeId::BigInt},true}};
     TableDefinition fixed({"scalar-preparation-must-not-open.parquet"},schema);
     auto query=test::scan_query_fixture("preparation_source",fixed);
     query.native_blocks[0].parent=2;
     NativeQueryBlock outer;outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::BigInt},true,
+    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{LogicalTypeId::BigInt},true,
         0,0,{},"__lemo_native_subquery",1,{}});
-    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{TypeKind::BigInt},true}};
+    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{LogicalTypeId::BigInt},true}};
     query.native_blocks.push_back(outer);query.native_root=2;
     const auto configuration=[](e::PlanningOwnerAccess &access) {
         return NativeReadPlanningConfiguration{{},NativeFixedSplitProvider::make(access,std::tuple<>{},
@@ -1736,7 +1736,7 @@ void preparation_result_consumption_contract() {
         bool cardinality=false;
         try {
             auto result=application.compile(query,{{"preparation_source",fixed}},conf,configuration,
-                identity(),session_identity(),[]{},outer.output_schema,&jobs);
+                identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&jobs);
             check(count<2 && result.query.validation,"scalar preparation must validate empty/one-row result");
         } catch(const ClusterQueryError &error) {
             check(count==2 && error.sqlstate=="21000","scalar preparation changed cardinality error");cardinality=true;
@@ -1753,11 +1753,11 @@ void preparation_result_consumption_contract() {
         }
     } empty;
     auto result=application.compile(query,{{"preparation_source",fixed}},conf,configuration,
-        identity(),session_identity(),[]{},outer.output_schema,&empty);
+        identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&empty);
     check(result.query.validation && empty.calls==1,"sealed empty scalar must not require a result file");
     ScalarPreparationFixture cancelled(runtime,{1},ScalarPreparationFixture::Failure::Cancel);
     rejects<Cancelled>([&]{application.compile(query,{{"preparation_source",fixed}},conf,configuration,
-        identity(),session_identity(),[]{},outer.output_schema,&cancelled);});
+        identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema),&cancelled);});
     check(cancelled.calls==1 && !util::ThreadContext::is_bound(),"cancelled preparation read changed cancellation identity");
 }
 void materialized_cte_execution_contract() {
@@ -1783,7 +1783,7 @@ void materialized_cte_execution_contract() {
                 ++std::get<0>(capture)->value;return p::fixed_source_domain_partitions(domain);
             })};
     };
-    Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::BigInt},true}};
+    LogicalSchema schema{{7,"key",{LogicalTypeId::BigInt},false},{31,"value",{LogicalTypeId::BigInt},true}};
     TableDefinition fixed({"cte-a-must-not-open.parquet","cte-b-must-not-open.parquet","cte-c-must-not-open.parquet"},schema);
     fixed.snapshot=SourceSnapshot{"cte-source",2,"hdfs://metadata-cte.json",13};
     auto query=test::scan_query_fixture("orders",fixed);
@@ -1798,8 +1798,8 @@ void materialized_cte_execution_contract() {
         auto &block=cte_query.native_blocks[0];
         const auto key=test::query_column(cte_query,1,"key");
         block.aggregation=true;block.groups={key};
-        block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-        test::query_outputs(cte_query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+        test::query_outputs(cte_query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
     }
     if(body_kind==2) {
         auto left=query.native_blocks[0];left.parent=3;auto right=left;
@@ -1810,9 +1810,9 @@ void materialized_cte_execution_contract() {
         aggregate.joins={{1,0,0,NativeJoinKind::Inner,{}}};aggregate.join_root=1;
         const auto key=bind_column(1,"u",united.output_schema,"key");
         aggregate.aggregation=true;aggregate.groups={key};
-        aggregate.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-        aggregate.projections={{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}};
-        aggregate.output_schema={{1,"key",{TypeKind::BigInt},false},{2,"rows",{TypeKind::BigInt},false}};
+        aggregate.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+        aggregate.projections={{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}};
+        aggregate.output_schema={{1,"key",{LogicalTypeId::BigInt},false},{2,"rows",{LogicalTypeId::BigInt},false}};
         cte_query.native_blocks={left,right,united,aggregate};cte_query.native_root=4;
     }
     const auto definition_id=cte_query.native_root;
@@ -1825,7 +1825,7 @@ void materialized_cte_execution_contract() {
     const auto right_key=bind_column(2,"b",cte_body.output_schema,"key");
     cte_root.joins[2].condition=comparison_expression("=",left_key,right_key);
     cte_root.projections={{"a",left_key},{"b",right_key}};
-    cte_root.output_schema={{1,"a",{TypeKind::BigInt},false},{2,"b",{TypeKind::BigInt},false}};
+    cte_root.output_schema={{1,"a",{LogicalTypeId::BigInt},false},{2,"b",{LogicalTypeId::BigInt},false}};
     cte_query.native_blocks.at(definition_id-1)=cte_body;cte_query.native_blocks.push_back(cte_root);cte_query.native_root=definition_id+1;
     if(body_kind==3) {
         cte_body.parent=4;
@@ -1847,7 +1847,7 @@ void materialized_cte_execution_contract() {
         };
         std::cerr<<"CTE body="<<body_kind<<" optional_reuse="<<optional_reuse<<'\n';
         const auto planned=application.compile(cte_query,{{"orders",fixed}},conf,cte_configuration,
-            identity(),session_identity(),check_cancelled,cte_query.native_blocks.at(cte_query.native_root-1).output_schema);
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(cte_query.native_blocks.at(cte_query.native_root-1).output_schema));
         check(planned.query.validation && planned.query.stages.size()>=2 && split_count()>before && split_count()<=before+(body_kind==2?2:1),
             "materialized CTE lowers to one actual source producer plus shared Gather with optional reuse on or off");
     }
@@ -1914,7 +1914,7 @@ void materialized_cte_execution_contract() {
         };
         auto ordered=cte_query;
         auto &root=ordered.native_blocks.back();
-        BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+        BoundExpression truth{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false};truth.integer=1;
         const auto cross=std::make_shared<const BoundExpression>(std::move(truth));
         root.joins.back().condition=cross;
         root.inputs.push_back({1,0,"c",schema});
@@ -1925,7 +1925,7 @@ void materialized_cte_execution_contract() {
         root.order={{key,false,true},{left_key,false,true}};
         RangeAdmission jobs;
         rejects<Cancelled>([&] { application.compile(ordered,{{"orders",fixed}},conf,configuration,
-            identity(),session_identity(),check_cancelled,root.output_schema,&jobs); });
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(root.output_schema),&jobs); });
         check(jobs.calls==1,"shared CTE Cartesian Range sampling reaches the existing Job executor");
     }
     if(body_kind==3) {
@@ -1935,7 +1935,7 @@ void materialized_cte_execution_contract() {
             auto configured=configuration(access);configured.session.preparations.exchange_reuse=false;return configured;
         };
         const auto planned=application.compile(unmaterialized,{{"orders",fixed}},conf,independent,
-            identity(),session_identity(),check_cancelled,unmaterialized.native_blocks.back().output_schema);
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(unmaterialized.native_blocks.back().output_schema));
         check(planned.query.validation && split_count()==before+2,
             "unmaterialized Union occurrences remain independent when optional reuse is off");
     }
@@ -1952,36 +1952,36 @@ void mapped_required_read_contract() {
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
     NativeReadPlanningApplication application(runtime, context);
     auto conf = sql::internal::SQLConf::create_native_safe();
-    const Schema schema{{7, "key", {TypeKind::BigInt}, false}};
+    const LogicalSchema schema{{7, "key", {LogicalTypeId::BigInt}, false}};
     TableDefinition mapped({"mapped-source-must-not-open.parquet"}, schema);
     mapped.snapshot = SourceSnapshot{"mapped-source", 2, "hdfs://metadata-2.json", 13};
     auto mapped_query = test::scan_query_fixture("orders", mapped);
     const auto configuration = [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; };
     const auto ordinary_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
-        identity(), session_identity(), [] {}, schema);
+        identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     check(!ordinary_plan.public_schema.fields.front().nullable,
         "an actual non-null source proof must retain its result nullability");
-    mapped.parquet_read_schema = schema;
+    mapped.parquet_read_schema = scalar_storage_schema(schema);
     check(mapped_query.relational->relations.front().definition.parquet_read_schema.empty(),
         "frontend descriptor should not carry the physical Parquet mapping");
     const auto required_key = test::query_column(mapped_query, 1, "key");
     mapped_query.native_blocks.front().filter = std::make_shared<BoundExpression>(BoundExpression{
-        ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
+        ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
     const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
-        identity(), session_identity(), [] {}, schema);
+        identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     bool has_mapped_input = false;
     for (const auto &stage : mapped_plan.query.stages)
         for (const auto &task : stage.tasks)
             for (const auto &input : task.inputs)
-                has_mapped_input |= input.parquet_read_schema == schema;
+                has_mapped_input |= input.parquet_read_schema == mapped.parquet_read_schema;
     check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
         "planning must preserve the IS NULL scan and its required field mapping");
     // The same one-column projection must stop qualifying when the actual
     // mapped read schema is duplicated across enough input files.
     TableDefinition wide = mapped;
     for (uint32_t id = 8; id < 39; ++id)
-        wide.schema.push_back({id, "col_" + std::to_string(id), {TypeKind::BigInt}, true});
-    wide.parquet_read_schema = wide.schema;
+        wide.schema.push_back({id, "col_" + std::to_string(id), {LogicalTypeId::BigInt}, true});
+    wide.parquet_read_schema = scalar_storage_schema(wide.schema);
     auto projection = test::scan_query_fixture("orders", wide);
     auto &block = projection.native_blocks.front();
     block.projections.resize(1);
@@ -1989,11 +1989,11 @@ void mapped_required_read_contract() {
     const auto eligible = [&] {
         auto request_conf = sql::internal::SQLConf::create_native_safe();
         auto result = application.compile(projection, {{"orders", wide}}, request_conf, configuration,
-            identity(), session_identity(), [] {}, block.output_schema);
+            identity(), session_identity(), [] {}, scalar_storage_schema(block.output_schema));
         size_t files = 0;
         for (const auto &task : result.query.stages.at(0).tasks)
             for (const auto &input : task.inputs) {
-                check(input.parquet_read_schema == wide.schema, "full physical mapping required per input");
+                check(input.parquet_read_schema == wide.parquet_read_schema, "full physical mapping required per input");
                 ++files;
             }
         check(files == wide.files.size() && result.query.stages.size() == 1, "all mapped inputs in one stage");
@@ -2004,10 +2004,10 @@ void mapped_required_read_contract() {
         wide.files.emplace_back("mapped-source-" + std::to_string(i) + ".parquet");
     check(!eligible(), "expanded per-file schema must exceed result reuse budget");
     auto incompatible = schema;
-    incompatible.front().type = {TypeKind::Integer};
+    incompatible.front().type = {LogicalTypeId::Integer};
     rejects<ClusterQueryError>([&] {
         application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
-            identity(), session_identity(), [] {}, incompatible);
+            identity(), session_identity(), [] {}, scalar_storage_schema(incompatible));
     });
 }
 void contracts() {
@@ -2044,7 +2044,7 @@ void contracts() {
     NativeReadPlanningApplication application(runtime, context, host, std::move(roots));
     const auto site = native_read_stack_call_site_capture()();
     check(!site.short_form.empty() && !site.long_form.empty(), "actual native stack is captured without a fabricated label");
-    Schema schema{{7,"key",{TypeKind::BigInt},false}, {31,"value",{TypeKind::BigInt},true}};
+    LogicalSchema schema{{7,"key",{LogicalTypeId::BigInt},false}, {31,"value",{LogicalTypeId::BigInt},true}};
     TableDefinition fixed({"entry-must-not-read.parquet"}, schema);
     fixed.snapshot = SourceSnapshot{"entry-source",2,"hdfs://metadata-2.json",13};
     auto query = test::scan_query_fixture("orders", fixed);
@@ -2073,7 +2073,7 @@ void contracts() {
     };
     check(!util::ThreadContext::is_bound(), "foreign request starts unbound");
     auto result = application.compile(query, {{"orders",fixed}}, conf, configuration,
-        identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
+        identity(), session_identity(), check_cancelled, scalar_storage_schema(query.native_blocks[0].output_schema));
     check(bool(result.query.result_action_factory), "actual NativeRead production compile attaches Result action ownership");
     auto copied_query = result.query;
     auto definition = std::move(copied_query).bind_execution("default-read-factory");
@@ -2107,7 +2107,7 @@ void contracts() {
         sql::internal::SQLConf::ExistingScope previous(outside);
         context->set_local_property("entry-parent", "kept");
         auto again = application.compile(query, {{"orders",fixed}}, conf, configuration,
-            identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
+            identity(), session_identity(), check_cancelled, scalar_storage_schema(query.native_blocks[0].output_schema));
         check(again.query.validation && marker.value() == 19 && util::ThreadContext::is_bound() &&
             sql::internal::SQLConf::get() == outside && context->get_local_property("entry-parent") == "kept",
             "existing application/request Context is neither rebound nor cleared by compilation");
@@ -2117,7 +2117,7 @@ void contracts() {
         try {
             check(!util::ThreadContext::is_bound(), "actual foreign std::thread starts unbound");
             auto planned = application.compile(query, {{"orders",fixed}}, conf, configuration,
-                identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
+                identity(), session_identity(), check_cancelled, scalar_storage_schema(query.native_blocks[0].output_schema));
             check(planned.query.validation && !util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
                 "actual foreign request gets scoped bootstrap and restores unbound state");
         } catch (...) { foreign_failure = std::current_exception(); }
@@ -2190,7 +2190,7 @@ void contracts() {
                         [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
                             return p::fixed_source_domain_partitions(domain);
                         })}; },
-                identity(), session_identity(), observe, input.native_blocks[0].output_schema);
+                identity(), session_identity(), observe, scalar_storage_schema(input.native_blocks[0].output_schema));
             check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5 &&
                 observed_request_checks > 0 && observed_execution_checks > 0,
                 "real compilation observes both request identity and captured RDD configuration");
@@ -2252,14 +2252,14 @@ void contracts() {
         auto grouped=query;auto &block=grouped.native_blocks[0];
         const auto value=test::query_column(grouped,1,"value");
         auto key=std::make_shared<BoundExpression>(BoundExpression{
-            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+            ExpressionKind::IsNull,{LogicalTypeId::Boolean},false,0,0,{},{},0,{value}});
         block.aggregation=true;block.groups={key};
-        block.aggregates={{"count_star",{TypeKind::BigInt},{},false,filtered?block.filter:Expression{}}};
-        const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+        block.aggregates={{"count_star",{LogicalTypeId::BigInt},{},false,filtered?block.filter:Expression{}}};
+        const auto count=test::aggregate_reference({LogicalTypeId::BigInt},1,false);
         block.having=comparison_expression(">",count,integer_expression(0));
         test::query_outputs(grouped,{{"null_key",std::make_shared<BoundExpression>(*key)},{"rows",count}});
         auto grouped_result=application.compile(grouped,{{"orders",fixed}},conf,configuration,
-            identity(),session_identity(),check_cancelled,block.output_schema);
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(block.output_schema));
         check(grouped_result.query.validation && grouped_result.query.stages.size()>=2 &&
             grouped_result.public_schema.fields.size()==2 && grouped_result.query.result_action_factory,
             "computed nullable-input grouping, FILTER and HAVING reach validated native aggregate stages");
@@ -2268,13 +2268,13 @@ void contracts() {
         auto grouped=query;auto &block=grouped.native_blocks[0];
         const auto key=test::query_column(grouped,1,"key"),value=test::query_column(grouped,1,"value");
         auto null_key=std::make_shared<BoundExpression>(BoundExpression{
-            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+            ExpressionKind::IsNull,{LogicalTypeId::Boolean},false,0,0,{},{},0,{value}});
         block.aggregation=true;block.groups={null_key};
         block.aggregates.clear();
         std::vector<BoundProjection> outputs{{"null_key",null_key}};
-        const std::vector<std::pair<std::string,DataType>> functions{{"count",{TypeKind::BigInt}},
-            {"sum",{TypeKind::Decimal,38,0}},{"avg",{TypeKind::Double}},
-            {"min",{TypeKind::BigInt}},{"max",{TypeKind::BigInt}}};
+        const std::vector<std::pair<std::string,LogicalType>> functions{{"count",{LogicalTypeId::BigInt}},
+            {"sum",{LogicalTypeId::Decimal,38,0}},{"avg",{LogicalTypeId::Double}},
+            {"min",{LogicalTypeId::BigInt}},{"max",{LogicalTypeId::BigInt}}};
         for (size_t i=0;i<functions.size();++i) {
             const auto &function=functions[i];
             const auto argument=distinct_mode==2 && i%2?key:value;
@@ -2283,7 +2283,7 @@ void contracts() {
         }
         test::query_outputs(grouped,outputs);
         auto planned=application.compile(grouped,{{"orders",fixed}},conf,configuration,
-            identity(),session_identity(),check_cancelled,block.output_schema);
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(block.output_schema));
         check(planned.query.validation && planned.query.stages.size()>=2 && planned.public_schema.fields.size()==6,
             "common aggregates and shared/multiple DISTINCT FILTER domains retain native states and public result types");
     }
@@ -2294,22 +2294,22 @@ void contracts() {
             arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),value);
         block.filter=comparison_expression(">",computed,integer_expression(0));
         if (aggregate) {
-            auto group=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{TypeKind::BigInt},false,
+            auto group=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{LogicalTypeId::BigInt},false,
                 0,0,{},{},0,{value,integer_expression(0)}});
             block.aggregation=true;block.groups={group};
-            block.aggregates={{"count",{TypeKind::BigInt},{computed},false,{}}};
-            const auto rows=test::aggregate_reference({TypeKind::BigInt},1,false);
+            block.aggregates={{"count",{LogicalTypeId::BigInt},{computed},false,{}}};
+            const auto rows=test::aggregate_reference({LogicalTypeId::BigInt},1,false);
             block.having=comparison_expression(">",rows,integer_expression(0));
             test::query_outputs(input,{{"key",group},{"rows",rows}});
         } else {
-            auto condition=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::IsNull,{TypeKind::Boolean},false,
+            auto condition=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::IsNull,{LogicalTypeId::Boolean},false,
                 0,0,{},{},0,{value}});
-            auto branch=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Case,{TypeKind::BigInt},true,
+            auto branch=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Case,{LogicalTypeId::BigInt},true,
                 0,0,{},{},0,{condition,integer_expression(0),computed}});
             test::query_outputs(input,{{"result",branch}});
         }
         auto planned=application.compile(input,{{"orders",fixed}},conf,configuration,
-            identity(),session_identity(),check_cancelled,block.output_schema);
+            identity(),session_identity(),check_cancelled,scalar_storage_schema(block.output_schema));
         check(planned.query.validation && !planned.query.stages.empty() && planned.query.result_action_factory &&
             planned.public_schema.fields.size()==size_t(aggregate?2:1),
             "general arithmetic and conditional/grouped consumers reach the formal native application result");
@@ -2317,7 +2317,7 @@ void contracts() {
     auto distinct = query;
     distinct.native_blocks[0].distinct = true;
     auto distinct_result = application.compile(distinct, {{"orders", fixed}}, conf, configuration,
-        identity(), session_identity(), check_cancelled, distinct.native_blocks[0].output_schema);
+        identity(), session_identity(), check_cancelled, scalar_storage_schema(distinct.native_blocks[0].output_schema));
     check(distinct_result.query.validation && !distinct_result.query.stages.empty(),
         "supported DISTINCT returns a validated native plan");
     unsupported([&] { application.compile(query, {}, conf, configuration,

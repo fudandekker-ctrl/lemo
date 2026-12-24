@@ -17,7 +17,7 @@ protected:
     fs::path root;
     std::shared_ptr<DuckDBInstance> instance;
     std::unique_ptr<DuckDBExecutor> db;
-    const Schema schema{{1,"k",{TypeKind::BigInt},false},{2,"s",{TypeKind::Varchar},true}};
+    const StorageSchema schema{{1,"k",{StorageTypeId::BigInt},false},{2,"s",{StorageTypeId::Varchar},true}};
     void SetUp() override {
         auto pattern=(fs::temp_directory_path()/"lemo-engine-output-XXXXXX").string();
         const auto created=mkdtemp(pattern.data());
@@ -64,7 +64,7 @@ TEST_F(EngineOutput, LoadedParquetSkipsRepeatedLoadAndBindsEachWriterIndependent
 
     DuckDBExecutor sibling(instance);
     const auto paths = files(2);
-    const Schema single{{1, "value", {TypeKind::BigInt}, false}};
+    const StorageSchema single{{1, "value", {StorageTypeId::BigInt}, false}};
     ParquetOutputWriter first(*db, schema, {paths[0]});
     ParquetOutputWriter second(sibling, single, {paths[1]});
     append(first, 3);
@@ -85,7 +85,7 @@ TEST_F(EngineOutput, FinalOutputContainsExactValuesAndClosedReceipt) {
     EXPECT_EQ(result[0].rows,5000u);
     EXPECT_EQ(result[0].bytes,fs::file_size(result[0].file));
     EXPECT_EQ(result[0].sha256,fingerprint_local_file(result[0].file).sha256);
-    ParquetResultStream reader(instance,result[0].file.string(),schema);
+    ParquetResultStream reader(instance,result[0].file.string(),logical_scalar_schema(schema));
     unsigned n=0;
     while(auto row=reader.next()) {ASSERT_EQ(row->size(),2u);
     EXPECT_EQ((*row)[0],std::to_string(n));
@@ -102,7 +102,7 @@ TEST_F(EngineOutput, EmptyOutputRetainsReadableSchema) {
     ASSERT_EQ(output.size(),1u);
     EXPECT_EQ(output[0].rows,0u);
     EXPECT_GT(output[0].bytes,0u);
-    ParquetResultStream reader(instance,output[0].file.string(),schema);
+    ParquetResultStream reader(instance,output[0].file.string(),logical_scalar_schema(schema));
     EXPECT_FALSE(reader.next());
 }
 TEST_F(EngineOutput, MetadataAndRequiredFieldsMustPrecedeWrites) {
@@ -132,7 +132,7 @@ TEST_P(EnginePartitionedOutput, HashRoutingPreservesCompleteBagAcrossNativeBatch
     ASSERT_EQ(result.size(),3u);
     std::set<int64_t> seen;uint64_t total=0;
     for(const auto &part:result) {
-        ParquetResultStream reader(instance,part.file.string(),schema);uint64_t count=0;
+        ParquetResultStream reader(instance,part.file.string(),logical_scalar_schema(schema));uint64_t count=0;
         while(auto row=reader.next()) {ASSERT_TRUE((*row)[0]);auto n=std::stoll(*(*row)[0]);
     EXPECT_TRUE(seen.insert(n).second);
             if(n%7) EXPECT_EQ((*row)[1],"v"+std::to_string(n));else EXPECT_FALSE((*row)[1]);++count;}
@@ -403,7 +403,7 @@ TEST_F(EngineOutput, CompositeHashRoutesEqualKeysTogetherWithoutDroppingDuplicat
     const auto output=writer.finish();
     std::map<int64_t,unsigned> bucket_for_key,counts;
     for(unsigned bucket=0;bucket<output.size();++bucket) {
-        ParquetResultStream reader(instance,output[bucket].file.string(),schema);
+        ParquetResultStream reader(instance,output[bucket].file.string(),logical_scalar_schema(schema));
         while(auto row=reader.next()) {
             const auto key=std::stoll(*(*row)[0]);
             const auto inserted=bucket_for_key.emplace(key,bucket);

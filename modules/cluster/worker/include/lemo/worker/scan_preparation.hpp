@@ -9,7 +9,7 @@ namespace lemo {
 // not a new wire codec or an output selection authority.
 struct PreparedScanKeyDomain {
     uint32_t target_port = 0, target_column = 0, key_column = 0;
-    Schema schema;
+    StorageSchema schema;
     std::vector<std::string> locations;
     bool empty = false;
 };

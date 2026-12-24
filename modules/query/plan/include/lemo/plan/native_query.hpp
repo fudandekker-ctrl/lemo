@@ -18,7 +18,7 @@ enum class NativeWindowFrameUnit { Rows, Range, Groups };
 enum class NativeWindowExclusion { NoOthers, CurrentRow, Group, Ties };
 struct NativeQueryWindow {
     std::string function;
-    DataType type;
+    LogicalType type;
     std::vector<Expression> arguments, partitions;
     std::vector<NativeQueryOrder> order;
     NativeWindowBoundary start = NativeWindowBoundary::UnboundedPreceding;
@@ -32,14 +32,14 @@ struct NativeQueryWindow {
 };
 struct NativeQueryAggregate {
     std::string function;
-    DataType type;
+    LogicalType type;
     std::vector<Expression> arguments;
     bool distinct = false;
     Expression filter;
 };
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct, IntersectDistinct, IntersectAll, ExceptDistinct, ExceptAll };
 struct NativeQueryGenerator {
-    DataType type;
+    LogicalType type;
     Expression start, end, step;
     bool ordinality = false;
 };
@@ -59,7 +59,7 @@ enum class NativeQueryInputKind { Existing, Values, IntegerSeries, RecursiveRefe
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
     std::string alias;
-    Schema schema;
+    LogicalSchema schema;
     NativeQueryInputKind kind = NativeQueryInputKind::Existing;
     std::vector<std::vector<Expression>> rows;
     std::vector<uint32_t> infer_numeric_columns;
@@ -84,7 +84,7 @@ struct NativeQueryBlock {
     std::vector<NativeJoinNode> joins;
     uint32_t join_root = 0;
     std::vector<BoundProjection> projections;
-    Schema output_schema;
+    LogicalSchema output_schema;
     Expression filter, having;
     std::vector<Expression> groups;
     bool aggregation = false, distinct = false, materialized = false;

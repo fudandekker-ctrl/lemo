@@ -48,6 +48,7 @@ extern char **environ;
 using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
+const LogicalSchema logical_x{{1, "x", {LogicalTypeId::BigInt}, true}};
 void check(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -140,13 +141,13 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
-    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};
     const MetadataTable blocked{"local","default","blocked"};
     const MetadataTable peer{"local","default","peer"};
     client.create(peer,"cancel-peer",schema);
     const auto base=client.create(blocked,"cancel-base",schema);
     const MetadataAddColumn add{blocked,"cancel-publisher",base.table_id,base.metadata,
-        base.schema_id,"note",{TypeKind::Varchar}};
+        base.schema_id,"note",{LogicalTypeId::Varchar}};
     auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
     std::vector<std::future<grpc::Status>> observations;
     std::vector<std::future<bool>> peers;
@@ -231,7 +232,7 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     }
     const auto normal=client.begin_read_transaction(blocked,"normal-after-lock-cancel",base.revision,base.table_id,{},true);
     check(normal.table_id==base.table_id && normal.revision==base.revision &&
-        normal.metadata==base.metadata && normal.schema==schema,
+        normal.metadata==base.metadata && normal.schema==logical_x,
         "normal BeginRead changed its fixed-version contract");
     client.commit_read_transaction(blocked,"normal-after-lock-cancel");
     check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"normal read completion retained a pin");
@@ -259,7 +260,7 @@ void metadata_observation_before_io_contract(const fs::path &root) {
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
     const MetadataTable table{"local","default","before_io"};
-    const auto created=client.create(table,"before-io-create",{{1,"x",{TypeKind::BigInt},true}});
+    const auto created=client.create(table,"before-io-create",{{1,"x",{LogicalTypeId::BigInt},true}});
     client.create_catalog("other", "reader-catalog");
     client.create_namespace("other", "default", "reader-namespace");
     const MetadataTable peer{"other", table.ns, table.name};
@@ -347,13 +348,13 @@ void metadata_observation_write_lock_contract(const fs::path &root) {
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
-    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};
     const MetadataTable first{"local","default","writer_target"};
     const MetadataTable second{"local","default","reader_target"};
     client.create(first,"observation-create-first",schema);
     const auto original = client.create(second,"observation-create-second",schema);
     const MetadataAddColumn add{second,"observation-add",original.table_id,original.metadata,
-        original.schema_id,"note",{TypeKind::Varchar}};
+        original.schema_id,"note",{LogicalTypeId::Varchar}};
     const auto current = client.add_nullable_column(add);
     const auto database = root / "catalog.db";
     const auto observations = [&] {
@@ -406,7 +407,7 @@ int external_description_bridge(const fs::path &table,const fs::path &output) {
     std::string identity;std::ifstream(table/"bridge.identity")>>identity;
     std::ofstream out(output);
     out<<"LEMO_HUDI_METADATA 1 "<<std::quoted(identity)<<' '<<std::quoted("version-"+identity)<<'\n';
-    metadata_schema(out,{{1,"x",{TypeKind::BigInt},true}});
+    metadata_schema(out,{{1,"x",{LogicalTypeId::BigInt},true}});
     return out?0:8;
 }
 void external_description_contract(const fs::path &root,const std::string &bridge) {
@@ -526,7 +527,7 @@ void await_description_purge(MetadataClient &client, const std::string &operatio
 
 void await_description_maintenance(MetadataClient &client) {
     const MetadataTable peer{"local", "default", "description_maintenance_peer"};
-    const auto created = client.create(peer, "description-peer-create", {{1, "x", {TypeKind::BigInt}, true}});
+    const auto created = client.create(peer, "description-peer-create", {{1, "x", {LogicalTypeId::BigInt}, true}});
     client.drop_table(peer, "description-peer-drop", created.table_id, created.metadata, "purge");
     // pending_drops is visited in insertion order by the single maintenance
     // thread. This later purge proves it has visited the earlier protected
@@ -545,7 +546,7 @@ void metadata_description_lifetime_contract(const fs::path &root) {
         service.install_rpc(server); server.start();
         MetadataClient client(server.endpoint());
         const MetadataTable table{"local", "default", "description"};
-        const Schema schema{{1, "x", {TypeKind::BigInt}, true}};
+        const LogicalSchema schema{{1, "x", {LogicalTypeId::BigInt}, true}};
         const auto original = client.create(table, "description-create", schema);
         barrier.metadata = original.metadata;
         std::vector<std::future<MetadataTableDescription>> reads;
@@ -560,7 +561,7 @@ void metadata_description_lifetime_contract(const fs::path &root) {
         barrier.wait(2);
         publisher = std::async(std::launch::async, [&] {
             return client.add_nullable_column({table, "description-add", original.table_id,
-                original.metadata, original.schema_id, "note", {TypeKind::Varchar}});
+                original.metadata, original.schema_id, "note", {LogicalTypeId::Varchar}});
         });
         check(publisher.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
               "slow description retained the table publication lock");
@@ -590,7 +591,7 @@ void metadata_description_lifetime_contract(const fs::path &root) {
             const auto result = read.get().table;
             check(result.table_id == original.table_id && result.metadata == original.metadata &&
                   result.revision == original.revision && result.schema_id == original.schema_id &&
-                  result.schema == (kind == 2 ? Schema{} : schema),
+                  result.schema == (kind == 2 ? LogicalSchema{} : logical_x),
                   "description mixed captured version with current table identity or Schema");
         }
         await_description_purge(client, "description-drop");
@@ -610,7 +611,7 @@ void metadata_description_error_contract(const fs::path &root) {
         service.install_rpc(server); server.start();
         MetadataClient client(server.endpoint());
         const MetadataTable table{"local", "default", "description_error"};
-        const auto original = client.create(table, "description-error-create", {{1, "x", {TypeKind::BigInt}, true}});
+        const auto original = client.create(table, "description-error-create", {{1, "x", {LogicalTypeId::BigInt}, true}});
         barrier.metadata = original.metadata;
         auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
         grpc::ClientContext context;
@@ -651,7 +652,7 @@ void metadata_description_expiration_contract(const fs::path &root) {
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
     const MetadataTable table{"local", "default", "description_expire"};
-    const auto original = client.create(table, "description-expire-create", {{1, "x", {TypeKind::BigInt}, true}});
+    const auto original = client.create(table, "description-expire-create", {{1, "x", {LogicalTypeId::BigInt}, true}});
     barrier.metadata = original.metadata;
     std::future<MetadataTableDescription> read;
     DescriptionBarrier::Drain drain{barrier};
@@ -659,7 +660,7 @@ void metadata_description_expiration_contract(const fs::path &root) {
     barrier.wait(1);
     auto head = original;
     for (int i = 0; i < 3; ++i) head = client.add_nullable_column({table, "description-expire-add-" + std::to_string(i),
-        head.table_id, head.metadata, head.schema_id, "added_" + std::to_string(i), {TypeKind::Varchar}});
+        head.table_id, head.metadata, head.schema_id, "added_" + std::to_string(i), {LogicalTypeId::Varchar}});
     client.expire_snapshots(table, "description-expire", head.metadata, 2000000000000, 1, 2);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (client.maintenance_status(table, "description-expire").state != "published") {
@@ -748,11 +749,11 @@ void partition_fixture(const fs::path &root, const MetadataTableInfo &info, cons
     check(sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) == 1, "fixture publication");
     sqlite3_finalize(statement); sqlite3_close(db);
 }
-void check_contract(MetadataClient &client, const MetadataTable &t, const Schema &schema) {
+void check_contract(MetadataClient &client, const MetadataTable &t) {
     const auto value = client.describe_table_v2(t);
     auto io = iceberg::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
     const auto native = unwrap(iceberg::TableMetadataUtil::Read(*io, value.table.metadata));
-    check(value.table.schema == schema && value.source_identity == native->table_uuid &&
+    check(value.table.schema == logical_x && value.source_identity == native->table_uuid &&
           value.definition_version == value.table.metadata, "v2 definition identity");
     check(value.layout.default_spec_id == 0 && value.layout.specs.size() == 1 &&
           value.layout.specs[0].fields.empty(), "v2 unpartitioned layout");
@@ -765,7 +766,7 @@ void check_contract(MetadataClient &client, const MetadataTable &t, const Schema
 // CatalogTests drop modes plus lemo's durable distributed-reader boundary.
 void drop_contract(const fs::path &root) {
     fs::create_directories(root);MetadataTable t{"local","default","replaceable"};
-    Schema schema{{1,"x",{TypeKind::BigInt},true}};MetadataRead original,replacement;
+    LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};MetadataRead original,replacement;
     std::string first_location,first_uuid;
     {
         metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
@@ -773,7 +774,7 @@ void drop_contract(const fs::path &root) {
         original=c.create(t,"drop-create-a",schema);auto info=c.describe_table_v2(t);
         first_location=info.table.location;first_uuid=info.source_identity;
         c.begin_read_transaction(t,"drop-reader-a",0,original.table_id);
-        MetadataWrite pending{t,"drop-pending","drop-query",original.table_id,original.metadata,false,original.schema_id,schema};
+        MetadataWrite pending{t,"drop-pending","drop-query",original.table_id,original.metadata,false,original.schema_id,original.schema};
         c.begin(pending);
         rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
         c.abort(pending);
@@ -830,7 +831,7 @@ void drop_contract(const fs::path &root) {
         }
         check(!fs::exists(original.metadata) && fs::exists(replacement.metadata),"old purge damaged replacement or retained old metadata");
         check(c.begin_read_transaction(t,"drop-reader-b",0,replacement.table_id).metadata==replacement.metadata,"replacement reader was released by old finish");
-        MetadataWrite late{t,"drop-late-write","late-query",original.table_id,original.metadata,false,original.schema_id,schema};
+        MetadataWrite late{t,"drop-late-write","late-query",original.table_id,original.metadata,false,original.schema_id,original.schema};
         rejects(MetadataErrorCode::Conflict,[&]{c.begin(late);});
         c.commit_read_transaction(t,"drop-reader-b");
         check(c.create(t,"drop-create-a",schema).table_id==original.table_id,"deleted JSON broke create receipt");
@@ -850,7 +851,7 @@ void seal_budget_contract(const fs::path &root) {
     server.start();
     MetadataClient client(server.endpoint());
     const MetadataTable table{"local", "default", "seal_budget"};
-    const auto created = client.create(table, "seal-budget-create", {{1, "x", {TypeKind::BigInt}, true}});
+    const auto created = client.create(table, "seal-budget-create", {{1, "x", {LogicalTypeId::BigInt}, true}});
     const MetadataWrite write{table, "seal-budget-write", "query", created.table_id,
                               created.metadata, false, created.schema_id, created.schema};
     client.begin(write);
@@ -908,7 +909,7 @@ void seal_budget_contract(const fs::path &root) {
 }
 // Synthetic collector output. Use real managed heads, pins and file plans.
 NdvEstimate ndv_candidate(const MetadataRead &read, uint64_t value) {
-    return {{read.table_id, read.metadata, "whole-table", read.schema.at(0).id, {TypeKind::BigInt},
+    return {{read.table_id, read.metadata, "whole-table", read.schema.at(0).id, {LogicalTypeId::BigInt},
              "approx_count_distinct", "v2.0.0"}, value};
 }
 void check_ndv(metadata::Service &service, const MetadataRead &read, std::optional<uint64_t> expected) {
@@ -920,7 +921,7 @@ void check_ndv(metadata::Service &service, const MetadataRead &read, std::option
 // Native AddOptionalColumn and non-retryable transaction semantics, over durable RPC receipts.
 void schema_contract(const fs::path &root) {
     fs::create_directories(root);MetadataTable t{"local","default","evolving"};
-    Schema initial{{1,"x",{TypeKind::BigInt},true}};MetadataRead before,after;
+    LogicalSchema initial{{1,"x",{LogicalTypeId::BigInt},true}};MetadataRead before,after;
     MetadataAddColumn add;MetadataWrite old;
     {
         metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
@@ -934,9 +935,9 @@ void schema_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Conflict, [&] {
             service.publish_ndv(snapshot_only, ndv_candidate(held, 0), 0, 0);
         });
-        old={t,"schema-old-writer","schema-query",before.table_id,before.metadata,false,before.schema_id,initial};
+        old={t,"schema-old-writer","schema-query",before.table_id,before.metadata,false,before.schema_id,before.schema};
         c.begin(old);
-        add={t,"schema-add",before.table_id,before.metadata,before.schema_id,"note",{TypeKind::Varchar}};
+        add={t,"schema-add",before.table_id,before.metadata,before.schema_id,"note",{LogicalTypeId::Varchar}};
         std::promise<void> start_descriptions;
         const auto ready = start_descriptions.get_future().share();
         auto describe = [&] {
@@ -955,8 +956,8 @@ void schema_contract(const fs::path &root) {
                   description.revision == expected.revision, "concurrent description mixed table definition versions");
         }
         check(after.table_id==before.table_id && after.metadata!=before.metadata && after.schema_id!=before.schema_id,"Schema update did not publish one new definition");
-        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable &&
-              after.schema[1].name=="note" && after.schema[1].type==DataType{TypeKind::Varchar},"native Schema definition or snapshot changed");
+        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==logical_x[0] && after.schema[1].id>1 && after.schema[1].nullable &&
+              after.schema[1].name=="note" && after.schema[1].type==LogicalType{LogicalTypeId::Varchar},"native Schema definition or snapshot changed");
         check(c.schema_change_status(add)=="committed","Schema receipt missing");
         rejects(MetadataErrorCode::Validation,[&]{c.abort_schema_change(add);});
         check(c.begin_read_transaction(t,"schema-reader",0,before.table_id).schema==held.schema,"existing reader followed current Schema");
@@ -985,11 +986,11 @@ void schema_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Conflict,[&]{c.add_nullable_column(stale);});
         auto duplicate=add;duplicate.operation="schema-duplicate";duplicate.metadata=after.metadata;duplicate.schema_id=after.schema_id;duplicate.name="NOTE";
         rejects(MetadataErrorCode::Validation,[&]{c.add_nullable_column(duplicate);});c.abort_schema_change(duplicate);
-        auto second=duplicate;second.operation="schema-second";second.name="another";second.type={TypeKind::BigInt};
+        auto second=duplicate;second.operation="schema-second";second.name="another";second.type={LogicalTypeId::BigInt};
         auto latest=c.add_nullable_column(second);
         check(latest.schema.size()==3 && latest.schema[0]==after.schema[0] && latest.schema[1]==after.schema[1] &&
               latest.schema.back().id>after.schema.back().id && latest.schema.back().name=="another" &&
-              latest.schema.back().type==DataType{TypeKind::BigInt} && latest.schema.back().nullable,
+              latest.schema.back().type==LogicalType{LogicalTypeId::BigInt} && latest.schema.back().nullable,
               "second Schema addition changed existing columns or its new definition");
         check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).metadata==latest.metadata,"receipt replay reapplied old Schema");
         c.commit_read_transaction(t,"schema-reader");c.commit_read_transaction(t,"schema-fresh");c.commit_read_transaction(t,"schema-historical");
@@ -1021,7 +1022,7 @@ void schema_contract(const fs::path &root) {
     }
 }
 void sql_schema_contract(const fs::path &root) {
-    fs::create_directories(root);MetadataTable table{"local","default","sql_ddl"};Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    fs::create_directories(root);MetadataTable table{"local","default","sql_ddl"};LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};
     wire::SchemaControlRequest q;q.set_principal("admin");q.set_source("sql_ddl");q.set_origin("frontend-a");q.set_mapping("mapping-a");q.set_operation("ddl-before");q.set_column_name("added");q.mutable_column_type()->set_kind(wire::TYPEKIND_BIGINT);
     q.mutable_table()->set_catalog("local");q.mutable_table()->set_ns("default");q.mutable_table()->set_name("sql_ddl");MetadataRead base;
     const auto control=[&](MetadataClient &client,const std::string &action){q.set_action(action);wire::SchemaControlResponse reply;check(reply.ParseFromString(client.schema_control(q.SerializeAsString())),"DDL control codec");return reply;};
@@ -1035,8 +1036,8 @@ void sql_schema_contract(const fs::path &root) {
         q.set_operation("ddl-after");control(c,"prepare");auto committed=control(c,"commit");
         check(committed.items(0).state()=="committed" && committed.items(0).result().schema_size()==2,"SQL DDL did not commit");
         const auto result=protobuf::from_wire(committed.items(0).result());
-        check(result.table_id==base.table_id && result.metadata!=base.metadata && result.schema[0]==schema[0] &&
-              result.schema[1].name=="added" && result.schema[1].type==DataType{TypeKind::BigInt} &&
+        check(result.table_id==base.table_id && result.metadata!=base.metadata && result.schema[0]==logical_x[0] &&
+              result.schema[1].name=="added" && result.schema[1].type==LogicalType{LogicalTypeId::BigInt} &&
               result.schema[1].nullable && c.describe_table(table).schema==result.schema &&
               c.describe_table(table).metadata==result.metadata,"SQL DDL committed the wrong column or head");
         check(control(c,"prepare").items(0).base().metadata()==base.metadata,"DDL prepare replay followed new head");
@@ -1048,7 +1049,7 @@ void sql_schema_contract(const fs::path &root) {
         const auto metadata=c.describe_table(table).metadata;
         check(control(c,"recover").items(0).result().metadata()==metadata && c.describe_table(table).metadata==metadata,"DDL recovery repeated Schema mutation");
         control(c,"ack");check(control(c,"list").items_size()==0,"applied SQL DDL remains pending");
-        Schema wide;for(uint32_t i=0;i<900;++i)wide.push_back({i+1,"c"+std::to_string(i)+std::string(58,'x'),{TypeKind::BigInt},true});
+        LogicalSchema wide;for(uint32_t i=0;i<900;++i)wide.push_back({i+1,"c"+std::to_string(i)+std::string(58,'x'),{LogicalTypeId::BigInt},true});
         MetadataTable large{"local","default","wide"};auto large_base=c.create(large,"wide-create",wide);
         q.mutable_table()->set_name("wide");q.set_table_id(large_base.table_id);q.set_source("wide");q.set_origin("frontend-wide");q.set_column_name("extra");
         std::vector<std::string> admitted;bool limited=false;
@@ -1066,7 +1067,7 @@ void sql_schema_contract(const fs::path &root) {
 void sql_drop_contract(const fs::path &root) {
     fs::create_directories(root);
     MetadataTable table{"local","default","sql_drop"};
-    Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};
     wire::SchemaControlRequest q;
     q.set_drop_table(true);q.set_principal("admin");q.set_source("sql_drop");
     q.set_origin("frontend-drop");q.set_mapping("mapping-drop");q.set_operation("drop-before");
@@ -1144,12 +1145,12 @@ void sql_create_contract(const fs::path &root) {
     multi.set_mapping("map-multi");
     multi.set_action("prepare-partition-spec");
     *multi.mutable_create()->add_columns() =
-        protobuf::to_wire(ColumnField{2, "event_ts", {TypeKind::TimestampTz}, true});
+        protobuf::to_wire(LogicalField{2, "event_ts", {LogicalTypeId::TimestampTz}, true});
     auto *day = multi.mutable_create()->add_partition_fields();
     day->set_source_id(2);
     day->set_day(true);
     *multi.mutable_create()->add_columns() =
-        protobuf::to_wire(ColumnField{3, "region", {TypeKind::Varchar}, true});
+        protobuf::to_wire(LogicalField{3, "region", {LogicalTypeId::Varchar}, true});
     multi.mutable_create()->add_partition_fields()->set_source_id(1);
     multi.mutable_create()->add_partition_fields()->set_source_id(3);
     std::string table_id;
@@ -1194,7 +1195,7 @@ void sql_create_contract(const fs::path &root) {
         const auto committed=control(c,apply);
         check(committed.state()=="committed" && committed.result().table_id()==apply.table_id(),
               "SQL CREATE commit did not publish original identity");
-        const Schema expected_schema{{1,"value",{TypeKind::BigInt},true}};
+        const LogicalSchema expected_schema{{1,"value",{LogicalTypeId::BigInt},true}};
         const auto created=c.describe_table(table);
         check(created.table_id==apply.table_id() && created.metadata==committed.result().metadata() &&
               created.schema==expected_schema && protobuf::from_wire(committed.result()).schema==expected_schema,
@@ -1207,8 +1208,8 @@ void sql_create_contract(const fs::path &root) {
         check(multi_committed.state() == "committed" &&
                 c.describe_table(partitioned).table_id == multi.table_id(),
             "multi-field CREATE could not publish its admitted spec after restart");
-        const Schema expected_partitioned{{1,"value",{TypeKind::BigInt},true},
-            {2,"event_ts",{TypeKind::TimestampTz},true},{3,"region",{TypeKind::Varchar},true}};
+        const LogicalSchema expected_partitioned{{1,"value",{LogicalTypeId::BigInt},true},
+            {2,"event_ts",{LogicalTypeId::TimestampTz},true},{3,"region",{LogicalTypeId::Varchar},true}};
         check(c.describe_table(partitioned).schema==expected_partitioned &&
               protobuf::from_wire(multi_committed.result()).schema==expected_partitioned,
               "multi-field CREATE changed its admitted column definitions");
@@ -1256,7 +1257,7 @@ void full_overwrite_contract(const fs::path &root) {
     MetadataClient client(server.endpoint());
     const MetadataTable table{"local", "overwrite_test", "full_overwrite"};
     client.create_namespace(table.catalog, table.ns, "create-overwrite-namespace");
-    client.create(table, "create-full-overwrite", {{1, "key", {TypeKind::BigInt}, true}});
+    client.create(table, "create-full-overwrite", {{1, "key", {LogicalTypeId::BigInt}, true}});
     const auto prepare = [&](const std::string &operation, bool overwrite, std::optional<int64_t> key) {
         const auto base = client.describe_table(table);
         MetadataWrite write{table, operation, operation, base.table_id, base.metadata,
@@ -1343,7 +1344,7 @@ void partition_overwrite_contract(const fs::path &root) {
         create.mutable_create()->set_namespace_identity(100);
         create.mutable_create()->set_owner_identity(10);
         create.mutable_create()->set_identity_partition_source(1);
-        *create.mutable_create()->add_columns() = protobuf::to_wire(ColumnField{1,"key",{TypeKind::BigInt},true});
+        *create.mutable_create()->add_columns() = protobuf::to_wire(LogicalField{1,"key",{LogicalTypeId::BigInt},true});
         const auto control = [&](const std::string &action) {
             create.set_action(action);
             wire::SchemaControlResponse response;
@@ -1732,7 +1733,7 @@ static void view_rpc_contract(const fs::path &root) {
     const MetadataTable target{"local", "view_defs", "rpc_view"};
     client.create_namespace(target.catalog, target.ns, "create-view-namespace");
     MetadataViewDefinition input{"SELECT 1 AS x", "spark", "spark_catalog", {"view_defs"},
-        {{1, "x", {TypeKind::BigInt}, true}}, {{"comment", "initial"}}};
+        {{1, "x", {LogicalTypeId::BigInt}, true}}, {{"comment", "initial"}}};
     const auto initial = client.commit_view(target, input);
     check(client.load_view(target).document == initial.document, "load view RPC returned a different definition");
     input.sql = "SELECT 2 AS x";
@@ -1805,7 +1806,7 @@ int main(int argc, char **argv) {
             line.find("\"role\":\"metadata\"")!=std::string::npos &&
             line.find("\"message\":")!=std::string::npos,"metadata service error is not a structured event");
         std::string catalog_id, table_id, metadata;
-        Schema schema{{1, "x", {TypeKind::BigInt}, true}};
+        LogicalSchema schema{{1, "x", {LogicalTypeId::BigInt}, true}};
         auto t = resolve_metadata_table("analytics.sales.orders");
         check(resolve_metadata_table("orders").ns == "default", "default namespace");
         check(resolve_metadata_table("sales.orders", "analytics").catalog == "analytics", "default catalog");
@@ -1881,11 +1882,11 @@ int main(int argc, char **argv) {
             check(c.count_data_rewrite_checks({t}) == 0, "acknowledged check still counted");
             check(c.list_data_rewrite_checks("analytics", "sales", "", 1).empty(),
                   "acknowledged rewrite check remained queued");
-            check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
+            check(info.schema == logical_x && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
-            check_contract(c, t, schema);
+            check_contract(c, t);
             const auto version=c.describe_table_version(t,metadata).table;
-            check(version.table_id==table_id && version.metadata==metadata && version.schema==schema &&
+            check(version.table_id==table_id && version.metadata==metadata && version.schema==logical_x &&
                   version.revision==info.revision && version.snapshot==info.snapshot,"fixed version description");
             rejects(MetadataErrorCode::Validation,[&]{c.describe_table_version(t,"");});
             rejects(MetadataErrorCode::NotFound,[&]{c.describe_table_version(t,c.describe_table({"analytics","other","orders"}).metadata);});
@@ -1915,7 +1916,7 @@ int main(int argc, char **argv) {
             rejects(MetadataErrorCode::NotFound,[&] {c.abort_read_transaction(t,"never-acquired");});
             check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"cancel-before-begin allocated a pin");
             auto read = c.begin_read_transaction(t, "read-orders");
-            check(read.transaction_id == "read-orders" && read.table_id == table_id && read.schema == schema,
+            check(read.transaction_id == "read-orders" && read.table_id == table_id && read.schema == logical_x,
                   "read transaction snapshot mismatch");
             check(c.begin_read_transaction(t, "read-orders").metadata == read.metadata,
                   "read transaction replay changed snapshot");
@@ -1955,11 +1956,11 @@ int main(int argc, char **argv) {
             for(const auto &catalog:c.list_catalogs())catalog_names.push_back(catalog.name);
             std::sort(catalog_names.begin(),catalog_names.end());
             check(catalog_names==std::vector<std::string>{"analytics","local"},"catalog listing changed names or multiplicities");
-            const Schema decimal_schema{{7, "amount", {TypeKind::Decimal, 38, 6}, true}};
+            const LogicalSchema decimal_schema{{7, "amount", {LogicalTypeId::Decimal, 38, 6}, true}};
             const MetadataTable decimal_table{"local", "types", "decimal"};
             const auto decimal_read = c.create(decimal_table, "create-decimal", decimal_schema);
             // Fixed Iceberg TableMetadata::Make assigns fresh column IDs from 1.
-            const Schema published_decimal_schema{{1, "amount", {TypeKind::Decimal, 38, 6}, true}};
+            const LogicalSchema published_decimal_schema{{1, "amount", {LogicalTypeId::Decimal, 38, 6}, true}};
             check(decimal_read.schema == published_decimal_schema,
                   "Iceberg fresh field identity changed DECIMAL precision/scale or nullability");
             check(c.describe_table_version(decimal_table, decimal_read.metadata).table.schema == decimal_read.schema,
@@ -2012,8 +2013,8 @@ int main(int argc, char **argv) {
             server.start(); MetadataClient c(server.endpoint());
             check(c.describe_catalog("analytics").id == catalog_id, "restart catalog identity");
             auto info = c.describe_table(t);
-            check(info.table_id == table_id && info.metadata == metadata && info.schema == schema, "restart table identity");
-            check_contract(c, t, schema);
+            check(info.table_id == table_id && info.metadata == metadata && info.schema == logical_x, "restart table identity");
+            check_contract(c, t);
             auto compatibility = c.describe_catalog_v2("analytics");
             check(!compatibility.catalog.managed && compatibility.kind == "internal", "legacy ownership changed");
             check(c.describe_table(t).ownership == "external", "legacy table ownership changed");
@@ -2035,14 +2036,14 @@ int main(int argc, char **argv) {
             server.start();
             MetadataClient c(server.endpoint());
             c.create_namespace("local", "types", "create-types", {});
-            for (const auto kind : {TypeKind::TinyInt, TypeKind::SmallInt, TypeKind::UTinyInt,
-                                    TypeKind::USmallInt, TypeKind::UInteger, TypeKind::UBigInt}) {
-                const DataType logical{kind};
+            for (const auto kind : {LogicalTypeId::TinyInt, LogicalTypeId::SmallInt, LogicalTypeId::UTinyInt,
+                                    LogicalTypeId::USmallInt, LogicalTypeId::UInteger, LogicalTypeId::UBigInt}) {
+                const auto logical = LogicalType{kind};
                 const auto name = "typed_" + std::to_string(static_cast<int>(kind));
                 const MetadataTable typed{"local", "types", name};
-                const Schema columns{{7, "value", logical, true}};
+                const LogicalSchema columns{{7, "value", logical, true}};
                 // Iceberg assigns fresh field IDs when creating a table.
-                const Schema published_columns{{1, "value", logical, true}};
+                const LogicalSchema published_columns{{1, "value", logical, true}};
                 const auto created = c.create(typed, "create-" + name, columns);
                 check(created.schema == published_columns &&
                       c.describe_table(typed).schema == published_columns &&
@@ -2054,9 +2055,9 @@ int main(int argc, char **argv) {
                 await_description_purge(c, "drop-" + name);
             }
             const MetadataTable time_table{"local","types","extended_time"};
-            const auto time_created=c.create(time_table,"create-extended-time",{{1,"key",{TypeKind::Time},true}});
-            const Schema time_storage{{1,"key",{TypeKind::BigInt},true}};
-            check(time_created.schema.front().type.kind==TypeKind::Time && time_created.storage_schema==time_storage,
+            const auto time_created=c.create(time_table,"create-extended-time",{{1,"key",{LogicalTypeId::Time},true}});
+            const StorageSchema time_storage{{1,"key",{StorageTypeId::BigInt},true}};
+            check(time_created.schema.front().type.kind==LogicalTypeId::Time && time_created.storage_schema==time_storage,
                 "managed TIME lost its native microsecond storage description");
             check(c.describe_table_version(time_table,time_created.metadata).table.storage_schema==time_storage,
                 "versioned TIME lost physical Schema");
@@ -2082,13 +2083,13 @@ int main(int argc, char **argv) {
             }
             const auto time_base=c.describe_table(time_table);
             const auto time_added=c.add_nullable_column({time_table,"add-time",time_base.table_id,time_base.metadata,
-                time_base.schema_id,"another_time",{TypeKind::Time}});
-            check(time_added.schema.back().type.kind==TypeKind::Time &&
-                time_added.storage_schema.back().type.kind==TypeKind::BigInt,
+                time_base.schema_id,"another_time",{LogicalTypeId::Time}});
+            check(time_added.schema.back().type.kind==LogicalTypeId::Time &&
+                time_added.storage_schema.back().type.kind==StorageTypeId::BigInt,
                 "TIME schema evolution lost logical or physical type");
             const MetadataTable range_table{"local", "types", "u32_range"};
             const auto range_created = c.create(range_table, "create-u32-range",
-                {{1,"key",{TypeKind::UInteger},true}});
+                {{1,"key",{LogicalTypeId::UInteger},true}});
             for (const auto value : {int64_t{0}, int64_t{4294967295}, int64_t{-1}, int64_t{4294967296}}) {
                 const auto base = c.describe_table(range_table);
                 const auto operation = "range-" + std::to_string(value);

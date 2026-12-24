@@ -86,7 +86,7 @@ private:
 constexpr int64_t input_rows=19003;
 const std::string input_sql="SELECT CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT AS k, "
     "CASE WHEN i%11=0 THEN NULL ELSE repeat('payload-'||i::VARCHAR,12) END AS v FROM range(19003) t(i)";
-const lemo::Schema schema{{1,"key",{},false},{2,"payload",{lemo::TypeKind::Varchar},true}};
+const lemo::StorageSchema schema{{1,"key",{},false},{2,"payload",{lemo::StorageTypeId::Varchar},true}};
 // Explicit external roots only. Native Task closures never own local Borrows.
 struct PlanHandles {
     e::PlanningRoot<const e::SparkPlan> task;

@@ -43,9 +43,9 @@ inline std::optional<int64_t> frozen_integer_value(const Expression &expression)
     }
     if (!value) return {};
     switch (expression->type.kind) {
-    case TypeKind::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
-    case TypeKind::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
-    case TypeKind::BigInt: break;
+    case LogicalTypeId::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
+    case LogicalTypeId::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
+    case LogicalTypeId::BigInt: break;
     default: return {};
     }
     return value;
@@ -95,7 +95,7 @@ private:
     c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr expression_slice(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr parallel_project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
-    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const Schema * = nullptr);
+    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const LogicalSchema * = nullptr);
     c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);

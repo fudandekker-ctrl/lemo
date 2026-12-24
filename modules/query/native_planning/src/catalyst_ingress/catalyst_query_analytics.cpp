@@ -354,8 +354,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool controlled=call.function=="nth_value" || navigation || tile;
         const auto has_narrow_frame_cast=[](auto &&has_cast,const Expression &offset) -> bool {
             if (!offset || offset->kind!=ExpressionKind::Cast || offset->children.size()!=1) return false;
-            if (offset->type.kind!=TypeKind::SmallInt && offset->type.kind!=TypeKind::Integer &&
-                offset->type.kind!=TypeKind::BigInt) return false;
+            if (offset->type.kind!=LogicalTypeId::SmallInt && offset->type.kind!=LogicalTypeId::Integer &&
+                offset->type.kind!=LogicalTypeId::BigInt) return false;
             const auto &child=offset->children[0];
             return (frozen_integer_value(child) && !frozen_integer_value(offset)) || has_cast(has_cast,child);
         };
@@ -778,7 +778,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
             return;
         }
         require(block.aggregation && !marker->children.empty() && marker->children.size()<=31 && !marker->nullable && !marker->relation_id && !marker->column_id &&
-            marker->qualifier.empty() && !marker->integer && marker->type == DataType{TypeKind::Integer},
+            marker->qualifier.empty() && !marker->integer && marker->type == LogicalType{LogicalTypeId::Integer},
             "Catalyst ingress GROUPING requires a grouping expression and PG INTEGER output");
         for (const auto &entry : grouping_outputs_)
             if (same_group_descriptor(marker,entry.first)) return;

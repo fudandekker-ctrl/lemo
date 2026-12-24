@@ -3,7 +3,7 @@
 class StatusRetryService final : public wire::Cluster::Service {
 public:
     enum class Mode { Recover, RemoteFailure, Cancel, Unavailable, SubmitUnknown };
-    StatusRetryService(SourceBinding binding, Schema schema, Mode mode)
+    StatusRetryService(SourceBinding binding, LogicalSchema schema, Mode mode)
         : binding_(std::move(binding)), schema_(std::move(schema)), mode_(mode) {
         grpc::ServerBuilder builder;int port=0;
         builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
@@ -57,7 +57,7 @@ public:
     grpc::Status ReleaseQuery(grpc::ServerContext *,const wire::QueryId *,wire::Ack *out) override {out->set_state("released");return grpc::Status::OK;}
     grpc::Status CloseResult(grpc::ServerContext *,const wire::CloseResultRequest *,wire::Ack *out) override {out->set_state("closed");return grpc::Status::OK;}
 private:
-    SourceBinding binding_;Schema schema_;Mode mode_;Endpoint endpoint_;std::mutex identity_mutex_;std::string id_;std::unique_ptr<grpc::Server> server_;
+    SourceBinding binding_;LogicalSchema schema_;Mode mode_;Endpoint endpoint_;std::mutex identity_mutex_;std::string id_;std::unique_ptr<grpc::Server> server_;
 };
 void verify_status_retry(const NativeQuery &query,const fs::path &file) {
     const auto wire=encode_native_query(query);

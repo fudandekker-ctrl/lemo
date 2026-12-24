@@ -38,7 +38,7 @@ struct TaskInput {
     std::string uri = {}; // Exact immutable S3/HDFS/shared-local file; path empty and bytes zero.
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
-    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
+    StorageSchema parquet_read_schema = {}; // Empty retains strict physical matching.
 };
 struct TaskInputPort {
     uint32_t port = 0;
@@ -48,10 +48,10 @@ enum class OutputLayout { Single, Hash, Range, RoundRobin };
 inline bool partitioned_output(OutputLayout layout) { return layout==OutputLayout::Hash || layout==OutputLayout::Range || layout==OutputLayout::RoundRobin; }
 // Scalar types whose native binary ordering can distinguish different output
 // values. Floating point and encoded containers need a separate tie contract.
-inline bool round_robin_field(const ColumnField &field) {
-    return field.type.kind == TypeKind::Boolean || field.type.kind == TypeKind::TinyInt ||
-        field.type.kind == TypeKind::SmallInt || field.type.kind == TypeKind::Integer ||
-        field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Varchar;
+inline bool round_robin_field(const StorageField &field) {
+    return field.type.kind == StorageTypeId::Boolean || field.type.kind == StorageTypeId::TinyInt ||
+        field.type.kind == StorageTypeId::SmallInt || field.type.kind == StorageTypeId::Integer ||
+        field.type.kind == StorageTypeId::BigInt || field.type.kind == StorageTypeId::Varchar;
 }
 struct TaskOutputPort {
     uint32_t port = 0;
@@ -97,13 +97,13 @@ struct IcebergWritePartitionSpec {
 };
 struct TableOutput {
     uint32_t port = 0;
-    Schema schema;
+    LogicalSchema schema;
     std::string destination; // Managed operation directory; empty only for legacy output.
     uint32_t identity_partition_source = 0;
     std::string upload_registry;
     bool count_matched_rows = false;
     std::optional<IcebergWritePartitionSpec> partition_spec;
-    Schema storage_schema = {}; // Explicit versioned table storage adaptation.
+    StorageSchema storage_schema = {}; // Explicit versioned table storage adaptation.
     bool preserve_input_file = false;
 
     uint32_t partition_source() const {

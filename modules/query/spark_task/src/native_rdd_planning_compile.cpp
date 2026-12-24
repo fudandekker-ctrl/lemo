@@ -86,7 +86,7 @@ bool inherited_aggregate_hash_input(const NativeAggregatePlanningRDD &aggregate)
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort,
+        const std::optional<StorageSchema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort,
         bool prepare_direct_output) {
     for (const auto &input : selection.inputs)
         if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
@@ -791,7 +791,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
 } // namespace native_rdd_compile_detail
 
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     for (const auto &input : selection.inputs)
         if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
 
@@ -840,13 +840,13 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
 }
 
 NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::LocalSort);
 }
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
+        const std::optional<StorageSchema> &storage_schema,NativeRegionLineage lineage) {
     const auto actual=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(rdd.region());
     const auto &phase=rdd.phase_binding();
     require(actual && phase && phase->is_sort_aggregate(),"native aggregate core requires actual SortAggregate phase proof");
@@ -883,12 +883,12 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
 } // namespace native_rdd_compile_detail
 
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     return compile_native_aggregate_core_impl(rdd,storage_schema,NativeRegionLineage::None);
 }
 
 NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     if(e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root))
         return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashShuffle);
     const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
@@ -904,7 +904,7 @@ NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegion
 }
 
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     const auto actual=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(rdd.region());
     const auto &phase=rdd.phase_binding();
     require(actual && phase && phase->is_sort_aggregate() && !phase->output_ordering().empty(),
@@ -935,7 +935,7 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 
-NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &selection, const Schema &storage_schema, bool hash_lineage) {
+NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &selection, const StorageSchema &storage_schema, bool hash_lineage) {
     auto access = e::CurrentAccess::get();
     const auto broadcast = access.cast<const NativeBroadcastJoinPlanningRDD>(selection.root);
     const auto hash = access.cast<const NativeJoinPlanningRDD>(selection.root);
@@ -948,7 +948,7 @@ NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSe
 }
 
 NativeRDDCompiledRegion compile_native_join_output_sort(const NativeBatchPlanningRDD &rdd,
-        const Schema &storage_schema, bool hash_lineage) {
+        const StorageSchema &storage_schema, bool hash_lineage) {
     const auto ordering = rdd.region()->output_ordering();
     require(!ordering.empty(), "output Sort requires its actual ordered Join");
     auto access = e::CurrentAccess::get();

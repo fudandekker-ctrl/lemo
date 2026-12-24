@@ -8,30 +8,30 @@
 #include <algorithm>
 
 namespace lemo {
-bool operator==(const DataType &a, const DataType &b) {
+bool operator==(const StorageType &a, const StorageType &b) {
     return std::tie(a.kind, a.precision, a.scale, a.child_names, a.children) ==
         std::tie(b.kind, b.precision, b.scale, b.child_names, b.children);
 }
-bool operator!=(const DataType &a, const DataType &b) { return !(a == b); }
-DataType widened_integer_type(DataType type) {
+bool operator!=(const StorageType &a, const StorageType &b) { return !(a == b); }
+LogicalType widened_integer_type(LogicalType type) {
     switch(type.kind) {
-    case TypeKind::TinyInt: case TypeKind::UTinyInt: return {TypeKind::SmallInt};
-    case TypeKind::USmallInt: return {TypeKind::Integer};
-    case TypeKind::UInteger: return {TypeKind::BigInt};
-    case TypeKind::UBigInt: return {TypeKind::Decimal,20,0};
+    case LogicalTypeId::TinyInt: case LogicalTypeId::UTinyInt: return {LogicalTypeId::SmallInt};
+    case LogicalTypeId::USmallInt: return {LogicalTypeId::Integer};
+    case LogicalTypeId::UInteger: return {LogicalTypeId::BigInt};
+    case LogicalTypeId::UBigInt: return {LogicalTypeId::Decimal,20,0};
     default: return type;
     }
 }
 namespace {
-void check_storage_tree(const DataType &type, unsigned depth, size_t &nodes) {
+void check_storage_tree(const StorageType &type, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000) throw std::invalid_argument("storage type tree limit");
-    if (type.kind == TypeKind::InternalList) {
+    if (type.kind == StorageTypeId::InternalList) {
         if (type.precision || type.scale || type.children.size() != 1 || !type.child_names.empty())
             throw std::invalid_argument("invalid internal LIST storage");
         check_storage_tree(type.children[0], depth + 1, nodes);
         return;
     }
-    if (type.kind != TypeKind::InternalStruct) {
+    if (type.kind != StorageTypeId::InternalStruct) {
         if (!type.children.empty() || !type.child_names.empty()) throw std::invalid_argument("scalar storage has children");
         return;
     }
@@ -47,14 +47,14 @@ void check_storage_tree(const DataType &type, unsigned depth, size_t &nodes) {
         check_storage_tree(type.children[i], depth + 1, nodes);
     }
 }
-void write_children(std::ostream &out, const DataType &type) {
-    if (type.kind == TypeKind::InternalList) {
+void write_children(std::ostream &out, const StorageType &type) {
+    if (type.kind == StorageTypeId::InternalList) {
         const auto &child = type.children.at(0);
         out << ' ' << unsigned(child.kind) << ' ' << child.precision << ' ' << child.scale;
         write_children(out, child);
         return;
     }
-    if (type.kind != TypeKind::InternalStruct) return;
+    if (type.kind != StorageTypeId::InternalStruct) return;
     out << ' ' << type.children.size();
     for (size_t i = 0; i < type.children.size(); ++i) {
         const auto &child = type.children[i];
@@ -70,46 +70,46 @@ uint32_t storage_number(std::istream &in, uint32_t maximum) {
         throw std::invalid_argument("invalid storage type number");
     return value;
 }
-void read_children(std::istream &in, DataType &type, unsigned depth, size_t &nodes) {
+void read_children(std::istream &in, StorageType &type, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000) throw std::invalid_argument("storage type tree limit");
-    if (type.kind == TypeKind::InternalList) {
-        DataType child;
-        child.kind = static_cast<TypeKind>(storage_number(in, unsigned(TypeKind::InternalList)));
+    if (type.kind == StorageTypeId::InternalList) {
+        StorageType child;
+        child.kind = static_cast<StorageTypeId>(storage_number(in, unsigned(StorageTypeId::InternalList)));
         child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
         read_children(in, child, depth + 1, nodes);
         type.children.push_back(std::move(child));
         return;
     }
-    if (type.kind != TypeKind::InternalStruct) return;
+    if (type.kind != StorageTypeId::InternalStruct) return;
     const auto count = storage_number(in, 10000);
     if (!count || count > 10000 - nodes) throw std::invalid_argument("storage type field limit");
     for (uint32_t i = 0; i < count; ++i) {
         std::string name;
         in >> std::ws;
         if (in.peek() != '"' || !(in >> std::quoted(name))) throw std::invalid_argument("invalid storage field name");
-        DataType child;
-        child.kind = static_cast<TypeKind>(storage_number(in, unsigned(TypeKind::InternalList)));
+        StorageType child;
+        child.kind = static_cast<StorageTypeId>(storage_number(in, unsigned(StorageTypeId::InternalList)));
         child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
         read_children(in, child, depth + 1, nodes);
         type.child_names.push_back(std::move(name)); type.children.push_back(std::move(child));
     }
 }
 }
-bool internal_storage_type(const DataType &type) { return type.kind == TypeKind::InternalStruct || type.kind == TypeKind::InternalList; }
-std::string storage_type_suffix(const DataType &type) {
+bool internal_storage_type(const StorageType &type) { return type.kind == StorageTypeId::InternalStruct || type.kind == StorageTypeId::InternalList; }
+std::string storage_type_suffix(const StorageType &type) {
     size_t nodes = 0; check_storage_tree(type, 0, nodes);
     std::ostringstream out; write_children(out, type); return out.str();
 }
-void read_storage_type_suffix(std::istream &in, DataType &type) {
+void read_storage_type_suffix(std::istream &in, StorageType &type) {
     type.child_names.clear(); type.children.clear();
     size_t nodes = 0; read_children(in, type, 0, nodes);
     nodes = 0; check_storage_tree(type, 0, nodes);
     (void)type_sql(type);
 }
-std::string type_sql(const DataType &type) {
+std::string type_sql(const StorageType &type) {
     size_t nodes = 0; check_storage_tree(type, 0, nodes);
-    if (type.kind == TypeKind::InternalList) return type_sql(type.children.at(0)) + "[]";
-    if (type.kind == TypeKind::InternalStruct) {
+    if (type.kind == StorageTypeId::InternalList) return type_sql(type.children.at(0)) + "[]";
+    if (type.kind == StorageTypeId::InternalStruct) {
         std::string result = "STRUCT(";
         for (size_t i = 0; i < type.children.size(); ++i) {
             if (i) result += ", ";
@@ -117,38 +117,37 @@ std::string type_sql(const DataType &type) {
         }
         return result + ")";
     }
-    if (type.kind == TypeKind::Decimal) {
-        if (type.precision == 0 || type.precision > 38 || type.scale > type.precision)
-            throw std::invalid_argument("invalid DECIMAL precision/scale");
+    return type_sql(logical_scalar_type(type));
+}
+std::string type_sql(const LogicalType &type) {
+    validate_table_scalar(type);
+    if (type.kind == LogicalTypeId::Decimal)
         return "DECIMAL(" + std::to_string(type.precision) + "," + std::to_string(type.scale) + ")";
-    }
-    if (type.precision || type.scale) throw std::invalid_argument("precision/scale on non-DECIMAL type");
     switch (type.kind) {
-    case TypeKind::BigInt: return "BIGINT";
-    case TypeKind::Date: return "DATE";
-    case TypeKind::Uuid: return "UUID";
-    case TypeKind::Blob: return "BLOB";
-    case TypeKind::Timestamp: return "TIMESTAMP";
-    case TypeKind::Time: return "TIME";
-    case TypeKind::TimestampTz: return "TIMESTAMP WITH TIME ZONE";
-    case TypeKind::TinyInt: return "TINYINT";
-    case TypeKind::UTinyInt: return "UTINYINT";
-    case TypeKind::USmallInt: return "USMALLINT";
-    case TypeKind::UInteger: return "UINTEGER";
-    case TypeKind::UBigInt: return "UBIGINT";
-    case TypeKind::Integer: return "INTEGER";
-    case TypeKind::SmallInt: return "SMALLINT";
-    case TypeKind::Double: return "DOUBLE";
-    case TypeKind::Float: return "FLOAT";
-    case TypeKind::Boolean: return "BOOLEAN";
-    case TypeKind::Varchar: return "VARCHAR";
+    case LogicalTypeId::BigInt: return "BIGINT";
+    case LogicalTypeId::Date: return "DATE";
+    case LogicalTypeId::Uuid: return "UUID";
+    case LogicalTypeId::Blob: return "BLOB";
+    case LogicalTypeId::Timestamp: return "TIMESTAMP";
+    case LogicalTypeId::Time: return "TIME";
+    case LogicalTypeId::TimestampTz: return "TIMESTAMP WITH TIME ZONE";
+    case LogicalTypeId::TinyInt: return "TINYINT";
+    case LogicalTypeId::UTinyInt: return "UTINYINT";
+    case LogicalTypeId::USmallInt: return "USMALLINT";
+    case LogicalTypeId::UInteger: return "UINTEGER";
+    case LogicalTypeId::UBigInt: return "UBIGINT";
+    case LogicalTypeId::Integer: return "INTEGER";
+    case LogicalTypeId::SmallInt: return "SMALLINT";
+    case LogicalTypeId::Double: return "DOUBLE";
+    case LogicalTypeId::Float: return "FLOAT";
+    case LogicalTypeId::Boolean: return "BOOLEAN";
+    case LogicalTypeId::Varchar: return "VARCHAR";
     default: throw std::invalid_argument("unsupported type");
     }
 }
-bool operator==(const ColumnField &a, const ColumnField &b) {
-    return a.id == b.id && a.name == b.name && a.type == b.type && a.nullable == b.nullable;
-}
-void validate_storage_schema(const Schema &schema) {
+namespace {
+template <typename Fields>
+void validate_fields(const Fields &schema) {
     if (schema.empty() || schema.size() > 10000) throw std::invalid_argument("invalid schema width");
     std::set<uint32_t> ids;
     std::set<std::string> names;
@@ -159,23 +158,29 @@ void validate_storage_schema(const Schema &schema) {
             throw std::invalid_argument("invalid/duplicate column ID or name");
     }
 }
-void validate_schema(const Schema &schema) {
-    validate_storage_schema(schema);
-    for (const auto &field : schema)
-        if (internal_storage_type(field.type)) throw std::invalid_argument("internal storage is not a public schema type");
-}
-const ColumnField &find_column(const Schema &schema, const std::string &name) {
+template <typename Fields>
+const auto &lookup(const Fields &schema, const std::string &name) {
     for (const auto &column : schema) if (column.name == name) return column;
     throw std::invalid_argument("unknown column " + name);
 }
+}
+void validate_schema(const LogicalSchema &schema) { validate_fields(schema); }
+void validate_storage_schema(const StorageSchema &schema) { validate_fields(schema); }
+void validate_table_storage_schema(const StorageSchema &schema) {
+    for (const auto &field : schema) validate_table_scalar(field.type);
+    validate_fields(schema);
+}
+const LogicalField &find_column(const LogicalSchema &schema, const std::string &name) { return lookup(schema, name); }
+const StorageField &find_column(const StorageSchema &schema, const std::string &name) { return lookup(schema, name); }
 std::string sql_identifier(const std::string &name) {
     if (name.empty() || name.find('\0') != std::string::npos) throw std::invalid_argument("invalid identifier");
     std::string result = "\"";
     for (char c : name) { result += c; if (c == '"') result += c; }
     return result + "\"";
 }
-std::string describe_schema(const Schema &schema) {
-    validate_storage_schema(schema);
+template <typename Fields>
+static std::string describe(const Fields &schema) {
+    validate_fields(schema);
     std::string result;
     for (const auto &column : schema) {
         if (!result.empty()) result += ", ";
@@ -184,4 +189,6 @@ std::string describe_schema(const Schema &schema) {
     }
     return result;
 }
+std::string describe_schema(const LogicalSchema &schema) { return describe(schema); }
+std::string describe_schema(const StorageSchema &schema) { return describe(schema); }
 } // namespace lemo

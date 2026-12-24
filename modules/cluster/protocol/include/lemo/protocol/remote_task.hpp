@@ -103,7 +103,7 @@ struct BroadcastBlock {
 struct BroadcastObject {
     std::string id, version;
     uint32_t port = 0; // Consumer routing only, excluded from identity.
-    Schema schema;
+    StorageSchema schema;
     std::vector<BroadcastBlock> blocks;
     std::vector<BroadcastBlock> empty_blocks; // Selected zero-payload producers, identity/version only.
 };
@@ -120,7 +120,7 @@ struct ScanKeyBlock {
 };
 struct ScanKeyDomain {
     uint32_t target_port = 0, target_column = 0, key_column = 0;
-    Schema schema;
+    StorageSchema schema;
     std::vector<ScanKeyBlock> blocks;
 };
 std::string encode_scan_key_domains(const std::vector<ScanKeyDomain> &);

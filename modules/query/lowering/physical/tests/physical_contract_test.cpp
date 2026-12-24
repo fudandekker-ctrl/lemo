@@ -204,34 +204,34 @@ void native_type_boundaries() {
         "physical values must retain native types");
     static_assert(std::is_same<decltype(p::HashContract::key_types), std::vector<duckdb::LogicalType>>::value,
         "Hash proofs must retain native types");
-    for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
-        if (kind == unsigned(TypeKind::Decimal)) continue;
-        const DataType encoded{static_cast<TypeKind>(kind)};
+    for (unsigned kind = 0; kind <= unsigned(LogicalTypeId::Last); ++kind) {
+        if (kind == unsigned(LogicalTypeId::Decimal)) continue;
+        const LogicalType encoded{static_cast<LogicalTypeId>(kind)};
         check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "scalar type encoding changed");
     }
     for (uint32_t width = 1; width <= 38; ++width) {
         for (uint32_t scale = 0; scale <= width; ++scale) {
-            const DataType encoded{TypeKind::Decimal, width, scale};
+            const LogicalType encoded{LogicalTypeId::Decimal, width, scale};
             check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "decimal encoding lost precision/scale");
         }
     }
-    rejects([] { decode_duckdb_type({TypeKind::BigInt,1,0}); }, "invalid scalar parameters accepted");
-    rejects([] { decode_duckdb_type({TypeKind::Decimal,257,0}); }, "decimal width narrowed before validation");
-    rejects([] { decode_duckdb_type({TypeKind::Decimal,3,4}); }, "decimal scale accepted");
+    rejects([] { decode_duckdb_type({LogicalTypeId::BigInt,1,0}); }, "invalid scalar parameters accepted");
+    rejects([] { decode_duckdb_type({LogicalTypeId::Decimal,257,0}); }, "decimal width narrowed before validation");
+    rejects([] { decode_duckdb_type({LogicalTypeId::Decimal,3,4}); }, "decimal scale accepted");
     rejects([] { encode_duckdb_type(duckdb::LogicalType(duckdb::LogicalType::BIGINT).WithAlias("business_id")); },
         "wire silently discarded a type alias");
     rejects([] { encode_duckdb_type(duckdb::LogicalType::VARCHAR_COLLATION("nocase")); },
         "wire silently discarded collation");
     check(!same_duckdb_types({duckdb::LogicalType::VARCHAR},
         {duckdb::LogicalType::VARCHAR_COLLATION("nocase")}), "native signature ignored collation");
-    const Schema encoded{{7,"amount",{TypeKind::Decimal,18,3},false},
-                         {9,"payload",{TypeKind::Blob},true}};
+    const LogicalSchema encoded{{7,"amount",{LogicalTypeId::Decimal,18,3},false},
+                         {9,"payload",{LogicalTypeId::Blob},true}};
     const auto decoded = decode_duckdb_schema(encoded);
     check(encode_duckdb_schema(decoded) == encoded, "schema encoding lost field identity or nullability");
     const auto list_type = duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT);
     const p::Columns list_columns{{p::ValueId(1), "native_list", list_type, true, p::ValueRole::Business, {}}};
     const auto list_wire = p::physical_wire_schema(list_columns);
-    check(list_wire.size() == 1 && list_wire.front().type.kind == TypeKind::InternalList &&
+    check(list_wire.size() == 1 && list_wire.front().type.kind == StorageTypeId::InternalList &&
           decode_duckdb_schema(list_wire).front().type.EqualsIncludingCollation(list_type) &&
           list_wire.front().nullable, "materialized LIST lost its exact nested type or nullability");
     for (const auto &type : {duckdb::LogicalType(duckdb::LogicalType::HUGEINT),
@@ -525,7 +525,7 @@ void union_contract() {
         auto &field = plan.stages.back().native_fragment->sources[0].schema[0];
         if (mismatch==0) field.id=2;
         if (mismatch==1) field.name="another_field";
-        if (mismatch==2) field.type={TypeKind::Double};
+        if (mismatch==2) field.type={StorageTypeId::Double};
         if (mismatch==3) field.nullable=false;
         rejects([&]{validate_plan(plan);},"Union relaxed an incompatible Schema contract");
     }
@@ -785,8 +785,8 @@ void mapped_columns_contract() {
                 const auto &input=request.inputs.at(0);
                 check(input.schema.size()==3 && input.source_columns.size()==3 && input.columns.size()==2,
                     "consumer projection replaced the full producer file Schema");
-                check(input.schema[0].type.kind==TypeKind::BigInt && input.schema[1].type.kind==TypeKind::Varchar &&
-                    input.schema[2].type.kind==TypeKind::Double,
+                check(input.schema[0].type.kind==StorageTypeId::BigInt && input.schema[1].type.kind==StorageTypeId::Varchar &&
+                    input.schema[2].type.kind==StorageTypeId::Double,
                     "mapped input changed producer file column order");
                 check(input.bindings.size()==2 && input.bindings[0].source_ordinal==2 &&
                     input.bindings[0].target_ordinal==0 && input.bindings[1].source_ordinal==0 &&
@@ -798,12 +798,12 @@ void mapped_columns_contract() {
                 check(request.public_result && request.output_schema.size()==width && request.result_bindings.size()==width,
                     "public result subset/permutation was not carried to encoding");
                 check(request.result_bindings[0].source_ordinal==1 && request.result_bindings[0].target_ordinal==0 &&
-                    request.output_schema[0].type.kind==TypeKind::BigInt && request.output_schema[0].nullable &&
+                    request.output_schema[0].type.kind==StorageTypeId::BigInt && request.output_schema[0].nullable &&
                     request.output_schema[0].name=="public_number",
                     "public first slot did not select and safely widen its internal source");
                 if (!public_subset)
                     check(request.result_bindings[1].source_ordinal==0 && request.result_bindings[1].target_ordinal==1 &&
-                        request.output_schema[1].type.kind==TypeKind::Double && !request.output_schema[1].nullable &&
+                        request.output_schema[1].type.kind==StorageTypeId::Double && !request.output_schema[1].nullable &&
                         request.output_schema[1].name=="public_measure",
                         "public result permutation changed its second source contract");
             }
@@ -1433,7 +1433,7 @@ void expand_row_witness_contract() {
     valid.validate({});
     const auto schema=p::physical_wire_schema(valid.outputs().front().columns);
     const auto requirements=valid.required_inputs();
-    check(schema.size()==1 && schema.front().type==DataType{TypeKind::BigInt} && !schema.front().nullable &&
+    check(schema.size()==1 && schema.front().type==StorageType{StorageTypeId::BigInt} && !schema.front().nullable &&
         requirements.size()==1 && requirements.front().distribution.kind==p::DistributionKind::Any,
         "Expand private row witness changed its schema or required a complete seed domain");
     auto business=description;business.outputs.front().columns.front().role=p::ValueRole::Business;

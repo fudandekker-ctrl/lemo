@@ -523,7 +523,7 @@ void bad_external_contract(Borrow<e::SQLPlanningRDD> wrapper) {
     p::FragmentRequest request;request.identity=identity;request.session=session;request.kind=p::PhysicalNodeKind::PartitionLocal;
     request.node=node;request.selected_node=std::make_shared<p::PartitionLocalNode>(node,spec);request.output_schema=compiled.computation->fragment().output_schema;
     p::FragmentInput external;external.port=0;external.producer=input.producer;external.columns=inputs;external.source_columns=inputs;
-    external.bindings=input.bindings;external.schema=root->source_rdd()->input()->definition().schema;request.inputs={external};
+    external.bindings=input.bindings;external.schema=root->source_rdd()->source_schema();request.inputs={external};
     auto check_bad=[&](p::FragmentRequest selected,const std::string &expected,bool called) {
         pc::PhysicalComputationPlan graph;graph.identity=identity;graph.session=session;graph.execution.result_stage=1;
         pc::PhysicalComputation body;body.id=1;body.request=std::move(selected);pc::ComputationPartition task;task.id=0;
@@ -1717,7 +1717,7 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
             changed = selection; changed.inputs[0].storage_schema = prepare_native_rdd_output_schema(*source);
             check(!NativeRDDCompilationReuseScope::find_compilation(changed, compiled.output_layout->storage_schema(), found),
                 "fixed reuse ignored an independent storage declaration");
-            Schema direct;
+            StorageSchema direct;
             for (const auto &attribute : root->region()->output()) {
                 const auto id = uint32_t(direct.size() + 1);
                 direct.push_back({id, "__native_rdd_slot_" + std::to_string(id),
@@ -1791,7 +1791,7 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
     }));
     auto query=make<e::QueryExecution>(session,session->read(fixed));auto wrapper=cast<e::SQLPlanningRDD>(query->to_rdd());
     auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
-    const Schema pg_schema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}};
+    const StorageSchema pg_schema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}};
     auto ambient=std::make_shared<sql::internal::SQLConf>();ambient->set_conf_string("spark.sql.optimizer.maxIterations","7");
     sql::internal::SQLConf::ExistingScope wrong_conf(ambient);
     check(session->trace()->compilations==0,"planning must remain uncompiled before native export");
@@ -1825,7 +1825,7 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
         "actual Worker execution changed fixed rowgroup coverage, NULLs or duplicate occurrences"});
     checks.push_back({compiled,directory.path/"replay",expected,0,"Worker replay changed selected source input or re-split it"});
     check(session->splits()->value==1,"Worker replay must consume the original fixed source selection");
-    auto bad=pg_schema;bad[0].type={TypeKind::Varchar};
+    auto bad=pg_schema;bad[0].type={StorageTypeId::Varchar};
     rejects([&]{lower_native_rdd_execution(wrapper,{p::PlanId(82),0},p::SessionId(83),bad);},"type/nullability");
     bad=pg_schema;bad[0].nullable=false;
     rejects([&]{lower_native_rdd_execution(wrapper,{p::PlanId(82),0},p::SessionId(83),bad);},"type/nullability");

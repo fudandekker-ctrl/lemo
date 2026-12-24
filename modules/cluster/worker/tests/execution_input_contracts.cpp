@@ -10,11 +10,11 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
     // Native source registrations are immutable for this connection. Keep this
     // contract group isolated while reusing its connection across failures.
     DuckDBExecutor executor((directory/"fan-in-spill").string());
-    const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
+    const StorageSchema schema{{1,"k",{},false},{2,"s",{StorageTypeId::Varchar},true}};
     const auto source=directory/"fan-in.parquet",empty=directory/"fan-in-empty.parquet";
     executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET, FIELD_IDS {k:1,s:2})");
     executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET, FIELD_IDS {k:1,s:2})");
-    const TableDefinition fixed({source},schema);
+    const TableDefinition fixed({source},logical_scalar_schema(schema));
     const auto bound=test::scan_query_fixture("fan_in",fixed);
     auto fragment=test::fixed_task_fragment(bound,{{"fan_in",fixed}});
     const auto bind_input=[](NativeTaskFragment fragment,NativeFileInput input) {
@@ -140,10 +140,10 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
             "input rejection damaged a subsequent valid native binding");
     }
     // Real columns with virtual-column names remain ordinary whole-file data.
-    const Schema auxiliary{{1,"file_row_number",{},false},{2,"filename",{TypeKind::Varchar},true}};
+    const StorageSchema auxiliary{{1,"file_row_number",{},false},{2,"filename",{StorageTypeId::Varchar},true}};
     const auto collision=directory/"auxiliary-names.parquet";
     executor.query("COPY (SELECT 42::BIGINT file_row_number,NULL::VARCHAR filename) TO "+sql_string(collision.string())+" (FORMAT PARQUET)");
-    const TableDefinition named_source({collision},auxiliary);
+    const TableDefinition named_source({collision},logical_scalar_schema(auxiliary));
     auto named_query=test::scan_query_fixture("fan_in_auxiliary",named_source);
     named_query.relational->relations[0].id=2;
     named_query.native_blocks[0].inputs[0].source=2;
@@ -173,11 +173,11 @@ void native_input_contract(const std::filesystem::path &directory) {
         const auto right_file = (directory / "right.parquet").string();
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(3),(NULL)) t(k)) TO " + sql_string(right_file) + " (FORMAT PARQUET)");
-        const Schema schema{{17, "k", {}, true}};
+        const StorageSchema schema{{17, "k", {}, true}};
         {
             DuckDBExecutor range_executor(instance);
-            const TableDefinition source({left_file},schema);
-            auto query=test::scan_query_fixture("range_contract",source);query.native_blocks.front().output_schema=schema;
+            const TableDefinition source({left_file},logical_scalar_schema(schema));
+            auto query=test::scan_query_fixture("range_contract",source);query.native_blocks.front().output_schema=logical_scalar_schema(schema);
             const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
                 test::fixed_task_fragment(query,{{"range_contract",source}})));
             require(fragment.sources.size()==1,"range contract lost its single scan dependency");

@@ -14,8 +14,8 @@ TEST(NdvMaintenance, DemandOrderDeduplicatesAndSkipsIneligibleOrOccupiedFields) 
     MetadataRead read;
     read.selected_file_rows = 2;
     read.files = {"same", "same"};
-    read.schema = {{1, "low", {TypeKind::BigInt}, true}, {2, "text", {TypeKind::Varchar}, true},
-                   {3, "high", {TypeKind::BigInt}, true}, {4, "next", {TypeKind::BigInt}, true}};
+    read.schema = {{1, "low", {LogicalTypeId::BigInt}, true}, {2, "text", {LogicalTypeId::Varchar}, true},
+                   {3, "high", {LogicalTypeId::BigInt}, true}, {4, "next", {LogicalTypeId::BigInt}, true}};
     NdvPolicy policy{true, 2, 2, {2, 99, 3, 3, 4}, {3, 1}};
     std::vector<uint32_t> seen;
     auto choose = [&](uint32_t missing) {
@@ -41,7 +41,7 @@ TEST(NdvMaintenance, DemandOrderDeduplicatesAndSkipsIneligibleOrOccupiedFields) 
 TEST(NdvMaintenance, CheapRejectionsAvoidProbesAndCancellationDiscardsDecision) {
     using namespace lemo::metadata;
     MetadataRead read;
-    read.schema = {{1, "key", {TypeKind::BigInt}, true}};
+    read.schema = {{1, "key", {LogicalTypeId::BigInt}, true}};
     read.files = {"same", "same"};
     NdvPolicy policy;
     policy.key_fields = {1};
@@ -288,31 +288,31 @@ TEST(MetadataAlgorithmsUnit, CommandPropertiesAndPublicSchemaHaveIndependentVali
     command.properties.clear(); for (int i = 0; i < 1001; ++i) command.properties["key" + std::to_string(i)] = "value";
     EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
     command.properties.clear(); command.action = "create"; EXPECT_THROW(algorithm::validate_command(command), std::invalid_argument);
-    command.schema = {{9, "id", {TypeKind::BigInt}, false}}; EXPECT_NO_THROW(algorithm::validate_command(command));
+    command.schema = {{9, "id", {LogicalTypeId::BigInt}, false}}; EXPECT_NO_THROW(algorithm::validate_command(command));
     command.schema.push_back(command.schema[0]); EXPECT_THROW(algorithm::validate_command(command), std::invalid_argument);
 }
 TEST(MetadataAlgorithmsUnit, PublicTypesMapToNamedIcebergTypesAndRetainSchemaCoordinates) {
-    const std::vector<std::pair<DataType, iceberg::TypeId>> kinds{
-        {{TypeKind::BigInt}, iceberg::TypeId::kLong}, {{TypeKind::Integer}, iceberg::TypeId::kInt},
-        {{TypeKind::Boolean}, iceberg::TypeId::kBoolean}, {{TypeKind::Varchar}, iceberg::TypeId::kString},
-        {{TypeKind::Date}, iceberg::TypeId::kDate}, {{TypeKind::Float}, iceberg::TypeId::kFloat},
-        {{TypeKind::Double}, iceberg::TypeId::kDouble}, {{TypeKind::Blob}, iceberg::TypeId::kBinary},
-        {{TypeKind::Timestamp}, iceberg::TypeId::kTimestamp}, {{TypeKind::TimestampTz}, iceberg::TypeId::kTimestampTz},
-        {{TypeKind::Time}, iceberg::TypeId::kTime}, {{TypeKind::Uuid}, iceberg::TypeId::kUuid}, {{TypeKind::Decimal, 18, 3}, iceberg::TypeId::kDecimal}};
+    const std::vector<std::pair<LogicalType, iceberg::TypeId>> kinds{
+        {{LogicalTypeId::BigInt}, iceberg::TypeId::kLong}, {{LogicalTypeId::Integer}, iceberg::TypeId::kInt},
+        {{LogicalTypeId::Boolean}, iceberg::TypeId::kBoolean}, {{LogicalTypeId::Varchar}, iceberg::TypeId::kString},
+        {{LogicalTypeId::Date}, iceberg::TypeId::kDate}, {{LogicalTypeId::Float}, iceberg::TypeId::kFloat},
+        {{LogicalTypeId::Double}, iceberg::TypeId::kDouble}, {{LogicalTypeId::Blob}, iceberg::TypeId::kBinary},
+        {{LogicalTypeId::Timestamp}, iceberg::TypeId::kTimestamp}, {{LogicalTypeId::TimestampTz}, iceberg::TypeId::kTimestampTz},
+        {{LogicalTypeId::Time}, iceberg::TypeId::kTime}, {{LogicalTypeId::Uuid}, iceberg::TypeId::kUuid}, {{LogicalTypeId::Decimal, 18, 3}, iceberg::TypeId::kDecimal}};
     for (const auto &entry : kinds) {
         const auto type = algorithm::ice_type(entry.first); ASSERT_TRUE(type);
         EXPECT_EQ(type->type_id(), entry.second);
     }
-    const auto decimal = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::Decimal, 18, 3}));
+    const auto decimal = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({LogicalTypeId::Decimal, 18, 3}));
     ASSERT_TRUE(decimal); EXPECT_EQ(decimal->precision(), 18); EXPECT_EQ(decimal->scale(), 3);
-    for (auto kind : {TypeKind::TinyInt, TypeKind::UTinyInt, TypeKind::SmallInt, TypeKind::USmallInt})
+    for (auto kind : {LogicalTypeId::TinyInt, LogicalTypeId::UTinyInt, LogicalTypeId::SmallInt, LogicalTypeId::USmallInt})
         EXPECT_EQ(algorithm::ice_type({kind})->type_id(), iceberg::TypeId::kInt);
-    EXPECT_EQ(algorithm::ice_type({TypeKind::UInteger})->type_id(), iceberg::TypeId::kLong);
-    const auto unsigned_wide = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::UBigInt}));
+    EXPECT_EQ(algorithm::ice_type({LogicalTypeId::UInteger})->type_id(), iceberg::TypeId::kLong);
+    const auto unsigned_wide = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({LogicalTypeId::UBigInt}));
     ASSERT_TRUE(unsigned_wide); EXPECT_EQ(unsigned_wide->precision(), 20); EXPECT_EQ(unsigned_wide->scale(), 0);
-    EXPECT_THROW(algorithm::ice_type({TypeKind::InternalList}), MetadataError);
-    EXPECT_THROW(algorithm::ice_type({TypeKind::InternalStruct}), MetadataError);
-    const auto schema = algorithm::ice_schema({{9, "id", {TypeKind::BigInt}, false}, {2, "name", {TypeKind::Varchar}, true}});
+    EXPECT_THROW(algorithm::ice_type({static_cast<LogicalTypeId>(20)}), MetadataError);
+    EXPECT_THROW(algorithm::ice_type({static_cast<LogicalTypeId>(19)}), MetadataError);
+    const auto schema = algorithm::ice_schema({{9, "id", {LogicalTypeId::BigInt}, false}, {2, "name", {LogicalTypeId::Varchar}, true}});
     ASSERT_TRUE(schema); ASSERT_EQ(schema->fields().size(), 2u); EXPECT_EQ(schema->fields()[0].field_id(), 9); EXPECT_EQ(schema->fields()[0].name(), "id"); EXPECT_FALSE(schema->fields()[0].optional()); EXPECT_EQ(schema->fields()[1].field_id(), 2); EXPECT_TRUE(schema->fields()[1].optional());
 }
 TEST(MetadataAlgorithmsUnit, SealSummariesUseIndependentMarkersAndRejectMalformedOrTrailingContent) {
@@ -345,7 +345,7 @@ TEST(MetadataAlgorithmsUnit, RewritePartitionEqualityKeepsNullAndEmptyAndDiffere
     file.partition_spec_id = 1; EXPECT_FALSE(algorithm::rewrite_partition_matches(file, *iceberg::PartitionSpec::Unpartitioned(), {}));
 }
 TEST(MetadataAlgorithmsUnit, TypedOverwriteLiteralsKeepNullAndLittleEndianIntegerAndRejectWrongWidth) {
-    MetadataWrite write; write.schema = {{9, "id", {TypeKind::Integer}, true}};
+    MetadataWrite write; write.schema = {{9, "id", {LogicalTypeId::Integer}, true}};
     const std::string bytes("\x2a\0\0\0", 4); write.overwrite_values = MetadataPartitionValues{9, {bytes, std::nullopt}};
     const auto result = algorithm::typed_overwrite_literals(write, false); ASSERT_EQ(result.size(), 2u); EXPECT_TRUE(result[0].IsNull()); EXPECT_EQ(std::get<int32_t>(result[1].value()), 42);
     write.overwrite_values->values = {std::string(3, '\0')}; EXPECT_THROW(algorithm::typed_overwrite_literals(write, false), MetadataError);
@@ -361,7 +361,7 @@ TEST(MetadataAlgorithmsUnit, SelectedOverwriteFileMustStayInsideTypedScopeExcept
 class MetadataAlgorithmsFiles : public lemo::test::CatalogSqliteFixture {
 protected:
     MetadataFile file;
-    Schema schema{{9, "id", {TypeKind::BigInt}, false}};
+    LogicalSchema schema{{9, "id", {LogicalTypeId::BigInt}, false}};
     void parquet(bool nullable = false, bool with_null = false, int field_id = 9) {
         const auto path = root / "file.parquet"; arrow::Int64Builder builder;
         if (!builder.Append(1).ok() || !(with_null ? builder.AppendNull() : builder.Append(2)).ok()) throw std::runtime_error("fixture array append");
@@ -416,6 +416,16 @@ TEST_F(MetadataAlgorithmsFiles, LocalParquetValidationBindsFingerprintRowsStable
     parquet(); const auto result = algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned());
     ASSERT_TRUE(result);
     EXPECT_EQ(result->record_count, 2); EXPECT_EQ(result->file_size_in_bytes, static_cast<int64_t>(file.bytes)); EXPECT_EQ(result->value_counts.at(9), 2); EXPECT_EQ(result->null_value_counts.at(9), 0);
+    StorageSchema layout{{9, "id", {StorageTypeId::BigInt}, false}};
+    const auto verify_layout = [&] {
+        return algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned(),
+                                           {}, nullptr, nullptr, &layout);
+    };
+    EXPECT_NO_THROW(verify_layout());
+    layout[0].id = 10;
+    EXPECT_THROW(verify_layout(), std::runtime_error);
+    layout.clear();
+    EXPECT_THROW(verify_layout(), std::runtime_error);
     auto bad = file; bad.sha256.assign(64, 'b'); EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
     bad = file; bad.rows = 3; EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
 }

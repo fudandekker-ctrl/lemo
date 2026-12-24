@@ -677,12 +677,12 @@ NativeWindowPlanningRDD::GCArgs NativeWindowPlanningRDD::prepare(execution::Plan
         roles.serializer=std::shared_ptr<serializer::Serializer>{};
         roles.shuffle_writer_processor=std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
         auto dependency=NativeBatchShuffleDependency::create(count,std::make_shared<rdd::ConstantPartitioner>(),roles);
-        const DataType bigint{TypeKind::BigInt};
-        Schema counts{{1,"__rank_partition",bigint,false},{2,"__rank_rows",bigint,false},{3,"__rank_groups",bigint,false}};
+        const StorageType bigint{StorageTypeId::BigInt};
+        StorageSchema counts{{1,"__rank_partition",bigint,false},{2,"__rank_rows",bigint,false},{3,"__rank_groups",bigint,false}};
         const auto gather=std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(count,std::move(dependency),
             services.get(),std::move(counts)));
         const auto prefix=std::shared_ptr<NativeWindowRDD>(new NativeWindowRDD(gather,services.get()));
-        Schema metadata{{1,"__rank_partition",bigint,false},{2,"__rank_before_rows",bigint,false},
+        StorageSchema metadata{{1,"__rank_partition",bigint,false},{2,"__rank_before_rows",bigint,false},
             {3,"__rank_before_groups",bigint,false},{4,"__rank_total",bigint,false}};
         const auto apply=std::shared_ptr<NativeBroadcastJoinRDD>(new NativeBroadcastJoinRDD(local,
             NativeBroadcastBuild(prefix,std::move(metadata)),services.get()));
@@ -756,17 +756,17 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
     auto core = std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(services.context(), services.get(),
         std::move(native_parts), std::move(mapping)));
     return {prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core))),
-        Fields({stored_input, std::move(stored), c::qualify_native(Schema{}), uint64_t(0)})};
+        Fields({stored_input, std::move(stored), c::qualify_native(scalar_storage_schema(input->definition().schema)), uint64_t(0)})};
 }
 NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::columnar::InMemoryTableScanExec> scan,
-        NativePlanningServicesAttachment services, Schema schema, uint64_t generation, uint32_t partitions) {
+        NativePlanningServicesAttachment services, StorageSchema schema, uint64_t generation, uint32_t partitions) {
     require(scan && generation && partitions && partitions <= 4096, "invalid native cache read domain");
     validate_storage_schema(schema);
     const auto attributes = scan->relation()->output();
     require(attributes.size() == schema.size(), "cache storage schema differs from its complete output");
     for (size_t i = 0; i < attributes.size(); ++i)
-        require(schema[i].type == encode_duckdb_storage_type(native_boundary_storage_type(attributes[i]->data_type())) &&
+        require(schema[i].type == native_boundary_storage_type(attributes[i]->data_type()) &&
             (!schema[i].nullable || attributes[i]->nullable()), "cache storage column type or nullability differs");
     std::vector<uint32_t> mapping;
     for (const auto &attribute : scan->output()) {
@@ -785,8 +785,8 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
     return {prepare_base(access, scan, {}, NativeRDDCoreAttachment(std::move(core))),
         Fields({nullptr, {}, c::qualify_native(std::move(schema)), generation})};
 }
-const Schema &NativeDataSourcePlanningRDD::source_schema() const {
-    return cache_generation() ? fields_.get<2>().get() : input()->definition().schema;
+const StorageSchema &NativeDataSourcePlanningRDD::source_schema() const {
+    return fields_.get<2>().get();
 }
 std::string NativeDataSourcePlanningRDD::source_identity() const {
     return cache_generation() ? "__native_cached_partition" : input()->table_name();
@@ -960,7 +960,7 @@ execution::PlanningBorrow<const execution::CollectLimitExec> NativeShuffledPlann
 execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> NativeShuffledPlanningRDD::take_ordered_origin() const { return execution::CurrentAccess::get().local(fields_.get<2>()); }
 const std::shared_ptr<NativeBatchShuffleDependency> &NativeShuffledPlanningRDD::dependency() const { return typed_core()->dependency(); }
 const std::shared_ptr<const NativeShuffleHandle> &NativeShuffledPlanningRDD::handle() const { return typed_core()->handle(); }
-const Schema &NativeShuffledPlanningRDD::input_schema() const { return typed_core()->input_schema(); }
+const StorageSchema &NativeShuffledPlanningRDD::input_schema() const { return typed_core()->input_schema(); }
 const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &NativeShuffledPlanningRDD::partition_specs() const { return typed_core()->partition_specs(); }
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeShuffledPlanningRDD::source_rdd() const {
     throw std::logic_error("Shuffle boundary has no fixed source RDD");
@@ -1457,7 +1457,7 @@ NativeHashShuffleBinding::Ptr join_input_hash(NativeBatchPlanningRDD::Ptr input,
     require(bool(hash),"native computed Join requires its exact actual ordered Hash tuple");
     // A certificate names business occurrences. Transport may contain hidden
     // fields; its actual business-to-storage mapping is applied by the consumer.
-    Schema business;
+    StorageSchema business;
     for(auto slot:layout->business_to_storage())business.push_back(layout->storage_schema().at(slot));
     return c::NodeFactory<NativeHashShuffleBinding>::make(access,hash,attrs,std::move(business));
 }

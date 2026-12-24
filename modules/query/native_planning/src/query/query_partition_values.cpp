@@ -22,7 +22,7 @@ void require(bool ok, const char *message) {
 }
 }
 std::vector<std::optional<std::string>> bind_partition_values(
-    const NativeQuery &scope, const DataType &type, NativePlanningRuntime &runtime) {
+    const NativeQuery &scope, const LogicalType &type, NativePlanningRuntime &runtime) {
     const auto literals = overwrite_scope_literals(scope);
     const auto target = decode_duckdb_type(type);
     d::Connection connection(runtime.database());
@@ -51,35 +51,35 @@ std::vector<std::optional<std::string>> bind_partition_values(
                 for (size_t i = 0; i < width; ++i) bytes += static_cast<char>(bits >> (8 * i));
             };
             switch (type.kind) {
-            case TypeKind::Boolean: little(value.GetValue<bool>(), 1); break;
-            case TypeKind::Integer: little(static_cast<uint32_t>(value.GetValue<int32_t>()), 4); break;
-            case TypeKind::BigInt: little(static_cast<uint64_t>(value.GetValue<int64_t>()), 8); break;
-            case TypeKind::Date: {
+            case LogicalTypeId::Boolean: little(value.GetValue<bool>(), 1); break;
+            case LogicalTypeId::Integer: little(static_cast<uint32_t>(value.GetValue<int32_t>()), 4); break;
+            case LogicalTypeId::BigInt: little(static_cast<uint64_t>(value.GetValue<int64_t>()), 8); break;
+            case LogicalTypeId::Date: {
                 const auto date = value.GetValue<d::date_t>();
                 require(date.IsFinite(), "infinite partition DATE");
                 little(static_cast<uint32_t>(date.days), 4); break;
             }
-            case TypeKind::Time: {
+            case LogicalTypeId::Time: {
                 const auto micros = value.GetValue<d::dtime_t>().value;
                 require(micros >= 0 && micros < 86400000000LL, "partition TIME outside a day");
                 little(static_cast<uint64_t>(micros), 8); break;
             }
-            case TypeKind::Timestamp:
-            case TypeKind::TimestampTz: {
+            case LogicalTypeId::Timestamp:
+            case LogicalTypeId::TimestampTz: {
                 const auto timestamp = value.GetValue<d::timestamp_t>();
                 require(timestamp.IsFinite(), "infinite partition TIMESTAMP");
                 little(static_cast<uint64_t>(timestamp.value), 8); break;
             }
-            case TypeKind::Float: little(iceberg_float_bits(value.GetValue<float>()), 4); break;
-            case TypeKind::Double: little(iceberg_float_bits(value.GetValue<double>()), 8); break;
-            case TypeKind::Varchar:
-            case TypeKind::Blob: bytes = d::StringValue::Get(value); break;
-            case TypeKind::Uuid: {
+            case LogicalTypeId::Float: little(iceberg_float_bits(value.GetValue<float>()), 4); break;
+            case LogicalTypeId::Double: little(iceberg_float_bits(value.GetValue<double>()), 8); break;
+            case LogicalTypeId::Varchar:
+            case LogicalTypeId::Blob: bytes = d::StringValue::Get(value); break;
+            case LogicalTypeId::Uuid: {
                 bytes.resize(16);
                 d::UUID::ToBlob(value.GetValueUnsafe<d::hugeint_t>(), reinterpret_cast<d::data_ptr_t>(bytes.data()));
                 break;
             }
-            case TypeKind::Decimal: {
+            case LogicalTypeId::Decimal: {
                 __int128 unscaled;
                 switch (value.type().InternalType()) {
                 case d::PhysicalType::INT16: unscaled = value.GetValueUnsafe<int16_t>(); break;

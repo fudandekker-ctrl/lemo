@@ -299,7 +299,7 @@ void check_scalar(const std::string &expression, d::LogicalTypeId carrier, const
         metadata = lemo::native_boundary_metadata({type});
     }
     d::DataChunk wire;
-    wire.Initialize(d::Allocator::DefaultAllocator(), {lemo::native_boundary_storage_type(type)});
+    wire.Initialize(d::Allocator::DefaultAllocator(), {lemo::native_boundary_vector_type(type)});
     wire.SetChildCardinality(1);
     wire.data[0].SetValue(0, stored);
     lemo::NativeBoundaryDecoder decoder({type}, {0}, {metadata});
@@ -360,15 +360,15 @@ TEST(NativeBoundaryBuffers, RejectsEmptyOrOverdeepStructs) {
     d::DataChunk input;
     input.Initialize(d::Allocator::DefaultAllocator(), {empty});
     input.SetChildCardinality(1);
-    EXPECT_THROW(lemo::native_boundary_storage_type(empty), lemo::UnsupportedTypeEncoding);
+    EXPECT_THROW(lemo::native_boundary_vector_type(empty), lemo::UnsupportedTypeEncoding);
     EXPECT_THROW(lemo::encode_native_boundary(input), lemo::UnsupportedTypeEncoding);
     EXPECT_THROW(lemo::encode_duckdb_storage_type(empty), std::invalid_argument);
     lemo::NativeBoundaryDecoder decoder({empty}, {0}, {lemo::native_boundary_metadata({empty})});
     EXPECT_THROW(decoder.decode(input), lemo::UnsupportedTypeEncoding);
     const auto nested_empty = d::LogicalType::STRUCT({{"empty", empty}});
-    EXPECT_THROW(lemo::native_boundary_storage_type(nested_empty), lemo::UnsupportedTypeEncoding);
+    EXPECT_THROW(lemo::native_boundary_vector_type(nested_empty), lemo::UnsupportedTypeEncoding);
     auto deep = d::LogicalType::STRUCT({{"v", d::LogicalType::BIGINT}});
     for (size_t depth = 0; depth < 33; ++depth) deep = d::LogicalType::STRUCT({{"nested", deep}});
-    EXPECT_THROW(lemo::native_boundary_storage_type(deep), lemo::UnsupportedTypeEncoding);
+    EXPECT_THROW(lemo::native_boundary_vector_type(deep), lemo::UnsupportedTypeEncoding);
 }
 } // namespace

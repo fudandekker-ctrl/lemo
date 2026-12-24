@@ -85,7 +85,7 @@ struct NativeRDDExecution : NativeReadCompilationResult {
 // this function neither resolves latest nor acquires a new pin or Task lease.
 enum class NativeRDDResultPurpose { Public, RangeSampling, BoundedScalarHugeint, PreparedBroadcastHugeint };
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
-    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
+    physical::PlanIdentity, physical::SessionId, const std::optional<StorageSchema> &storage_output_schema = {},
     execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr,
     const std::vector<NativeRDDPath> &source_read_paths = {}, NativeJobStageIds *stage_ids = nullptr,
     native_rdd_execution_detail::RangeCompilationReuse *range_reuse = nullptr,
@@ -97,7 +97,7 @@ CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution:
 // Compile the checked producer graph without Result-only bindings/observers.
 // The preparation host binds its actual writer and target before publication.
 CompiledQuery lower_native_exchange_preparation(execution::PlanningRDD::Ptr,
-    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &,
+    physical::PlanIdentity, physical::SessionId, const std::optional<StorageSchema> &,
     execution::PlanningDispatcher, NativeJobStageIds *,
     native_rdd_execution_detail::RangeCompilationReuse *, NativeRDDResultPurpose = NativeRDDResultPurpose::Public);
 } // namespace lemo

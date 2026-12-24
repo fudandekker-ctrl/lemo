@@ -58,7 +58,7 @@ void describe_rpc_cancellation() {
         const MetadataTable independent{"catalog", "ns", "independent"};
         const auto normal = historical ? client.describe_table_version(independent, "file:///fixed.metadata.json").table :
             client.describe_table(independent);
-        check(normal.schema == peer.schema && normal.table_id == "fixed-table", "independent Describe changed");
+        check(normal.schema == LogicalSchema{{1, "value", {LogicalTypeId::BigInt}, true}} && normal.table_id == "fixed-table", "independent Describe changed");
         const auto before = historical ? peer.versions.load() : peer.currents.load();
         bool rejected = false;
         try { (void)describe(CancellationContext{}.with(cancellation.token())); }
@@ -96,7 +96,7 @@ void read_context_source_cancellation() {
     catch(const Cancelled &) {rejected=true;}
     check(rejected && authorized==before && peer.currents==1,"pre-cancelled ReadContext authorized or started RPC");
     const auto independent=describe_source_bindings(resolver,authorize,{"next"},"reader",{});
-    check(independent.size()==1 && independent[0].source_name=="next" && independent[0].source_schema==peer.schema,
+    check(independent.size()==1 && independent[0].source_name=="next" && independent[0].source_schema==LogicalSchema{{1, "value", {LogicalTypeId::BigInt}, true}},
         "cancelled ReadContext affected independent description");
     peer.open();
     const auto fixed=describe_source_bindings(resolver,authorize,{"next","blocked"},"reader",{});
@@ -160,19 +160,19 @@ TEST(QueryPreparation, CompilerPreservesSourceFailure) {
 
 TEST(QueryPreparation, ResultReuseChargesEveryFileSchema) {
     using lemo::native_result_stage_detail::Budget;
-    const lemo::Schema fields{{1, "key", {}}, {2, "payload", {}}};
-    const size_t file_bytes = fields.size() * sizeof(lemo::ColumnField) + 10;
+    const lemo::StorageSchema fields{{1, "key", {}}, {2, "payload", {}}};
+    const size_t file_bytes = fields.size() * sizeof(lemo::StorageField) + 10;
     Budget budget(2 * file_bytes);
     EXPECT_TRUE(budget.schema(fields));
     EXPECT_TRUE(budget.schema(fields));
     EXPECT_FALSE(budget.schema(fields));
     Budget admission(256 * 1024);
-    lemo::Schema wide(256, fields.front());
+    lemo::StorageSchema wide(256, fields.front());
     ASSERT_TRUE(admission.schema(wide));
     bool admitted = true;
     for (size_t i = 1; i < 256 && admitted; ++i) admitted = admission.schema(wide);
     EXPECT_FALSE(admitted);
-    EXPECT_FALSE(admission.charge(SIZE_MAX, sizeof(lemo::ColumnField)));
+    EXPECT_FALSE(admission.charge(SIZE_MAX, sizeof(lemo::StorageField)));
     auto nested = fields;
     nested.front().type.children.emplace_back();
     EXPECT_FALSE(Budget(file_bytes).schema(nested));

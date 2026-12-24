@@ -89,9 +89,9 @@ lemo::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive =
     const TableDefinition source({"/fixture/input.parquet"},schema);
     auto query=test::grouped_sum_query_fixture("task_input",source,final);
     const auto key=test::query_column(query,1,schema[0].name);
-    const DataType decimal{TypeKind::Decimal,38,0};
+    const LogicalType decimal{LogicalTypeId::Decimal,38,0};
     auto sum=query.native_blocks.front().projections[1].expression;
-    if(fail)sum=cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,DataType{}),
+    if(fail)sum=cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,LogicalType{}),
         integer_expression(std::numeric_limits<int64_t>::max())),decimal);
     test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",sum}});
     if(expensive)query=test::delayed_query_fixture(std::move(query),5000000);

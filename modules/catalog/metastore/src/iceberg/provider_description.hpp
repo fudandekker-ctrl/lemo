@@ -24,7 +24,8 @@ struct Decoded {
     std::string location, source_identity;
     int64_t snapshot;
     int32_t schema_id;
-    Schema schema, storage_schema;
+    LogicalSchema schema;
+    StorageSchema storage_schema;
     MetadataLayout layout;
 };
 
@@ -58,8 +59,8 @@ inline Decoded decode(const iceberg::TableMetadata &md, bool schema) {
     result.schema_id = md.current_schema_id;
     if (schema) {
         auto current = take(md.Schema());
-        result.schema = iceberg_public_schema(*current);
-        auto storage = iceberg_public_schema(*current, false);
+        auto [logical, storage] = iceberg_schemas(*current);
+        result.schema = std::move(logical);
         if (storage != managed_storage_schema(result.schema)) result.storage_schema = std::move(storage);
     }
     result.layout.default_spec_id = md.default_spec_id;

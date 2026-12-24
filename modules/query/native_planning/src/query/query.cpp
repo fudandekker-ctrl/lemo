@@ -73,7 +73,7 @@ namespace lemo {
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(DataType type) {return decode_duckdb_type(type);}
+d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
 using native_query_detail::NativeExpressionScope;
 using native_query_detail::expression;
 void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bool slice,
@@ -199,7 +199,7 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
     auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(table);
     if(project_payload)for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_value"),d::Identifier(series_alias));
-    if(generator.type.kind==TypeKind::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
+    if(generator.type.kind==LogicalTypeId::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
     if(generator.ordinality){auto ordinal=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_ordinal"),d::Identifier(series_alias));ordinal->SetAlias(d::Identifier("__lemo_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
     return std::move(output);
 }
@@ -218,9 +218,9 @@ bool is_public_integer_sum_projection(const Expression &value, const NativeQuery
     if (!expression || expression->kind != ExpressionKind::Scalar) return false;
     const auto integer_sum = [](const auto &call) {
         if (call.function != "sum" || call.arguments.size() != 1 ||
-            !(call.type == DataType{TypeKind::Decimal, 38, 0})) return false;
+            !(call.type == LogicalType{LogicalTypeId::Decimal, 38, 0})) return false;
         const auto kind = call.arguments.front()->type.kind;
-        return kind == TypeKind::SmallInt || kind == TypeKind::Integer || kind == TypeKind::BigInt;
+        return kind == LogicalTypeId::SmallInt || kind == LogicalTypeId::Integer || kind == LogicalTypeId::BigInt;
     };
     if (expression->name == "__lemo_native_aggregate") {
         return integer_sum(block.aggregates.at(expression->integer - 1));

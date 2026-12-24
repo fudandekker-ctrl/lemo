@@ -29,7 +29,7 @@ template<class Function> void range_error(Function function, const std::string &
     }
     throw std::runtime_error("expected fixed footer error: " + message);
 }
-Schema columns() { return {{17, "key", {}, true}}; }
+LogicalSchema columns() { return {{17, "key", {}, true}}; }
 struct Temporary {
     std::filesystem::path path;
     bool success = false;
@@ -86,7 +86,7 @@ void real_parquet_range_contract() {
     executor.query("COPY (SELECT TIMESTAMP '2020-01-01 12:00:00.123456' AS ts) TO " +
         sql_string(legacy_timestamp.string()) + " (FORMAT PARQUET, WRITE_TIMESTAMP_AS_INT96 true)");
     const auto times = discover_parquet_table({millis, micros});
-    check(times.schema == Schema{{1, "ts", {TypeKind::Timestamp}, true}},
+    check(times.schema == LogicalSchema{{1, "ts", {LogicalTypeId::Timestamp}, true}},
         "millisecond and microsecond Parquet timestamps must share the public microsecond type");
     bool rejected = false;
     try { (void)discover_parquet_table({legacy_timestamp}); }
@@ -115,9 +115,9 @@ void real_parquet_range_contract() {
     executor.query("COPY (SELECT '123456789012345678901234567890123456.78'::DECIMAL(38,2) AS x) TO " +
         sql_string(exact.string()) + " (FORMAT PARQUET)");
     executor.query("COPY (SELECT 1.5::DOUBLE AS x) TO " + sql_string(approximate.string()) + " (FORMAT PARQUET)");
-    check(discover_parquet_table({exact}).schema == Schema{{1, "x", {TypeKind::Decimal, 38, 2}, true}},
+    check(discover_parquet_table({exact}).schema == LogicalSchema{{1, "x", {LogicalTypeId::Decimal, 38, 2}, true}},
         "the public decimal precision limit must be inclusive and preserve scale");
-    check(discover_parquet_table({approximate}).schema == Schema{{1, "x", {TypeKind::Double}, true}},
+    check(discover_parquet_table({approximate}).schema == LogicalSchema{{1, "x", {LogicalTypeId::Double}, true}},
         "a declared Parquet DOUBLE must remain supported");
 
     // Identical PLAIN INT64 payloads, with plain signed, modern UINT64 only,
@@ -140,12 +140,12 @@ void real_parquet_range_contract() {
         "converted_type IS NULL THEN 1 ELSE error('unexpected Parquet logical annotation: ' || "
         "coalesce(logical_type,'NULL')) END FROM parquet_schema(" + sql_string(modern_only.string()) +
         ") WHERE name = 'x'");
-    check(discover_parquet_table({signed_file}).schema == Schema{{1, "x", {TypeKind::BigInt}, true}},
+    check(discover_parquet_table({signed_file}).schema == LogicalSchema{{1, "x", {LogicalTypeId::BigInt}, true}},
         "unannotated signed Parquet INT64 must remain supported");
-    check(discover_parquet_table({unsigned_file}).schema == Schema{{1, "x", {TypeKind::UBigInt}, true}},
+    check(discover_parquet_table({unsigned_file}).schema == LogicalSchema{{1, "x", {LogicalTypeId::UBigInt}, true}},
         "compatible unsigned Parquet INT64 must remain supported");
     check(discover_parquet_table({unsigned_file, modern_only}).schema ==
-        Schema{{1, "x", {TypeKind::UBigInt}, true}},
+        LogicalSchema{{1, "x", {LogicalTypeId::UBigInt}, true}},
         "modern-only and compatible UINT64 must share the exact unsigned schema");
     const auto legacy_bounds = fixtures / "uint64_modern_legacy_stats.parquet";
     executor.query("SELECT CASE WHEN list(x::VARCHAR ORDER BY x) = ['9223372036854775807'] "
@@ -262,7 +262,7 @@ TEST(NativeFixedSourceContract, ManagedFootersRequireMatchingPinnedLocalFiles) {
     const auto file = temporary.path / "managed.parquet";
     db.query("COPY (SELECT i%7 AS k FROM range(4096) t(i)) TO " + sql_string(file.string()) +
              " (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {k:37})");
-    TableDefinition source({file}, {{37, "k", {TypeKind::BigInt}, true}});
+    TableDefinition source({file}, {{37, "k", {LogicalTypeId::BigInt}, true}});
     source.snapshot = SourceSnapshot{"table", 1, "metadata", 17};
     auto &stats = source.file_statistics[file.string()];
     stats.rows_known = false;

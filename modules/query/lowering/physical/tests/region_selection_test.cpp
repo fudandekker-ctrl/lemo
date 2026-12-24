@@ -50,7 +50,7 @@ void split_consumer(pc::PhysicalComputationPlan &graph) {
 lemo::NativeTaskRegion aggregate_read_region() {
     using namespace lemo;
     NativeTaskRegion region;
-    const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    const StorageSchema schema{{1,"k",{StorageTypeId::BigInt},true}};
     for (uint32_t i=0;i<4;++i) {
         NativeExecutionRegionNode node;
         node.identity=i+1;
@@ -247,7 +247,7 @@ TEST(PhysicalCore, RegionSelectionNativeEvaluationProofRequiresUniqueSharedDomai
 namespace {
 lemo::ExecutionPlan validation_region_fixture() {
     using namespace lemo;
-    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    const StorageSchema schema{{1,"key",{StorageTypeId::BigInt},true}};
     NativeTaskFragment leaf;
     leaf.format_version=2;leaf.engine_version="v2.0.0";leaf.build_id=native_fragment_build_id;
     leaf.payload="opaque validation fixture; never executed";

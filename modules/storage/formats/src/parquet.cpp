@@ -19,7 +19,7 @@ std::string text_at(duckdb_vector vector, idx_t row) {
     auto values = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
     return {duckdb_string_t_data(&values[row]), duckdb_string_t_length(values[row])};
 }
-std::optional<__int128> decimal_endpoint(const std::string &text, DataType type) {
+std::optional<__int128> decimal_endpoint(const std::string &text, LogicalType type) {
     if (text.empty() || type.precision == 0 || type.precision > 38 || type.scale > type.precision) return {};
     const bool negative = text.front() == '-';
     size_t digits = 0, fraction = 0;
@@ -40,25 +40,25 @@ std::optional<__int128> decimal_endpoint(const std::string &text, DataType type)
     if (!digits || fraction != type.scale || after_point != (type.scale != 0)) return {};
     return negative ? -unscaled : unscaled;
 }
-DataType parse_type(const std::string &text) {
+LogicalType parse_type(const std::string &text) {
     if (text == "BIGINT") return {};
-    if (text == "DATE") return {TypeKind::Date};
-    if (text == "UUID") return {TypeKind::Uuid};
-    if (text == "BLOB") return {TypeKind::Blob};
-    if (text == "TIMESTAMP") return {TypeKind::Timestamp};
-    if (text == "TIME") return {TypeKind::Time};
-    if (text == "TINYINT") return {TypeKind::TinyInt};
-    if (text == "UTINYINT") return {TypeKind::UTinyInt};
-    if (text == "USMALLINT") return {TypeKind::USmallInt};
-    if (text == "UINTEGER") return {TypeKind::UInteger};
-    if (text == "UBIGINT") return {TypeKind::UBigInt};
-    if (text == "TIMESTAMP WITH TIME ZONE") return {TypeKind::TimestampTz};
-    if (text == "FLOAT" || text == "REAL") return {TypeKind::Float};
-    if (text == "DOUBLE") return {TypeKind::Double};
-    if (text == "SMALLINT") return {TypeKind::SmallInt};
-    if (text == "INTEGER") return {TypeKind::Integer};
-    if (text == "VARCHAR") return {TypeKind::Varchar};
-    if (text == "BOOLEAN") return {TypeKind::Boolean};
+    if (text == "DATE") return {LogicalTypeId::Date};
+    if (text == "UUID") return {LogicalTypeId::Uuid};
+    if (text == "BLOB") return {LogicalTypeId::Blob};
+    if (text == "TIMESTAMP") return {LogicalTypeId::Timestamp};
+    if (text == "TIME") return {LogicalTypeId::Time};
+    if (text == "TINYINT") return {LogicalTypeId::TinyInt};
+    if (text == "UTINYINT") return {LogicalTypeId::UTinyInt};
+    if (text == "USMALLINT") return {LogicalTypeId::USmallInt};
+    if (text == "UINTEGER") return {LogicalTypeId::UInteger};
+    if (text == "UBIGINT") return {LogicalTypeId::UBigInt};
+    if (text == "TIMESTAMP WITH TIME ZONE") return {LogicalTypeId::TimestampTz};
+    if (text == "FLOAT" || text == "REAL") return {LogicalTypeId::Float};
+    if (text == "DOUBLE") return {LogicalTypeId::Double};
+    if (text == "SMALLINT") return {LogicalTypeId::SmallInt};
+    if (text == "INTEGER") return {LogicalTypeId::Integer};
+    if (text == "VARCHAR") return {LogicalTypeId::Varchar};
+    if (text == "BOOLEAN") return {LogicalTypeId::Boolean};
     if (text.rfind("DECIMAL(", 0) == 0 && text.back() == ')') {
         const auto comma = text.find(',', 8);
         if (comma != std::string::npos) {
@@ -66,7 +66,7 @@ DataType parse_type(const std::string &text) {
             const auto p = std::from_chars(text.data() + 8, text.data() + comma, precision);
             const auto s = std::from_chars(text.data() + comma + 1, text.data() + text.size() - 1, scale);
             if (p.ec == std::errc{} && s.ec == std::errc{} && p.ptr == text.data() + comma && s.ptr == text.data() + text.size() - 1) {
-                DataType type{TypeKind::Decimal, precision, scale}; type_sql(type); return type;
+                LogicalType type{LogicalTypeId::Decimal, precision, scale}; type_sql(type); return type;
             }
         }
     }
@@ -187,12 +187,12 @@ void log_footer_collection(std::string_view source_name, size_t files, size_t un
 }
 // Keep only counts that describe the whole chunk. Dictionary cardinality
 // excludes NULL. A missing dictionary count cannot be inferred from a span.
-std::optional<ParquetGroupDistinct> group_distinct(const ColumnField &field, uint64_t rows,
+std::optional<ParquetGroupDistinct> group_distinct(const LogicalField &field, uint64_t rows,
         std::optional<uint64_t> nulls, std::optional<uint64_t> count,
         std::optional<int64_t> low, std::optional<int64_t> high, bool exact) {
     const auto kind = field.type.kind;
-    if (kind != TypeKind::BigInt && kind != TypeKind::Integer &&
-        kind != TypeKind::SmallInt && kind != TypeKind::TinyInt) return {};
+    if (kind != LogicalTypeId::BigInt && kind != LogicalTypeId::Integer &&
+        kind != LogicalTypeId::SmallInt && kind != LogicalTypeId::TinyInt) return {};
     if (!nulls || *nulls > rows) return {};
     const auto values = rows - *nulls;
     if (!values) {
@@ -211,7 +211,7 @@ std::optional<ParquetGroupDistinct> group_distinct(const ColumnField &field, uin
     return ParquetGroupDistinct{field.id, field.type, *nulls, *count, low, high};
 }
 
-TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &location,const Schema &schema,
+TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &location,const LogicalSchema &schema,
     TableStatistics base,uint64_t &remaining, std::vector<ParquetRowGroup> *groups) {
     std::vector<std::vector<ParquetGroupDistinct>> chunks;
     if (groups) {
@@ -240,7 +240,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
     std::vector<Accumulator> columns(schema.size());
     std::map<uint64_t,std::set<uint32_t>> seen;
     std::string dates;
-    for(size_t i=0;i<schema.size();++i) if(schema[i].type.kind==TypeKind::Date) {if(!dates.empty())dates+=',';dates+=std::to_string(i);}
+    for(size_t i=0;i<schema.size();++i) if(schema[i].type.kind==LogicalTypeId::Date) {if(!dates.empty())dates+=',';dates+=std::to_string(i);}
     const auto endpoint=[&](const std::string &value) {
         if(dates.empty()) return value;
         return "CASE WHEN column_id IN ("+dates+") THEN CAST(CASE WHEN isfinite(TRY_CAST("+value+" AS DATE)) THEN date_diff('day',DATE '1970-01-01',TRY_CAST("+value+" AS DATE)) END AS VARCHAR) ELSE "+value+" END";
@@ -276,7 +276,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
             const auto nulls=number(6,row);
             if(!nulls || *nulls>*rows) column.nulls=false;else column.null_count+=*nulls;
             if(!nulls || *nulls!=*rows) {
-                if (schema[*id].type.kind == TypeKind::Decimal) {
+                if (schema[*id].type.kind == LogicalTypeId::Decimal) {
                     const auto low_text = optional_text(7, row), high_text = optional_text(8, row);
                     const auto low = low_text ? decimal_endpoint(*low_text, schema[*id].type) : std::nullopt;
                     const auto high = high_text ? decimal_endpoint(*high_text, schema[*id].type) : std::nullopt;
@@ -294,7 +294,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
                         column.range=false;
                         if(!statistics_range_type(schema[*id].type)) column.range_issue=StatisticsUnavailable::UnsupportedType;
                         else if(optional_text(12,row)==std::optional<std::string>{"true"})
-                            column.range_issue=schema[*id].type.kind==TypeKind::Date?StatisticsUnavailable::UnsupportedValue:StatisticsUnavailable::InvalidMetadata;
+                            column.range_issue=schema[*id].type.kind==LogicalTypeId::Date?StatisticsUnavailable::UnsupportedValue:StatisticsUnavailable::InvalidMetadata;
                     }
                     else {column.low=column.low?std::min(*column.low,*low):*low;column.high=column.high?std::max(*column.high,*high):*high;}
                 }
@@ -321,13 +321,13 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
         auto &value=base.columns.at(schema[i].id);const auto &raw=columns[i];
         value.ndv_evidence=evidence(StatisticsOrigin::ParquetFooter,raw.groups>1?StatisticsUnavailable::RequiresScan:StatisticsUnavailable::NotInMetadata);
         value.width_evidence=evidence(StatisticsOrigin::ParquetFooter,
-            schema[i].type.kind==TypeKind::Varchar || schema[i].type.kind==TypeKind::Blob?StatisticsUnavailable::RequiresScan:StatisticsUnavailable::NotApplicable);
+            schema[i].type.kind==LogicalTypeId::Varchar || schema[i].type.kind==LogicalTypeId::Blob?StatisticsUnavailable::RequiresScan:StatisticsUnavailable::NotApplicable);
         if(!raw.groups || raw.rows!=base.rows || seen.size()!=raw.groups) {
             value.null_evidence=value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,StatisticsUnavailable::IncompleteMetadata);continue;
         }
         if(raw.nulls) {value.null_count=raw.null_count;value.null_evidence=evidence(StatisticsOrigin::ParquetFooter);}
         if(raw.groups==1 && raw.ndv) {value.distinct_count=raw.ndv;value.ndv_evidence=evidence(StatisticsOrigin::ParquetFooter);}
-        value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,(statistics_range_type(value.type) || value.type.kind == TypeKind::Decimal)?raw.range_issue:StatisticsUnavailable::UnsupportedType);
+        value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,(statistics_range_type(value.type) || value.type.kind == LogicalTypeId::Decimal)?raw.range_issue:StatisticsUnavailable::UnsupportedType);
         if(raw.range && raw.low) {
             value.minimum=raw.low;value.maximum=raw.high;value.range_exact=raw.exact;value.range_evidence=evidence(StatisticsOrigin::ParquetFooter);
         }
@@ -341,7 +341,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
         }
         if(value.null_count==std::optional<uint64_t>{base.rows}) {
             value.range_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues);
-            if(value.type.kind==TypeKind::Varchar || value.type.kind==TypeKind::Blob)value.width_evidence=value.range_evidence;
+            if(value.type.kind==LogicalTypeId::Varchar || value.type.kind==LogicalTypeId::Blob)value.width_evidence=value.range_evidence;
         }
         if(value.distinct_count && ((!*value.distinct_count && value.null_count && *value.null_count<base.rows) ||
             (value.minimum && uint64_t(*value.maximum)-uint64_t(*value.minimum)!=UINT64_MAX &&
@@ -360,7 +360,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
 }
 }
 void collect_parquet_file_columns(DuckDBExecutor &executor, const std::string &location,
-                                  const Schema &schema, TableStatistics &file, uint64_t &remaining,
+                                  const LogicalSchema &schema, TableStatistics &file, uint64_t &remaining,
                                   std::vector<ParquetRowGroup> *groups) {
     if (remaining > 10000) throw std::invalid_argument("footer statistics budget exceeds limit");
     if (!file.rows_known || !file.columns.empty()) return;
@@ -452,7 +452,7 @@ ParquetSourceMetadata inspect_parquet_files(const std::vector<fs::path> &files,s
         }
         add_statistics(*result.statistics, statistics.at(path));
         if (!inspected.insert(path).second) continue; // Preserve bag input multiplicity, inspect once.
-        Schema schema;
+        LogicalSchema schema;
         // Bind legacy INT96 without converting it to a public TIMESTAMP.
         executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(path.string()) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
@@ -507,7 +507,7 @@ ParquetSourceMetadata inspect_parquet_objects(const std::vector<std::string> &ur
     for (const auto &identity : identities) {
         if (!result.file_statistics.count(identity)) {
             const auto location = io.scan_location(identity);
-            Schema schema;
+            LogicalSchema schema;
             executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(location) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row)
                     schema.push_back({static_cast<uint32_t>(schema.size() + 1),

@@ -105,7 +105,7 @@ void network_pressure(const fs::path &root) {
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     DuckDBExecutor db((root/"oracle").string());const auto file=root/"input.parquet";
     db.query("COPY (SELECT 42::BIGINT id) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-    const Schema fields{{1,"id",{},false}};const TableDefinition source({file},fields);
+    const StorageSchema fields{{1,"id",{},false}};const TableDefinition source({file},logical_scalar_schema(fields));
     const auto query=lemo::test::scan_query_fixture("input",source);
     RemoteTask task;task.spec.identity={"pressure",0,0,0};
     task.spec.native_fragment=lemo::test::fixed_task_fragment(query,{{"input",source}});
@@ -154,7 +154,7 @@ void worker_output_accounting(const fs::path &root) {
     const auto input=root/"input.parquet";
     executor->query("COPY (SELECT i::BIGINT id FROM range(128) t(i)) TO "+
                     sql_string(input.string())+" (FORMAT PARQUET)");
-    const TableDefinition source({input},Schema{{1,"id",{},false}});
+    const TableDefinition source({input},LogicalSchema{{1,"id",{},false}});
     const auto query=lemo::test::scan_query_fixture("input",source);
     TaskSpec task;
     task.identity={"output-accounting",0,0,0};

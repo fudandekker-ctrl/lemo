@@ -27,7 +27,7 @@ struct DecimalStatisticsRange {
     __int128 maximum;
 };
 struct ColumnStatistics {
-    DataType type;
+    LogicalType type;
     std::optional<uint64_t> distinct_count;
     std::optional<uint64_t> null_count;
     std::optional<double> average_width;
@@ -41,23 +41,23 @@ struct ColumnStatistics {
     // Exact unscaled endpoints, with width and scale supplied by type.
     std::optional<DecimalStatisticsRange> decimal_range = {};
 };
-inline bool statistics_range_type(DataType type) {
+inline bool statistics_range_type(LogicalType type) {
     switch (type.kind) {
-    case TypeKind::TinyInt: case TypeKind::SmallInt: case TypeKind::Integer: case TypeKind::BigInt:
-    case TypeKind::UTinyInt: case TypeKind::USmallInt: case TypeKind::UInteger: case TypeKind::Date: return true;
+    case LogicalTypeId::TinyInt: case LogicalTypeId::SmallInt: case LogicalTypeId::Integer: case LogicalTypeId::BigInt:
+    case LogicalTypeId::UTinyInt: case LogicalTypeId::USmallInt: case LogicalTypeId::UInteger: case LogicalTypeId::Date: return true;
     default: return false;
     }
 }
-inline bool statistics_valid_range(DataType type,int64_t low,int64_t high) {
+inline bool statistics_valid_range(LogicalType type,int64_t low,int64_t high) {
     if(!statistics_range_type(type) || low>high)return false;
     switch(type.kind) {
-    case TypeKind::TinyInt:return low>=INT8_MIN && high<=INT8_MAX;
-    case TypeKind::SmallInt:return low>=INT16_MIN && high<=INT16_MAX;
-    case TypeKind::Integer:return low>=INT32_MIN && high<=INT32_MAX;
-    case TypeKind::Date:return low> -INT32_MAX && high<INT32_MAX;
-    case TypeKind::UTinyInt:return low>=0 && high<=UINT8_MAX;
-    case TypeKind::USmallInt:return low>=0 && high<=UINT16_MAX;
-    case TypeKind::UInteger:return low>=0 && uint64_t(high)<=UINT32_MAX;
+    case LogicalTypeId::TinyInt:return low>=INT8_MIN && high<=INT8_MAX;
+    case LogicalTypeId::SmallInt:return low>=INT16_MIN && high<=INT16_MAX;
+    case LogicalTypeId::Integer:return low>=INT32_MIN && high<=INT32_MAX;
+    case LogicalTypeId::Date:return low> -INT32_MAX && high<INT32_MAX;
+    case LogicalTypeId::UTinyInt:return low>=0 && high<=UINT8_MAX;
+    case LogicalTypeId::USmallInt:return low>=0 && high<=UINT16_MAX;
+    case LogicalTypeId::UInteger:return low>=0 && uint64_t(high)<=UINT32_MAX;
     default:return true;
     }
 }
@@ -72,8 +72,8 @@ struct TableStatistics {
 void derive_trivial_ndv(ColumnStatistics &, uint64_t rows);
 // Shared evidence gate. Consumers do not interpret format-specific origins.
 // Preserve the existing exact-range eligibility; this does not estimate cost.
-bool statistics_has_exact_range(const ColumnStatistics &, DataType expected_type);
-bool statistics_has_exact_decimal_range(const ColumnStatistics &, DataType expected_type);
+bool statistics_has_exact_range(const ColumnStatistics &, LogicalType expected_type);
+bool statistics_has_exact_decimal_range(const ColumnStatistics &, LogicalType expected_type);
 // Merge fixed-source bag occurrences; never sum distinct counts.
 void add_statistics(TableStatistics &total, const TableStatistics &file);
 } // namespace lemo

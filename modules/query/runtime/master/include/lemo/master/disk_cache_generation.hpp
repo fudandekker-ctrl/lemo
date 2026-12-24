@@ -37,10 +37,10 @@ public:
     // Complete selected partition files, measured in stored Parquet bytes.
     std::optional<Statistics> statistics() const;
     // Exact physical schema of the cached Result, including storage names.
-    std::optional<Schema> storage_schema() const;
+    std::optional<StorageSchema> storage_schema() const;
     // Immutable planning metadata for a read already associated with this
     // generation. It remains usable after retirement but grants no file read.
-    std::optional<Schema> sealed_storage_schema() const;
+    std::optional<StorageSchema> sealed_storage_schema() const;
     bool retired() const noexcept;
     void retire() noexcept;
     // Refuse new reads immediately. A false return retains unfinished Worker

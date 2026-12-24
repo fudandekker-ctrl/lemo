@@ -43,7 +43,7 @@ public:
     }
 };
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
-    physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
+    physical::PlanIdentity identity, physical::SessionId session, const std::optional<StorageSchema> &storage_output_schema,
     execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths, NativeJobStageIds *stage_ids,
     native_rdd_execution_detail::RangeCompilationReuse *range_reuse, const PlanningRequestContext *request,
     NativeRDDResultPurpose purpose) {
@@ -55,7 +55,7 @@ NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
         captures, source_read_paths, build_observer, stage_ids, range_reuse, purpose, true);
 }
 CompiledQuery lower_native_exchange_preparation(execution::PlanningRDD::Ptr root,
-        physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
+        physical::PlanIdentity identity, physical::SessionId session, const std::optional<StorageSchema> &storage_output_schema,
         execution::PlanningDispatcher owner, NativeJobStageIds *stage_ids,
         native_rdd_execution_detail::RangeCompilationReuse *reuse, NativeRDDResultPurpose purpose) {
     if (purpose != NativeRDDResultPurpose::Public && purpose != NativeRDDResultPurpose::PreparedBroadcastHugeint)

@@ -17,7 +17,7 @@ struct Rows {
     const char *reason = "missing-input";
 };
 
-inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
+inline Rows file_rows(const TableStatistics &file, const LogicalField &key,
                       const std::optional<physical::ReadRange> &slice) {
     if (!file.rows_known) return {};
     if (slice && (slice->begin > slice->end || slice->end > file.rows)) return {};
@@ -54,8 +54,8 @@ inline Rows file_rows(const TableStatistics &file, const ColumnField &key,
 }
 
 inline const FileGroupObservation *matching_file(const TableDefinition &table, const std::string &location,
-                               const ColumnField &key, const TableStatistics *stats) {
-    if (!table.snapshot || key.type.kind != TypeKind::BigInt) return nullptr;
+                               const LogicalField &key, const TableStatistics *stats) {
+    if (!table.snapshot || key.type.kind != LogicalTypeId::BigInt) return nullptr;
     const auto found = table.observed_file_groups.find(location);
     if (found == table.observed_file_groups.end()) return nullptr;
     const auto &file = found->second;
@@ -76,7 +76,7 @@ inline const FileGroupObservation *matching_file(const TableDefinition &table, c
 }
 
 inline Rows observed_file_rows(const TableDefinition &table, const std::string &location,
-                               const ColumnField &key, const TableStatistics *stats) {
+                               const LogicalField &key, const TableStatistics *stats) {
     const auto baseline = stats ? file_rows(*stats, key, {}) : Rows{};
     if (baseline.point) return baseline;
     const auto *sample = matching_file(table, location, key, stats);
@@ -89,7 +89,7 @@ inline Rows observed_file_rows(const TableDefinition &table, const std::string &
 }
 
 inline Rows packed_file_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
-                             const physical::PhysicalSourcePartition &partition, const ColumnField &key) {
+                             const physical::PhysicalSourcePartition &partition, const LogicalField &key) {
     duckdb::HyperLogLogP<10> merged;
     uint64_t upper = 0, non_null = 0;
     bool any_null = false;
@@ -125,7 +125,7 @@ inline Rows packed_file_rows(const TableDefinition &table, const std::vector<phy
 // The fixed-source owner has already validated the ordered row groups and
 // their total. Only consume complete groups covered by this exact slice.
 inline Rows slice_rows(const std::vector<ParquetRowGroup> &groups, const physical::ReadRange &slice,
-                       const ColumnField &key, Rows baseline) {
+                       const LogicalField &key, Rows baseline) {
     if (!baseline.upper || baseline.point || slice.begin >= slice.end) return baseline;
     auto current = std::lower_bound(groups.begin(), groups.end(), slice.begin,
         [](const auto &group, uint64_t offset) { return group.row_start < offset; });
@@ -167,9 +167,9 @@ inline Rows slice_rows(const std::vector<ParquetRowGroup> &groups, const physica
 }
 
 inline Rows task_rows(const TableDefinition &table, const std::vector<physical::SourceRange> &ranges,
-                      const physical::PhysicalSourcePartition &partition, const ColumnField &key) {
-    if (key.type.kind != TypeKind::Integer && key.type.kind != TypeKind::BigInt &&
-        key.type.kind != TypeKind::SmallInt && key.type.kind != TypeKind::TinyInt)
+                      const physical::PhysicalSourcePartition &partition, const LogicalField &key) {
+    if (key.type.kind != LogicalTypeId::Integer && key.type.kind != LogicalTypeId::BigInt &&
+        key.type.kind != LogicalTypeId::SmallInt && key.type.kind != LogicalTypeId::TinyInt)
         return {{}, {}, false, "unsupported-type"};
     if (partition.slices.size() > 1 && !table.observed_file_groups.empty()) {
         const auto packed = packed_file_rows(table, ranges, partition, key);

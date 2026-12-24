@@ -517,7 +517,7 @@ void worker_status_outbox(const fs::path &root) {
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     };
     RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};
-    const Schema schema{{1,"value",{},false}};
+    const LogicalSchema schema{{1,"value",{},false}};
     const auto workload = [&](int64_t rows) {
         TaskSpec spec;spec.identity=task.spec.identity;spec.output_directory="/ignored";
         spec.native_fragment=test::resource_fragment_fixture(rows);
@@ -831,7 +831,7 @@ void registration_cleanup(const fs::path &root) {
     check(result.state=="succeeded" && result.result,"reentry fixture failed");
     const auto hashes=client.output_hashes(incarnation,*result.result);
     const auto retained=client.retain_result(incarnation,*result.result,0,hashes.at(0),60000);
-    const ResultDescriptor descriptor{retained,complete.spec.native_fragment->output_schema,{10,1024}};
+    const ResultDescriptor descriptor{retained,logical_scalar_schema(complete.spec.native_fragment->output_schema),{10,1024}};
     const auto batch=client.read_result(incarnation,retained,"result-reader",0,descriptor);
     const auto original_batch=batch->SerializeAsString();
     batch->set_sequence(123);batch->set_end(!batch->end());

@@ -30,7 +30,7 @@ const TableDefinition &require_fixed_native_source(const BoundRelation &relation
     return actual;
 }
 std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &fixed,
-    const Schema &physical_schema) {
+    const LogicalSchema &physical_schema) {
     std::vector<physical::SourceRange> ranges;
     size_t group_budget = 100000;
     // The native file_row_number helper cannot coexist with a real column of that name.

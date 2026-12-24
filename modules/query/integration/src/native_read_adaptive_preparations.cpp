@@ -534,7 +534,7 @@ public:
         const auto parent = access.cast<const NativeBatchPlanningRDD>(actual->child()->execute());
         require_prepared(bool(parent), "prepared broadcast lost its actual child RDD");
         auto result = parent;
-        std::optional<Schema> result_storage;
+        std::optional<StorageSchema> result_storage;
         if (parent->region()->output().empty()) {
             const auto layout=prepare_native_rdd_output_layout(parent);
             const auto schema=layout->storage_schema();

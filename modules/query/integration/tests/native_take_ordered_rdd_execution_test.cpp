@@ -249,7 +249,7 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
     const auto source=cast<NativeDataSourcePlanningRDD>(current);
     check(source && size_t(source->get_num_partitions())==source_parts && splits->value==1,"TopK lost/resplit actual fixed source domain");
     const auto root_output=root->region()->output();
-    Schema storage{{101,"pg_key",encode_duckdb_storage_type(root_output[0]->data_type()),true},
+    StorageSchema storage{{101,"pg_key",encode_duckdb_storage_type(root_output[0]->data_type()),true},
         {109,"pg_value",encode_duckdb_storage_type(root_output[1]->data_type()),true}};
     if(root_output.size()==3)storage.push_back({117,"pg_extra",encode_duckdb_storage_type(root_output[2]->data_type()),true});
     auto execution=lower_native_rdd_execution(view,{p::PlanId(160),0},p::SessionId(161),storage);

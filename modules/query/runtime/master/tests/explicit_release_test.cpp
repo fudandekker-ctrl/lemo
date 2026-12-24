@@ -34,8 +34,8 @@ NativeQuery query() {
     result.native_root = 1;
     result.relational = LogicalPlan{};
     NativeQueryBlock block;
-    block.output_schema = {{1, "v", {TypeKind::BigInt}, false}};
-    BoundExpression value{ExpressionKind::Integer, {TypeKind::BigInt}, false};
+    block.output_schema = {{1, "v", {LogicalTypeId::BigInt}, false}};
+    BoundExpression value{ExpressionKind::Integer, {LogicalTypeId::BigInt}, false};
     value.integer = 1;
     block.projections = {{"v", std::make_shared<const BoundExpression>(value)}};
     result.native_blocks.push_back(std::move(block));

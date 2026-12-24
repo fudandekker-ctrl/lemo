@@ -57,7 +57,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     auto physical=logical;
     auto layout=options.source_layout?options.source_layout(logical.identity,fixed):std::optional<NativeSourceLayout>{};
     if(layout) {
-        validate_schema(layout->physical_schema);
+        validate_table_storage_schema(layout->physical_schema);
         require(layout->logical_to_physical.size()==logical.schema.size(),"native source layout mapping width");
         std::set<uint32_t> used;
         for(size_t index=0;index<logical.schema.size();++index) {
@@ -76,7 +76,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     }
     NativeSourceRanges ranges;
     if (fixed.statistics) for (size_t index = 0; index < logical.schema.size(); ++index) {
-        const auto &field = logical.schema[index];
+        const auto &field = fixed.schema.at(index);
         const auto found = fixed.statistics->columns.find(field.id);
         const bool usable = found != fixed.statistics->columns.end() && statistics_has_exact_range(found->second, field.type);
         log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
@@ -116,7 +116,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         const auto position = layout ? layout->logical_to_physical[index] : index;
         const auto type = decode_duckdb_type(field.type);
         const auto bound = [&](int64_t value) {
-            return field.type.kind == TypeKind::Date ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
+            return field.type.kind == LogicalTypeId::Date ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
                 d::Value::BIGINT(value).DefaultCastAs(type);
         };
         ranges.emplace(static_cast<uint32_t>(position), std::make_pair(bound(*column.minimum), bound(*column.maximum)));
@@ -135,7 +135,7 @@ std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const Nativ
     for(size_t i=0;i<query.relational->relations.size();++i) {
         const auto &relation=query.relational->relations[i];
         const auto &actual=require_fixed_native_source(relation,fixed,query.native_analysis_only);
-        auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,actual.schema},actual,options);
+        auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,scalar_storage_schema(actual.schema)},actual,options);
         sources.push_back(std::move(source));
     }
     return sources;

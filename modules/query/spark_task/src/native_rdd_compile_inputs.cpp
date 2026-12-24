@@ -36,7 +36,7 @@ namespace d = duckdb;
 using namespace native_rdd_compile_detail;
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd,std::optional<size_t> branch,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     rdd.validate();
     const auto parents = rdd.parents();
     require(!branch || *branch<parents.size(),"native Union branch occurrence is outside its actual parent domain");
@@ -82,11 +82,11 @@ NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd
 } // namespace native_rdd_compile_detail
 
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &rdd,size_t branch,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     return compile_union_identity(rdd,branch,storage_schema);
 }
 
-NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionPlanningRDD &rdd,const std::optional<Schema> &storage_schema) {
+NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionPlanningRDD &rdd,const std::optional<StorageSchema> &storage_schema) {
     return compile_union_identity(rdd,{},storage_schema);
 }
 
@@ -248,7 +248,7 @@ bool native_coalesced_source_input(const NativeCoalescedPlanningRDD &rdd) {
 }
 
 static NativeRDDCompiledRegion compile_validated_coalesced_output(const NativeCoalescedPlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     auto layout=prepare_native_rdd_output_layout(rdd.self(),storage_schema);
     auto session=rdd.planning_services()->open_compile_session();
     require(bool(session),"native Coalesce compile session unavailable");
@@ -274,13 +274,13 @@ static NativeRDDCompiledRegion compile_validated_coalesced_output(const NativeCo
 }
 
 NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     rdd.validate();
     return compile_validated_coalesced_output(rdd, storage_schema);
 }
 
 std::optional<NativeRDDCompiledRegion> native_rdd_compile_detail::try_compile_coalesced_region(
-        const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
+        const NativeBatchPlanningRDD &rdd, const std::optional<StorageSchema> &storage_schema) {
     // The lookup also validates the coalesced owner and its consumer chain.
     const auto coalesced = find_native_coalesced_input(rdd);
     if (!coalesced) return std::nullopt;
@@ -306,7 +306,7 @@ std::optional<NativeRDDCompiledRegion> native_rdd_compile_detail::try_compile_co
     require(scan && scan->fast_equals(*source_rdd->region()) &&
         same_attributes(scan->output(),source_rdd->region()->output()),"native Coalesce lost its actual source cutoff");
     NativeTaskSource source;source.port=1;source.identity=source_rdd->input()->table_name();
-    source.schema=source_rdd->input()->definition().schema;
+    source.schema=source_rdd->source_schema();
     const auto mapping=source_rdd->output_to_source_column();
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native Coalesce compile session unavailable");
     auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
@@ -332,7 +332,7 @@ std::optional<NativeRDDCompiledRegion> native_rdd_compile_detail::try_compile_co
 }
 
 NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlanningRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+        const std::optional<StorageSchema> &storage_schema) {
     auto compiled = try_compile_coalesced_region(rdd, storage_schema);
     require(compiled.has_value(), "native Coalesce compilation requires its actual grouped-source scope");
     return std::move(*compiled);

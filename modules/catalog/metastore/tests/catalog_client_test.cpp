@@ -49,7 +49,7 @@ protected:
     FakeRpc rpc;
     catalog_client_detail::Operations<FakeRpc> client{endpoint, 237, rpc};
     CatalogCommit request{"operation", "table-id", "orders", 4294967301LL, "/metadata/current",
-                          {{7, "id", {TypeKind::BigInt}, false}}};
+                          {{7, "id", {LogicalTypeId::BigInt}, false}}};
     const PublishedFile file{"/data/group", 4294967302LL, std::string(64, 'a')};
     void expect_id(const std::string &method) {
         rpc.expected_method = method;
@@ -80,7 +80,7 @@ protected:
     void expect_snapshot(const CatalogSnapshot &value) {
         EXPECT_EQ(value.table_id, "reply-table"); EXPECT_EQ(value.name, "reply-name");
         EXPECT_EQ(value.revision, 4294967303LL); EXPECT_EQ(value.metadata_uri, "/reply/metadata");
-        EXPECT_EQ(value.schema, (Schema{{9, "reply-column", {TypeKind::Boolean}, true}}));
+        EXPECT_EQ(value.schema, (LogicalSchema{{9, "reply-column", {LogicalTypeId::Boolean}, true}}));
     }
 };
 TEST_F(CatalogClientUnit, BeginAndBothAbortOverloadsUseDistinctMethodsAndRequiredState) {

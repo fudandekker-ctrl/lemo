@@ -56,9 +56,9 @@ protected:
         }
     }
     lemo::NativeTaskSource task_source() const {
-        return {source_.port, source_.identity, {{41, "k", {lemo::TypeKind::BigInt}, true}}};
+        return {source_.port, source_.identity, {{41, "k", {lemo::StorageTypeId::BigInt}, true}}};
     }
-    lemo::Schema output_schema() const { return {{901, "k", {lemo::TypeKind::BigInt}, true}}; }
+    lemo::StorageSchema output_schema() const { return {{901, "k", {lemo::StorageTypeId::BigInt}, true}}; }
     lemo::NativeFragment fragment() {
         auto owned = plan();
         return lemo::serialize_native_fragment(connection_, owned);
@@ -195,9 +195,9 @@ TEST_F(NativeFragmentInputs, TaskFinalizationRejectsChangedOutputBeforePublicati
     const auto compiled = fragment();
     for (unsigned mutation = 0; mutation != 3; ++mutation) {
         auto output = output_schema();
-        if (mutation == 0) output.push_back({902, "extra", {lemo::TypeKind::BigInt}, true});
+        if (mutation == 0) output.push_back({902, "extra", {lemo::StorageTypeId::BigInt}, true});
         if (mutation == 1) output[0].name = "renamed";
-        if (mutation == 2) output[0].type = {lemo::TypeKind::Varchar};
+        if (mutation == 2) output[0].type = {lemo::StorageTypeId::Varchar};
         EXPECT_THROW(lemo::native_task_fragment(compiled, {task_source()}, output), std::invalid_argument);
         EXPECT_THROW(lemo::finalize_native_task_fragment(compiled, {task_source()}, output), std::invalid_argument);
     }
@@ -211,7 +211,7 @@ TEST_F(NativeFragmentInputs, TaskRestoreRefusesStaleCompiledInputLayout) {
         auto wrong = original;
         if (mutation == 0) wrong.sources[0].identity = "fixed-source@8";
         if (mutation == 1) wrong.sources[0].schema[0].name = "renamed";
-        if (mutation == 2) wrong.sources[0].schema[0].type = {lemo::TypeKind::Varchar};
+        if (mutation == 2) wrong.sources[0].schema[0].type = {lemo::StorageTypeId::Varchar};
         if (mutation == 3) wrong.sources.clear();
         rejects([&] { (void)lemo::restore_native_task_plan(connection_, wrong); },
             mutation == 0 ? "native I/O source identity/width mismatch" :
@@ -233,7 +233,7 @@ TEST_F(NativeFragmentInputs, TaskRestoreRechecksPayloadAndOutputOnEveryAttempt) 
     rejects([&] { (void)restore(); }, "trailing native fragment payload");
     rejects([&] { (void)lemo::restore_native_task_plan(connection_, task); }, "trailing native fragment payload");
     task.payload.pop_back();
-    task.output_schema.front().type = {lemo::TypeKind::Varchar};
+    task.output_schema.front().type = {lemo::StorageTypeId::Varchar};
     rejects([&] { (void)restore(); }, "native I/O output schema mismatch");
     rejects([&] { (void)lemo::restore_native_task_plan(connection_, task); }, "native I/O output schema mismatch");
     task.output_schema = output_schema();
@@ -245,9 +245,9 @@ TEST_F(NativeFragmentInputs, TaskRestoreRechecksPayloadAndOutputOnEveryAttempt) 
 
 std::vector<lemo::NativeTaskSource> offset_sources(const lemo::NativeTaskSource &data, lemo::NativeOffsetRole role) {
     const lemo::NativeTaskSource counts{2, "offset-counts", {
-        {21, "pid", {lemo::TypeKind::BigInt}, false}, {22, "rows", {lemo::TypeKind::BigInt}, false}}};
+        {21, "pid", {lemo::StorageTypeId::BigInt}, false}, {22, "rows", {lemo::StorageTypeId::BigInt}, false}}};
     const lemo::NativeTaskSource prefix{3, "offset-prefix", {
-        {31, "pid", {lemo::TypeKind::BigInt}, false}, {32, "skip", {lemo::TypeKind::BigInt}, false}}};
+        {31, "pid", {lemo::StorageTypeId::BigInt}, false}, {32, "skip", {lemo::StorageTypeId::BigInt}, false}}};
     if (role == lemo::NativeOffsetRole::Prefix) return {counts};
     if (role == lemo::NativeOffsetRole::Apply) return {data, prefix};
     return {data};
@@ -272,7 +272,7 @@ lemo::NativeOffsetContract offset_contract(lemo::NativeOffsetRole role) {
     }
     return contract;
 }
-lemo::Schema offset_output(const lemo::NativeLogicalPlan &plan, const lemo::NativeFragment &fragment) {
+lemo::StorageSchema offset_output(const lemo::NativeLogicalPlan &plan, const lemo::NativeFragment &fragment) {
     auto output = lemo::native_intermediate_schema(plan.types);
     for (size_t i = 0; i < output.size(); ++i) { output[i].name = fragment.names[i]; output[i].nullable = false; }
     return output;
@@ -374,15 +374,15 @@ TEST(NativeRangeInputBounds, RejectsInvalidOriginalPartitionDomains) {
 
 std::vector<lemo::NativeTaskSource> rank_sources(const lemo::NativeTaskSource &data, lemo::NativeRankRole role) {
     const lemo::NativeTaskSource local{4, "rank-local", {
-        {41, "k", {lemo::TypeKind::BigInt}, true}, {42, "local_row", {lemo::TypeKind::BigInt}, false},
-        {43, "local_rank", {lemo::TypeKind::BigInt}, false}, {44, "local_dense", {lemo::TypeKind::BigInt}, false},
-        {45, "peer_end", {lemo::TypeKind::BigInt}, false}}};
+        {41, "k", {lemo::StorageTypeId::BigInt}, true}, {42, "local_row", {lemo::StorageTypeId::BigInt}, false},
+        {43, "local_rank", {lemo::StorageTypeId::BigInt}, false}, {44, "local_dense", {lemo::StorageTypeId::BigInt}, false},
+        {45, "peer_end", {lemo::StorageTypeId::BigInt}, false}}};
     const lemo::NativeTaskSource counts{5, "rank-counts", {
-        {51, "pid", {lemo::TypeKind::BigInt}, false}, {52, "rows", {lemo::TypeKind::BigInt}, false},
-        {53, "groups", {lemo::TypeKind::BigInt}, false}}};
+        {51, "pid", {lemo::StorageTypeId::BigInt}, false}, {52, "rows", {lemo::StorageTypeId::BigInt}, false},
+        {53, "groups", {lemo::StorageTypeId::BigInt}, false}}};
     const lemo::NativeTaskSource prefix{6, "rank-prefix", {
-        {61, "pid", {lemo::TypeKind::BigInt}, false}, {62, "before_rows", {lemo::TypeKind::BigInt}, false},
-        {63, "before_groups", {lemo::TypeKind::BigInt}, false}, {64, "total", {lemo::TypeKind::BigInt}, false}}};
+        {61, "pid", {lemo::StorageTypeId::BigInt}, false}, {62, "before_rows", {lemo::StorageTypeId::BigInt}, false},
+        {63, "before_groups", {lemo::StorageTypeId::BigInt}, false}, {64, "total", {lemo::StorageTypeId::BigInt}, false}}};
     if (role == lemo::NativeRankRole::Local) return {data};
     if (role == lemo::NativeRankRole::Count) return {local};
     if (role == lemo::NativeRankRole::Prefix) return {counts};
@@ -430,9 +430,9 @@ TEST_F(NativeFragmentInputs, RankRolesRetainTypedFunctionsAndPartitionCallbacks)
         EXPECT_EQ(after.count, 0U);
         if (role == lemo::NativeRankRole::Apply) {
             ASSERT_EQ(task.output_schema.size(), 7U);
-            EXPECT_EQ(task.output_schema[4].type, lemo::DataType{lemo::TypeKind::Double});
-            EXPECT_EQ(task.output_schema[5].type, lemo::DataType{lemo::TypeKind::Double});
-            EXPECT_EQ(task.output_schema[6].type, lemo::DataType{lemo::TypeKind::BigInt});
+            EXPECT_EQ(task.output_schema[4].type, lemo::StorageType{lemo::StorageTypeId::Double});
+            EXPECT_EQ(task.output_schema[5].type, lemo::StorageType{lemo::StorageTypeId::Double});
+            EXPECT_EQ(task.output_schema[6].type, lemo::StorageType{lemo::StorageTypeId::BigInt});
         }
     }
 }
@@ -478,7 +478,7 @@ lemo::NativeLogicalPlan bind_contract(d::Connection &connection, const std::stri
     d::Parser parser(*connection.context); parser.ParseQuery(sql);
     return lemo::test::bind_fragment(connection, std::move(parser.statements.at(0)), optimize);
 }
-lemo::Schema contract_output(const lemo::NativeLogicalPlan &owned, const lemo::NativeFragment &compiled) {
+lemo::StorageSchema contract_output(const lemo::NativeLogicalPlan &owned, const lemo::NativeFragment &compiled) {
     auto output = lemo::native_intermediate_schema(owned.types);
     for (size_t i = 0; i < output.size(); ++i) output[i].name = compiled.names[i];
     return output;
@@ -490,7 +490,7 @@ lemo::NativeRangeContract range_contract(lemo::NativeRangeRole role) {
     return contract;
 }
 lemo::NativeTaskSource range_bounds_source() {
-    return {7, "range-bounds", {{71, "lo", {lemo::TypeKind::BigInt}, true}, {72, "hi", {lemo::TypeKind::BigInt}, true}}};
+    return {7, "range-bounds", {{71, "lo", {lemo::StorageTypeId::BigInt}, true}, {72, "hi", {lemo::StorageTypeId::BigInt}, true}}};
 }
 
 TEST_F(NativeFragmentInputs, SharedFunctionKeepsBindingsAndStatisticsLocalToEachConnection) {
@@ -565,7 +565,7 @@ TEST_F(NativeFragmentInputs, RangeRouteSeparatesNativeBoundsFromStoredBucket) {
     auto owned = bind_contract(connection_,
         "SELECT d.k,b.lo,b.hi FROM lemo_fragment_input_1() d CROSS JOIN lemo_fragment_input_7() b", false);
     const auto compiled = lemo::serialize_native_range_fragment(connection_, owned, contract);
-    const lemo::Schema storage{{1, "k", {lemo::TypeKind::BigInt}, true}, {2, "bucket", {lemo::TypeKind::BigInt}, false}};
+    const lemo::StorageSchema storage{{1, "k", {lemo::StorageTypeId::BigInt}, true}, {2, "bucket", {lemo::StorageTypeId::BigInt}, false}};
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source(), bounds}, storage);
     ASSERT_TRUE(finalized);
     EXPECT_EQ(finalized->fragment().partitioning.scope, lemo::NativePartitionScope::RangeRoute);
@@ -582,7 +582,7 @@ TEST_F(NativeFragmentInputs, RangeRouteSeparatesNativeBoundsFromStoredBucket) {
 
 TEST_F(NativeFragmentInputs, RangeSortKeepsBucketInternalAndProvesOutputOrdering) {
     const lemo::NativeTaskSource data{10, "range-sorted", {
-        {101, "k", {lemo::TypeKind::BigInt}, true}, {102, "bucket", {lemo::TypeKind::BigInt}, false}}};
+        {101, "k", {lemo::StorageTypeId::BigInt}, true}, {102, "bucket", {lemo::StorageTypeId::BigInt}, false}}};
     register_offset_sources(connection_, {data});
     auto contract = range_contract(lemo::NativeRangeRole::Sort);
     contract.data_port = 10; contract.bucket_column = 1; contract.output_keys = contract.keys;
@@ -604,7 +604,7 @@ TEST_F(NativeFragmentInputs, RangeSortKeepsBucketInternalAndProvesOutputOrdering
 
 TEST_F(NativeFragmentInputs, SampledRangeSummaryRolesRetainTypedStateAndBounds) {
     const lemo::NativeTaskSource summaries{9, "sampled-summaries", {
-        {91, "sample", {lemo::TypeKind::Blob}, true}, {92, "weight", {lemo::TypeKind::Double}, true}}};
+        {91, "sample", {lemo::StorageTypeId::Blob}, true}, {92, "weight", {lemo::StorageTypeId::Double}, true}}};
     register_offset_sources(connection_, {summaries});
     for (const auto role : {lemo::NativeRangeRole::PartialBounds, lemo::NativeRangeRole::FinalBounds}) {
         auto contract = range_contract(role); contract.sampled = true;
@@ -623,11 +623,11 @@ TEST_F(NativeFragmentInputs, SampledRangeSummaryRolesRetainTypedStateAndBounds) 
         if (role == lemo::NativeRangeRole::FinalBounds) {
             EXPECT_TRUE(finalized->fragment().state_codec);
             const auto &type = finalized->fragment().output_schema[0].type;
-            EXPECT_EQ(type.kind, lemo::TypeKind::InternalStruct);
+            EXPECT_EQ(type.kind, lemo::StorageTypeId::InternalStruct);
             EXPECT_EQ(type.child_names, (std::vector<std::string>{"b1", "b2"}));
         } else {
-            EXPECT_EQ(finalized->fragment().output_schema[0].type, lemo::DataType{lemo::TypeKind::Blob});
-            EXPECT_EQ(finalized->fragment().output_schema[1].type, lemo::DataType{lemo::TypeKind::Double});
+            EXPECT_EQ(finalized->fragment().output_schema[0].type, lemo::StorageType{lemo::StorageTypeId::Blob});
+            EXPECT_EQ(finalized->fragment().output_schema[1].type, lemo::StorageType{lemo::StorageTypeId::Double});
         }
     }
 }
@@ -674,7 +674,7 @@ TEST_F(NativeFragmentInputs, SampledRouteKeepsTypedBoundsSeparateFromStoredBucke
     contract.sampled = true; contract.bounds_port = 11; contract.bucket_column = 1;
     auto owned = lemo::native_sampled_range_plan(connection_, contract, definitions);
     const auto compiled = lemo::serialize_native_range_fragment(connection_, owned, contract);
-    const lemo::Schema storage{{1, "k", {lemo::TypeKind::BigInt}, true}, {2, "bucket", {lemo::TypeKind::BigInt}, false}};
+    const lemo::StorageSchema storage{{1, "k", {lemo::StorageTypeId::BigInt}, true}, {2, "bucket", {lemo::StorageTypeId::BigInt}, false}};
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source(), bounds}, storage);
     ASSERT_TRUE(finalized);
     EXPECT_TRUE(finalized->fragment().state_codec);
@@ -706,8 +706,9 @@ TEST_F(NativeFragmentInputs, AggregateStateIdentityRetainsFunctionArgumentsBefor
     EXPECT_EQ(lemo::native_state_type_identity(count.types[0]), lemo::native_state_type_identity(repeated.types[0]));
     EXPECT_NE(lemo::native_state_type_identity(count.types[0]), lemo::native_state_type_identity(count_star.types[0]));
     EXPECT_NE(lemo::native_state_type_identity(count.types[0]), lemo::native_state_type_identity(average.types[0]));
-    EXPECT_EQ(lemo::native_boundary_storage_type(count.types[0]), d::LogicalType::BIGINT);
-    EXPECT_EQ(lemo::native_boundary_storage_type(count_star.types[0]), d::LogicalType::BIGINT);
+    EXPECT_EQ(lemo::native_boundary_storage_type(count.types[0]), lemo::StorageType{lemo::StorageTypeId::BigInt});
+    EXPECT_EQ(lemo::native_boundary_vector_type(count.types[0]), d::LogicalType::BIGINT);
+    EXPECT_EQ(lemo::native_boundary_vector_type(count_star.types[0]), d::LogicalType::BIGINT);
     const auto compiled = lemo::serialize_native_fragment(connection_, count);
     EXPECT_TRUE(compiled.state_codec);
     rejects([&] { (void)lemo::native_state_type_identity(d::LogicalType::BIGINT); }, "state identity requires an aggregate state");

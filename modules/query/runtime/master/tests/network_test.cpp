@@ -179,7 +179,7 @@ lemo::RemoteTask simple_task(const std::string &query, const fs::path &file) {
     auto bound=lemo::test::scan_query_fixture("replay_input",source);
     auto &block=bound.native_blocks.front();block.aggregation=true;
     const auto key=lemo::test::query_column(bound,1,"user_id");block.groups={key};
-    const lemo::DataType decimal{lemo::TypeKind::Decimal,38,0};
+    const lemo::LogicalType decimal{lemo::LogicalTypeId::Decimal,38,0};
     block.aggregates={{"sum",decimal,{lemo::cast_expression(lemo::test::query_column(bound,1,"amount"),decimal)}}};
     lemo::test::query_outputs(bound,{{"user_id",key},{"partial_sum",lemo::test::aggregate_reference(decimal,1)}});
     task.spec.native_fragment=lemo::test::fixed_task_fragment(bound,{{"replay_input",source}});
@@ -197,7 +197,7 @@ lemo::NativeQuery aggregate_query(const lemo::TableDefinition &source, bool fina
     auto query=test::scan_query_fixture("task_input",source);
     auto &block=query.native_blocks.front();block.aggregation=true;
     const auto key=test::query_column(query,1,"user_id");block.groups={key};
-    const DataType decimal{TypeKind::Decimal,38,0};
+    const LogicalType decimal{LogicalTypeId::Decimal,38,0};
     block.aggregates={{"sum",decimal,{cast_expression(test::query_column(query,1,source.schema[1].name),decimal)}}};
     test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",test::aggregate_reference(decimal,1)}});
     return query;
@@ -237,7 +237,7 @@ lemo::NativeTaskFragment combined_fragment() {
     NativeQueryBlock result;result.inputs={{0,3,"u",source.schema}};
     result.joins={{1,0,0,NativeJoinKind::Inner,{}}};result.join_root=1;result.aggregation=true;
     const auto key=bind_column(1,"u",source.schema,"user_id");result.groups={key};
-    const DataType decimal{TypeKind::Decimal,38,0};
+    const LogicalType decimal{LogicalTypeId::Decimal,38,0};
     result.aggregates={{"sum",decimal,{bind_column(1,"u",source.schema,"partial_sum")}}};
     result.projections={{"user_id",key},{"total",test::aggregate_reference(decimal,1)}};result.output_schema=total_schema();
     query.native_blocks={query.native_blocks.front(),right,combined,result};query.native_root=4;

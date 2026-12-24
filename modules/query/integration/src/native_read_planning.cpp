@@ -298,7 +298,7 @@ public:
           computation_(general?nullptr:NativeRDDSealedCompute::prepare(computation,computation->fragment().sources.empty()?
               NativeRDDSealedCompute::Input::None:NativeRDDSealedCompute::Input::FixedSource,
               computation->fragment().sources.empty()?0:computation->fragment().sources.front().port,
-              Schema{{1,"__spark_partition",{TypeKind::Integer},false},{2,"__spark_key",{TypeKind::Blob},false},{3,"__spark_count",{TypeKind::BigInt},false}})) {
+              StorageSchema{{1,"__spark_partition",{StorageTypeId::Integer},false},{2,"__spark_key",{StorageTypeId::Blob},false},{3,"__spark_count",{StorageTypeId::BigInt},false}})) {
         const auto parts=parent_->partitions(),original=source_->partitions();
         require_range((inputs_.empty() || inputs_.size()==original->size()) && parts->size()==indices_.size(),"Range sample RDD partition mapping width differs");
         for(size_t i=0;i<parts->size();++i) {
@@ -1640,7 +1640,7 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
 NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
-        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
+        const std::optional<StorageSchema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
 
     return compile_with_recipe(query, std::move(fixed), std::move(query_conf), std::move(configure),
         identity, session, check_cancelled, storage_output_schema, jobs, table_write, bypass_cache, nullptr);
@@ -1648,7 +1648,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
 
 CompiledQuery NativeReadPlanningApplication::compile_ndv(const TableDefinition &fixed, size_t ordinal,
         const PlanningCheck &check) const {
-    const auto scan = rewrite_files_query({"ndv_input", fixed.schema, fixed.snapshot});
+    const auto scan = rewrite_files_query(source_binding("ndv_input", fixed));
     NativePlanningOptions options;
     options.runtime = runtime_;
     options.adaptive_coalesce = options.adaptive_broadcast = options.adaptive_skew = false;
@@ -1660,7 +1660,7 @@ CompiledQuery NativeReadPlanningApplication::compile_ndv(const TableDefinition &
 NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
-        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache,
+        const std::optional<StorageSchema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache,
         const NativeResultRecipe *recipe, std::optional<size_t> ndv_ordinal) const {
 
     return native_read_errors([&]() -> NativeReadCompilationResult {

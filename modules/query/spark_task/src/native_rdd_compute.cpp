@@ -100,12 +100,12 @@ private:
 }
 
 NativeRDDSealedCompute::NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase> computation,
-        Input input, uint32_t source_port, Schema schema, std::optional<uint32_t> recipe_partitions,
+        Input input, uint32_t source_port, StorageSchema schema, std::optional<uint32_t> recipe_partitions,
         uint32_t recipe_identity) noexcept
     : computation_(std::move(computation)), input_(input), source_port_(source_port), output_schema_(std::move(schema)),
       region_recipe_partitions_(recipe_partitions), region_recipe_identity_(recipe_identity) {}
 std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
-        std::shared_ptr<const TaskComputationBase> computation, Input input, uint32_t source_port, Schema schema,
+        std::shared_ptr<const TaskComputationBase> computation, Input input, uint32_t source_port, StorageSchema schema,
         std::optional<uint32_t> region_recipe_partitions) {
     require(bool(computation), "native RDD direct compute requires its sealed computation");
     require(input == Input::None || input == Input::FixedSource, "invalid native RDD direct input role");

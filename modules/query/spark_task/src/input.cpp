@@ -56,7 +56,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &c
         const auto position = mapping[i];
         if (position >= definition.types.size()) throw std::invalid_argument("native input source column is outside its schema");
         const auto &native_type = output[i]->data_type();
-        if (!decode_duckdb_type(source.schema[position].type).EqualsIncludingCollation(native_boundary_storage_type(native_type)) ||
+        if (source.schema[position].type != native_boundary_storage_type(native_type) ||
             (!output[i]->nullable() && source.schema[position].nullable))
             throw std::invalid_argument("native input mapped output type or nullability differs");
         if (covered[position] && (!definition.types[position].EqualsIncludingCollation(native_type) ||

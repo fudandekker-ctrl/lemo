@@ -81,7 +81,7 @@ static int run_contract(AdapterCase scenario) {
             block.additional_project_set=nullptr;Handle missing(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!missing,"missing layer ABI array accepted");
             return 0;
         }
-        Schema schema{{9,"id",{TypeKind::Integer},false},{42,"amount",{},true}};
+        LogicalSchema schema{{9,"id",{LogicalTypeId::Integer},false},{42,"amount",{},true}};
         const auto seed=encode_source_binding(source_binding("orders",TableDefinition({},schema)));
         const char *bindings[]={seed.c_str(),seed.c_str()};LemoPgError error{};
         Handle binding(lemo_pg_binding(seed.c_str(),&error),lemo_pg_plan_free);LemoPgField field;
@@ -112,7 +112,7 @@ static int run_contract(AdapterCase scenario) {
             const std::string wire=lemo_pg_plan_wire(timestamp.get());source.type=12;
             Handle time(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(time),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(time.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="date_extract" && value->type==DataType{TypeKind::Double} && value->children.at(1)->type==DataType{TypeKind::Time} &&
+            check(value->name=="date_extract" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(1)->type==LogicalType{LogicalTypeId::Time} &&
                 !lemo_pg_native_signature(wire.c_str(),time.get(),&error),"EXTRACT ABI retains native DOUBLE result and distinct temporal source signatures");
             return 0;
         }
@@ -138,7 +138,7 @@ static int run_contract(AdapterCase scenario) {
             block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==DataType{TypeKind::Decimal,38,0},
+            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
                 "FLOOR ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             return 0;
         }
@@ -150,7 +150,7 @@ static int run_contract(AdapterCase scenario) {
             query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::SmallInt} && value->children.at(0)->name=="sign" && value->children.at(0)->type==DataType{TypeKind::SmallInt},
+            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::SmallInt} && value->children.at(0)->name=="sign" && value->children.at(0)->type==LogicalType{LogicalTypeId::SmallInt},
                 "SIGN ABI retains the explicit PG SMALLINT boundary around its provisional function declaration");
             return 0;
         }
@@ -161,7 +161,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="sqrt" && value->type==DataType{TypeKind::Double} && value->children.at(0)->type==DataType{TypeKind::Decimal,9,2},
+            check(value->name=="sqrt" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
                 "SQRT ABI keeps its numeric child and native DOUBLE output rather than the original PG numeric overload result");
             return 0;
         }
@@ -172,7 +172,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="cbrt" && value->type==DataType{TypeKind::Double} && value->children.at(0)->type==DataType{TypeKind::Decimal,9,2},
+            check(value->name=="cbrt" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
                 "CBRT ABI preserves its registered scalar, numeric child and native DOUBLE output");
             return 0;
         }
@@ -183,7 +183,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="exp" && value->type==DataType{TypeKind::Double} && value->children.at(0)->type==DataType{TypeKind::Decimal,9,2},
+            check(value->name=="exp" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
                 "EXP ABI preserves numeric input and native DOUBLE output independently of the original PG numeric overload");
             return 0;
         }
@@ -196,8 +196,8 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::Decimal,5,0} && value->children.at(0)->name=="round" &&
-                value->children.at(0)->type==DataType{TypeKind::Decimal,38,0} && value->children.at(0)->children.at(1)->type==DataType{TypeKind::Integer} && value->children.at(0)->children.at(1)->integer==-4,
+            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,5,0} && value->children.at(0)->name=="round" &&
+                value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0} && value->children.at(0)->children.at(1)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->children.at(1)->integer==-4,
                 "ROUND ABI preserves frozen precision and separates provisional NUMERIC from the explicit carry-width result boundary");
             return 0;
         }
@@ -220,7 +220,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="ln" && value->type==DataType{TypeKind::Double} && value->children.at(0)->type==DataType{TypeKind::Decimal,9,2},
+            check(value->name=="ln" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
                 "LN ABI preserves natural-log identity and native DOUBLE independently of the original PG numeric overload");
             return 0;
         }
@@ -233,8 +233,8 @@ static int run_contract(AdapterCase scenario) {
                 LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(value->name==alias && value->type==DataType{TypeKind::Double} && value->children.size()==2 &&
-                    value->children.at(0)->integer==2 && value->children.at(1)->type==DataType{TypeKind::Decimal,9,2},"POWER/POW ABI retains base,value order and actual numeric argument types");
+                check(value->name==alias && value->type==LogicalType{LogicalTypeId::Double} && value->children.size()==2 &&
+                    value->children.at(0)->integer==2 && value->children.at(1)->type==LogicalType{LogicalTypeId::Decimal,9,2},"POWER/POW ABI retains base,value order and actual numeric argument types");
             }
             return 0;
         }
@@ -246,8 +246,8 @@ static int run_contract(AdapterCase scenario) {
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="log" && value->type==DataType{TypeKind::Double} && value->children.size()==2 &&
-                value->children.at(0)->integer==2 && value->children.at(1)->type==DataType{TypeKind::Decimal,9,2},"binary LOG ABI retains base,value order and actual numeric argument types");
+            check(value->name=="log" && value->type==LogicalType{LogicalTypeId::Double} && value->children.size()==2 &&
+                value->children.at(0)->integer==2 && value->children.at(1)->type==LogicalType{LogicalTypeId::Decimal,9,2},"binary LOG ABI retains base,value order and actual numeric argument types");
             return 0;
         }
         if (scenario == AdapterCase::UnaryLogAliases) {
@@ -258,7 +258,7 @@ static int run_contract(AdapterCase scenario) {
                 LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(value->name==alias && value->type==DataType{TypeKind::Double} && value->children.at(0)->type==DataType{TypeKind::Decimal,9,2},
+                check(value->name==alias && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
                     "unary LOG/LOG10 ABI retains its public name, numeric input and native DOUBLE output");
             }
             return 0;
@@ -272,7 +272,7 @@ static int run_contract(AdapterCase scenario) {
                 block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==DataType{TypeKind::Decimal,38,0},
+                check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
                     "CEIL/CEILING ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             }
             return 0;
@@ -284,7 +284,7 @@ static int run_contract(AdapterCase scenario) {
             query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="chr" && value->type==DataType{TypeKind::Varchar} && value->children.at(0)->type==DataType{TypeKind::Integer} && value->children.at(0)->integer==128512,
+            check(value->name=="chr" && value->type==LogicalType{LogicalTypeId::Varchar} && value->children.at(0)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->integer==128512,
                 "CHR ABI preserves its registered scalar identity, codepoint input and VARCHAR output");
             return 0;
         }
@@ -296,7 +296,7 @@ static int run_contract(AdapterCase scenario) {
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));
             const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->name=="ascii" && value->type==DataType{TypeKind::Integer} && value->children.at(0)->name=="🦆",
+            check(value->name=="ascii" && value->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->name=="🦆",
                 "ASCII ABI preserves the registered unary name, INTEGER result and Unicode argument");
             return 0;
         }
@@ -370,7 +370,7 @@ static int run_contract(AdapterCase scenario) {
                 LemoPgExpr arithmetic{LEMO_PG_ARITHMETIC,0,0,0,2,entry.first,arguments};
                 auto adapted=adapt_expression(arithmetic,"arithmetic");check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto &expression=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(expression->kind==entry.second && expression->type==DataType{TypeKind::BigInt} && expression->children.size()==2,"native arithmetic lost operator/type/arguments");
+                check(expression->kind==entry.second && expression->type==LogicalType{LogicalTypeId::BigInt} && expression->children.size()==2,"native arithmetic lost operator/type/arguments");
                 arithmetic.children=1;auto unary=adapt_expression(arithmetic,"arithmetic");
                 check(bool(unary)==(entry.second==ExpressionKind::Add || entry.second==ExpressionKind::Subtract),"native arithmetic unary arity");
             }
@@ -393,7 +393,7 @@ static int run_contract(AdapterCase scenario) {
         if (scenario == AdapterCase::DecimalTypmodSignature) {
             LemoPgExpr decimal{};decimal.kind=LEMO_PG_DECIMAL;decimal.type=1;decimal.precision=18;decimal.scale=4;decimal.value="123.4500";
             auto adapted=adapt_expression(decimal,"decimal");check(bool(adapted),error.message);
-            check(decode_native_query(lemo_pg_plan_wire(adapted.get())).native_blocks.at(0).projections.at(0).expression->type==DataType{TypeKind::Decimal,18,4},"fixed DECIMAL type changed");
+            check(decode_native_query(lemo_pg_plan_wire(adapted.get())).native_blocks.at(0).projections.at(0).expression->type==LogicalType{LogicalTypeId::Decimal,18,4},"fixed DECIMAL type changed");
             const std::string cached=lemo_pg_plan_wire(adapted.get());decimal.kind=LEMO_PG_NULL;decimal.value=nullptr;
             auto null_value=adapt_expression(decimal,"decimal");check(bool(null_value) && lemo_pg_native_signature(cached.c_str(),null_value.get(),&error),"DECIMAL NULL changed cached signature");
             return 0;
@@ -515,7 +515,7 @@ static int run_contract(AdapterCase scenario) {
                 const std::string typed_wire=lemo_pg_plan_wire(typed.get());const auto decoded=decode_native_query(typed_wire);
                 const auto &bound=decoded.native_blocks.at(1).windows.at(0);
                 check(!bound.start_offset && bound.start_expression &&
-                    bound.start_expression->kind==ExpressionKind::Cast && bound.start_expression->type==DataType{TypeKind::BigInt} &&
+                    bound.start_expression->kind==ExpressionKind::Cast && bound.start_expression->type==LogicalType{LogicalTypeId::BigInt} &&
                     bound.start_expression->children.at(0)->integer==2,"PG ROWS ABI retains the typed literal Cast expression carrier");
                 literal.value="3";Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);
                 check(bool(changed) && lemo_pg_native_signature(typed_wire.c_str(),changed.get(),&error),"typed ROWS values retain the existing parameter signature contract");
@@ -538,7 +538,7 @@ static int run_contract(AdapterCase scenario) {
                 const std::string null_range_wire=lemo_pg_plan_wire(null_range.get());literal.kind=LEMO_PG_INTEGER;literal.value="3";
                 Handle typed_range(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(typed_range),error.message);
                 const auto numeric_range=decode_native_query(lemo_pg_plan_wire(typed_range.get()));
-                check(numeric_range.native_blocks.at(1).windows.at(0).start_expression && numeric_range.native_blocks.at(1).windows.at(0).start_expression->type==DataType{TypeKind::BigInt} &&
+                check(numeric_range.native_blocks.at(1).windows.at(0).start_expression && numeric_range.native_blocks.at(1).windows.at(0).start_expression->type==LogicalType{LogicalTypeId::BigInt} &&
                     numeric_range.native_blocks.at(1).windows.at(0).start_expression->children.at(0)->integer==3 &&
                     lemo_pg_native_signature(null_range_wire.c_str(),typed_range.get(),&error),"numeric RANGE preserves the integer Cast carrier and its NULL parameter signature");
                 offset.type=5;Handle changed_range_type(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_range_type),error.message);
@@ -598,21 +598,21 @@ static int run_contract(AdapterCase scenario) {
             query.native_binder_values=1;Handle binder_values(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);
             check(bool(binder_values) && current_layout_roundtrips(decode_native_analysis(lemo_pg_plan_wire(binder_values.get())).query),"native Binder VALUES ABI/version");query.native_binder_values=0;
             Handle executable(lemo_pg_adapt_native_query(&query,&analysis_error),lemo_pg_plan_free);check(!executable,"analysis observer accepted by executable adapter");Handle decoded(lemo_pg_decode_plan(wire.c_str(),&analysis_error),lemo_pg_plan_free);check(!decoded,"analysis request accepted by executable decoder");
-            NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",DataType{TypeKind::Decimal,4,3}}}},{{7,"HUGEINT",{}}}};const auto response=encode_native_analysis_result(result);std::unique_ptr<void,decltype(&lemo_pg_native_analysis_result_free)> output(lemo_pg_native_analysis_result(response.c_str(),&analysis_error),lemo_pg_native_analysis_result_free);check(bool(output),analysis_error.message);
+            NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",LogicalType{LogicalTypeId::Decimal,4,3}}}},{{7,"HUGEINT",{}}}};const auto response=encode_native_analysis_result(result);std::unique_ptr<void,decltype(&lemo_pg_native_analysis_result_free)> output(lemo_pg_native_analysis_result(response.c_str(),&analysis_error),lemo_pg_native_analysis_result_free);check(bool(output),analysis_error.message);
             const char *kernel=nullptr;int public_type=0;LemoPgField field{};check(lemo_pg_native_analysis_field(output.get(),0,&field,&kernel,&public_type) && public_type && field.precision==4 && field.scale==3 && std::string(kernel)=="DECIMAL(4,3)","analysis field ABI");check(lemo_pg_native_analysis_expression(output.get(),0,&field,&kernel,&public_type) && !public_type && field.id==7 && std::string(kernel)=="HUGEINT","analysis nonpublic expression ABI");
             return 0;
         }
         if (scenario == AdapterCase::CompactIntegerCarriers) {
             // Fixed lossless PG carriers, independent of the adapter's widening helper.
-            const std::vector<std::pair<TypeKind,DataType>> carriers{
-                {TypeKind::TinyInt,{TypeKind::SmallInt}},
-                {TypeKind::UTinyInt,{TypeKind::SmallInt}},
-                {TypeKind::USmallInt,{TypeKind::Integer}},
-                {TypeKind::UInteger,{TypeKind::BigInt}},
-                {TypeKind::UBigInt,{TypeKind::Decimal,20,0}}};
+            const std::vector<std::pair<LogicalTypeId,LogicalType>> carriers{
+                {LogicalTypeId::TinyInt,{LogicalTypeId::SmallInt}},
+                {LogicalTypeId::UTinyInt,{LogicalTypeId::SmallInt}},
+                {LogicalTypeId::USmallInt,{LogicalTypeId::Integer}},
+                {LogicalTypeId::UInteger,{LogicalTypeId::BigInt}},
+                {LogicalTypeId::UBigInt,{LogicalTypeId::Decimal,20,0}}};
             for(const auto &entry:carriers) {
                 const auto kind=entry.first;
-                const DataType source_type{kind},carrier=entry.second;
+                const LogicalType source_type{kind},carrier=entry.second;
                 const auto source_wire=encode_source_binding(source_binding("compact",TableDefinition({},{{1,"v",source_type,true}})));
                 const char *sources[]={source_wire.c_str()};
                 LemoPgField physical{1,unsigned(kind),0,0,1,"v"};
@@ -692,7 +692,7 @@ static int run_contract(AdapterCase scenario) {
             TableDefinition scoped_target;scoped_target.schema=statement_query_schema(plan);scoped_target.snapshot=target_table.snapshot;
             const auto scoped_binding=encode_source_binding(source_binding("native_orders",scoped_target));
             Handle scoped_insert(lemo_pg_insert_plan(lemo_pg_plan_wire(scalar.get()),scoped_binding.c_str(),nullptr,&error),lemo_pg_plan_free);check(bool(scoped_insert),error.message);
-            const auto scoped_statement=decode_statement(lemo_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==scoped_target.schema,"scoped native INSERT lost root schema");
+            const auto scoped_statement=decode_statement(lemo_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==statement_query_schema(plan),"scoped native INSERT lost root schema");
             subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(exists),error.message);
             LemoPgExpr rhs_column{LEMO_PG_SCALAR,0,0,1,0,"__lemo_native_subquery_column",nullptr};const LemoPgExpr *predicate_args[]={&one,&rhs_column};LemoPgExpr predicate{LEMO_PG_COMPARE,2,0,0,2,"=",predicate_args};
             subquery.kind=2;subquery.test=&predicate;Handle any(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(any),error.message);
@@ -723,7 +723,7 @@ static int run_contract(AdapterCase scenario) {
             check(inserted_statement.insert_target && encode_native_query(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
             Handle decoded(lemo_pg_decode_plan(wire.c_str(),&error),lemo_pg_plan_free);check(bool(decoded) && !lemo_pg_field_count(decoded.get()),"native INSERT decode exposed source schema");
             Handle unversioned(lemo_pg_insert_plan(native_wire.c_str(),seed.c_str(),nullptr,&error),lemo_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
-            native_target.schema.at(0).type={TypeKind::BigInt};const auto incompatible=encode_source_binding(source_binding("native_orders",native_target));
+            native_target.schema.at(0).type={LogicalTypeId::BigInt};const auto incompatible=encode_source_binding(source_binding("native_orders",native_target));
             Handle mismatch(lemo_pg_insert_plan(native_wire.c_str(),incompatible.c_str(),nullptr,&error),lemo_pg_plan_free);check(!mismatch,"native INSERT accepted mismatched target type");
             return 0;
         }

@@ -27,8 +27,8 @@ std::string fields(const std::string &i) {
         "("+i+"-65536)::DECIMAL(38,2) d,18446744073709551615::UBIGINT-"+i+"::UBIGINT u,"
         "from_hex(lpad(hex("+i+"),8,'0')) b";
 }
-const Schema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{TypeKind::Varchar},true},
-    {4,"d",{TypeKind::Decimal,38,2},false},{5,"u",{TypeKind::UBigInt},false},{6,"b",{TypeKind::Blob},false}};
+const StorageSchema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{StorageTypeId::Varchar},true},
+    {4,"d",{StorageTypeId::Decimal,38,2},false},{5,"u",{StorageTypeId::UBigInt},false},{6,"b",{StorageTypeId::Blob},false}};
 void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint64_t memory,
               uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false, bool consolidated = false, unsigned bucket_count = 7, bool shuffle_output = false) {
     const auto directory = root/name; fs::create_directory(directory);
@@ -147,7 +147,7 @@ void native_partitioned_copy_contract(const fs::path &root) {
 void required_parquet_fields(const fs::path &root) {
     DuckDBExecutor executor((root / "required-fields-spill").string(), ExecutorResources{1, 128ULL * 1024 * 1024});
     const auto path = root / "position-deletes.parquet";
-    const Schema fields{{2147483546, "file_path", {TypeKind::Varchar}, false},
+    const StorageSchema fields{{2147483546, "file_path", {StorageTypeId::Varchar}, false},
         {2147483545, "pos", {}, false}};
     ParquetOutputWriter writer(executor, fields, {path}, {}, true);
     writer.encode_required_fields();
@@ -163,7 +163,7 @@ void required_parquet_fields(const fs::path &root) {
 
 void native_row_group_contract(const fs::path &root) {
     DuckDBExecutor executor((root/"row-group-spill").string(),ExecutorResources{1,128ULL*1024*1024});
-    const Schema fields{{1,"k",{},false},{2,"v",{},false}};
+    const StorageSchema fields{{1,"k",{},false},{2,"v",{},false}};
     const std::string source="SELECT 0::BIGINT k,i::BIGINT v FROM range(280000) t(i)";
     const auto oracle=root/"native-row-groups.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(oracle.string())+" (FORMAT PARQUET)");
@@ -193,7 +193,7 @@ void concurrent_fingerprints(const fs::path &root) {
     auto instance=std::make_shared<DuckDBInstance>((root/"concurrent-spill").string(),ExecutorResources{8,512ULL*1024*1024});
     std::vector<std::future<void>> tasks;
     for(unsigned worker=0;worker<8;++worker)tasks.push_back(std::async(std::launch::async,[&,worker] {
-        DuckDBExecutor db(instance);const Schema fields{{1,"k",{},false}};
+        DuckDBExecutor db(instance);const StorageSchema fields{{1,"k",{},false}};
         for(unsigned round=0;round<8;++round) {
             std::vector<fs::path> files;
             for(unsigned bucket=0;bucket<3;++bucket)files.push_back(root/("concurrent-"+std::to_string(worker)+"-"+std::to_string(round)+"-"+std::to_string(bucket)+".parquet"));
@@ -211,7 +211,7 @@ void concurrent_fingerprints(const fs::path &root) {
     for(auto &task:tasks)task.get();
     // A single incompressible payload spans multiple async drain requests.
     DuckDBExecutor db(instance);const auto file=root/"large-stream.parquet";
-    ParquetOutputWriter writer(db,{{1,"v",{TypeKind::Varchar},false}},{file});
+    ParquetOutputWriter writer(db,{{1,"v",{StorageTypeId::Varchar},false}},{file});
     db.query("SELECT md5(i::VARCHAR)||md5((i+999999)::VARCHAR) v FROM range(1048576) t(i)",
         [&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
     const auto output=writer.finish();const auto receipt=fingerprint_local_file(file);
@@ -221,7 +221,7 @@ void concurrent_fingerprints(const fs::path &root) {
 }
 void range_and_failure(const fs::path &root) {
     DuckDBExecutor executor((root/"range-spill").string());
-    const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+    const StorageSchema fields{{1,"p",{},false},{2,"v",{StorageTypeId::Varchar},true}};
     std::vector<fs::path> paths;
     for(unsigned i=0;i<5;++i)paths.push_back(root/("range-"+std::to_string(i)+".parquet"));
     ParquetOutputWriter writer(executor,fields,paths,0,false,true,PartitionWriteMode::Buffered);
@@ -251,7 +251,7 @@ void composite_hash(const fs::path &root) {
     DuckDBExecutor executor((root/"tuple-temp").string());
     executor.query("CREATE TABLE tuple_input AS SELECT " + fields("i") +
         ",CASE WHEN i%5=0 THEN NULL WHEN i%5=1 THEN 'NaN'::DOUBLE WHEN i%5=2 THEN -0.0::DOUBLE ELSE 0.0::DOUBLE END n FROM range(4096) t(i)");
-    auto tuple_schema=schema;tuple_schema.push_back({7,"n",{TypeKind::Double},true});
+    auto tuple_schema=schema;tuple_schema.push_back({7,"n",{StorageTypeId::Double},true});
     executor.query("UPDATE tuple_input SET k=0");
     for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
         const auto directory=root/(mode==PartitionWriteMode::Immediate?"tuple-immediate":"tuple-buffered");

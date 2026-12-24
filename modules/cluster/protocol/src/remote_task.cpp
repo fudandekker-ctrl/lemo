@@ -446,7 +446,7 @@ RemoteTask decode_remote_task(const std::string &text) {
         for(uint64_t i=0;i<count;++i) {
             BroadcastObject object;object.id=quoted(in);object.version=quoted(in);object.port=number(UINT32_MAX);
             for(uint64_t n=number(10000);n;--n) {
-                ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::InternalList)));
+                StorageField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<StorageTypeId>(number(unsigned(StorageTypeId::InternalList)));
                 f.type.precision=number(38);f.type.scale=number(38);read_storage_type_suffix(in,f.type);f.nullable=number(1);object.schema.push_back(std::move(f));
             }
             for(uint64_t n=number(10000);n;--n) {

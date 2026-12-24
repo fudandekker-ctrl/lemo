@@ -83,9 +83,9 @@ template<class F> void rejects_rpc(F action,const char *expected) {
     }
     throw std::runtime_error("invalid RPC accepted");
 }
-Schema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};}
+StorageSchema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{StorageTypeId::Varchar,0,0},true}};}
 NativeTaskSource source(std::string identity="source@11") {return {1,std::move(identity),columns()};}
-NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,Schema output,
+NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,StorageSchema output,
         const std::string &dialect = "") {
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
     if (!dialect.empty()) {
@@ -97,7 +97,7 @@ NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSo
         // This fixture uses only BIGINT/VARCHAR. Production conversion is in the bridge.
         for(const auto &field:item.schema) {
             input.names.push_back(field.name);
-            input.types.push_back(field.type.kind==TypeKind::Varchar?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT);
+            input.types.push_back(field.type.kind==StorageTypeId::Varchar?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT);
         }
         register_native_fragment_source(connection,input);
     }
@@ -205,14 +205,14 @@ void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
     }
 }
 void managed_integer_writer(const fs::path &root, DuckDBExecutor &executor) {
-    const Schema logical{{1,"tiny",{TypeKind::TinyInt},true},
-        {2,"small",{TypeKind::SmallInt},true},{3,"u8",{TypeKind::UTinyInt},true},
-        {4,"u16",{TypeKind::USmallInt},true},{5,"u32",{TypeKind::UInteger},true},
-        {6,"u64",{TypeKind::UBigInt},true}};
+    const LogicalSchema logical{{1,"tiny",{LogicalTypeId::TinyInt},true},
+        {2,"small",{LogicalTypeId::SmallInt},true},{3,"u8",{LogicalTypeId::UTinyInt},true},
+        {4,"u16",{LogicalTypeId::USmallInt},true},{5,"u32",{LogicalTypeId::UInteger},true},
+        {6,"u64",{LogicalTypeId::UBigInt},true}};
     auto fragment = compile("SELECT a::TINYINT tiny,b::SMALLINT small,c::UTINYINT u8,"
         "d::USMALLINT u16,e::UINTEGER u32,f::UBIGINT u64 FROM (VALUES "
         "(-128,-32768,0,0,0,0),(127,32767,255,65535,4294967295,18446744073709551615),"
-        "(NULL,NULL,NULL,NULL,NULL,NULL)) t(a,b,c,d,e,f)", {}, logical);
+        "(NULL,NULL,NULL,NULL,NULL,NULL)) t(a,b,c,d,e,f)", {}, scalar_storage_schema(logical));
     auto request = task(root,"managed-integer-writer",90,std::move(fragment),{},{});
     request.spec.input_ports.clear();
     request.spec.table_output = TableOutput{0,logical,(root/"managed-table/data/op").string()};
@@ -247,7 +247,7 @@ void preserved_copy_rejections(const fs::path &root,DuckDBExecutor &executor) {
         auto request=task(root,"preserved-rejection",stage++,std::move(fragment),
             {{{},0,"file://"+input.string()}},{{}});
         request.spec.inputs.front().parquet_read_schema=columns();
-        request.spec.table_output=TableOutput{0,columns(),(root/"preserved-table/data/op").string()};
+        request.spec.table_output=TableOutput{0,logical_scalar_schema(columns()),(root/"preserved-table/data/op").string()};
         request.spec.table_output->storage_schema=columns();
         request.spec.table_output->preserve_input_file=true;
         bool rejected=false;
@@ -304,7 +304,7 @@ void check_shuffle_reader(const fs::path &path, bool bloom, Probe probe) {
 // One remote reader per predicate keeps the diagnostic counters attributable
 // even when Parquet binds a metadata-only reader before the actual scan.
 void shuffle_bloom_contract(const fs::path &executable, const fs::path &root, DuckDBExecutor &oracle) {
-    const Schema schema{{1,"k",{},true}};
+    const StorageSchema schema{{1,"k",{},true}};
     const auto source_path = root / "even.parquet";
     const std::string values = "SELECT (i%256)*2 AS k FROM range(8192) t(i)";
     oracle.query("COPY (" + values + ") TO " + sql_string(source_path.string()) + " (FORMAT PARQUET)");
@@ -454,7 +454,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     if (!native_hdfs_writer_available()) {
         auto write = produce;
         write.spec.identity.query_id = "no-native-hdfs-writer";
-        write.spec.table_output = TableOutput{0, columns(), "hdfs://warehouse/tables/example/data/op-1",
+        write.spec.table_output = TableOutput{0, logical_scalar_schema(columns()), "hdfs://warehouse/tables/example/data/op-1",
             0, "127.0.0.1:1"};
         bool rejected = false;
         try {
@@ -559,7 +559,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
         require(replay.state=="succeeded" && replay.executions==1,"region replay or rejection restarted the Attempt");
     }
     auto intermediate=source("selected-stage-0@attempt-0");
-    const Schema output{{1,"renamed",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};
+    const StorageSchema output{{1,"renamed",{},true},{2,"v",{},true},{3,"unused",{StorageTypeId::Varchar,0,0},true}};
     auto consumer=compile("SELECT k AS renamed,v,unused FROM lemo_fragment_input_1() WHERE v IS NOT NULL ORDER BY renamed NULLS FIRST",
         {intermediate},output);
     const auto &file=produced.outputs[0];
@@ -744,7 +744,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     auto retry=produce;retry.spec.identity.stage_id=2;retry.spec.identity.attempt_id=1;
     right.submit(second.incarnation,retry);success(second,retry);
     auto schema_failure=produce;schema_failure.spec.identity.stage_id=7;
-    schema_failure.spec.native_fragment->sources[0].schema[1].type={TypeKind::Varchar,0,0};
+    schema_failure.spec.native_fragment->sources[0].schema[1].type={StorageTypeId::Varchar,0,0};
     right.submit(second.incarnation,schema_failure);
     auto wrong_schema=await(second,schema_failure.spec.identity);
     require(wrong_schema.state=="failed" && !wrong_schema.result,"native schema mismatch published a result");
@@ -864,7 +864,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     // execution connection, without changing the shared database's defaults.
     const std::string lambda_sql="SELECT list_extract(list_transform([k],lambda x,i:x+i),1)::BIGINT AS k "
         "FROM lemo_fragment_input_1() WHERE k=2";
-    const Schema lambda_schema{{1,"k",{},true}};
+    const StorageSchema lambda_schema{{1,"k",{},true}};
     auto spark_code=compile(lambda_sql,{source()},lambda_schema,"SPARK");
     auto default_code=compile(lambda_sql,{source()},lambda_schema,"NONE");
     NativeExecutionRegionNode lambda_node;lambda_node.identity=1;lambda_node.fragment=spark_code;

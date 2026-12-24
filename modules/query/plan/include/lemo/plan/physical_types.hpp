@@ -206,7 +206,7 @@ struct FixedSource {
     Columns columns;
     std::vector<SourceRange> ranges; // Keep repeated entries and their multiplicity.
     bool empty = false;
-    Schema parquet_read_schema;
+    StorageSchema parquet_read_schema;
 };
 struct RegionRef {
     SessionId session;

@@ -90,7 +90,7 @@ int main() {
         d::DuckDB database(nullptr,&config);d::Connection consumer(database);
         NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"server");server.start();
         auto store=std::make_shared<ShuffleBlockStore>(root/"blocks",128*1024*1024,0);
-        const Schema schema{{1,"item",{},true},{2,"date",{},true},{3,"warehouse",{},true},{4,"quantity",{},true},{5,"text",{TypeKind::Varchar},true}};
+        const StorageSchema schema{{1,"item",{},true},{2,"date",{},true},{3,"warehouse",{},true},{4,"quantity",{},true},{5,"text",{StorageTypeId::Varchar},true}};
         for(bool wide:{false,true}) {
             const std::string source="SELECT (i%18000)::BIGINT item,(i%730)::BIGINT date,(i%5)::BIGINT warehouse,"
                 "CASE WHEN i%17=0 THEN NULL ELSE i%1000 END::BIGINT quantity,"+

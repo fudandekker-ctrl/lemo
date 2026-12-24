@@ -249,7 +249,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         if (private_wide_integer_result && !type.HasAlias() &&
                 (type == duckdb::LogicalType::HUGEINT || type == duckdb::LogicalType::UHUGEINT))
             continue; // The private action owns and checks the native storage boundary.
-        if (type.IsAggregateState() || !native_boundary_storage_type(type).EqualsIncludingCollation(type)) {
+        if (type.IsAggregateState() || !native_boundary_vector_type(type).EqualsIncludingCollation(type)) {
             const auto message="native aggregate public result needs an unimplemented Result owner native-value decode ("+
                 root->region()->node_name()+", "+type.ToString()+")";
             require(false,message.c_str());

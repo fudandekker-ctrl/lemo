@@ -185,7 +185,7 @@ void rdd_layout(const TableDefinition &fixed) {
         layout->row_carrier_ordinal()==std::optional<uint32_t>{0} && layout->storage_schema().size()==1,
         "zero-column RDD has no actual-owner/private row-domain layout");
     layout->validate(*zero,layout->storage_schema());
-    check(layout->storage_schema()[0].type.kind==TypeKind::BigInt && !layout->storage_schema()[0].nullable,
+    check(layout->storage_schema()[0].type.kind==StorageTypeId::BigInt && !layout->storage_schema()[0].nullable,
         "row-domain storage must be a private canonical non-NULL BIGINT carrier");
     check(zero->region()->output().empty() && zero->parent()==source && zero->partitions()->at(0)==source->partitions()->at(0),
         "row carrier leaked a Catalyst attribute or changed actual narrow parent/partition");
@@ -193,7 +193,7 @@ void rdd_layout(const TableDefinition &fixed) {
     rejects([&]{layout->validate(*other,layout->storage_schema());},"actual RDD owner/physical schema");
     auto invalid=layout->storage_schema();invalid[0].nullable=true;
     rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
-    invalid=layout->storage_schema();invalid[0].type={TypeKind::Integer};
+    invalid=layout->storage_schema();invalid[0].type={StorageTypeId::Integer};
     rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
     invalid=layout->storage_schema();invalid[0].id=2;
     rejects([&]{prepare_native_rdd_output_layout(zero,invalid);},"canonical row carrier");
@@ -257,7 +257,7 @@ void native_rows(size_t n) {
     while(auto input=data->Fetch()){
         auto copy=std::make_shared<d::DataChunk>();copy->Initialize(d::Allocator::DefaultAllocator(),input->GetTypes());input->Copy(*copy);batches->push_back(std::move(copy));
     }
-    NativeTaskSource source{21,"native-existing-rows",{{1,"raw",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{21,"native-existing-rows",{{1,"raw",{StorageTypeId::BigInt},true}}};
     auto binder=d::Binder::CreateBinder(*connection.context);
     rejects([&]{compile_native_boundary_input(connection,{},source,*binder);},"complete physical schema");
     auto zero=compile_native_boundary_input(connection,{},source,*binder,NativeInputProjection::columns({}));

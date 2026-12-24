@@ -24,7 +24,7 @@ inline NativeQuery resource_query_fixture(int64_t rows = 0, bool grouped = false
         block.groups = {value};query_outputs(query,{{"value",value}});
         block.output_schema.front().nullable = true;
     } else {
-        const DataType sum_type{TypeKind::Decimal,38,0};
+        const LogicalType sum_type{LogicalTypeId::Decimal,38,0};
         block.aggregates = {{"sum",sum_type,{scalar_expression("mod",{value,integer_expression(997)})}}};
         block.having = comparison_expression(">=",aggregate_reference(sum_type,1),cast_expression(integer_expression(0),sum_type));
         query_outputs(query,{{"value",integer_expression(42)}});

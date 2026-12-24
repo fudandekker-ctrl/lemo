@@ -1581,7 +1581,7 @@ struct NetworkCoordinator::Impl {
         check(stage.tasks.empty() && !stage.table_output && outputs->ready(stage.id),
             "empty result requires a completed zero-task read Stage");
         const auto schema = stage_output_schema(stage, result_port);
-        validate_schema(schema);
+        validate_table_storage_schema(schema);
         auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
         std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();

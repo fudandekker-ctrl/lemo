@@ -151,9 +151,9 @@ struct Fixture {
         configure_exclusions(conf);
     }
     c::OptimizerSettings settings() { return native_settings(lease, manager, hints, conf); }
-    LP scan(DataType key_type = {TypeKind::BigInt}) {
-        Schema schema{{7,"key",key_type,false}, {31,"optional",{TypeKind::Varchar},true},
-            {42,"flag",{TypeKind::Boolean},true}};
+    LP scan(LogicalType key_type = {LogicalTypeId::BigInt}) {
+        LogicalSchema schema{{7,"key",key_type,false}, {31,"optional",{LogicalTypeId::Varchar},true},
+            {42,"flag",{LogicalTypeId::Boolean},true}};
         TableDefinition fixed({"must_not_open.parquet"}, schema);
         fixed.snapshot = SourceSnapshot{"read-optimizer-fixture", 3, "hdfs://metadata/snapshot-3.json", 42};
         auto query = test::scan_query_fixture("fixed_table", fixed);
@@ -921,7 +921,7 @@ void union_profile(Fixture &f) {
         node<c::Union>(c::LogicalPlan::Children{first,narrow}),c::OptimizerReadPhase::Before);});
 }
 void json_pruning_profile(Fixture &f) {
-    const auto input = f.scan({TypeKind::Varchar});
+    const auto input = f.scan({LogicalTypeId::Varchar});
     const auto schema = d::LogicalType::STRUCT({{"a", d::LogicalType::INTEGER}, {"b", d::LogicalType::VARCHAR}});
     const auto project_field = [&](const c::Expression::Ptr &parser) {
         const auto field = node<c::GetStructField>(parser, 0, "a");
@@ -964,7 +964,7 @@ void json_pruning_profile(Fixture &f) {
 }
 void decimal_sum_profile(Fixture &f) {
     for (bool filtered : {false, true}) {
-        const auto input = f.scan({TypeKind::Decimal, 8, 2});
+        const auto input = f.scan({LogicalTypeId::Decimal, 8, 2});
         const auto predicate = filtered ? std::optional<c::Expression::Ptr>(input->output()[2]) : std::nullopt;
         const auto sum = bind_native_sum(*f.connection, input->output()[0])->to_aggregate_expression(false, predicate);
         const auto plan = node<c::Aggregate>(c::LogicalPlan::Expressions{},
@@ -1483,7 +1483,7 @@ void unwrap_integer_comparison_default_profile(Fixture &f) {
     check(entry != std::string::npos, "fixture explicitly excludes comparison unwrapping");
     enabled_exclusions.erase(entry, rule.size() + 1);
 
-    const auto source = f.scan({TypeKind::Integer});
+    const auto source = f.scan({LogicalTypeId::Integer});
     const auto key = source->output()[0];
     CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
     const auto widened = compiler.bind_cast(node<c::Cast>(key, d::LogicalType::BIGINT, c::CastMode::Native));
@@ -1561,7 +1561,7 @@ void simplify_casts_default_profile(Fixture &f) {
         return node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings)->execute(plan);
     };
     for (bool enabled : {false, true}) {
-        const auto source = f.scan({TypeKind::Integer});
+        const auto source = f.scan({LogicalTypeId::Integer});
         const auto key = source->output()[0];
         CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
         const auto bind = [&](c::Expression::Ptr child, const d::LogicalType &target,
@@ -2012,7 +2012,7 @@ void real_local_relation(Fixture &f) {
 }
 void cbo_configuration_profile(Fixture &f) {
     const auto make_scan=[&](uint64_t rows,bool known=true) {
-        TableDefinition fixed({"cbo-must-not-open.parquet"},{{7,"key",{TypeKind::BigInt},false}});
+        TableDefinition fixed({"cbo-must-not-open.parquet"},{{7,"key",{LogicalTypeId::BigInt},false}});
         TableStatistics facts; facts.rows=rows; facts.rows_known=known; fixed.statistics=facts;
         BoundRelation bound{9,"cbo_table","c",fixed};
         bound.definition.files.clear();

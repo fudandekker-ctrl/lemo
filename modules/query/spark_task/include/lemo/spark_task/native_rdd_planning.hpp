@@ -205,14 +205,14 @@ public:
 class NativeDataSourcePlanningRDD final : public NativeBatchPlanningRDD {
     using StoredPartitions = std::vector<cppgc::Member<const NativeFixedInputPartition>>;
     using Fields = catalyst::PlanningFields<cppgc::Member<const NativeFixedInput>, StoredPartitions,
-        catalyst::QualifiedNative<Schema>, uint64_t>;
+        catalyst::QualifiedNative<StorageSchema>, uint64_t>;
     struct GCArgs { BaseGCArgs base; Fields fields; };
     friend struct catalyst::NodeFactory<NativeDataSourcePlanningRDD>;
     static GCArgs prepare(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>, NativePlanningServicesAttachment);
     static GCArgs prepare(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const execution::columnar::InMemoryTableScanExec>, NativePlanningServicesAttachment,
-        Schema, uint64_t generation, uint32_t partitions);
+        StorageSchema, uint64_t generation, uint32_t partitions);
 public:
     NativeDataSourcePlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
@@ -220,7 +220,7 @@ public:
     const std::vector<uint32_t> &output_to_source_column() const;
     execution::PlanningBorrow<const NativeFixedInput> input() const;
     uint64_t cache_generation() const { return fields_.get<3>(); }
-    const Schema &source_schema() const;
+    const StorageSchema &source_schema() const;
     std::string source_identity() const;
     execution::SparkPlan::Attributes source_attributes() const;
     catalyst::PlanningChildrenView<const NativeFixedInputPartition> source_partitions() const;
@@ -378,7 +378,7 @@ public:
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> take_ordered_origin() const;
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const;
     const std::shared_ptr<const NativeShuffleHandle> &handle() const;
-    const Schema &input_schema() const;
+    const StorageSchema &input_schema() const;
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &partition_specs() const;
     Ptr boundary_rdd() const override { return self(); }
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
@@ -486,7 +486,7 @@ enum class NativeRDDRegionInputRole { Boundary, SourceComputationOutput, Ordered
 struct NativeRDDRegionInput {
     execution::SparkPlan::Ptr boundary;
     NativeBatchPlanningRDD::Ptr owner;
-    std::optional<Schema> storage_schema;
+    std::optional<StorageSchema> storage_schema;
     NativeRDDRegionInputRole role = NativeRDDRegionInputRole::Boundary;
     // Producer-prepared business layout, when already available. The schema
     // above remains the independent boundary declaration and is checked.
@@ -505,35 +505,35 @@ struct NativeRDDCompiledRegion {
 };
 // Explicit owned-value preparation for protocol/core handoffs. If a layout is
 // already available, read its schema instead of preparing another output.
-Schema prepare_native_rdd_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
+StorageSchema prepare_native_rdd_output_schema(const NativeBatchPlanningRDD &, const std::optional<StorageSchema> & = {});
 // Keep lossless payload projections out of the scalar partition recipe.
 execution::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const NativeBatchPlanningRDD &);
-NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<StorageSchema> & = {});
 NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,
-    const NativeRDDRegionInput &input, const std::optional<Schema> &output_storage = {});
+    const NativeRDDRegionInput &input, const std::optional<StorageSchema> &output_storage = {});
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &);
 // The body always retains Format82's single typed-input/nonempty STRUCT proof.
 // A zero-business-output body exposes only a private marker schema and has no
 // public output_layout; only its ordinary output consumer signs that layout.
 NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &, const NativeRDDRegionInput &input,
-    const std::optional<Schema> &output_storage = {});
+    const std::optional<StorageSchema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &,
-    const std::optional<Schema> &output_storage = {});
-NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+    const std::optional<StorageSchema> &output_storage = {});
+NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<StorageSchema> & = {});
 NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &, const NativeRDDRegionInput &,
-    const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &, const Schema &, bool hash_lineage);
-NativeRDDCompiledRegion compile_native_join_output_sort(const NativeBatchPlanningRDD &, const Schema &, bool hash_lineage);
-NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &, size_t, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionPlanningRDD &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
+    const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &, const StorageSchema &, bool hash_lineage);
+NativeRDDCompiledRegion compile_native_join_output_sort(const NativeBatchPlanningRDD &, const StorageSchema &, bool hash_lineage);
+NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &, size_t, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionPlanningRDD &, const std::optional<StorageSchema> & = {});
+NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlanningRDD &, const std::optional<StorageSchema> & = {});
 // True only for deterministic row-local source pipelines that can be regrouped without materialization.
 bool native_coalesced_source_input(const NativeCoalescedPlanningRDD &);
-NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPlanningRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPlanningRDD &, const std::optional<StorageSchema> & = {});
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);

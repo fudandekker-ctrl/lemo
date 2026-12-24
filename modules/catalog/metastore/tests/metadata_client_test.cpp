@@ -99,7 +99,7 @@ protected:
     void SetUp() override {
         write.table = table; write.operation = "operation"; write.query = "query"; write.table_id = "table-id";
         write.base_metadata = "/metadata"; write.schema_id = 7;
-        write.schema = {{9, "id", {TypeKind::BigInt}, false}};
+        write.schema = {{9, "id", {LogicalTypeId::BigInt}, false}};
         file.query = "query"; file.stage = 3; file.task = 4; file.attempt = 5;
         file.path = "/data"; file.rows = 6; file.bytes = 7; file.sha256.assign(64, 'a');
     }
@@ -370,7 +370,7 @@ TEST_F(MetadataClientUnit, ExpirationAndMaintenanceKeepAllRetentionCoordinates) 
     EXPECT_EQ(client.maintenance_status(table, "operation").state, "done"); EXPECT_EQ(rpc.calls, 3);
 }
 TEST_F(MetadataClientUnit, SchemaRequestsKeepFixedIdentityTypeAndUseDistinctActions) {
-    MetadataAddColumn add{table, "operation", "table-id", "/metadata", 7, "extra", {TypeKind::Decimal, 18, 3}};
+    MetadataAddColumn add{table, "operation", "table-id", "/metadata", 7, "extra", {LogicalTypeId::Decimal, 18, 3}};
     rpc.inspect = [](const auto &message) {
         const auto *value = dynamic_cast<const wire::MetadataAddColumnRequest *>(&message); ASSERT_NE(value, nullptr); expect_table(value->table());
         EXPECT_EQ(value->operation(), "operation"); EXPECT_EQ(value->expected_table_id(), "table-id"); EXPECT_EQ(value->expected_metadata(), "/metadata"); EXPECT_EQ(value->expected_schema_id(), 7);
@@ -417,6 +417,10 @@ TEST_F(MetadataClientUnit, ViewLookupKeepsOptionalCurrentDefinitionAndOrderedRep
     const auto without_catalog = client.load_current_view(table);
     ASSERT_TRUE(without_catalog.current);
     EXPECT_FALSE(without_catalog.current->default_catalog);
+    auto *type = current->mutable_schema(0)->mutable_type();
+    type->set_kind(wire::TYPEKIND_INTERNAL_LIST);
+    type->add_children()->set_kind(wire::TYPEKIND_BIGINT);
+    EXPECT_THROW(client.load_current_view(table), std::invalid_argument);
 }
 TEST_F(MetadataClientUnit, ViewCommitKeepsPropertyModeExpectedHeadAndDefaultCatalogPresence) {
     rpc.expected_method = "CommitViewDefinition";

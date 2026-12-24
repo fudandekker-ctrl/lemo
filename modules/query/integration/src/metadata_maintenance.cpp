@@ -50,7 +50,7 @@ metadata::NdvDecision collect_managed_ndv(MetadataClient &client, const Metadata
     if (decision.reason != NdvReason::Collect) return decision;
     const auto field = std::find_if(read.schema.begin(), read.schema.end(),
         [&](const auto &column) { return column.id == decision.field_id; });
-    require(field != read.schema.end() && field->type == DataType{TypeKind::BigInt} &&
+    require(field != read.schema.end() && field->type == LogicalType{LogicalTypeId::BigInt} &&
             read.selected_file_rows && *read.selected_file_rows && *read.selected_file_rows <= policy.max_rows &&
             !read.files.empty() && read.files.size() <= policy.max_files, "invalid NDV scan decision");
     cancel();

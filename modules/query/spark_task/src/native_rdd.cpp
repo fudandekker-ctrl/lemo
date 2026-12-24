@@ -227,7 +227,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
     return c::NodeFactory<NativeUnionPlanningRDD>::make(access, node, std::move(native), services_attachment());
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cached_data_source(
-        e::PlanningBorrow<const e::columnar::InMemoryTableScanExec> scan, Schema schema,
+        e::PlanningBorrow<const e::columnar::InMemoryTableScanExec> scan, StorageSchema schema,
         uint64_t generation, uint32_t partitions) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<NativeDataSourcePlanningRDD>::make(access, scan, services_attachment(),

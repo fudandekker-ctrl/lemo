@@ -150,7 +150,7 @@ void round_trip(bool grouped, bool empty) {
         for (const auto &column : output) {
             native_types.push_back(column->data_type());
             source.schema.push_back({uint32_t(source.schema.size()+1), "wire_"+std::to_string(source.schema.size()),
-                encode_duckdb_storage_type(native_boundary_storage_type(column->data_type())),column->nullable()});
+                native_boundary_storage_type(column->data_type()),column->nullable()});
         }
         const auto producer = std::string("SELECT ") + (grouped ? "k," : "") +
             "count(v) EXPORT_STATE n,sum(v) EXPORT_STATE s FROM " + raw +
@@ -175,10 +175,10 @@ void round_trip(bool grouped, bool empty) {
             {owner->GenerateTableIndex(),owner->GenerateTableIndex(),owner->GenerateTableIndex(),owner->GenerateTableIndex()},
             NativeAggregateDistinctInput::NoDistinct);
         plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-        Schema final_schema;
+        StorageSchema final_schema;
         for (size_t i=0;i<results.size();++i) {
             plan.names.emplace_back(results[i]->name());
-            final_schema.push_back({uint32_t(i+1),results[i]->name(),encode_duckdb_storage_type(native_boundary_storage_type(plan.types[i])),true});
+            final_schema.push_back({uint32_t(i+1),results[i]->name(),native_boundary_storage_type(plan.types[i]),true});
         }
         auto serialized = serialize_native_fragment(connection,plan);
         auto layout = native_fragment_layout(connection,serialized.payload);
@@ -219,7 +219,7 @@ void round_trip(bool grouped, bool empty) {
         auto wrong_types = native_types;
         auto wrong_count = bind_native_count_star(connection)->agg_buffer_attributes().at(0)->data_type();
         const auto count_index = grouped ? 1U : 0U;
-        check(native_boundary_storage_type(wrong_count)==native_boundary_storage_type(wrong_types[count_index]) &&
+        check(native_boundary_vector_type(wrong_count)==native_boundary_vector_type(wrong_types[count_index]) &&
             native_state_type_identity(wrong_count)!=native_state_type_identity(wrong_types[count_index]),
             "metadata counterexample must have equal carrier and different real function signature");
         wrong_types[count_index]=wrong_count;
@@ -233,16 +233,16 @@ void mappings() {
     auto star = bind_native_count_star(connection);
     auto state = count->agg_buffer_attributes().at(0)->data_type();
     auto other = star->agg_buffer_attributes().at(0)->data_type();
-    check(native_boundary_storage_type(state)==native_boundary_storage_type(other) &&
+    check(native_boundary_vector_type(state)==native_boundary_vector_type(other) &&
         native_state_type_identity(state)!=native_state_type_identity(other), "real distinct state identities sharing a carrier");
-    NativeTaskSource source{7,"state-mapping",{{1,"k",{TypeKind::Integer},true},
-        {2,"s",encode_duckdb_storage_type(native_boundary_storage_type(state)),true}}};
+    NativeTaskSource source{7,"state-mapping",{{1,"k",{StorageTypeId::Integer},true},
+        {2,"s",native_boundary_storage_type(state),true}}};
     auto key=attribute("key",d::LogicalType::INTEGER), buffer=attribute("state",state), foreign=attribute("other",other);
     check(bool(bind(connection,{buffer,key,buffer},source,{1,0,1})), "full reordered duplicate native mapping");
     NativeTaskSource conflict=source; conflict.port=8;
     rejects([&]{bind(connection,{key,buffer,foreign},conflict,{0,1,1});},"conflicting native type identity");
     rejects([&]{bind(connection,{buffer},conflict,{1});},"complete source type coverage");
-    auto bad=source;bad.schema[1].type={TypeKind::Varchar};
+    auto bad=source;bad.schema[1].type={StorageTypeId::Varchar};
     rejects([&]{bind(connection,{key,buffer},bad);},"type or nullability");
     rejects([&]{bind(connection,{key,buffer},source,{0,9});},"outside its schema");
     auto nonnull=buffer->with_nullability(false);
@@ -253,7 +253,7 @@ void mappings() {
     // port may still bind a different legitimate source identity afterwards.
     conflict.identity="valid-after-rejections";
     check(bool(bind(connection,{key,buffer},conflict)),"failed validation published a partial source registration");
-    NativeTaskSource ordinary{9,"ordinary",{{1,"unused",{TypeKind::Varchar},true},{2,"key",{TypeKind::Integer},true}}};
+    NativeTaskSource ordinary{9,"ordinary",{{1,"unused",{StorageTypeId::Varchar},true},{2,"key",{StorageTypeId::Integer},true}}};
     auto duplicate = bind(connection, {key, key}, ordinary, {1, 1});
     check(duplicate->type == d::LogicalOperatorType::LOGICAL_PROJECTION && duplicate->children.size() == 1 &&
         duplicate->children.front()->type == d::LogicalOperatorType::LOGICAL_GET,

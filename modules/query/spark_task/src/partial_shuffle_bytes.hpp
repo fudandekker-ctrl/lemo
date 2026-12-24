@@ -6,27 +6,27 @@
 namespace lemo::partial_group_detail {
 // DuckDB 2.0.0 ParquetWriter physical widths, before levels and page encoding.
 // Use the actual state carrier, never sizeof(state) or the final SQL result.
-inline std::optional<uint64_t> plain_width(const DataType &type) {
+inline std::optional<uint64_t> plain_width(const StorageType &type) {
     switch (type.kind) {
-    case TypeKind::TinyInt:
-    case TypeKind::SmallInt:
-    case TypeKind::Integer:
-    case TypeKind::UTinyInt:
-    case TypeKind::USmallInt:
-    case TypeKind::UInteger:
-    case TypeKind::Float:
-    case TypeKind::Date:
+    case StorageTypeId::TinyInt:
+    case StorageTypeId::SmallInt:
+    case StorageTypeId::Integer:
+    case StorageTypeId::UTinyInt:
+    case StorageTypeId::USmallInt:
+    case StorageTypeId::UInteger:
+    case StorageTypeId::Float:
+    case StorageTypeId::Date:
         return 4;
-    case TypeKind::BigInt:
-    case TypeKind::UBigInt:
-    case TypeKind::Double:
-    case TypeKind::Time:
-    case TypeKind::Timestamp:
-    case TypeKind::TimestampTz:
+    case StorageTypeId::BigInt:
+    case StorageTypeId::UBigInt:
+    case StorageTypeId::Double:
+    case StorageTypeId::Time:
+    case StorageTypeId::Timestamp:
+    case StorageTypeId::TimestampTz:
         return 8;
-    case TypeKind::Uuid:
+    case StorageTypeId::Uuid:
         return 16;
-    case TypeKind::Decimal:
+    case StorageTypeId::Decimal:
         if (!type.precision || type.precision > 38 || type.scale > type.precision) return {};
         return type.precision <= 9 ? 4 : type.precision <= 18 ? 8 : 16;
     default:
@@ -50,7 +50,7 @@ struct PlainLayout {
 };
 
 // A validated single-key Partial has a grouping prefix followed by state columns.
-inline std::optional<PlainLayout> plain_layout(const Schema &schema) {
+inline std::optional<PlainLayout> plain_layout(const StorageSchema &schema) {
     if (schema.size() < 2) return {};
     const auto key = plain_width(schema.front().type);
     if (!key) return {};

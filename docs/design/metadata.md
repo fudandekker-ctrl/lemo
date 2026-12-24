@@ -63,13 +63,26 @@ CatalogManager
 | Database / ExternalDatabase | 表名称的组织范围及属性 | 内部保存权威定义，外部按需发现与映射 |
 | InternalTable | 稳定表 ID、名称、格式和元信息入口；对外提供完整表描述 | lemo 管理表生命周期与目录入口；Iceberg Schema、字段 ID、分区规格、快照及表属性以原生元信息文件为权威，对象仅加载映射 |
 | ExternalTable | 本地与远端名称、来源身份、表描述及格式信息 | 本地代理和可失效缓存，不独立修改远端表定义 |
-| Column | 稳定字段 ID、名称、类型、可空性等 | 从表定义权威来源加载；Iceberg 表不在目录数据库另存可独立修改的列定义，字段引用不依赖名称或序号 |
+| Column | 稳定字段 ID、名称、Lemo 逻辑类型、可空性及字段约束 | 从表定义权威来源加载；Iceberg 表不在目录数据库另存可独立修改的列定义，字段引用不依赖名称或序号 |
 
 内部/外部表达管理权，Iceberg/Hudi/普通文件表达格式，两者分开。内部表可以使用 Iceberg 格式；外部 Catalog 也可以代理远端 Iceberg 表。内部 Iceberg 表直接使用原生元信息文件，不在目录数据库重复维护权威 Schema 或分区规则；内存对象与缓存绑定所加载的元信息版本。没有原生表定义的普通文件来源，须由其适配明确权威定义的保存方式，不因统一接口获得 Iceberg 语义。
 
 Database 对应现有单层 Namespace；PG database/schema 与业务命名空间的具体映射另行明确，不据同名概念假设语义相同。当前 local/default 命名及目录管理协议见[首期目录管理契约](#已实现的首期目录管理契约与目标差距)；目标内置目录不据此改名。外部表代理的本地 ID 与远端对象身份分别表达，不能将名称生成的缓存身份视为远端表删除重建后的稳定身份。
 
 “外部不存”指不持久化维护独立权威表定义，不排除连接配置、必要身份映射和可重建缓存。外部加载采用 Doris 的惰性初始化和连接器访问方式；缓存命中、失效与重新加载不能改变远端权威归属。卸载外部 Catalog 不取得或行使远端文件生命周期所有权。
+
+<a id="catalog-column-types"></a>
+#### 表字段的类型归属
+
+按[三层类型模型](types.md#type-model)，Catalog 对外提供的表 Schema 只用 Lemo `LogicalType` 描述列的值域。相同表版本、相同字段 ID 在各前端具有相同的逻辑类型。前端可以给出不同的可见类型或拒绝无法表达的映射，不能按查询方言改写表定义。Catalog 无须引入独立的 `CatalogType`，也不保存创建会话的类型对象。
+
+建表或变更列时，前端将声明映射为逻辑类型和持久约束，表适配层检查目标格式能否无损保存并恢复。加载已有表时，适配层从同一版本的来源定义取得逻辑 Schema 和读写所需的存储映射。执行准备将两者绑定到同一表版本和字段身份。存储映射供 Reader、Writer 和提交校验使用，不能作为第二份可修改的表定义。
+
+例如，受管表的逻辑 `TIME` 列可能使用标准 Iceberg 时间列，也可能用带标记的整数保存微秒。两者允许的时间上界不同。读写和提交必须遵循[该字段的实际存储与值域约束](managed-tables.md#内表逻辑类型与-parquet-存储类型)，不能用当前建表默认值解释旧列。
+
+[`MetadataTableInfo` 和 `MetadataRead`](../../modules/catalog/model/include/lemo/catalog/metadata_model.hpp) 的 `schema` 使用 `LogicalSchema`，`storage_schema` 使用独立的 `StorageSchema`。[Iceberg 适配](../../modules/catalog/metastore/src/iceberg/provider_description.hpp)从同一版本同时解析两者。实际存储与默认映射一致时省略存储描述，有差异时保留完整的版本映射。[固定读取](../../modules/query/integration/src/read/fixed_sources.cpp)分别传递逻辑字段和文件读取布局。建表请求使用 `LogicalSchema`，新增列使用 `LogicalType`。文本和 Protobuf 字段沿用原有编码。`MetadataWrite` 持有提交所针对的逻辑字段，文件校验从固定表版本取得实际存储类型。`MetadataViewDefinition` 和 `MetadataViewCurrentVersion` 的字段也使用 `LogicalSchema`，SQL 方言随视图表示保存。详见[类型体系目标](types.md#type-system-goals)。
+
+显式存储描述必须完整。文本和 Protobuf 编解码、Parquet 提交校验均按列核对字段 ID、名称、可空性和该逻辑类型允许的存储类型。同类型列互换 ID 也会被拒绝。固定读取还要核对显式描述与同一版本 Iceberg 扫描得到的文件布局，不能用请求中的描述覆盖文件映射。旧编码省略存储描述时沿用原有读取路径。
 
 ### 对外描述与能力契约
 
@@ -80,7 +93,7 @@ Database 对应现有单层 Namespace；PG database/schema 与业务命名空间
 | Catalog | 稳定身份、名称、内部/外部类别、连接器类型、配置版本、可公开属性与能力；不返回明文凭据 |
 | Database | 所属 Catalog、名称、身份或来源身份映射、属性 |
 | Table | 完整名称、稳定身份及来源身份、管理归属、格式、Schema、布局、存储/元信息定位、定义版本引用与能力 |
-| Column / Schema | 字段身份、名称、类型、可空性及 Schema 版本；保留来源类型与转换限制 |
+| Column / Schema | 字段身份、名称、[逻辑类型](#catalog-column-types)、可空性及 Schema 版本；保留来源类型与转换限制 |
 | 布局 | 分区规格、变换及参数、默认/历史规格引用；无法等价映射时显式标记来源语义 |
 | 版本引用 | 目录修订、表定义版本、原生快照等分别表达；不将不同来源的版本号强制等同 |
 

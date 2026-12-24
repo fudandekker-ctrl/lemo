@@ -856,7 +856,7 @@ void binding_and_empty(const Directory &directory) {
         {
             d::DuckDB database(nullptr);
             auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-            TableDefinition source({},{{7,"key",{TypeKind::Integer},true},{9,"value",{TypeKind::Integer},true}});source.empty_source=true;
+            TableDefinition source({},{{7,"key",{LogicalTypeId::Integer},true},{9,"value",{LogicalTypeId::Integer},true}});source.empty_source=true;
             auto child=planned(source,Counter::create());
             auto subquery=test::native_rdd::make<e::SubqueryExec>("bounded-subquery-preparation",child,2);
             check(!backend->subquery_ready(subquery),"a new source subquery has no completed result");

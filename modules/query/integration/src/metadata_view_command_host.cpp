@@ -41,7 +41,7 @@ MetadataViewDefinition make_definition(const AuthorizedViewWrite &target, const 
     properties["view.sqlConfig.spark.sql.ansi.enabled"] = conf->ansi_enabled() ? "true" : "false";
     properties["view.sqlConfig.spark.sql.session.timeZone"] = conf->session_local_time_zone();
 
-    Schema schema;
+    LogicalSchema schema;
     std::unordered_set<std::string> names;
     for (size_t index = 0; index < output.size(); ++index) {
         const auto attribute = output[index];

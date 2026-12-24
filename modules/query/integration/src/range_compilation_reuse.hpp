@@ -14,7 +14,7 @@ public:
 
     template<class Compile>
     NativeRDDCompiledRegion compile(const NativeBatchPlanningRDD::Ptr &root,
-        const std::optional<NativeRDDRegionSelection> &selection, const Schema &schema, Compile &&build) {
+        const std::optional<NativeRDDRegionSelection> &selection, const StorageSchema &schema, Compile &&build) {
         auto access = execution::CurrentAccess::get();
         if (selection) for (const auto &input : selection->inputs)
             if (input.prepared_layout) (void)prepare_native_rdd_input_layout(input);
@@ -83,13 +83,13 @@ private:
 
     struct Input {
         execution::PlanningObjectIdentity boundary, owner;
-        std::optional<Schema> schema;
+        std::optional<StorageSchema> schema;
         NativeRDDRegionInputRole role;
     };
     struct Entry {
         execution::PlanningObjectIdentity root;
         bool selected;
-        Schema schema;
+        StorageSchema schema;
         std::vector<Input> inputs;
         std::shared_ptr<const TaskComputationBase> computation;
         uint32_t source_port;

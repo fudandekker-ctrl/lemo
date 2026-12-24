@@ -136,7 +136,7 @@ public:
         }
         const auto *fragment=task_native_fragment(spec);
         if(!fragment) return nullptr;
-        const auto type_size=[&](const auto &self,const DataType &type)->bool {
+        const auto type_size=[&](const auto &self,const StorageType &type)->bool {
             if(++work>work_limit) return false;
             estimate+=128;
             for(const auto &name:type.child_names) {if(++work>work_limit)return false;estimate+=name.size()+32;}

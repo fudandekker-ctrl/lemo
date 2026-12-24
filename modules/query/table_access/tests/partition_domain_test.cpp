@@ -73,7 +73,7 @@ TEST(TableScanEntry, IcebergInvalidSnapshotRefusesBeforeIoAndReadFailureRemainsT
     catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "scan planner: invalid Catalog snapshot"); }
     EXPECT_EQ(io.reads,0u);
     snapshot.table_id="table"; snapshot.metadata_uri="metadata-marker";
-    snapshot.schema={{1,"value",{lemo::TypeKind::BigInt},true}};
+    snapshot.schema={{1,"value",{lemo::LogicalTypeId::BigInt},true}};
     EXPECT_THROW(format.plan_pinned(snapshot,1,io),MetadataReadMarker);
     EXPECT_EQ(io.reads,1u); EXPECT_EQ(io.canonicalizations,0u); EXPECT_EQ(io.locations,0u);
 }

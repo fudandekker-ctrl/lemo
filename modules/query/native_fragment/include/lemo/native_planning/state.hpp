@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/native_planning/fragment_compilation.hpp"
+#include "lemo/common/schema.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 
 namespace duckdb { class Connection; }
@@ -12,7 +13,9 @@ bool native_routing_value_type(const duckdb::LogicalType &type);
 // Proven scalar states use their underlying type; HUGEINT/UHUGEINT use UUID
 // as a lossless 16-byte I/O carrier (reference/batch copy respectively).
 // Supported STRUCTs recursively use native nested columns; unsupported layouts throw.
-duckdb::LogicalType native_boundary_storage_type(const duckdb::LogicalType &type);
+StorageType native_boundary_storage_type(const duckdb::LogicalType &type);
+// Native column view used only when binding or exchanging DuckDB vectors.
+duckdb::LogicalType native_boundary_vector_type(const duckdb::LogicalType &type);
 inline constexpr const char *native_boundary_metadata_key = "lemo.native_io.v1";
 std::string native_boundary_metadata(const std::vector<duckdb::LogicalType> &types);
 // Reuses wrapper/type descriptors only. Each owned conversion buffer is fresh;

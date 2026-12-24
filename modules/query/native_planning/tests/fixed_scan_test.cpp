@@ -137,7 +137,7 @@ c::PlanningBorrow<const v::BatchScanExec> physical_scan(const c::PlanningBorrow<
         std::optional<c::SortOrder::Ordering>{}, table);
 }
 TableDefinition synthetic_table() {
-    TableDefinition table({"never-opened.parquet"}, {{23,"key",{},false}, {71,"optional",{TypeKind::Varchar},true}});
+    TableDefinition table({"never-opened.parquet"}, {{23,"key",{},false}, {71,"optional",{LogicalTypeId::Varchar},true}});
     table.snapshot = SourceSnapshot{"uuid", 3, "hdfs://nn/metadata-3.json", 42};
     return table;
 }
@@ -563,7 +563,7 @@ public:
         return make<c::InSet>(key, c::LiteralValueSet(std::move(keys)));
     }
 };
-void fixed_runtime_pruning(TypeKind key_kind) {
+void fixed_runtime_pruning(LogicalTypeId key_kind) {
     auto access = c::CurrentAccess::get();
     auto actual = synthetic_table();
     actual.files = {"/fixed/one.parquet", "/fixed/two.parquet", "/fixed/unknown.parquet"};
@@ -582,7 +582,7 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     const auto refs = scan->filter_attributes();
     check(refs.size() == 1 && refs[0]->field_names() == std::vector<std::string>{field->name},
         "fixed scan must advertise only its pinned integer partition field");
-    const bool integer = key_kind == TypeKind::Integer;
+    const bool integer = key_kind == LogicalTypeId::Integer;
     const auto supported = integer ? duckdb::Value::INTEGER(2) : duckdb::Value::BIGINT(2);
     const auto wrong = integer ? duckdb::Value::BIGINT(2) : duckdb::Value::INTEGER(2);
     auto wrong_key = make<c::connector::LiteralValue>(wrong, c::AnnotatedType(wrong.type()));
@@ -718,14 +718,14 @@ void empty_and_retry() {
         fixed_partition(parts[0])->input()->ranges().empty() && empty_scan->output().size() == 2 &&
         !empty_scan->output()[0]->nullable(), "typed empty source changed its one-partition/output contract");
     auto mapped = actual;
-    mapped.parquet_read_schema = actual.schema;
+    mapped.parquet_read_schema = scalar_storage_schema(actual.schema);
     auto mapped_table = make<NativeQueryTable>(descriptor(mapped),
         make_native_fixed_read_builder(access, {{"orders", mapped}}));
     auto mapped_scan = physical_scan(mapped_table);
     check(mapped_scan->output()[0]->nullable(),
         "field-ID mapping alone cannot prove non-null scan output");
     auto mapped_partition = fixed_partition(mapped_scan->input_partitions().front());
-    check(mapped_partition->input()->definition().parquet_read_schema == actual.schema &&
+    check(mapped_partition->input()->definition().parquet_read_schema == scalar_storage_schema(actual.schema) &&
         !mapped_partition->input()->definition().parquet_read_schema[0].nullable,
         "conservative scan nullability changed the required Parquet field contract");
     auto count=make<Counter>();
@@ -774,7 +774,7 @@ TEST(FixedScan, RejectContradictoryNdvWithoutLosingNullCount) {
         auto table = synthetic_table();
         table.statistics = TableStatistics{5, 0};
         auto &column = table.statistics->columns[71];
-        column.type = {TypeKind::Varchar};
+        column.type = {LogicalTypeId::Varchar};
         column.null_count = 3;
         column.ndv_evidence = column.null_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
         for (auto value : {0u, 2u, 3u}) {
@@ -807,12 +807,12 @@ TEST(FixedScan, PrunedReadDomain) {
 
 TEST(FixedScan, BigIntRuntimePruning) {
     execution::PlanningHeapHost host;
-    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(TypeKind::BigInt); });
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(LogicalTypeId::BigInt); });
 }
 
 TEST(FixedScan, IntegerRuntimePruning) {
     execution::PlanningHeapHost host;
-    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(TypeKind::Integer); });
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(LogicalTypeId::Integer); });
 }
 
 TEST(FixedScan, EmptyAndRetry) {

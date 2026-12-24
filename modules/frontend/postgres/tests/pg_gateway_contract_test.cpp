@@ -63,7 +63,7 @@ TEST(PgGateway, ContextBindingAndMalformedContextIsolation) {
     EXPECT_STREQ(error.sqlstate, "0A000");
     EXPECT_STREQ(error.message, "missing read context");
     const auto binding = lemo::encode_source_binding(lemo::source_binding(
-        "orders", lemo::TableDefinition({}, {{1, "id", {lemo::TypeKind::Integer}, false}})));
+        "orders", lemo::TableDefinition({}, {{1, "id", {lemo::LogicalTypeId::Integer}, false}})));
     const auto wire = lemo::encode_read_context({binding});
     Context healthy(lemo_pg_context(wire.c_str(), &error), lemo_pg_context_free);
     ASSERT_TRUE(healthy);
@@ -257,7 +257,7 @@ TEST(PgGateway, ContextRejectsMalformedEnvelopeAndBindingWithoutPoisoningNextRea
         EXPECT_STREQ(error.message, entry.second);
     }
     const auto binding = lemo::encode_source_binding(lemo::source_binding(
-        "orders", lemo::TableDefinition({}, {{1, "id", {lemo::TypeKind::Integer}, false}})));
+        "orders", lemo::TableDefinition({}, {{1, "id", {lemo::LogicalTypeId::Integer}, false}})));
     const auto wire = lemo::encode_read_context({binding, binding});
     Context context(lemo_pg_context(wire.c_str(), &error), lemo_pg_context_free);
     ASSERT_TRUE(context) << error.message;

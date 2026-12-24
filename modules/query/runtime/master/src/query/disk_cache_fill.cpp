@@ -30,7 +30,7 @@ struct DiskCacheGeneration::State {
     explicit State(uint32_t count) : partitions(count), id(next_cache_id()) {}
     std::vector<std::optional<Partition>> partitions;
     Statistics statistics;
-    Schema storage_schema;
+    StorageSchema storage_schema;
     const uint64_t id;
     std::vector<Target> retained;
     int timeout_ms = 500;
@@ -59,12 +59,12 @@ std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics()
     return state_->statistics;
 }
 
-std::optional<Schema> DiskCacheGeneration::storage_schema() const {
+std::optional<StorageSchema> DiskCacheGeneration::storage_schema() const {
     if (state_->phase.load() != State::Phase::Ready) return {};
     return state_->storage_schema;
 }
 
-std::optional<Schema> DiskCacheGeneration::sealed_storage_schema() const {
+std::optional<StorageSchema> DiskCacheGeneration::sealed_storage_schema() const {
     const auto phase = state_->phase.load();
     if (phase != State::Phase::Ready && phase != State::Phase::RetiredReady) return {};
     return state_->storage_schema;

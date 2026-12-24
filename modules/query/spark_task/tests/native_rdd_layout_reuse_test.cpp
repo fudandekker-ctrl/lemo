@@ -243,12 +243,12 @@ TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
         EXPECT_EQ(custom, override_layout->storage_schema());
         EXPECT_FALSE(override_layout->is_default_storage());
         EXPECT_NE(override_layout, lemo::prepare_native_rdd_output_layout(owner, custom));
-        auto bad_type = custom; bad_type[0].type.kind = lemo::TypeKind::Varchar;
+        auto bad_type = custom; bad_type[0].type.kind = lemo::StorageTypeId::Varchar;
         auto bad_null = custom; bad_null[0].nullable = false;
         for (int attempt = 0; attempt < 2; ++attempt) {
             EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, bad_type));
             EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, bad_null));
-            EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, lemo::Schema{}));
+            EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(owner, lemo::StorageSchema{}));
         }
         EXPECT_NE(first, lemo::prepare_native_rdd_output_layout(owner));
         EXPECT_NE(custom, first->storage_schema());
@@ -256,9 +256,9 @@ TEST(NativeRDDLayoutReuse, PreparedLayoutsKeepExactOwnerAndExplicitStorage) {
         auto row_domain = lemo::prepare_native_rdd_output_layout(zero);
         EXPECT_TRUE(row_domain->business_attributes().empty());
         EXPECT_EQ(row_domain->row_carrier_ordinal(), std::optional<uint32_t>(0));
-        EXPECT_EQ(row_domain->storage_schema(), (lemo::Schema{{1, "__native_rdd_row_domain", {lemo::TypeKind::BigInt}, false}}));
+        EXPECT_EQ(row_domain->storage_schema(), (lemo::StorageSchema{{1, "__native_rdd_row_domain", {lemo::StorageTypeId::BigInt}, false}}));
         EXPECT_NE(row_domain, lemo::prepare_native_rdd_output_layout(zero));
-        EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(zero, lemo::Schema{}));
+        EXPECT_ANY_THROW(lemo::prepare_native_rdd_output_layout(zero, lemo::StorageSchema{}));
     });
 }
 TEST(NativeRDDLayoutReuse, OrderedOutputsRequireExactAttributes) {

@@ -299,22 +299,22 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
         auto descriptor = query;
         auto &block = descriptor.native_blocks[0]; block.aggregation = true;
         if (grouped) block.groups = {test::query_column(descriptor,1,"key")};
-        block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,same_distinct_key?"key":"value")}, true}};
-        if (mixed_distinct == 1 || mixed_distinct >= 3) block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
-        if (mixed_distinct >= 2) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")}});
-        if (mixed_distinct >= 4) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"key")}});
+        block.aggregates = {{"count", {LogicalTypeId::BigInt}, {test::query_column(descriptor,1,same_distinct_key?"key":"value")}, true}};
+        if (mixed_distinct == 1 || mixed_distinct >= 3) block.aggregates.push_back({"count_star",{LogicalTypeId::BigInt},{}});
+        if (mixed_distinct >= 2) block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"value")}});
+        if (mixed_distinct >= 4) block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"key")}});
         if (grouped) test::query_outputs(descriptor, {{"key",test::query_column(descriptor,1,"key")},
-            {"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)}});
-        else test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
+            {"distinct_count",test::aggregate_reference({LogicalTypeId::BigInt},1)}});
+        else test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({LogicalTypeId::BigInt},1)}});
         if (mixed_distinct) {
             std::vector<BoundProjection> outputs;
             if (grouped) {
                 outputs.push_back({"key",test::query_column(descriptor,1,"key")});
-                outputs.push_back({"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)});
+                outputs.push_back({"distinct_count",test::aggregate_reference({LogicalTypeId::BigInt},1)});
             }
             for (size_t i = 0; i < ordinary_count_size; ++i)
-                outputs.push_back({"ordinary_"+std::to_string(i),test::aggregate_reference({TypeKind::BigInt},uint32_t(i+2))});
-            if (!grouped) outputs.push_back({"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)});
+                outputs.push_back({"ordinary_"+std::to_string(i),test::aggregate_reference({LogicalTypeId::BigInt},uint32_t(i+2))});
+            if (!grouped) outputs.push_back({"distinct_count",test::aggregate_reference({LogicalTypeId::BigInt},1)});
             test::query_outputs(descriptor,outputs);
         }
         if (two_distinct) {
@@ -331,38 +331,38 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
             }
             const std::vector<std::string> distinct_columns{"key","value","regular_value","extra_value"};
             for (size_t i = 0; i < distinct_arity; ++i) {
-                block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,distinct_columns[i])},true});
-                outputs.push_back({"distinct_"+std::to_string(i),test::aggregate_reference({TypeKind::BigInt},uint32_t(i+1))});
+                block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,distinct_columns[i])},true});
+                outputs.push_back({"distinct_"+std::to_string(i),test::aggregate_reference({LogicalTypeId::BigInt},uint32_t(i+1))});
             }
-            if (mixed_distinct == 1 || mixed_distinct >= 3) block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
-            if (two_column) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"regular_value")}});
-            if (mixed_distinct >= 4) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")}});
-            if (mixed_distinct >= 5) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"key")}});
+            if (mixed_distinct == 1 || mixed_distinct >= 3) block.aggregates.push_back({"count_star",{LogicalTypeId::BigInt},{}});
+            if (two_column) block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"regular_value")}});
+            if (mixed_distinct >= 4) block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"value")}});
+            if (mixed_distinct >= 5) block.aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"key")}});
             for (size_t i = 0; i < ordinary_count_size; ++i)
-                outputs.push_back({"ordinary_"+std::to_string(i),test::aggregate_reference({TypeKind::BigInt},uint32_t(i+distinct_arity+1))});
+                outputs.push_back({"ordinary_"+std::to_string(i),test::aggregate_reference({LogicalTypeId::BigInt},uint32_t(i+distinct_arity+1))});
             test::query_outputs(descriptor,outputs);
         }
         logical = build_catalyst_query(*connection, descriptor, provider);
-        auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::aggregate_reference({TypeKind::BigInt},1)};
+        auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::aggregate_reference({LogicalTypeId::BigInt},1)};
         rejects([&] { build_catalyst_query(*connection, grouped_descriptor, provider); });
         auto filtered_descriptor = descriptor; filtered_descriptor.native_blocks[0].aggregates[0].filter =
-            std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::Boolean},false});
+            std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{LogicalTypeId::Boolean},false});
         rejects([&] { build_catalyst_query(*connection, filtered_descriptor, provider); });
         auto mixed_descriptor = descriptor;
-        mixed_descriptor.native_blocks[0].aggregates.push_back({"max",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")}});
+        mixed_descriptor.native_blocks[0].aggregates.push_back({"max",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"value")}});
         (void)build_catalyst_query(*connection,mixed_descriptor,provider);
         auto multiple_distinct = descriptor;
         multiple_distinct.native_blocks[0].aggregates = {
-            {"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"key")},true},
-            {"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")},true}};
-        multiple_distinct.native_blocks[0].aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")},true});
+            {"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"key")},true},
+            {"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"value")},true}};
+        multiple_distinct.native_blocks[0].aggregates.push_back({"count",{LogicalTypeId::BigInt},{test::query_column(descriptor,1,"value")},true});
         std::vector<BoundProjection> multiple_outputs;
         for (size_t i = 0; i < group_width; ++i) {
             const std::string name = !two_distinct ? "key" : i ? "group_key" + std::to_string(i + 1) : "group_key";
             multiple_outputs.push_back({name, test::query_column(multiple_distinct, 1, name)});
         }
         for (uint32_t i = 1; i <= multiple_distinct.native_blocks[0].aggregates.size(); ++i)
-            multiple_outputs.push_back({"distinct_" + std::to_string(i), test::aggregate_reference({TypeKind::BigInt}, i)});
+            multiple_outputs.push_back({"distinct_" + std::to_string(i), test::aggregate_reference({LogicalTypeId::BigInt}, i)});
         test::query_outputs(multiple_distinct, multiple_outputs);
         (void)build_catalyst_query(*connection,multiple_distinct,provider);
     }
@@ -800,7 +800,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
     if(projected)for(const auto &field:execution.public_schema.fields)check(field.name=="duplicate","public repeated labels replaced by storage names");
     check(bool(reduce->native_fragment),"Aggregate reducer has no native fragment");
     for(const auto &field:reduce->native_fragment->output_schema)
-        check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
+        check(field.type.kind!=StorageTypeId::Uuid,"ordinary COUNT result leaked a private UUID carrier");
     return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false,zero_domain,expanded};
 }
 template<class... Args>
@@ -834,15 +834,15 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
     test::query_outputs(query,{{"key",key},{"value",value}});
     if(descriptor) {
         auto &block=query.native_blocks[0];block.aggregation=true;block.groups={key};block.grouping_sets={{0},{}};
-        block.aggregates={{"count",{TypeKind::BigInt},{value}},{"count_star",{TypeKind::BigInt},{}}};
-        test::query_outputs(query,{{"key",key},{"nonnull_count",test::aggregate_reference({TypeKind::BigInt},1,false)},
-            {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});
+        block.aggregates={{"count",{LogicalTypeId::BigInt},{value}},{"count_star",{LogicalTypeId::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"nonnull_count",test::aggregate_reference({LogicalTypeId::BigInt},1,false)},
+            {"row_count",test::aggregate_reference({LogicalTypeId::BigInt},2,false)}});
         if(with_grouping) {
-            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},false};
+            BoundExpression marker{ExpressionKind::Scalar,{LogicalTypeId::Integer},false};
             marker.name="__lemo_native_grouping";marker.children={key};
             test::query_outputs(query,{{"key",key},{"g",std::make_shared<const BoundExpression>(marker)},
-                {"nonnull_count",test::aggregate_reference({TypeKind::BigInt},1,false)},
-                {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});
+                {"nonnull_count",test::aggregate_reference({LogicalTypeId::BigInt},1,false)},
+                {"row_count",test::aggregate_reference({LogicalTypeId::BigInt},2,false)}});
         }
     }
     auto splits=make<SplitCounter>();
@@ -1037,41 +1037,41 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
     if(grouped)block.groups={key};
     const auto filter=variant<7 ? comparison_expression(">",key,integer_expression(0)) : Expression{};
     std::vector<BoundProjection> outputs;if(grouped)outputs.push_back({"key",key});std::string oracle;
-    const auto add=[&](const char *name,DataType type,std::vector<Expression> arguments,bool distinct,Expression predicate,const char *sql) {
+    const auto add=[&](const char *name,LogicalType type,std::vector<Expression> arguments,bool distinct,Expression predicate,const char *sql) {
         block.aggregates.push_back({name,type,std::move(arguments),distinct,std::move(predicate)});
         auto slot=uint32_t(block.aggregates.size());
         outputs.push_back({"result_"+std::to_string(slot),test::aggregate_reference(type,slot,std::string(name)!="count" && std::string(name)!="count_star")});
         if(!oracle.empty())oracle+=",";oracle+=sql;
     };
     if(variant>=7) {
-        if (variant==8) add("count",{TypeKind::BigInt},{value},true,{},"count(DISTINCT value)");
-        else add("count_star",{TypeKind::BigInt},{},false,{},"count(*)");
+        if (variant==8) add("count",{LogicalTypeId::BigInt},{value},true,{},"count(DISTINCT value)");
+        else add("count_star",{LogicalTypeId::BigInt},{},false,{},"count(*)");
     } else if(variant==0) {
-        add("count",{TypeKind::BigInt},{value},true,filter,"count(DISTINCT value) FILTER (WHERE key>0)");
+        add("count",{LogicalTypeId::BigInt},{value},true,filter,"count(DISTINCT value) FILTER (WHERE key>0)");
     } else if(variant==1) {
-        add("count",{TypeKind::BigInt},{key,value},true,filter,
+        add("count",{LogicalTypeId::BigInt},{key,value},true,filter,
             "count(DISTINCT (key,value)) FILTER (WHERE key>0 AND key IS NOT NULL AND value IS NOT NULL)");
-        add("count",{TypeKind::BigInt},{value},true,filter,"count(DISTINCT value) FILTER (WHERE key>0)");
-        add("sum",{TypeKind::Decimal,38,0},{value},false,filter,"sum(value) FILTER (WHERE key>0)");
+        add("count",{LogicalTypeId::BigInt},{value},true,filter,"count(DISTINCT value) FILTER (WHERE key>0)");
+        add("sum",{LogicalTypeId::Decimal,38,0},{value},false,filter,"sum(value) FILTER (WHERE key>0)");
     } else if(variant==2) {
         const auto decimal=value;
-        add("count",{TypeKind::BigInt},{decimal},true,{},"count(DISTINCT value)");
-        add("sum",{TypeKind::Decimal,38,0},{decimal},true,{},"sum(DISTINCT value)");
+        add("count",{LogicalTypeId::BigInt},{decimal},true,{},"count(DISTINCT value)");
+        add("sum",{LogicalTypeId::Decimal,38,0},{decimal},true,{},"sum(DISTINCT value)");
     } else if(variant==3) {
-        add("count",{TypeKind::BigInt},{integer_expression(1)},true,{},"count(DISTINCT 1)");
+        add("count",{LogicalTypeId::BigInt},{integer_expression(1)},true,{},"count(DISTINCT 1)");
     } else if(variant==4) {
-        auto nil=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Null,{TypeKind::Boolean},true});
-        add("count",{TypeKind::BigInt},{value},true,nil,"count(DISTINCT value) FILTER (WHERE NULL::BOOLEAN)");
+        auto nil=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Null,{LogicalTypeId::Boolean},true});
+        add("count",{LogicalTypeId::BigInt},{value},true,nil,"count(DISTINCT value) FILTER (WHERE NULL::BOOLEAN)");
     } else {
         if(variant==6) {
-            add("count",{TypeKind::BigInt},{value},true,{},"count(DISTINCT value)");
-            add("count",{TypeKind::BigInt},{key},true,{},"count(DISTINCT key)");
+            add("count",{LogicalTypeId::BigInt},{value},true,{},"count(DISTINCT value)");
+            add("count",{LogicalTypeId::BigInt},{key},true,{},"count(DISTINCT key)");
         }
-        auto never=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false});
-        add("count_star",{TypeKind::BigInt},{},false,never,"count(*) FILTER (WHERE false)");
+        auto never=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{LogicalTypeId::Boolean},false});
+        add("count_star",{LogicalTypeId::BigInt},{},false,never,"count(*) FILTER (WHERE false)");
     }
-    if(variant<4) add("max",{TypeKind::BigInt},{key},false,{},"max(key)");
-    if(variant<4) add("count_star",{TypeKind::BigInt},{},false,filter,"count(*) FILTER (WHERE key>0)");
+    if(variant<4) add("max",{LogicalTypeId::BigInt},{key},false,{},"max(key)");
+    if(variant<4) add("count_star",{LogicalTypeId::BigInt},{},false,filter,"count(*) FILTER (WHERE key>0)");
     test::query_outputs(query,outputs);
     auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{},
         [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {return p::fixed_source_domain_partitions(domain);}));

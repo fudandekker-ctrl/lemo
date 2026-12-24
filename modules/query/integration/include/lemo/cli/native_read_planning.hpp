@@ -90,7 +90,7 @@ public:
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
         // Layout identity/types are fixed; nullable is widened to the actual physical output.
-        const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
+        const std::optional<StorageSchema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
         bool table_write = false, bool bypass_cache = false) const;
     CompiledQuery compile_ndv(const TableDefinition &, size_t ordinal, const PlanningCheck &) const;
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
@@ -100,7 +100,7 @@ private:
     // proof. General callers cannot attach a previously compiled definition.
     NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,
         std::shared_ptr<sql::internal::SQLConf>, Configure, physical::PlanIdentity,
-        physical::SessionId, const PlanningCheck &, const std::optional<Schema> &,
+        physical::SessionId, const PlanningCheck &, const std::optional<StorageSchema> &,
         PlanningJobExecutor *, bool table_write, bool bypass_cache, const NativeResultRecipe *,
         std::optional<size_t> ndv_ordinal = {}) const;
     // Present only for explicit advanced composition. The default application

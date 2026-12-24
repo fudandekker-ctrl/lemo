@@ -66,5 +66,9 @@ class InternalIcebergProvider final : public CatalogProvider {
     mutable std::shared_ptr<SqliteStore> reader_;
     MetadataCatalog info(const CatalogObject &) const;
 };
-Schema iceberg_public_schema(const iceberg::Schema &, bool logical = true);
+struct IcebergSchemas {
+    LogicalSchema logical;
+    StorageSchema storage;
+};
+IcebergSchemas iceberg_schemas(const iceberg::Schema &);
 } // namespace lemo::metadata

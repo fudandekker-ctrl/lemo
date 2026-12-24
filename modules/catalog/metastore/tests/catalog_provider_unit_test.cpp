@@ -24,7 +24,7 @@ TEST(InternalProviderUnit, FixedDescriptionReadsOnlyCapturedMetadataAndKeepsSche
     const auto result = provider_description_detail::read(captured, cache);
     EXPECT_EQ(result.table.table_id, "catalog-table-id"); EXPECT_EQ(result.table.revision, 7);
     EXPECT_EQ(result.source_identity, uuid); EXPECT_EQ(result.definition_version, "/fixed/v1.metadata.json");
-    EXPECT_EQ(result.table.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}})); EXPECT_EQ(result.table.location, "/tables/orders");
+    EXPECT_EQ(result.table.schema, (LogicalSchema{{9, "id", {LogicalTypeId::BigInt}, false}})); EXPECT_EQ(result.table.location, "/tables/orders");
     EXPECT_EQ(result.table.snapshot, 0); EXPECT_EQ(result.layout.default_spec_id, 0); ASSERT_EQ(result.layout.specs.size(), 1u);
     captured.schema = false; const auto layout = provider_description_detail::read(captured, cache); EXPECT_TRUE(layout.table.schema.empty()); EXPECT_EQ(layout.source_identity, uuid);
 }
@@ -62,7 +62,7 @@ TEST(InternalProviderUnit, RepeatedDescriptionUsesCurrentIdentityAndRereadsExact
     EXPECT_EQ(again.table.revision, table.revision);
     EXPECT_EQ(again.table.ownership, table.ownership);
     EXPECT_EQ(again.definition_version, table.metadata);
-    EXPECT_EQ(again.table.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}}));
+    EXPECT_EQ(again.table.schema, (LogicalSchema{{9, "id", {LogicalTypeId::BigInt}, false}}));
     auto &events = io->state->events;
     EXPECT_EQ(std::count(events.begin(), events.end(), "read"), 2);
 
@@ -117,10 +117,28 @@ TEST(InternalProviderUnit, DescriptionCacheBoundsRetentionAndKeepsCodecValidatio
 }
 TEST(InternalProviderUnit, PublicSchemaConversionPreservesIdNameNullabilityAndRejectsNestedTypes) {
     iceberg::Schema input({iceberg::SchemaField::MakeRequired(9, "id", std::make_shared<iceberg::LongType>()), iceberg::SchemaField::MakeOptional(2, "name", std::make_shared<iceberg::StringType>())});
-    EXPECT_EQ(iceberg_public_schema(input), (Schema{{9, "id", {TypeKind::BigInt}, false}, {2, "name", {TypeKind::Varchar}, true}}));
+    EXPECT_EQ(iceberg_schemas(input).logical, (LogicalSchema{{9, "id", {LogicalTypeId::BigInt}, false}, {2, "name", {LogicalTypeId::Varchar}, true}}));
     auto nested = std::make_shared<iceberg::StructType>(std::vector<iceberg::SchemaField>{iceberg::SchemaField::MakeOptional(3, "child", std::make_shared<iceberg::LongType>())});
     iceberg::Schema unsupported({iceberg::SchemaField::MakeOptional(1, "nested", nested)});
-    error_code(MetadataErrorCode::Unsupported, [&] { iceberg_public_schema(unsupported); });
+    error_code(MetadataErrorCode::Unsupported, [&] { iceberg_schemas(unsupported); });
+}
+TEST(InternalProviderUnit, FieldAnnotationsSelectLogicalDomainWithoutChangingStorage) {
+    const iceberg::Schema input({
+        {9, "microseconds", iceberg::int64(), true, "lemo.logical-type.v1:TIME"},
+        {2, "clock", iceberg::time(), false, ""},
+        {3, "quantity", iceberg::int32(), false, "lemo.logical-type.v1:TINYINT"},
+        {4, "count", iceberg::int32(), true, "ordinary documentation"}});
+    const auto result = iceberg_schemas(input);
+    EXPECT_EQ(result.logical, (LogicalSchema{
+        {9, "microseconds", {LogicalTypeId::Time}, true}, {2, "clock", {LogicalTypeId::Time}, false},
+        {3, "quantity", {LogicalTypeId::TinyInt}, false}, {4, "count", {LogicalTypeId::Integer}, true}}));
+    EXPECT_EQ(result.storage, (StorageSchema{
+        {9, "microseconds", {StorageTypeId::BigInt}, true}, {2, "clock", {StorageTypeId::Time}, false},
+        {3, "quantity", {StorageTypeId::Integer}, false}, {4, "count", {StorageTypeId::Integer}, true}}));
+    for (const auto *doc : {"lemo.logical-type.v1:TIME", "lemo.logical-type.v2:TINYINT"}) {
+        const iceberg::Schema invalid({{1, "value", iceberg::int32(), true, doc}});
+        error_code(MetadataErrorCode::Validation, [&] { iceberg_schemas(invalid); });
+    }
 }
 struct FakeInternal final : CatalogProvider {
     mutable std::string called;
@@ -198,7 +216,7 @@ TEST_F(CatalogRouterUnit, DiscoveryUsesSortedValidDirectoriesAndRejectsSymlinkMe
 TEST_F(CatalogRouterUnit, HadoopMetadataFollowsSuccessorAndKeepsMountScopedIdentity) {
     attach(); const auto dir = table_directory(); std::ofstream(dir / "metadata" / "version-hint.text") << "1\n"; std::ofstream(dir / "metadata" / "v1.metadata.json") << metadata; std::ofstream(dir / "metadata" / "v2.metadata.json") << metadata;
     const MetadataTable table{"external", "analytics", "orders"}; const auto result = router->table(table);
-    EXPECT_EQ(result.table.revision, 2); EXPECT_EQ(result.source_identity, uuid); EXPECT_EQ(result.definition_version, (dir / "metadata" / "v2.metadata.json").string()); EXPECT_EQ(result.table.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}})); EXPECT_EQ(result.table.table_id, router->catalog("external").catalog.id + ":" + uuid);
+    EXPECT_EQ(result.table.revision, 2); EXPECT_EQ(result.source_identity, uuid); EXPECT_EQ(result.definition_version, (dir / "metadata" / "v2.metadata.json").string()); EXPECT_EQ(result.table.schema, (LogicalSchema{{9, "id", {LogicalTypeId::BigInt}, false}})); EXPECT_EQ(result.table.table_id, router->catalog("external").catalog.id + ":" + uuid);
     error_code(MetadataErrorCode::Unsupported, [&] { router->table(table, "/historical"); });
     EXPECT_THROW(router->read_description(router->prepare_description(table, ""), [] { throw std::runtime_error("cancelled"); }), std::runtime_error);
 }

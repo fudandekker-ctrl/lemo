@@ -195,7 +195,7 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
     while(const auto narrow=cast<NativeNarrowPlanningRDD>(current))current=narrow->parent();
     const auto source=cast<NativeDataSourcePlanningRDD>(current);
     check(source && size_t(source->get_num_partitions())==source_parts && splits->value==1,"Collect lost/resplit actual fixed source domain");
-    Schema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
+    StorageSchema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
     auto execution=lower_native_rdd_execution(view,{p::PlanId(160),0},p::SessionId(161),storage);
     check(services->compilation_thread == std::this_thread::get_id(), "native EP compilation escaped the planning owner");
     const auto stages=source_parts>1?2U:1U;

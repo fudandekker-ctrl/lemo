@@ -6,16 +6,16 @@
 namespace lemo {
 namespace {
 using wire_text::require;
-bool integer_key(TypeKind kind) {
-    return kind == TypeKind::TinyInt || kind == TypeKind::SmallInt ||
-        kind == TypeKind::Integer || kind == TypeKind::BigInt;
+bool integer_key(StorageTypeId kind) {
+    return kind == StorageTypeId::TinyInt || kind == StorageTypeId::SmallInt ||
+        kind == StorageTypeId::Integer || kind == StorageTypeId::BigInt;
 }
 void validate(const std::vector<ScanKeyDomain> &domains) {
     require(domains.size() <= 16, "too many scan key domains");
     for (const auto &domain : domains) {
         require(!domain.schema.empty() && domain.schema.size() <= 256 && domain.key_column < domain.schema.size(),
             "invalid scan key schema/column");
-        validate_schema(domain.schema);
+        validate_table_storage_schema(domain.schema);
         require(integer_key(domain.schema[domain.key_column].type.kind), "unsupported scan key type");
         require(!domain.blocks.empty() && domain.blocks.size() <= 64, "invalid scan key domain coverage");
         uint64_t bytes = 0;
@@ -94,7 +94,7 @@ std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &text) {
         ScanKeyDomain domain;
         domain.target_port=number(UINT32_MAX);domain.target_column=number(UINT32_MAX);domain.key_column=number(UINT32_MAX);
         for (uint64_t c=number(256);c;--c) {
-            ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::InternalList)));
+            StorageField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<StorageTypeId>(number(unsigned(StorageTypeId::InternalList)));
             f.type.precision=number(38);f.type.scale=number(38);read_storage_type_suffix(in,f.type);f.nullable=number(1);domain.schema.push_back(std::move(f));
         }
         for (uint64_t b=number(64);b;--b) {

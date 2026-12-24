@@ -67,7 +67,7 @@ c::AttributePtr scan_key(NativeBatchPlanningRDD::Ptr input, c::AttributePtr key)
 
 // The probe may cross one existing Hash Exchange. Reject fan-out in both
 // planning lineage and the final fused graph, including shared Exchange reads.
-bool exclusive_scan_shuffle(const PlanStage &scan, uint32_t source_port, const Schema &source_schema,
+bool exclusive_scan_shuffle(const PlanStage &scan, uint32_t source_port, const StorageSchema &source_schema,
         const std::vector<PlanStage> &stages, uint32_t join_stage) {
     if (scan.exchanges.size() != 1 || scan.exchanges.front().kind != ExchangeKind::Hash ||
         !scan.native_fragment || !scan.native_variants.empty() || scan.table_output ||
@@ -178,7 +178,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_scan_candidates(
         }
         const auto source = stable_scan(source_input);
         if (!source || source->cache_generation() || (!shuffle && !source->input()->definition().snapshot)) continue;
-        const auto &source_schema = source->input()->definition().schema;
+        const auto &source_schema = source->source_schema();
         const auto source_output = source->region()->output();
 
         // A shared or separately materialized probe might also feed a path
@@ -261,7 +261,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_scan_candidates(
                 [&](const auto &attr) { return attr->expr_id() == probe_key->expr_id(); });
             if (column == source_output.end()) continue;
             const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
-            if (key.type.kind != TypeKind::BigInt && key.type.kind != TypeKind::Integer) continue;
+            if (key.type.kind != StorageTypeId::BigInt && key.type.kind != StorageTypeId::Integer) continue;
             const auto build_column = build_output.layout->business_to_storage().at(build_keys[key_index]);
             if (build_column >= schema.size() || schema[build_column].type != key.type ||
                 !emitted_fields.insert(key.id).second) continue;

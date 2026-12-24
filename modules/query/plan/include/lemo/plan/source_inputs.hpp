@@ -12,5 +12,5 @@ std::string fixed_source_uri(const std::string &location);
 // original append behavior; failed compilation must not publish that Task.
 void append_fixed_source_inputs(std::vector<PlanInput> &inputs, std::vector<PlanInputPort> &ports,
     SourcePartitionDomain source, const PhysicalSourcePartition &split,
-    const Schema &parquet_read_schema, uint32_t native_port);
+    const StorageSchema &parquet_read_schema, uint32_t native_port);
 } // namespace lemo::physical

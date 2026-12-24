@@ -37,7 +37,7 @@ namespace c = catalyst;
 namespace d = duckdb;
 using namespace native_rdd_compile_detail;
 NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &rdd,const NativeRDDRegionInput &input,
-        const std::optional<Schema> &output_storage) {
+        const std::optional<StorageSchema> &output_storage) {
     const auto actual=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(rdd.region());
     require(actual && rdd.parent(),"Full BNLJ phase body lost its actual owner");
     rdd.validate();
@@ -62,7 +62,7 @@ NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowP
 }
 
 NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &rdd,
-        const NativeRDDRegionInput &input, const std::optional<Schema> &output_storage) {
+        const NativeRDDRegionInput &input, const std::optional<StorageSchema> &output_storage) {
     auto access = e::CurrentAccess::get();
     const auto actual = access.cast<const e::ExpandExec>(rdd.region());
     const bool merge_id = is_merge_target_id_project(rdd.region());
@@ -84,7 +84,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
         return compile_native_boundary_input(connection, rdd.region()->children()[0]->output(), source, *binder,
             NativeInputProjection::columns(input_layout->business_to_storage()));
     };
-    NativeLogicalPlan plan; NativeRDDOutputLayout::Ptr layout; Schema output;
+    NativeLogicalPlan plan; NativeRDDOutputLayout::Ptr layout; StorageSchema output;
     if (actual && actual->output().empty()) {
         // Only the ordinary zero-business consumer may certify its public layout.
         output = prepare_native_rdd_output_schema(rdd, output_storage);
@@ -107,7 +107,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
 }
 
 NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &rdd,
-        const NativeRDDRegionInput &input, const std::optional<Schema> &storage_schema) {
+        const NativeRDDRegionInput &input, const std::optional<StorageSchema> &storage_schema) {
     const auto sample = e::CurrentAccess::get().cast<const e::SampleExec>(rdd.region());
     require(sample && rdd.parent() && rdd.get_num_partitions() >= 0, "Sample body lost its actual parent");
     sample->validate_native_parameters(uint32_t(rdd.get_num_partitions()));
@@ -135,7 +135,7 @@ NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD
 }
 
 NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &rdd,
-        const std::optional<Schema> &output_storage) {
+        const std::optional<StorageSchema> &output_storage) {
     const auto actual = e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region());
     const auto generate = e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region());
     require((actual || generate) && rdd.region()->output().empty(), "Expand/Generate row-domain output requires its actual zero-business owner");
@@ -216,7 +216,7 @@ e::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const N
     return {};
 }
 
-NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<StorageSchema> &storage_schema) {
     const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
     if (const auto range = native_range_value_input(rdd)) {
         auto cutoff = rdd.region();
@@ -326,7 +326,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
         const auto &input=inputs[i];const bool computed=bool(computed_join_input_owner(allowed,input.boundary,input.owner));
         selection.inputs.push_back({input.boundary,input.owner,
             (computed || dynamic_cast<const NativeWindowPlanningRDD *>(&rdd))?
-                std::optional<Schema>(prepare_native_rdd_output_schema(*input.owner)):std::optional<Schema>{},
+                std::optional<StorageSchema>(prepare_native_rdd_output_schema(*input.owner)):std::optional<StorageSchema>{},
             (computed || dynamic_cast<const NativeCollectTailPlanningRDD *>(&rdd) || dynamic_cast<const NativeCollectLimitPlanningRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedPlanningRDD *>(&rdd)) &&
                 e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)?
                 NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});

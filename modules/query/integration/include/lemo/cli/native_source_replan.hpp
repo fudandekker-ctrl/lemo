@@ -116,7 +116,7 @@ public:
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot> base,
         execution::SparkPlan::Ptr candidate, physical::PlanIdentity, physical::SessionId,
-        const std::optional<Schema> &storage_output_schema = {},
+        const std::optional<StorageSchema> &storage_output_schema = {},
         execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext> source_context = {},
         native_rdd_execution_detail::RangeCompilationReuse *reuse = nullptr);
     NativeSourceReplanCompilation(const NativeSourceReplanCompilation &) = delete;

@@ -389,7 +389,7 @@ void NativeQueryStream::close_no_throw() noexcept {
 } // namespace lemo
 
 namespace lemo {
-void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
+void validate_chunk(duckdb_data_chunk chunk, const LogicalSchema &schema) {
     validate_chunk(chunk, decode_duckdb_schema(schema));
 }
 void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {

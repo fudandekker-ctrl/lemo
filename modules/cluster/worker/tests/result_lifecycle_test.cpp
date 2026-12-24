@@ -281,7 +281,7 @@ TEST_F(ResultLifecycle, PublicationFailureLeavesNoSuccessfulLeaseAndCanRetry) {
     EXPECT_TRUE(store->release(key));
 }
 TEST_F(ResultLifecycle, CursorIdentityReplayCloseAndNoReopen) {
-    const auto key = hold(); lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::TypeKind::BigInt}, false}}, {10, 1024}};
+    const auto key = hold(); lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::LogicalTypeId::BigInt}, false}}, {10, 1024}};
     auto cursor = store->reader(key, "cursor", descriptor, "canonical", 0);
     ASSERT_TRUE(cursor);
     EXPECT_EQ(store->reader(key, "cursor", descriptor, "canonical", 0), cursor);
@@ -296,7 +296,7 @@ TEST_F(ResultLifecycle, CursorIdentityReplayCloseAndNoReopen) {
 }
 TEST_F(ResultLifecycle, ReleaseDuringCursorOpenRejectsCandidate) {
     const auto key = hold();
-    lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::TypeKind::BigInt}, false}}, {10, 1024}};
+    lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::LogicalTypeId::BigInt}, false}}, {10, 1024}};
     on_cursor_open = [&] { EXPECT_TRUE(store->release(key)); };
     EXPECT_THROW(store->reader(key, "cursor", descriptor, "canonical", 0),
         lemo::worker_detail::ResultLeaseUnavailable);

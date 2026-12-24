@@ -15,10 +15,10 @@
 namespace {
 namespace d = duckdb;
 namespace bridge = lemo::native_query_detail;
-const lemo::Schema logical_schema{{1, "key", {lemo::TypeKind::BigInt}, false},
-    {2, "payload", {lemo::TypeKind::Varchar}, true}};
+const lemo::LogicalSchema logical_schema{{1, "key", {lemo::LogicalTypeId::BigInt}, false},
+    {2, "payload", {lemo::LogicalTypeId::Varchar}, true}};
 lemo::NativeSourceLayout reversed_layout() {
-    return {{logical_schema[1], logical_schema[0]}, {1, 0}};
+    return {lemo::scalar_storage_schema({logical_schema[1], logical_schema[0]}), {1, 0}};
 }
 template<class F> void refuses(F action, const char *reason) {
     try { action(); FAIL() << "expected refusal: " << reason; }
@@ -30,7 +30,7 @@ template<class F> void refuses(F action, const char *reason) {
 TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceRanges) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    const lemo::Schema schema{{37, "amount", {lemo::TypeKind::Decimal, 9, 2}, true}};
+    const lemo::LogicalSchema schema{{37, "amount", {lemo::LogicalTypeId::Decimal, 9, 2}, true}};
     lemo::TableDefinition fixed({"first.parquet", "second.parquet"}, schema);
     fixed.snapshot = lemo::SourceSnapshot{"table", 1, "metadata", 2};
     fixed.statistics.emplace();
@@ -55,7 +55,7 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
             std::clog.rdbuf(buffer);
         }
     } restore{std::clog.rdbuf(log.rdbuf()), lemo_query_trace_exchange(1)};
-    bridge::register_source(connection, {1, "decimal-source", schema}, fixed, lemo::NativePlanningOptions{});
+    bridge::register_source(connection, {1, "decimal-source", lemo::scalar_storage_schema(schema)}, fixed, lemo::NativePlanningOptions{});
     const auto text = log.str();
     EXPECT_NE(text.find(R"("fixed_files":2)"), std::string::npos) << text;
     EXPECT_NE(text.find(R"("files_with_distinct_count":1)"), std::string::npos) << text;
@@ -65,7 +65,7 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
 
 TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldContracts) {
     d::DuckDB database(nullptr);
-    const lemo::NativeTaskSource logical{1, "fixed-source", logical_schema};
+    const lemo::NativeTaskSource logical{1, "fixed-source", lemo::scalar_storage_schema(logical_schema)};
     const lemo::TableDefinition fixed({"metadata-only.parquet"}, logical_schema);
     for (unsigned mutation = 0; mutation < 6; ++mutation) {
         d::Connection connection(database);
@@ -74,7 +74,7 @@ TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldCont
         if (mutation == 1) layout.logical_to_physical = {1, 1};
         if (mutation == 2) layout.logical_to_physical = {2, 0};
         if (mutation == 3) layout.physical_schema[1].name = "foreign";
-        if (mutation == 4) layout.physical_schema[1].type = {lemo::TypeKind::Integer};
+        if (mutation == 4) layout.physical_schema[1].type = {lemo::StorageTypeId::Integer};
         if (mutation == 5) layout.physical_schema[1].nullable = true;
         lemo::NativePlanningOptions options;
         options.source_layout = [layout](const std::string &, const lemo::TableDefinition &) {
@@ -92,7 +92,7 @@ TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldCont
 
 TEST(NativeSourceBridgeContract, LogicalReferenceRestoresOriginalOrderOverPhysicalPermutation) {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    const lemo::NativeTaskSource logical{1, "fixed-source", logical_schema};
+    const lemo::NativeTaskSource logical{1, "fixed-source", lemo::scalar_storage_schema(logical_schema)};
     const lemo::TableDefinition fixed({"metadata-only.parquet"}, logical_schema);
     refuses([&] { (void)bridge::logical_source(connection, 1); }, "source not registered");
     lemo::NativePlanningOptions options;

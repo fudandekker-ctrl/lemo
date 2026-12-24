@@ -6,7 +6,7 @@ namespace {
 using namespace lemo;
 class PartialGroupRows : public testing::Test {
 protected:
-    ColumnField key{37, "k", {TypeKind::BigInt}, true};
+    LogicalField key{37, "k", {LogicalTypeId::BigInt}, true};
     TableDefinition table;
     TableStatistics &file = table.file_statistics["a"];
     ColumnStatistics &column = file.columns[key.id];
@@ -230,21 +230,21 @@ TEST_F(PartialGroupRows, FullSignedRangeAndPackedOverflow) {
 }
 
 TEST_F(PartialGroupRows, MissingFactsDoNotBecomeZero) {
-    column.type = {TypeKind::SmallInt};
+    column.type = {LogicalTypeId::SmallInt};
     EXPECT_EQ(rows().upper, 100u);
     file.rows_known = false;
     EXPECT_FALSE(rows().upper);
     file.rows_known = true;
-    key.type = {TypeKind::Date};
+    key.type = {LogicalTypeId::Date};
     EXPECT_FALSE(rows().upper);
-    key.type = {TypeKind::BigInt};
+    key.type = {LogicalTypeId::BigInt};
     ranges.front().location = "missing";
     EXPECT_FALSE(rows().upper);
 }
 TEST(PartialShuffleBytes, PlainSlotsUsePhysicalCarriers) {
     using namespace partial_group_detail;
-    Schema schema{{1, "key", {TypeKind::TinyInt}}, {2, "count", {TypeKind::BigInt}},
-                  {3, "sum", {TypeKind::Uuid}}};
+    StorageSchema schema{{1, "key", {StorageTypeId::TinyInt}}, {2, "count", {StorageTypeId::BigInt}},
+                  {3, "sum", {StorageTypeId::Uuid}}};
     const auto layout = plain_layout(schema);
     ASSERT_TRUE(layout);
     EXPECT_EQ(layout->key, 4u);
@@ -256,18 +256,18 @@ TEST(PartialShuffleBytes, PlainSlotsUsePhysicalCarriers) {
     EXPECT_EQ(layout->state_values(UINT64_MAX / 28 + 1), (UINT64_MAX / 28 + 1) * 24);
     EXPECT_FALSE(layout->state_values(UINT64_MAX / 24 + 1));
     EXPECT_FALSE(layout->values(UINT64_MAX / 28 + 1));
-    EXPECT_EQ(plain_width({TypeKind::Decimal, 9, 2}), 4u);
-    EXPECT_EQ(plain_width({TypeKind::Decimal, 10, 2}), 8u);
-    EXPECT_EQ(plain_width({TypeKind::Decimal, 19, 2}), 16u);
+    EXPECT_EQ(plain_width({StorageTypeId::Decimal, 9, 2}), 4u);
+    EXPECT_EQ(plain_width({StorageTypeId::Decimal, 10, 2}), 8u);
+    EXPECT_EQ(plain_width({StorageTypeId::Decimal, 19, 2}), 16u);
 }
 
 TEST(PartialShuffleBytes, UnknownCarrierDoesNotProducePartialTotals) {
     using namespace partial_group_detail;
     EXPECT_FALSE(plain_layout({}));
-    EXPECT_FALSE(plain_width({TypeKind::Decimal, 39, 0}));
-    for (auto kind : {TypeKind::Varchar, TypeKind::Boolean, TypeKind::Blob,
-                      TypeKind::InternalStruct, TypeKind::InternalList}) {
-        EXPECT_FALSE(plain_layout({{1, "key", {TypeKind::Integer}}, {2, "count", {TypeKind::BigInt}},
+    EXPECT_FALSE(plain_width({StorageTypeId::Decimal, 39, 0}));
+    for (auto kind : {StorageTypeId::Varchar, StorageTypeId::Boolean, StorageTypeId::Blob,
+                      StorageTypeId::InternalStruct, StorageTypeId::InternalList}) {
+        EXPECT_FALSE(plain_layout({{1, "key", {StorageTypeId::Integer}}, {2, "count", {StorageTypeId::BigInt}},
                                    {3, "other", {kind}}}));
     }
 }

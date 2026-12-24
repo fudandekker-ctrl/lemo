@@ -7,7 +7,7 @@ std::shared_ptr<BatchGate> current_gate;
 namespace lemo {
 class NativeJobCancelWriter : public DuckDBShuffleWriter {
 public:
-    NativeJobCancelWriter(DuckDBExecutor &executor,const Schema &schema,TaskOutputPort port,
+    NativeJobCancelWriter(DuckDBExecutor &executor,const StorageSchema &schema,TaskOutputPort port,
             const std::filesystem::path &temporary,const std::filesystem::path &committed,bool ids=false,
             PartitionWriteMode mode=PartitionWriteMode::Immediate,bool consolidated=false,bool sparse=false,
             std::shared_ptr<BlockSinkFactory> store={})

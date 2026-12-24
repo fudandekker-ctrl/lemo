@@ -56,7 +56,7 @@ p::PhysicalColumn ColumnSemantics::describe_column(const c::AttributePtr &attrib
         comparison=native_physical::comparison(attribute->data_type());
     }
     if(comparison.decoded_type) {
-        return p::PhysicalColumn{p::ValueId(0),attribute->name(),native_boundary_storage_type(attribute->data_type()),
+        return p::PhysicalColumn{p::ValueId(0),attribute->name(),native_boundary_vector_type(attribute->data_type()),
             attribute->nullable(),p::ValueRole::NativeValue,std::move(comparison)};
     }
     return p::PhysicalColumn{p::ValueId(0),attribute->name(),attribute->data_type(),attribute->nullable(),

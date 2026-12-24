@@ -820,7 +820,7 @@ std::vector<p::PhysicalSourcePartition> source_splits(const NativeDataSourcePlan
     require(mapping.size() == scan_output.size() && mapping.size() == schema.size(),
         "native RDD EP requires its explicit complete source slot mapping");
     for (size_t i = 0; i < mapping.size(); ++i)
-        require(mapping[i] == i && encode_duckdb_storage_type(scan_output[i]->data_type()) == schema[i].type &&
+        require(mapping[i] == i && encode_duckdb_type(scan_output[i]->data_type()) == schema[i].type &&
             (!schema[i].nullable || scan_output[i]->nullable()),
             "native RDD EP does not support a reordered/pruned or incompatible source slot mapping");
     const auto parts = source.partitions();

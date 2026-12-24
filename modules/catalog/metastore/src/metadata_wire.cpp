@@ -1,7 +1,13 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "metadata_wire.hpp"
+#include "lemo/catalog/managed_types.hpp"
 #include <algorithm>
 namespace lemo::protobuf {
+template <typename Type>
+static wire::ColumnField table_field_to_wire(const TypedField<Type> &field) {
+    validate_table_scalar(field.type);
+    return to_wire(field);
+}
 wire::MetadataTable to_wire(const MetadataTable &value) {
     wire::MetadataTable result;
     result.set_catalog(value.catalog);
@@ -51,6 +57,7 @@ MetadataNamespace from_wire(const wire::MetadataNamespace &value) {
     return result;
 }
 wire::MetadataTableInfo to_wire(const MetadataTableInfo &value) {
+    validate_catalog_storage(value.schema, value.storage_schema);
     wire::MetadataTableInfo result;
     *result.mutable_table()=to_wire(value.table);
     result.set_table_id(value.table_id);
@@ -61,8 +68,8 @@ wire::MetadataTableInfo to_wire(const MetadataTableInfo &value) {
     result.set_revision(value.revision);
     result.set_snapshot(value.snapshot);
     result.set_schema_id(value.schema_id);
-    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
-    for (const auto &field : value.storage_schema) *result.add_storage_schema() = to_wire(field);
+    for (const auto &field : value.schema) *result.add_schema() = table_field_to_wire(field);
+    for (const auto &field : value.storage_schema) *result.add_storage_schema() = table_field_to_wire(field);
     return result;
 }
 MetadataTableInfo from_wire(const wire::MetadataTableInfo &value) {
@@ -76,8 +83,11 @@ MetadataTableInfo from_wire(const wire::MetadataTableInfo &value) {
     result.revision=value.revision();
     result.snapshot=value.snapshot();
     result.schema_id=value.schema_id();
-    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
-    for (const auto &field : value.storage_schema()) result.storage_schema.push_back(from_wire(field));
+    for (const auto &field : value.schema())
+        result.schema.push_back(from_wire(field));
+    for (const auto &field : value.storage_schema())
+        result.storage_schema.push_back(storage_from_wire(field));
+    validate_catalog_storage(result.schema, result.storage_schema);
     return result;
 }
 wire::MetadataPartitionField to_wire(const MetadataPartitionField &value) {
@@ -153,6 +163,7 @@ MetadataTableDescription from_wire(const wire::MetadataTableDescription &value) 
     return result;
 }
 wire::MetadataRead to_wire(const MetadataRead &value) {
+    validate_catalog_storage(value.schema, value.storage_schema);
     wire::MetadataRead result;
     *result.mutable_table()=to_wire(value.table);
     result.set_transaction_id(value.transaction_id);
@@ -161,14 +172,14 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
     result.set_snapshot(value.snapshot);
     result.set_revision(value.revision);
     result.set_schema_id(value.schema_id);
-    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
+    for (const auto &field : value.schema) *result.add_schema() = table_field_to_wire(field);
     for(const auto &item:value.files)result.add_files(item);
     if (value.deleted_rows) result.set_deleted_rows(*value.deleted_rows);
     if (value.selected_file_rows) result.set_selected_file_rows(*value.selected_file_rows);
     if (value.file_bytes.size() == value.files.size())
         for (auto size : value.file_bytes) result.add_file_bytes(size);
     if (!value.pinned_iceberg_uuid.empty()) result.set_pinned_iceberg_uuid(value.pinned_iceberg_uuid);
-    for (const auto &field : value.storage_schema) *result.add_storage_schema() = to_wire(field);
+    for (const auto &field : value.storage_schema) *result.add_storage_schema() = table_field_to_wire(field);
     return result;
 }
 MetadataRead from_wire(const wire::MetadataRead &value) {
@@ -180,14 +191,17 @@ MetadataRead from_wire(const wire::MetadataRead &value) {
     result.snapshot=value.snapshot();
     result.revision=value.revision();
     result.schema_id=value.schema_id();
-    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
+    for (const auto &field : value.schema())
+        result.schema.push_back(from_wire(field));
     for(const auto &item:value.files())result.files.push_back(item);
     if (value.has_deleted_rows()) result.deleted_rows=value.deleted_rows();
     result.pinned_iceberg_uuid=value.pinned_iceberg_uuid();
     if (value.has_selected_file_rows()) result.selected_file_rows = value.selected_file_rows();
     if (value.file_bytes_size() == value.files_size())
         result.file_bytes.assign(value.file_bytes().begin(), value.file_bytes().end());
-    for (const auto &field : value.storage_schema()) result.storage_schema.push_back(from_wire(field));
+    for (const auto &field : value.storage_schema())
+        result.storage_schema.push_back(storage_from_wire(field));
+    validate_catalog_storage(result.schema, result.storage_schema);
     return result;
 }
 wire::MetadataFile to_wire(const MetadataFile &value) {
@@ -292,7 +306,7 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
         partition->set_value(*value.overwrite_partition);
         partition->set_schema_id(value.schema_id);
     }
-    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
+    for (const auto &field : value.schema) *result.add_schema() = table_field_to_wire(field);
     return result;
 }
 MetadataWrite from_wire(const wire::MetadataWrite &value) {
@@ -375,7 +389,7 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
         result.schema_id = delta.schema_id();
     }
     validate_metadata_row_delta(result);
-    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
+    for (const auto &field : value.schema()) result.schema.push_back(from_wire(field));
     return result;
 }
 }

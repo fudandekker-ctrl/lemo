@@ -372,10 +372,10 @@ static int run_contract() {
         {
             using namespace lemo;
             using namespace duckdb;
-            DataChunk chunk;chunk.Initialize(Allocator::DefaultAllocator(),{LogicalType::BIGINT});
+            DataChunk chunk;chunk.Initialize(Allocator::DefaultAllocator(),{duckdb::LogicalType::BIGINT});
             chunk.SetCardinality(3);
-            chunk.SetValue(0,0,Value::BIGINT(1));chunk.SetValue(0,1,Value(LogicalType::BIGINT));chunk.SetValue(0,2,Value::BIGINT(3));
-            Schema schema{{1,"k",{TypeKind::BigInt},true}};
+            chunk.SetValue(0,0,Value::BIGINT(1));chunk.SetValue(0,1,Value(duckdb::LogicalType::BIGINT));chunk.SetValue(0,2,Value::BIGINT(3));
+            LogicalSchema schema{{1,"k",{lemo::LogicalTypeId::BigInt},true}};
             validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);
             schema[0].nullable=false;bool rejected=false;
             try{validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);}catch(const std::exception &){rejected=true;}
@@ -383,14 +383,14 @@ static int run_contract() {
             SelectionVector selection(2);selection.set_index(0,2);selection.set_index(1,0);
             chunk.Slice(selection,2);
             validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);
-            schema[0].type={TypeKind::Integer};rejected=false;
+            schema[0].type={lemo::LogicalTypeId::Integer};rejected=false;
             try{validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);}catch(const std::exception &){rejected=true;}
             require(rejected,"output schema type mismatch accepted");
         }
         int64_t sum = 0;
         {
-            lemo::Schema output{{1,"k",{lemo::TypeKind::BigInt},true},
-                                  {2,"average",{lemo::TypeKind::Double},true}};
+            lemo::LogicalSchema output{{1,"k",{lemo::LogicalTypeId::BigInt},true},
+                                  {2,"average",{lemo::LogicalTypeId::Double},true}};
             size_t rows = 0,null_rows=0;
             std::vector<bool> seen(10000,false);
             executor.query(window_root(input), [&](duckdb_data_chunk chunk) {

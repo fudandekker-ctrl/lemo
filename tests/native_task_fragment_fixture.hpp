@@ -67,6 +67,6 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     }
     rebind_native_fragment_inputs(connection,logical,bindings);
     return native_task_fragment(serialize_native_fragment(connection,logical),std::move(sources),
-        query.native_blocks.at(query.native_root-1).output_schema);
+        scalar_storage_schema(query.native_blocks.at(query.native_root-1).output_schema));
 }
 } // namespace lemo::test

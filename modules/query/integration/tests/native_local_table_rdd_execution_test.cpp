@@ -279,8 +279,8 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     Borrow<e::SQLPlanningRDD> wrapper;
     try { auto qe=session->execute_plan(logical);wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd()); }
     catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
-    const Schema storage{{17,"stored_key",encode_duckdb_type(d::LogicalType::BIGINT),true},
-        {83,"stored_value",encode_duckdb_type(d::LogicalType::VARCHAR),true}};
+    const StorageSchema storage{{17,"stored_key",encode_duckdb_storage_type(d::LogicalType::BIGINT),true},
+        {83,"stored_value",encode_duckdb_storage_type(d::LogicalType::VARCHAR),true}};
     if(singleton) {
         const auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
         check(bool(root),"OneRow native root missing");
@@ -475,7 +475,7 @@ struct SavedEnvironment {
     ~SavedEnvironment(){if(previous)setenv(name.c_str(),previous->c_str(),1);else unsetenv(name.c_str());}
 };
 void zero_result_service(const Directory &directory,const CompiledQuery &plan,const fs::path &cli) {
-    const auto schema=stage_output_schema(plan.stages.back(),plan.result_port);
+    const auto schema=logical_scalar_schema(stage_output_schema(plan.stages.back(),plan.result_port));
     const auto query=test::scan_query_fixture("orders",TableDefinition({directory.path/"unused-description.parquet"},schema));
     for(bool retained:{false,true}) {
         SavedEnvironment mode("LEMO_STORAGE_RESULT_MODE",retained?"cluster":"local");

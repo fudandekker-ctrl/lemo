@@ -8,16 +8,16 @@ namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(std::string("table output planning: ") + message);
 }
-void native_target(const NativeTaskFragment &fragment,uint32_t port,const Schema &target, bool count_matched_rows) {
+void native_target(const NativeTaskFragment &fragment,uint32_t port,const LogicalSchema &target, bool count_matched_rows) {
     validate_native_task_fragment(fragment);
     require(port==0,"native output port must be zero");
     require(fragment.output_schema.size()==target.size()+count_matched_rows,"native output width mismatch");
     for(size_t i=0;i<target.size();++i)
-        require(fragment.output_schema[i].type==target[i].type && target[i].id<=INT32_MAX,"native target type/field ID mismatch");
+        require(fragment.output_schema[i].type==scalar_storage_type(target[i].type) && target[i].id<=INT32_MAX,"native target type/field ID mismatch");
 }
 
 }
-void plan_table_output(ExecutionPlan &plan, const Schema &target, bool count_matched_rows) {
+void plan_table_output(ExecutionPlan &plan, const LogicalSchema &target, bool count_matched_rows) {
     validate_output_action(plan,false); validate_schema(target);
     // Build a complete candidate before replacing the caller's immutable work.
     auto candidate = plan;

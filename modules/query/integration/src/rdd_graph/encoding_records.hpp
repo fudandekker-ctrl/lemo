@@ -9,7 +9,7 @@ enum class KeyedEncoding { None, LocalSort, Chain };
 struct Encoding {
     e::PlanningBorrow<const NativeBatchPlanningRDD> root;
     p::PhysicalNodeKind kind;
-    Schema schema;
+    StorageSchema schema;
     std::shared_ptr<const p::PhysicalNode> selected_node;
     std::optional<NativeRDDRegionSelection> selection;
     NativeRDDOutputLayout::Ptr layout;

@@ -22,8 +22,8 @@ struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
     bool empty_source = false;
-    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
-    Schema schema;
+    StorageSchema parquet_read_schema = {}; // Empty retains strict physical matching.
+    LogicalSchema schema;
     std::optional<SourceSnapshot> snapshot;
     std::optional<TableStatistics> statistics;
     // Planning estimate for this pinned Iceberg file bag, before residual filters.
@@ -36,7 +36,7 @@ struct TableDefinition {
     std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
     std::map<std::string, FileGroupObservation> observed_file_groups;
     TableDefinition() = default;
-    TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns)
+    TableDefinition(std::vector<std::filesystem::path> inputs, LogicalSchema columns)
         : files(std::move(inputs)), schema(std::move(columns)) {}
 };
 // Identifies excluded files from retained partition values of one pinned scan.

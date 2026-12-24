@@ -35,13 +35,13 @@
 
 namespace lemo::test::worker_contracts {
 inline void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-inline lemo::Expression column(uint32_t input, const lemo::ColumnField &field) {
+inline lemo::Expression column(uint32_t input, const lemo::LogicalField &field) {
     return std::make_shared<const lemo::BoundExpression>(lemo::BoundExpression{
         lemo::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
 inline void write_native_query_fixture(lemo::NativeQuery query,const std::string &name,
     const lemo::TableDefinition &fixed,const std::filesystem::path &source,
-    const lemo::Schema &output_schema,const std::filesystem::path &output,
+    const lemo::LogicalSchema &output_schema,const std::filesystem::path &output,
     const std::string &time_zone = {}) {
     using namespace lemo;
     query.native_blocks.at(query.native_root-1).output_schema=output_schema;
@@ -57,10 +57,10 @@ inline void write_native_query_fixture(lemo::NativeQuery query,const std::string
         return restore_native_task(connection,fragment,{input});
     }};
     DuckDBExecutor executor(output.string()+".spill");
-    ParquetOutputWriter writer(executor,output_schema,{output});
+    ParquetOutputWriter writer(executor,scalar_storage_schema(output_schema),{output});
     executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
 }
-inline lemo::Expression native_window_reference(const lemo::DataType &type,uint32_t slot,bool nullable) {
+inline lemo::Expression native_window_reference(const lemo::LogicalType &type,uint32_t slot,bool nullable) {
     lemo::BoundExpression value{lemo::ExpressionKind::Scalar,type,nullable};value.name="__lemo_native_window";value.integer=slot;
     return std::make_shared<const lemo::BoundExpression>(value);
 }

@@ -9,11 +9,11 @@ namespace lemo::test::worker_contracts {
 namespace {
 void text_partition_footer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory) {
     using namespace lemo;
-    const Schema schema{{1, "key", {TypeKind::Varchar}, true}, {2, "ordinary", {TypeKind::Varchar}, true}};
+    const LogicalSchema schema{{1, "key", {LogicalTypeId::Varchar}, true}, {2, "ordinary", {LogicalTypeId::Varchar}, true}};
     const auto footer = [&](const std::string &name, const std::string &first, const std::string &second,
                             std::optional<size_t> exact = {}) {
         const auto file = directory / ("text-partition-" + name + ".parquet");
-        ParquetOutputWriter writer(executor, schema, {file}, {}, true, false, PartitionWriteMode::Immediate,
+        ParquetOutputWriter writer(executor, scalar_storage_schema(schema), {file}, {}, true, false, PartitionWriteMode::Immediate,
             {}, {}, false, {}, false, exact ? std::vector<size_t>{*exact} : std::vector<size_t>{});
         executor.query("SELECT v, v FROM (VALUES (" + first + "), (" + second + ")) t(v)",
             [&](duckdb_data_chunk chunk) { writer.append(chunk); return true; });
@@ -78,9 +78,9 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
     lemo::PartitionWriteMode mode, bool routing_only) {
     using namespace lemo;
     if (!routing_only && mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
-    const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
-        {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
-        {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true},{8,"f",{TypeKind::Float},true},{9,"uuid",{TypeKind::Uuid},true},{10,"blob",{TypeKind::Blob},true},{11,"ts",{TypeKind::Timestamp},true},{12,"tm",{TypeKind::Time},true},{13,"tz",{TypeKind::TimestampTz},true},{14,"i8",{TypeKind::TinyInt},true},{15,"u8",{TypeKind::UTinyInt},true},{16,"u16",{TypeKind::USmallInt},true},{17,"u32",{TypeKind::UInteger},true},{18,"u64",{TypeKind::UBigInt},true},{19,"dbl",{TypeKind::Double},true}};
+    const LogicalSchema schema{{1,"k",{},true}, {2,"s",{LogicalTypeId::Varchar},true},
+        {3,"d",{LogicalTypeId::Date},true}, {4,"n",{LogicalTypeId::Decimal,38,2},true},
+        {5,"b",{LogicalTypeId::Boolean},true}, {6,"i",{LogicalTypeId::Integer},true},{7,"small",{LogicalTypeId::SmallInt},true},{8,"f",{LogicalTypeId::Float},true},{9,"uuid",{LogicalTypeId::Uuid},true},{10,"blob",{LogicalTypeId::Blob},true},{11,"ts",{LogicalTypeId::Timestamp},true},{12,"tm",{LogicalTypeId::Time},true},{13,"tz",{LogicalTypeId::TimestampTz},true},{14,"i8",{LogicalTypeId::TinyInt},true},{15,"u8",{LogicalTypeId::UTinyInt},true},{16,"u16",{LogicalTypeId::USmallInt},true},{17,"u32",{LogicalTypeId::UInteger},true},{18,"u64",{LogicalTypeId::UBigInt},true},{19,"dbl",{LogicalTypeId::Double},true}};
     const std::string source = "SELECT CASE WHEN i%11=0 THEN NULL ELSE i-3000 END::BIGINT k, "
         "CASE WHEN i%13=0 THEN NULL ELSE repeat('wide-value-',20)||i END s, "
         "(DATE '2024-02-29'+(i%31)::INTEGER) d, "
@@ -92,7 +92,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         std::vector<std::filesystem::path> paths;
         for (size_t bucket=0;bucket<count;++bucket)
             paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode,{},std::nullopt,false,{},count>1);
+        ParquetOutputWriter writer(executor,scalar_storage_schema(schema),paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode,{},std::nullopt,false,{},count>1);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
         require(outputs.size()==count,"writer returned an incomplete bucket manifest");
@@ -117,7 +117,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         auto store=std::make_shared<ShuffleBlockStore>(directory/"managed-writer-store",128*1024,16*1024*1024);
         std::vector<std::filesystem::path> paths;
         for(size_t i=0;i<7;++i)paths.push_back(directory/("managed-writer-"+std::to_string(i)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,size_t(0),false,false,mode,{},std::nullopt,false,store);
+        ParquetOutputWriter writer(executor,scalar_storage_schema(schema),paths,size_t(0),false,false,mode,{},std::nullopt,false,store);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         auto outputs=writer.finish();uint64_t total=0;
         for(size_t i=0;i<outputs.size();++i) {
@@ -159,7 +159,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
 
     {
-        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Timestamp},true}};
+        const LogicalSchema fields{{1,"id",{LogicalTypeId::Integer},false},{2,"key",{LogicalTypeId::Timestamp},true}};
         const auto source=directory/"calendar-range-chunks.parquet",output=directory/"calendar-range-chunks-result.parquet";
         executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL WHEN i%17=0 THEN 'infinity'::TIMESTAMP WHEN i%19=0 THEN '-infinity'::TIMESTAMP ELSE TIMESTAMP '2024-02-29 12:00:00.123456'+(i%7)*INTERVAL '1 day' END AS key FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("calendar_zero",fixed);
@@ -176,7 +176,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
     }
 
     for(unsigned unit=0;unit<3;++unit){
-        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Integer},true},{3,"m",{},true}};
+        const LogicalSchema fields{{1,"id",{LogicalTypeId::Integer},false},{2,"key",{LogicalTypeId::Integer},true},{3,"m",{},true}};
         const auto source=directory/("empty-count-"+std::to_string(unit)+".parquet"),output=directory/("empty-count-result-"+std::to_string(unit)+".parquet");
         executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL ELSE i%17 END::INTEGER AS \"key\",CASE WHEN i%13=0 THEN NULL ELSE i END::BIGINT m FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("empty_count",fixed);
@@ -198,17 +198,17 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         const std::string expected="SELECT *,"+std::string(unit==2?"CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n,CASE WHEN \"key\" IS NULL AND m IS NOT NULL THEN 1 ELSE 0 END::BIGINT nm,CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n1":"0::BIGINT n,0::BIGINT nm,0::BIGINT n1")+" FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"crossed ROWS/GROUPS/RANGE count/NULL/peers/EXCLUDE TIES across chunks");
     }
-    for(auto kind:{TypeKind::Integer,TypeKind::Float,TypeKind::Double}){
-        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{kind},true}};
+    for(auto kind:{LogicalTypeId::Integer,LogicalTypeId::Float,LogicalTypeId::Double}){
+        const LogicalSchema fields{{1,"id",{LogicalTypeId::Integer},false},{2,"key",{kind},true}};
         const auto input_path=directory/("range-peer-input-"+std::to_string(unsigned(kind))+".parquet");
         const auto output=directory/("range-peer-output-"+std::to_string(unsigned(kind))+".parquet");
-        const std::string values=kind==TypeKind::Integer?"CASE WHEN i%11=0 THEN NULL ELSE i%7 END::INTEGER":"CASE WHEN i%11=0 THEN NULL WHEN i%7=0 THEN 'NaN' WHEN i%5=0 THEN 'Infinity' WHEN i%3=0 THEN '-Infinity' ELSE '1e30' END::"+std::string(kind==TypeKind::Float?"FLOAT":"DOUBLE");
+        const std::string values=kind==LogicalTypeId::Integer?"CASE WHEN i%11=0 THEN NULL ELSE i%7 END::INTEGER":"CASE WHEN i%11=0 THEN NULL WHEN i%7=0 THEN 'NaN' WHEN i%5=0 THEN 'Infinity' WHEN i%3=0 THEN '-Infinity' ELSE '1e30' END::"+std::string(kind==LogicalTypeId::Float?"FLOAT":"DOUBLE");
         executor.query("COPY (SELECT i::INTEGER id,"+values+" AS \"key\" FROM range(6000) t(i)) TO "+sql_string(input_path.string())+" (FORMAT PARQUET)");
         const TableDefinition fixed({input_path},fields);auto query=test::scan_query_fixture("range_peer",fixed);
         NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
         window.order={{test::query_column(query,1,"key"),false,true}};
         window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;
-        window.start_expression=integer_expression(kind==TypeKind::Integer?0:1);window.end_expression=window.start_expression;
+        window.start_expression=integer_expression(kind==LogicalTypeId::Integer?0:1);window.end_expression=window.start_expression;
         auto &block=query.native_blocks.front();block.windows={window};
         block.projections.push_back({"count",native_window_reference({},1,false)});
         auto output_schema=fields;output_schema.push_back({3,"count",{},false});
@@ -218,7 +218,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
     }
     {
-        const Schema fields{{1, "id", {TypeKind::BigInt}, false}, {2, "k", {TypeKind::BigInt}, true}};
+        const LogicalSchema fields{{1, "id", {LogicalTypeId::BigInt}, false}, {2, "k", {LogicalTypeId::BigInt}, true}};
         const auto source=directory/"null-range-promotion-input.parquet";
         const auto output=directory/"null-range-promotion-output.parquet";
         executor.query("COPY (SELECT * FROM (VALUES (1::BIGINT,9007199254740992::BIGINT),"
@@ -231,7 +231,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         window.order={{test::query_column(query,1,"k"),false,true}};
         window.start=NativeWindowBoundary::Preceding; window.end=NativeWindowBoundary::Following;
         window.start_expression=std::make_shared<const BoundExpression>(
-            BoundExpression{ExpressionKind::Null,{TypeKind::Double},true});
+            BoundExpression{ExpressionKind::Null,{LogicalTypeId::Double},true});
         window.end_expression=window.start_expression;
         auto &block=query.native_blocks.front();
         block.windows={window};
@@ -245,7 +245,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
             ") EXCEPT ALL "+actual+")").rows==0,"NULL RANGE lost promoted peers or source cardinality");
     }
     {
-        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"k",{TypeKind::TimestampTz},true}};
+        const LogicalSchema fields{{1,"id",{LogicalTypeId::Integer},false},{2,"k",{LogicalTypeId::TimestampTz},true}};
         const auto source=directory/"timezone-range-input.parquet";
         const auto output=directory/"timezone-range-output.parquet";
         executor.query("COPY (SELECT * FROM (VALUES (1,TIMESTAMPTZ '2024-03-09 12:00:00-05'),"
@@ -280,12 +280,12 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
 
     for(const auto &field:schema){
         const auto t=field.type.kind;
-        if(t!=TypeKind::BigInt && t!=TypeKind::Integer && t!=TypeKind::SmallInt && t!=TypeKind::Decimal && widened_integer_type(field.type)==field.type)continue;
+        if(t!=LogicalTypeId::BigInt && t!=LogicalTypeId::Integer && t!=LogicalTypeId::SmallInt && t!=LogicalTypeId::Decimal && widened_integer_type(field.type)==field.type)continue;
         const TableDefinition fixed({window_source},schema);auto query=test::scan_query_fixture("range_numeric",fixed);
         NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
         // Retain the exact common domain used by the original RANGE oracle,
         // including unsigned boundary values and the DECIMAL fractional scale.
-        window.order={{cast_expression(test::query_column(query,1,field.name),{TypeKind::Decimal,38,2}),false,true}};
+        window.order={{cast_expression(test::query_column(query,1,field.name),{LogicalTypeId::Decimal,38,2}),false,true}};
         window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Following;
         window.start_expression=integer_expression(3);window.end_expression=integer_expression(3);
         auto &block=query.native_blocks.front();block.windows={window};block.projections.push_back({"count",native_window_reference({},1,false)});
@@ -299,11 +299,11 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
     DuckDBExecutor typed_executor((directory/"typed-native-spill").string());
 
     {
-        const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+        const LogicalSchema fields{{1,"p",{},false},{2,"v",{LogicalTypeId::Varchar},true}};
         const std::string input = "SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i)";
         std::vector<std::filesystem::path> files;
         for (unsigned i=0;i<5;++i) files.push_back(directory/("range-writer-"+std::to_string(i)+".parquet"));
-        ParquetOutputWriter writer(executor,fields,files,0,false,true);
+        ParquetOutputWriter writer(executor,scalar_storage_schema(fields),files,0,false,true);
         executor.query(input,[&](duckdb_data_chunk chunk) {writer.append(chunk);return true;});
         const auto outputs = writer.finish();
         uint64_t rows = 0;

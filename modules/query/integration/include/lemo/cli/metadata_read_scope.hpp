@@ -30,7 +30,7 @@ private:
 struct MetadataReadJobVersion {
     MetadataTable table;
     SourceSnapshot snapshot;
-    Schema schema;
+    LogicalSchema schema;
 };
 class MetadataReadPlanningJobs final : public PlanningJobExecutor {
 public:

@@ -253,7 +253,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
         const auto collated_key=make<c::AttributeReference>("collated_key",collated_type,false);
         const auto collated_partitioning=make<c::HashPartitioning>(
             c::LogicalPlan::Expressions{collated_key},int32_t(buckets));
-        const Schema collated_schema{{1,"collated_key",{TypeKind::Varchar},false}};
+        const StorageSchema collated_schema{{1,"collated_key",{StorageTypeId::Varchar},false}};
         bool rejected_collation=false;
         try {
             (void)make<NativeHashShuffleBinding>(
@@ -305,8 +305,8 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     const auto &source=shuffle->parent()->source_rdd();
     check(source->get_num_partitions()==3 && splits->value==1,"toRDD did not consume exactly three original source occurrences once");
     check(shuffle->input_schema()==prepare_native_rdd_output_schema(*shuffle->parent()),"Gather input schema drifted from producer output");
-    const Schema storage=outer_project?Schema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}}:
-        Schema{{101,"pg_value",{},true},{109,"pg_key",{},true}};
+    const StorageSchema storage=outer_project?StorageSchema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}}:
+        StorageSchema{{101,"pg_value",{},true},{109,"pg_key",{},true}};
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(80),0},p::SessionId(81),storage);
     check(services->compilations==2 && splits->value==1,"two native regions were recompiled or source was resplit");
     check(compiled.query.validation && validate_plan(compiled.query).size()==2 && compiled.query.stages.size()==2,
@@ -1281,8 +1281,8 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         auto &child = query.native_blocks[0];
         child.aggregation = true;
         child.groups = {key};
-        child.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-        test::query_outputs(query, {{"key", key}, {"value", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        child.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+        test::query_outputs(query, {{"key", key}, {"value", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
     } else {
         auto &child = query.native_blocks[0];
         child.inputs.push_back({2, 0, "r", right.schema});
@@ -1307,9 +1307,9 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
             different_key ? bind_column(2, "r", right.schema, "value") : key;
         child.aggregation = true;
         child.groups = {group};
-        child.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+        child.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
         test::query_outputs(query, {{"key", group},
-            {"value", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            {"value", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
     } else {
         query.native_blocks[0].parent = 2;
         const auto child_schema = query.native_blocks[0].output_schema;
@@ -1903,7 +1903,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
                 const auto domains = prep->scan_inputs(binding.scan_stage, [&](uint32_t stage, uint32_t port) {
                     check(stage == binding.build_stage && port == binding.build_port, "filter read a foreign broadcast");
                     ScanKeyDomain domain;
-                    domain.schema = right.schema;
+                    domain.schema = scalar_storage_schema(right.schema);
                     return std::optional<ScanKeyDomain>{std::move(domain)};
                 });
                 check(domains.size() == 1 && domains.front().target_port == binding.scan_port &&

@@ -19,7 +19,7 @@ namespace p = physical;
 namespace e = execution;
 using namespace native_rdd_execution_detail;
 NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
-        p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
+        p::PlanIdentity identity, p::SessionId session, const std::optional<StorageSchema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
         const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids,
         RangeCompilationReuse *range_reuse, NativeRDDResultPurpose purpose, bool result_metadata) {

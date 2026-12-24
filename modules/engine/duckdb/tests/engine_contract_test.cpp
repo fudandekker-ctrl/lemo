@@ -52,18 +52,24 @@ protected:
     }
 };
 
-using PublicTypeCase = std::pair<TypeKind, d::LogicalType>;
+static_assert(std::is_same_v<ComputeType, d::LogicalType>);
+static_assert(!std::is_convertible_v<LogicalType, ComputeType>);
+static_assert(!std::is_convertible_v<StorageType, ComputeType>);
+static_assert(!std::is_convertible_v<ComputeType, LogicalType>);
+static_assert(!std::is_convertible_v<ComputeType, StorageType>);
+
+using PublicTypeCase = std::pair<LogicalTypeId, d::LogicalType>;
 const std::vector<PublicTypeCase> &public_type_cases() {
-    static const std::vector<std::pair<TypeKind, d::LogicalType>> cases{
-        {TypeKind::BigInt,d::LogicalType::BIGINT},{TypeKind::Integer,d::LogicalType::INTEGER},
-        {TypeKind::SmallInt,d::LogicalType::SMALLINT},{TypeKind::TinyInt,d::LogicalType::TINYINT},
-        {TypeKind::UTinyInt,d::LogicalType::UTINYINT},{TypeKind::USmallInt,d::LogicalType::USMALLINT},
-        {TypeKind::UInteger,d::LogicalType::UINTEGER},{TypeKind::UBigInt,d::LogicalType::UBIGINT},
-        {TypeKind::Boolean,d::LogicalType::BOOLEAN},{TypeKind::Varchar,d::LogicalType::VARCHAR},
-        {TypeKind::Date,d::LogicalType::DATE},{TypeKind::Double,d::LogicalType::DOUBLE},
-        {TypeKind::Float,d::LogicalType::FLOAT},{TypeKind::Uuid,d::LogicalType::UUID},
-        {TypeKind::Blob,d::LogicalType::BLOB},{TypeKind::Timestamp,d::LogicalType::TIMESTAMP},
-        {TypeKind::Time,d::LogicalType::TIME},{TypeKind::TimestampTz,d::LogicalType::TIMESTAMP_TZ}};
+    static const std::vector<std::pair<LogicalTypeId, d::LogicalType>> cases{
+        {LogicalTypeId::BigInt,d::LogicalType::BIGINT},{LogicalTypeId::Integer,d::LogicalType::INTEGER},
+        {LogicalTypeId::SmallInt,d::LogicalType::SMALLINT},{LogicalTypeId::TinyInt,d::LogicalType::TINYINT},
+        {LogicalTypeId::UTinyInt,d::LogicalType::UTINYINT},{LogicalTypeId::USmallInt,d::LogicalType::USMALLINT},
+        {LogicalTypeId::UInteger,d::LogicalType::UINTEGER},{LogicalTypeId::UBigInt,d::LogicalType::UBIGINT},
+        {LogicalTypeId::Boolean,d::LogicalType::BOOLEAN},{LogicalTypeId::Varchar,d::LogicalType::VARCHAR},
+        {LogicalTypeId::Date,d::LogicalType::DATE},{LogicalTypeId::Double,d::LogicalType::DOUBLE},
+        {LogicalTypeId::Float,d::LogicalType::FLOAT},{LogicalTypeId::Uuid,d::LogicalType::UUID},
+        {LogicalTypeId::Blob,d::LogicalType::BLOB},{LogicalTypeId::Timestamp,d::LogicalType::TIMESTAMP},
+        {LogicalTypeId::Time,d::LogicalType::TIME},{LogicalTypeId::TimestampTz,d::LogicalType::TIMESTAMP_TZ}};
     return cases;
 }
 class EnginePublicType : public testing::TestWithParam<PublicTypeCase> {};
@@ -71,6 +77,9 @@ TEST_P(EnginePublicType, ExactFixedMapping) {
     const auto &entry = GetParam();
     EXPECT_TRUE(decode_duckdb_type({entry.first}).EqualsIncludingCollation(entry.second));
     EXPECT_EQ(encode_duckdb_type(entry.second).kind, entry.first);
+    const auto storage = encode_duckdb_storage_type(entry.second);
+    EXPECT_EQ(logical_scalar_type(storage), LogicalType{entry.first});
+    EXPECT_TRUE(decode_duckdb_type(storage).EqualsIncludingCollation(entry.second));
 }
 INSTANTIATE_TEST_SUITE_P(PublicTypes, EnginePublicType,
     testing::ValuesIn(public_type_cases()), [](const testing::TestParamInfo<PublicTypeCase> &info) {
@@ -83,14 +92,17 @@ class EngineDecimalType : public testing::TestWithParam<DecimalCase> {};
 TEST_P(EngineDecimalType, ExactParametersOrExplicitRejection) {
     const auto &shape = GetParam();
     if (!shape.valid) {
-        EXPECT_THROW(decode_duckdb_type({TypeKind::Decimal,shape.precision,shape.scale}), std::invalid_argument);
+        EXPECT_THROW(decode_duckdb_type({LogicalTypeId::Decimal,shape.precision,shape.scale}), std::invalid_argument);
         return;
     }
     const auto native = d::LogicalType::DECIMAL(shape.precision,shape.scale);
     const auto encoded = encode_duckdb_type(native);
     EXPECT_EQ(encoded.precision,shape.precision);
     EXPECT_EQ(encoded.scale,shape.scale);
-    EXPECT_EQ(decode_duckdb_type({TypeKind::Decimal,shape.precision,shape.scale}),native);
+    const StorageType storage{StorageTypeId::Decimal, shape.precision, shape.scale};
+    EXPECT_EQ(encode_duckdb_storage_type(native), storage);
+    EXPECT_EQ(decode_duckdb_type(storage), native);
+    EXPECT_EQ(decode_duckdb_type({LogicalTypeId::Decimal,shape.precision,shape.scale}),native);
 }
 INSTANTIATE_TEST_SUITE_P(DecimalParameters, EngineDecimalType,
     testing::Values(DecimalCase{1,0,true},DecimalCase{18,9,true},DecimalCase{38,38,true},
@@ -110,12 +122,12 @@ TEST(EngineTypes, PublicEncodingRejectsLossyAndNestedTypes) {
 TEST(EngineTypes, StorageNestedShapeAndSchemaMetadataStayExact) {
     const auto native = d::LogicalType::STRUCT({{"xs",d::LogicalType::LIST(d::LogicalType::DECIMAL(9,2))}});
     const auto encoded = encode_duckdb_storage_type(native);
-    ASSERT_EQ(encoded.kind, TypeKind::InternalStruct);
+    ASSERT_EQ(encoded.kind, StorageTypeId::InternalStruct);
     ASSERT_EQ(encoded.child_names, std::vector<std::string>{"xs"});
     ASSERT_EQ(encoded.children.size(), 1u);
-    EXPECT_EQ(encoded.children[0].kind, TypeKind::InternalList);
+    EXPECT_EQ(encoded.children[0].kind, StorageTypeId::InternalList);
     EXPECT_TRUE(decode_duckdb_type(encoded).EqualsIncludingCollation(native));
-    Schema source{{7,"key",{TypeKind::BigInt},false},{19,"label",{TypeKind::Varchar},true}};
+    LogicalSchema source{{7,"key",{LogicalTypeId::BigInt},false},{19,"label",{LogicalTypeId::Varchar},true}};
     const auto restored = encode_duckdb_schema(decode_duckdb_schema(source));
     ASSERT_EQ(restored.size(),2u);
     EXPECT_EQ(restored[0].id,7u);

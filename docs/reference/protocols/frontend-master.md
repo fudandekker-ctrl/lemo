@@ -338,7 +338,7 @@ end
 
 结果最多 512 KiB；输出字段为 1..10000，字段 type ID 固定 0，保留列顺序/名称；
 观察结果最多 100000 项，ID 严格递增且唯一。`kernel_type` 为有界、不可执行的内核类型文本，
-不是 PG OID 或 DuckDB 对象序列化；`public_type` 仅在已有公共 DataType 能精确表达时存在。
+不是 PG OID 或 DuckDB 对象序列化；`public_type` 仅在公共 `LogicalType` 能精确表达时存在。
 例如 HUGEINT 保留 opaque 内核类型且无 public_type，不能统一当作 SUM 或偷偷映射 BIGINT。
 Describe 结果不授权执行、隐式 CAST 或能力回退。
 

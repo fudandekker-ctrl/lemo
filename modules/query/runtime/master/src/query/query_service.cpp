@@ -160,7 +160,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::string principal, operation;
         bool pg_receipt=false;
         QueryPhase phase=QueryPhase::Admission;
-        Schema result_schema;
+        LogicalSchema result_schema;
         fs::path result_path;
         std::string cursor_id;
         std::shared_ptr<ResultCursor> cursor;
@@ -1939,11 +1939,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 finish_execution(*q);
                 return;
             }
-            Schema result_schema;
+            LogicalSchema result_schema;
             {
                 const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
                 require(stage!=plan.stages.end(),"missing result stage");
-                result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
+                const auto output = stage_output_schema(*stage, plan.result_port);
+                validate_table_storage_schema(output);
+                result_schema = logical_scalar_schema(output);
             }
 
             const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
@@ -2014,7 +2016,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 }
                 const auto stage = std::find_if(fallback.stages.begin(),fallback.stages.end(),
                     [&](const auto &value) { return value.id==fallback.result_stage; });
-                require(stage!=fallback.stages.end() && stage_output_schema(*stage,fallback.result_port)==result_schema,
+                require(stage!=fallback.stages.end() && logical_scalar_schema(stage_output_schema(*stage,fallback.result_port))==result_schema,
                     "cache fallback changed the result schema");
                 if (previous_read.lifecycle) {
                     previous_read.lifecycle->finish(false);

@@ -257,7 +257,7 @@ TaskInput from_wire(const wire::TaskInput &value) {
     decoded.uri = value.uri();
     decoded.empty = value.empty();
     if(value.parquet_read_schema_size()>1000)throw std::invalid_argument("file read schema too wide");
-    for(const auto &field:value.parquet_read_schema())decoded.parquet_read_schema.push_back(protobuf::from_wire(field));
+    for(const auto &field:value.parquet_read_schema())decoded.parquet_read_schema.push_back(protobuf::storage_from_wire(field));
     if (value.has_range()) decoded.range = from_wire(value.range());
     return decoded;
 }
@@ -340,7 +340,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
                 field.name(), field.transform()});
     }
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
-    for (const auto &field : value.storage_schema()) decoded.storage_schema.push_back(from_wire(field));
+    for (const auto &field : value.storage_schema()) decoded.storage_schema.push_back(storage_from_wire(field));
     return decoded;
 }
 namespace {
@@ -403,8 +403,8 @@ NativeTaskFragment native_fields_from_wire(const wire::NativeTaskFragment &value
     }
     if(value.has_range_input())out.range_input=NativeRangeInputContract{value.range_input().start(),value.range_input().end(),value.range_input().step(),value.range_input().partitions()};
     out.collection_partitions=value.collection_partitions();out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
-    for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
-    for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
+    for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(storage_from_wire(field));out.sources.push_back(std::move(item));}
+    for(const auto &field:value.output_schema())out.output_schema.push_back(storage_from_wire(field));
     out.partitioning.scope=static_cast<NativePartitionScope>(value.partitioning().scope());for(const auto &key:value.partitioning().keys())out.partitioning.keys.push_back({key.port(),key.field()});
     out.partitioning.probe_port = value.partitioning().probe_port();
     for (auto port : value.partitioning().build_ports()) out.partitioning.build_ports.push_back(port);
@@ -706,7 +706,7 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
     for(const auto &object:value.broadcasts()) {
         if(object.schema_size()>10000 || object.blocks_size()+object.empty_blocks_size()>10000)throw std::invalid_argument("broadcast object budget exceeded");
         BroadcastObject out;out.id=object.id();out.version=object.version();out.port=object.port();
-        for(const auto &f:object.schema())out.schema.push_back(from_wire(f));
+        for(const auto &f:object.schema())out.schema.push_back(storage_from_wire(f));
         for(const auto &b:object.blocks())out.blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
         for(const auto &b:object.empty_blocks())out.empty_blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
         decoded.broadcasts.push_back(std::move(out));

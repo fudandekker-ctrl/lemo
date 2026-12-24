@@ -65,13 +65,13 @@ std::optional<__int128> uuid_bound(std::optional<std::string_view> bytes) {
     // Big-endian signed high, then signed low, matching the Iceberg UUID comparator.
     return *decimal_bound(bytes) ^ (__int128{1} << 63);
 }
-std::optional<__int128> numeric_bound(const std::string &hex, TypeKind kind) {
-    if (kind == TypeKind::Boolean) {
+std::optional<__int128> numeric_bound(const std::string &hex, LogicalTypeId kind) {
+    if (kind == LogicalTypeId::Boolean) {
         if (hex == "00") return 0;
         if (hex == "01") return 1;
         return {};
     }
-    const bool wide = kind == TypeKind::BigInt || kind == TypeKind::Timestamp || kind == TypeKind::TimestampTz || kind == TypeKind::Time;
+    const bool wide = kind == LogicalTypeId::BigInt || kind == LogicalTypeId::Timestamp || kind == LogicalTypeId::TimestampTz || kind == LogicalTypeId::Time;
     return partition_bound(hex, wide ? 8 : 4);
 }
 __int128 decimal_partition_value(const void *data, idx_t row, duckdb_type physical_type) {
@@ -83,37 +83,37 @@ __int128 decimal_partition_value(const void *data, idx_t row, duckdb_type physic
 }
 struct ScanPartition {
     int64_t spec_id;
-    DataType type;
+    LogicalType type;
     int64_t ordinal;
     std::optional<IcebergPartitionDomain> domain;
 
-    bool uuid_partition() const { return type.kind == TypeKind::Uuid; }
-    bool binary_partition() const { return type.kind == TypeKind::Blob; }
-    bool bytes_partition() const { return binary_partition() || type.kind == TypeKind::Varchar; }
-    bool float_partition() const { return type.kind == TypeKind::Float || type.kind == TypeKind::Double; }
-    bool timestamp_partition() const { return type.kind == TypeKind::Timestamp || type.kind == TypeKind::TimestampTz; }
-    bool decimal_partition() const { return type.kind == TypeKind::Decimal; }
+    bool uuid_partition() const { return type.kind == LogicalTypeId::Uuid; }
+    bool binary_partition() const { return type.kind == LogicalTypeId::Blob; }
+    bool bytes_partition() const { return binary_partition() || type.kind == LogicalTypeId::Varchar; }
+    bool float_partition() const { return type.kind == LogicalTypeId::Float || type.kind == LogicalTypeId::Double; }
+    bool timestamp_partition() const { return type.kind == LogicalTypeId::Timestamp || type.kind == LogicalTypeId::TimestampTz; }
+    bool decimal_partition() const { return type.kind == LogicalTypeId::Decimal; }
 };
-DataType iceberg_type(std::string type) {
-    if (type == "int") return {TypeKind::Integer};
-    if (type == "date") return {TypeKind::Date};
+StorageType iceberg_type(std::string type) {
+    if (type == "int") return {StorageTypeId::Integer};
+    if (type == "date") return {StorageTypeId::Date};
     if (type == "long") return {};
-    if (type == "string") return {TypeKind::Varchar};
-    if (type == "boolean") return {TypeKind::Boolean};
-    if (type == "binary") return {TypeKind::Blob};
-    if (type == "timestamp") return {TypeKind::Timestamp};
-    if (type == "timestamptz") return {TypeKind::TimestampTz};
-    if (type == "float") return {TypeKind::Float};
-    if (type == "double") return {TypeKind::Double};
-    if (type == "time") return {TypeKind::Time};
-    if (type == "uuid") return {TypeKind::Uuid};
+    if (type == "string") return {StorageTypeId::Varchar};
+    if (type == "boolean") return {StorageTypeId::Boolean};
+    if (type == "binary") return {StorageTypeId::Blob};
+    if (type == "timestamp") return {StorageTypeId::Timestamp};
+    if (type == "timestamptz") return {StorageTypeId::TimestampTz};
+    if (type == "float") return {StorageTypeId::Float};
+    if (type == "double") return {StorageTypeId::Double};
+    if (type == "time") return {StorageTypeId::Time};
+    if (type == "uuid") return {StorageTypeId::Uuid};
     type.erase(std::remove(type.begin(), type.end(), ' '), type.end());
     if (type.rfind("decimal(", 0) == 0 && type.back() == ')') {
         const auto comma = type.find(',');
         require(comma != std::string::npos, "invalid decimal");
         auto precision = integer(type.substr(8, comma - 8)), scale = integer(type.substr(comma + 1, type.size() - comma - 2));
         require(precision <= 38 && scale <= 38, "unsupported decimal");
-        DataType result{TypeKind::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(scale)};
+        StorageType result{StorageTypeId::Decimal, static_cast<uint32_t>(precision), static_cast<uint32_t>(scale)};
         type_sql(result); return result;
     }
     throw std::runtime_error("scan planner: unsupported Iceberg type " + type);
@@ -127,7 +127,7 @@ struct Temporary {
     ~Temporary() { std::error_code error; fs::remove_all(path, error); }
 };
 void validate_parquet_fields(DuckDBExecutor &executor, const std::string &file,
-                             const Schema &schema, const Schema &storage_schema,
+                             const LogicalSchema &schema, const StorageSchema &storage_schema,
                              const CancellationContext &check_cancelled) {
     size_t column = 0;
     executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
@@ -173,8 +173,9 @@ void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
     for (auto &entry : tables) {
         auto &table = entry.second;
         if (!table.snapshot || table.empty_source || table.schema.empty() || table.schema.size() > 256 ||
-            !table.object_uris.empty() || !table.file_row_groups.empty() ||
-            (!table.parquet_read_schema.empty() && table.parquet_read_schema != table.schema)) continue;
+            !table.object_uris.empty() || !table.file_row_groups.empty()) continue;
+        const auto storage = scalar_storage_schema(table.schema);
+        if (!table.parquet_read_schema.empty() && table.parquet_read_schema != storage) continue;
         for (const auto &path : table.files) {
             if (attempts == file_limit || remaining < 2 * table.schema.size()) break;
             check_cancelled();
@@ -204,7 +205,7 @@ void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
                 uint64_t columns = group_count * table.schema.size();
                 remaining -= columns;
                 check_cancelled();
-                validate_parquet_fields(executor, file, table.schema, table.schema, check_cancelled);
+                validate_parquet_fields(executor, file, table.schema, storage, check_cancelled);
                 check_cancelled();
                 auto groups = parquet_row_groups(executor, file, footer.rows, group_count);
                 if (groups.size() != group_count) { ++failed; continue; }
@@ -289,7 +290,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     });
     require(!pinned_snapshot || result.table_snapshot_id == *pinned_snapshot,
             "Iceberg snapshot differs from pinned read");
-    Schema schema, storage_schema;
+    LogicalSchema schema;
+    StorageSchema storage_schema;
     executor.query("SELECT json_extract_string(f.value,'$.id'), json_extract_string(f.value,'$.name'), "
         "json_extract_string(f.value,'$.type'), json_extract_string(f.value,'$.required'), "
         "COALESCE(json_extract_string(f.value,'$.doc'),'') "
@@ -301,9 +303,10 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 const auto id = integer(text(chunk, 0, row)); require(id > 0 && id <= UINT32_MAX, "invalid Iceberg field ID");
                 const auto required = text(chunk, 3, row); require(required == "true" || required == "false", "invalid required flag");
                 const auto storage_type = iceberg_type(text(chunk, 2, row));
+                const auto logical_type = managed_logical_type(storage_type, text(chunk, 4, row));
                 storage_schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row), storage_type, required == "false"});
                 schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row),
-                    managed_logical_type(storage_type, text(chunk, 4, row)), required == "false"});
+                    logical_type, required == "false"});
             }
             return true;
         });
@@ -322,13 +325,13 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     const bool by_day = text(chunk, 2, row) == "day";
                     const auto field = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
                         return column.id == id &&
-                            (column.type.kind == TypeKind::BigInt || column.type.kind == TypeKind::Integer ||
-                             column.type.kind == TypeKind::Date || column.type.kind == TypeKind::Varchar ||
-                             column.type.kind == TypeKind::Boolean || column.type.kind == TypeKind::Decimal ||
-                             column.type.kind == TypeKind::Blob || column.type.kind == TypeKind::Timestamp ||
-                             column.type.kind == TypeKind::TimestampTz || column.type.kind == TypeKind::Float ||
-                             column.type.kind == TypeKind::Double || column.type.kind == TypeKind::Time ||
-                             column.type.kind == TypeKind::Uuid);
+                            (column.type.kind == LogicalTypeId::BigInt || column.type.kind == LogicalTypeId::Integer ||
+                             column.type.kind == LogicalTypeId::Date || column.type.kind == LogicalTypeId::Varchar ||
+                             column.type.kind == LogicalTypeId::Boolean || column.type.kind == LogicalTypeId::Decimal ||
+                             column.type.kind == LogicalTypeId::Blob || column.type.kind == LogicalTypeId::Timestamp ||
+                             column.type.kind == LogicalTypeId::TimestampTz || column.type.kind == LogicalTypeId::Float ||
+                             column.type.kind == LogicalTypeId::Double || column.type.kind == LogicalTypeId::Time ||
+                             column.type.kind == LogicalTypeId::Uuid);
                     });
                     if (field == schema.end()) continue;
                     const auto values = domains.find(field->id);
@@ -336,7 +339,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     const bool scalar = text(chunk, 4, row) == "1";
                     const auto spec_id = integer(text(chunk, 0, row));
                     if (by_day) {
-                        if (field->type.kind != TypeKind::Timestamp && field->type.kind != TypeKind::TimestampTz)
+                        if (field->type.kind != LogicalTypeId::Timestamp && field->type.kind != LogicalTypeId::TimestampTz)
                             continue;
                         if (values == domains.end() || values->second.text_values) continue;
                         IcebergPartitionDomain day_domain;
@@ -353,12 +356,12 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                             else
                                 day_domain.intervals.emplace_back(begin, end);
                         }
-                        partitions.push_back({spec_id, {TypeKind::Date}, ordinal, std::move(day_domain)});
+                        partitions.push_back({spec_id, {LogicalTypeId::Date}, ordinal, std::move(day_domain)});
                     } else {
-                        if (scalar && (field->type.kind == TypeKind::BigInt || field->type.kind == TypeKind::Integer))
+                        if (scalar && (field->type.kind == LogicalTypeId::BigInt || field->type.kind == LogicalTypeId::Integer))
                             result.integer_identity_partition = field->id;
                         const bool retain = retain_partition_values && result.integer_identity_partition.has_value();
-                        const bool bytes = field->type.kind == TypeKind::Blob || field->type.kind == TypeKind::Varchar;
+                        const bool bytes = field->type.kind == LogicalTypeId::Blob || field->type.kind == LogicalTypeId::Varchar;
                         const bool prune = values != domains.end() && values->second.text_values.has_value() == bytes;
                         if (retain || prune)
                             partitions.push_back({spec_id, field->type, ordinal,
@@ -503,22 +506,22 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                         physical_type = duckdb_decimal_internal_type(type);
                     if (type) duckdb_destroy_logical_type(&type);
                     const bool known_type =
-                        ((partition.type.kind == TypeKind::BigInt && kind == DUCKDB_TYPE_BIGINT) ||
-                         ((partition.type.kind == TypeKind::Integer || partition.type.kind == TypeKind::Date) &&
+                        ((partition.type.kind == LogicalTypeId::BigInt && kind == DUCKDB_TYPE_BIGINT) ||
+                         ((partition.type.kind == LogicalTypeId::Integer || partition.type.kind == LogicalTypeId::Date) &&
                           kind == DUCKDB_TYPE_INTEGER) ||
-                         (partition.type.kind == TypeKind::Date && kind == DUCKDB_TYPE_DATE) ||
-                         (partition.type.kind == TypeKind::Boolean && kind == DUCKDB_TYPE_BOOLEAN) ||
+                         (partition.type.kind == LogicalTypeId::Date && kind == DUCKDB_TYPE_DATE) ||
+                         (partition.type.kind == LogicalTypeId::Boolean && kind == DUCKDB_TYPE_BOOLEAN) ||
                          (partition.decimal_partition() && (physical_type == DUCKDB_TYPE_SMALLINT ||
                           physical_type == DUCKDB_TYPE_INTEGER || physical_type == DUCKDB_TYPE_BIGINT ||
                           physical_type == DUCKDB_TYPE_HUGEINT)) ||
                          ((partition.binary_partition() || partition.uuid_partition()) && kind == DUCKDB_TYPE_BLOB) ||
-                         (partition.type.kind == TypeKind::Time &&
+                         (partition.type.kind == LogicalTypeId::Time &&
                           (kind == DUCKDB_TYPE_TIME || kind == DUCKDB_TYPE_BIGINT)) ||
                          (partition.bytes_partition() && !partition.binary_partition() && kind == DUCKDB_TYPE_VARCHAR) ||
                          (partition.timestamp_partition() && (kind == DUCKDB_TYPE_BIGINT || kind == DUCKDB_TYPE_TIMESTAMP ||
                                                   kind == DUCKDB_TYPE_TIMESTAMP_TZ)) ||
-                         (partition.type.kind == TypeKind::Float && kind == DUCKDB_TYPE_FLOAT) ||
-                         (partition.type.kind == TypeKind::Double && kind == DUCKDB_TYPE_DOUBLE));
+                         (partition.type.kind == LogicalTypeId::Float && kind == DUCKDB_TYPE_FLOAT) ||
+                         (partition.type.kind == LogicalTypeId::Double && kind == DUCKDB_TYPE_DOUBLE));
                     entry_partitions.push_back({value, kind, physical_type, known_type});
                 }
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
@@ -622,7 +625,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     }
     result.table.statistics = TableStatistics{};
     uint64_t remaining_columns = 10000;
-    const bool local_columns = result.table.object_uris.empty() && schema == storage_schema;
+    const bool local_columns = result.table.object_uris.empty() && scalar_storage_schema(schema) == storage_schema;
     uint64_t remaining_groups = 10000;
     for (const auto &identity : identities) {
         const auto file = io.scan_location(identity);

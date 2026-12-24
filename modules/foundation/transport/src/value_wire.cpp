@@ -3,7 +3,7 @@
 #include <stdexcept>
 namespace lemo::protobuf {
 namespace {
-wire::DataType encode_storage_type(const DataType &value) {
+wire::DataType encode_storage_type(const StorageType &value) {
     wire::DataType result;
     result.set_kind(static_cast<wire::TypeKindValue>(value.kind));
     result.set_precision(value.precision);
@@ -12,15 +12,15 @@ wire::DataType encode_storage_type(const DataType &value) {
     for (const auto &child : value.children) *result.add_children() = encode_storage_type(child);
     return result;
 }
-DataType decode_storage_type(const wire::DataType &value, unsigned depth, size_t &nodes) {
+StorageType decode_storage_type(const wire::DataType &value, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000 || value.children_size() > 10000)
         throw std::invalid_argument("storage type tree limit");
-    DataType decoded{};
+    StorageType decoded{};
     if (!wire::TypeKindValue_IsValid(value.kind())) throw std::invalid_argument("invalid TypeKind");
-    decoded.kind = static_cast<TypeKind>(value.kind());
+    decoded.kind = static_cast<StorageTypeId>(value.kind());
     // LIST has one unnamed element type; STRUCT pairs each child with a name.
     // Check before copying the incoming arrays, then retain type_sql validation.
-    if (decoded.kind == TypeKind::InternalList) {
+    if (decoded.kind == StorageTypeId::InternalList) {
         if (value.children_size() != 1 || value.child_names_size() != 0)
             throw std::invalid_argument("invalid LIST wire shape");
     } else if (value.children_size() != value.child_names_size()) {
@@ -33,18 +33,18 @@ DataType decode_storage_type(const wire::DataType &value, unsigned depth, size_t
     return decoded;
 }
 }
-wire::DataType to_wire(const DataType &value) {
+wire::DataType to_wire(const StorageType &value) {
     (void)type_sql(value);
     return encode_storage_type(value);
 }
-DataType from_wire(const wire::DataType &value) {
+StorageType storage_from_wire(const wire::DataType &value) {
     size_t nodes = 0;
     auto decoded = decode_storage_type(value, 0, nodes);
     (void)type_sql(decoded);
     return decoded;
 }
 
-wire::ColumnField to_wire(const ColumnField &value) {
+wire::ColumnField to_wire(const StorageField &value) {
     wire::ColumnField result;
     result.set_id(value.id);
     result.set_name(value.name);
@@ -52,13 +52,40 @@ wire::ColumnField to_wire(const ColumnField &value) {
     result.set_nullable(value.nullable);
     return result;
 }
-ColumnField from_wire(const wire::ColumnField &value) {
-    ColumnField decoded{};
+StorageField storage_from_wire(const wire::ColumnField &value) {
+    StorageField decoded{};
     decoded.id = value.id();
     decoded.name = value.name();
-    decoded.type = from_wire(value.type());
+    decoded.type = storage_from_wire(value.type());
     decoded.nullable = value.nullable();
     return decoded;
+}
+
+wire::DataType to_wire(const LogicalType &value) {
+    validate_table_scalar(value);
+    wire::DataType result;
+    result.set_kind(static_cast<wire::TypeKindValue>(value.kind));
+    result.set_precision(value.precision);
+    result.set_scale(value.scale);
+    return result;
+}
+LogicalType from_wire(const wire::DataType &value) {
+    if (value.children_size() || value.child_names_size() || !wire::TypeKindValue_IsValid(value.kind()))
+        throw std::invalid_argument("invalid logical type");
+    LogicalType result{static_cast<LogicalTypeId>(value.kind()), value.precision(), value.scale()};
+    validate_table_scalar(result);
+    return result;
+}
+wire::ColumnField to_wire(const LogicalField &value) {
+    wire::ColumnField result;
+    result.set_id(value.id);
+    result.set_name(value.name);
+    *result.mutable_type() = to_wire(value.type);
+    result.set_nullable(value.nullable);
+    return result;
+}
+LogicalField from_wire(const wire::ColumnField &value) {
+    return {value.id(), value.name(), from_wire(value.type()), value.nullable()};
 }
 
 wire::Endpoint to_wire(const Endpoint &value) {

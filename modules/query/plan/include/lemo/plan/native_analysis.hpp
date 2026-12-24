@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/common/table_types.hpp"
 #include "lemo/plan/native_query.hpp"
 #include <stdexcept>
 
@@ -21,7 +22,7 @@ struct NativeAnalysisRequest {
 struct NativeInferredType {
     uint32_t id = 0;
     std::string kernel_type;
-    std::optional<DataType> public_type;
+    std::optional<LogicalType> public_type;
 };
 struct NativeAnalyzedField {
     std::string name;

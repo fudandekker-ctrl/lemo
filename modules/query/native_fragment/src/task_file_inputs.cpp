@@ -62,7 +62,7 @@
 namespace lemo::native_task_detail {
 // Construct only an AST. TableFunctionRelation normally binds eagerly in its
 // constructor; the caller below owns the single explicit native bind.
-d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,const Schema &mapping,bool ranged) {
+d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,const StorageSchema &mapping,bool ranged) {
     d::named_parameter_map_t options;
     // Expose the full legacy value to the existing type check instead of
     // letting the reader turn INT96 into a microsecond TIMESTAMP at bind time.
@@ -74,11 +74,11 @@ d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,
         const auto found=std::find_if(mapping.begin(),mapping.end(),[&](const auto &field){return field.name==definition.names[i];});
         if(found==mapping.end() || !found->id || found->id>INT32_MAX ||
            (decode_duckdb_type(found->type)!=definition.types[i] &&
-            found->type!=managed_storage_type(encode_duckdb_type(definition.types[i])) &&
-            !(definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==TypeKind::BigInt)))
+            found->type != managed_storage_type(encode_duckdb_type(definition.types[i])) &&
+            !(definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==StorageTypeId::BigInt)))
             throw std::invalid_argument("Iceberg projection differs from fixed source");
         keys.push_back(d::Value::INTEGER(found->id));
-        const auto requested = definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==TypeKind::BigInt
+        const auto requested = definition.types[i].id()==d::LogicalTypeId::TIME && found->type.kind==StorageTypeId::BigInt
             ? d::LogicalType::BIGINT : definition.types[i];
         values.push_back(d::Value::STRUCT({{"name",d::Value(definition.names[i])},{"type",d::Value(requested.ToString())},{"default_value",d::Value()}}));
     }
@@ -86,13 +86,13 @@ d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,
     options["schema"]=d::Value::MAP(d::LogicalType::INTEGER,value_type,std::move(keys),std::move(values));
     options["hive_partitioning"]=d::Value::BOOLEAN(false);return options;
 }
-d::unique_ptr<d::TableRef> parquet_table(d::Connection &connection,const std::string &path,bool ranged,const NativeFragmentSource &definition,const Schema &mapping) {
+d::unique_ptr<d::TableRef> parquet_table(d::Connection &connection,const std::string &path,bool ranged,const NativeFragmentSource &definition,const StorageSchema &mapping) {
     if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
     auto options=parquet_options(definition,mapping,ranged);
     d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value(path)},std::move(options),nullptr,false);
     return relation.GetTableRef();
 }
-d::unique_ptr<d::TableRef> parquet_collection_table(d::Connection &connection,const std::vector<std::string> &paths,const NativeFragmentSource &definition,const Schema &mapping) {
+d::unique_ptr<d::TableRef> parquet_collection_table(d::Connection &connection,const std::vector<std::string> &paths,const NativeFragmentSource &definition,const StorageSchema &mapping) {
     d::vector<d::Value> values;
     for(const auto &path:paths) {
         if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
@@ -134,10 +134,10 @@ using TimeAdapter = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
 void table_time_microseconds(d::DataChunk &input, d::ExpressionState &, d::Vector &output) {
     output.Reinterpret(input.data[0]);
 }
-bool needs_table_time(const NativeFragmentSource &definition, const Schema &mapping) {
+bool needs_table_time(const NativeFragmentSource &definition, const StorageSchema &mapping) {
     return std::any_of(mapping.begin(),mapping.end(),[&](const auto &field) {
         const auto name=std::find(definition.names.begin(),definition.names.end(),field.name);
-        return field.type.kind==TypeKind::BigInt && name!=definition.names.end() &&
+        return field.type.kind==StorageTypeId::BigInt && name!=definition.names.end() &&
             definition.types[static_cast<size_t>(name-definition.names.begin())].id()==d::LogicalTypeId::TIME;
     });
 }
@@ -164,7 +164,7 @@ void register_table_time(d::Connection &connection) {
 // Explicit table-storage vector adapter. A named internal function survives
 // DuckDB plan copies without rebinding to the unrelated ordinary SQL cast.
 void restore_table_time(d::Connection &connection, d::Binder &binder, const NativeFragmentSource &definition,
-        const Schema &mapping, d::BoundStatement &bound) {
+        const StorageSchema &mapping, d::BoundStatement &bound) {
     if (!needs_table_time(definition,mapping)) return;
     d::vector<d::unique_ptr<d::Expression>> columns;
     bound.plan->ResolveOperatorTypes();
@@ -175,7 +175,7 @@ void restore_table_time(d::Connection &connection, d::Binder &binder, const Nati
         const auto physical = i<definition.names.size() ? std::find_if(mapping.begin(),mapping.end(),
             [&](const auto &field) { return field.name==definition.names[i]; }) : mapping.end();
         if (physical!=mapping.end() && definition.types[i].id()==d::LogicalTypeId::TIME &&
-                physical->type.kind==TypeKind::BigInt) {
+                physical->type.kind==StorageTypeId::BigInt) {
             if (bound.types[i].id()!=d::LogicalTypeId::BIGINT)
                 throw std::invalid_argument("managed TIME storage differs from integer microseconds");
             d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(column));
@@ -197,7 +197,7 @@ void restore_table_time(d::Connection &connection, d::Binder &binder, const Nati
 void check_file_columns(const NativeFragmentSource &definition,const d::BoundStatement &bound,bool ranged,bool storage) {
     if(bound.types.size()!=definition.types.size()+(ranged?1:0))throw std::invalid_argument("native file physical schema width mismatch");
     for(size_t column=0;column<definition.types.size();++column) {
-        const auto expected=storage?native_boundary_storage_type(definition.types[column]):definition.types[column];
+        const auto expected=storage?native_boundary_vector_type(definition.types[column]):definition.types[column];
         if(bound.names[column]!=d::Identifier(definition.names[column]) || !bound.types[column].EqualsIncludingCollation(expected))
             throw std::invalid_argument("native file physical schema mismatch");
     }
@@ -260,7 +260,7 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
         }
         if(facts.types.size()!=definition.types.size())throw std::invalid_argument("native file physical schema width mismatch");
         for(size_t i=0;i<facts.types.size();++i) {
-            const auto expected=storage?native_boundary_storage_type(definition.types[i]):definition.types[i];
+            const auto expected=storage?native_boundary_vector_type(definition.types[i]):definition.types[i];
             if(facts.names[i]!=d::Identifier(definition.names[i]) || !facts.types[i].EqualsIncludingCollation(expected))
                 throw std::invalid_argument("native file physical schema mismatch");
         }

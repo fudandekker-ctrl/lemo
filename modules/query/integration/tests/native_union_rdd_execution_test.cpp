@@ -339,7 +339,7 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         check(actual->parents()[0]->region()->output()[0]->nullable() &&
             !actual->parents()[1]->region()->output()[0]->nullable() && fields[0]->nullable(),
             "Union common nullability did not merge actual nullable/nonnullable branch outputs");
-    Schema storage{{101,"published_key",encode_duckdb_storage_type(published[0]->data_type()),true},
+    StorageSchema storage{{101,"published_key",encode_duckdb_storage_type(published[0]->data_type()),true},
         {109,"published_value",encode_duckdb_storage_type(published[1]->data_type()),true}};
     const auto before_export = services->compilations;
     const auto sealed = e::export_execution_rdd(wrapper);

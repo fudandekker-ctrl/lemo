@@ -1160,7 +1160,7 @@ void cbo_physical_preparation(const Directory &directory) {
         auto session = owner.session();
         auto splits = make<SplitCounter>();
         const auto relation = [&](const std::string &name, uint64_t rows, bool known) {
-            TableDefinition fixed({directory.path / (name + ".parquet")}, {{7, "key", {TypeKind::BigInt}, false}});
+            TableDefinition fixed({directory.path / (name + ".parquet")}, {{7, "key", {LogicalTypeId::BigInt}, false}});
             TableStatistics statistics;
             statistics.rows = rows;
             statistics.rows_known = known;

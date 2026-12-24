@@ -48,7 +48,7 @@ template<class Error, class F> void rejects(F action) {
     throw std::runtime_error("required native read analysis error was not preserved");
 }
 LP read_query(d::Connection &connection) {
-    Schema schema{{7, "key", {TypeKind::BigInt}, false}, {31, "value", {TypeKind::Varchar}, true}};
+    LogicalSchema schema{{7, "key", {LogicalTypeId::BigInt}, false}, {31, "value", {LogicalTypeId::Varchar}, true}};
     auto query = test::scan_query_fixture("fixed_table", TableDefinition({"must_not_be_read.parquet"}, schema));
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query, 1, "key"), integer_expression(2));
     test::query_outputs(query, {{"first", test::query_column(query, 1, "value")},

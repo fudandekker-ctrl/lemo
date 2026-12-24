@@ -7,9 +7,9 @@ using namespace lemo;
 namespace codec = lemo::catalog_wire_detail;
 const std::string digest(64, 'a');
 
-Schema schema() {
-    return {{99, "amount", {TypeKind::Decimal, 38, 7}, true},
-            {2, "key", {TypeKind::BigInt}, false}};
+LogicalSchema schema() {
+    return {{99, "amount", {LogicalTypeId::Decimal, 38, 7}, true},
+            {2, "key", {LogicalTypeId::BigInt}, false}};
 }
 // Expected protobuf fields are specified independently of the production encoder.
 void set_schema(google::protobuf::RepeatedPtrField<wire::ColumnField> *fields) {
@@ -171,21 +171,21 @@ TEST(CatalogWire, UnknownIncomingStateIsRejectedAndLaterValidMessageStillDecodes
     EXPECT_EQ(codec::present_state(message), WriteState::Committed);
 }
 TEST(CatalogWire, EveryPublicScalarKindRetainsItsNamedProtocolKindInBothDirections) {
-    const std::vector<std::pair<TypeKind, wire::TypeKindValue>> kinds{
-        {TypeKind::BigInt, wire::TYPEKIND_BIGINT}, {TypeKind::Decimal, wire::TYPEKIND_DECIMAL},
-        {TypeKind::Boolean, wire::TYPEKIND_BOOLEAN}, {TypeKind::Varchar, wire::TYPEKIND_VARCHAR},
-        {TypeKind::Date, wire::TYPEKIND_DATE}, {TypeKind::Integer, wire::TYPEKIND_INTEGER},
-        {TypeKind::Double, wire::TYPEKIND_DOUBLE}, {TypeKind::SmallInt, wire::TYPEKIND_SMALLINT},
-        {TypeKind::Float, wire::TYPEKIND_FLOAT}, {TypeKind::Uuid, wire::TYPEKIND_UUID},
-        {TypeKind::Blob, wire::TYPEKIND_BLOB}, {TypeKind::Timestamp, wire::TYPEKIND_TIMESTAMP},
-        {TypeKind::Time, wire::TYPEKIND_TIME}, {TypeKind::TimestampTz, wire::TYPEKIND_TIMESTAMPTZ},
-        {TypeKind::TinyInt, wire::TYPEKIND_TINYINT}, {TypeKind::UTinyInt, wire::TYPEKIND_UTINYINT},
-        {TypeKind::USmallInt, wire::TYPEKIND_USMALLINT}, {TypeKind::UInteger, wire::TYPEKIND_UINTEGER},
-        {TypeKind::UBigInt, wire::TYPEKIND_UBIGINT}};
+    const std::vector<std::pair<LogicalTypeId, wire::TypeKindValue>> kinds{
+        {LogicalTypeId::BigInt, wire::TYPEKIND_BIGINT}, {LogicalTypeId::Decimal, wire::TYPEKIND_DECIMAL},
+        {LogicalTypeId::Boolean, wire::TYPEKIND_BOOLEAN}, {LogicalTypeId::Varchar, wire::TYPEKIND_VARCHAR},
+        {LogicalTypeId::Date, wire::TYPEKIND_DATE}, {LogicalTypeId::Integer, wire::TYPEKIND_INTEGER},
+        {LogicalTypeId::Double, wire::TYPEKIND_DOUBLE}, {LogicalTypeId::SmallInt, wire::TYPEKIND_SMALLINT},
+        {LogicalTypeId::Float, wire::TYPEKIND_FLOAT}, {LogicalTypeId::Uuid, wire::TYPEKIND_UUID},
+        {LogicalTypeId::Blob, wire::TYPEKIND_BLOB}, {LogicalTypeId::Timestamp, wire::TYPEKIND_TIMESTAMP},
+        {LogicalTypeId::Time, wire::TYPEKIND_TIME}, {LogicalTypeId::TimestampTz, wire::TYPEKIND_TIMESTAMPTZ},
+        {LogicalTypeId::TinyInt, wire::TYPEKIND_TINYINT}, {LogicalTypeId::UTinyInt, wire::TYPEKIND_UTINYINT},
+        {LogicalTypeId::USmallInt, wire::TYPEKIND_USMALLINT}, {LogicalTypeId::UInteger, wire::TYPEKIND_UINTEGER},
+        {LogicalTypeId::UBigInt, wire::TYPEKIND_UBIGINT}};
     for (const auto &entry : kinds) {
         SCOPED_TRACE(static_cast<int>(entry.first));
-        const DataType type{entry.first, entry.first == TypeKind::Decimal ? 38u : 0u,
-                            entry.first == TypeKind::Decimal ? 7u : 0u};
+        const LogicalType type{entry.first, entry.first == LogicalTypeId::Decimal ? 38u : 0u,
+                            entry.first == LogicalTypeId::Decimal ? 7u : 0u};
         const CatalogCommit native{"request", "table", "name", 0, "/metadata", {{3, "value", type, true}}};
         const auto encoded = codec::convert(native);
         ASSERT_EQ(encoded.schema_size(), 1);
@@ -211,7 +211,7 @@ TEST(CatalogWire, InvalidIncomingSchemaTypePropagatesWithoutModifyingMessage) {
 }
 TEST(CatalogWire, InvalidOutgoingSchemaTypePropagatesWithoutModifyingNativeInput) {
     CatalogCommit commit{"request", "table", "name", 0, "/metadata", schema()};
-    commit.schema[1].type.kind = static_cast<TypeKind>(999);
+    commit.schema[1].type.kind = static_cast<LogicalTypeId>(999);
     EXPECT_THROW(codec::convert(commit), std::invalid_argument);
     EXPECT_EQ(static_cast<int>(commit.schema[1].type.kind), 999);
     CatalogSnapshot snapshot{"table", "name", 1, "/metadata", schema()};

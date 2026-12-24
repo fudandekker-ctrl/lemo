@@ -13,7 +13,7 @@ struct NativeRDDGraphCompiler {
     using ObserverBuilder = std::function<NativeMaterializationObserverFactory(
         std::vector<NativeShuffleQueryStageBinding>, execution::PlanningDispatcher)>;
     static NativeRDDExecution lower(execution::PlanningRDD::Ptr, physical::PlanIdentity,
-        physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
+        physical::SessionId, const std::optional<StorageSchema> &, execution::PlanningDispatcher,
         NativeJobCaptures *, const std::vector<NativeRDDPath> &, ObserverBuilder &, NativeJobStageIds *,
         native_rdd_execution_detail::RangeCompilationReuse *, NativeRDDResultPurpose, bool result_metadata);
 private:

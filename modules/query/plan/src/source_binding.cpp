@@ -44,15 +44,14 @@ SourceBinding decode_source_binding(const std::string &wire) {
     result.source_name = wire_text::quoted(in);
     const auto count = number(10000);
     for (uint64_t i = 0; i < count; ++i) {
-        ColumnField field;
+        LogicalField field;
         field.id = static_cast<uint32_t>(number(UINT32_MAX));
         field.name = wire_text::quoted(in);
-        field.type.kind = static_cast<TypeKind>(number(unsigned(TypeKind::Last)));
+        field.type.kind = static_cast<LogicalTypeId>(number(unsigned(LogicalTypeId::Last)));
         field.type.precision = static_cast<uint32_t>(number(38));
         field.type.scale = static_cast<uint32_t>(number(38));
         field.nullable = number(1);
-        type_sql(field.type);
-        result.source_schema.push_back(std::move(field));
+        result.source_schema.push_back(field);
     }
     if (number(1)) {
         SourceSnapshot snapshot;

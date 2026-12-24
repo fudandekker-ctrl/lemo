@@ -60,7 +60,7 @@ protected:
         auto *column = value.add_schema(); column->set_id(9); column->set_name("id"); column->mutable_type()->set_kind(wire::TYPEKIND_BIGINT); return value;
     }
     static void expect_commit(const CatalogCommit &value) {
-        EXPECT_EQ(value.request_id, "operation"); EXPECT_EQ(value.table_id, "table-id"); EXPECT_EQ(value.name, "orders"); EXPECT_EQ(value.expected_revision, 4294967301LL); EXPECT_EQ(value.metadata_uri, "/metadata"); EXPECT_EQ(value.schema, (Schema{{9, "id", {TypeKind::BigInt}, false}}));
+        EXPECT_EQ(value.request_id, "operation"); EXPECT_EQ(value.table_id, "table-id"); EXPECT_EQ(value.name, "orders"); EXPECT_EQ(value.expected_revision, 4294967301LL); EXPECT_EQ(value.metadata_uri, "/metadata"); EXPECT_EQ(value.schema, (LogicalSchema{{9, "id", {LogicalTypeId::BigInt}, false}}));
     }
 };
 TEST(CatalogRpcLifecycle, RegistrationPrecedesStopAndJoinOnDestruction) {

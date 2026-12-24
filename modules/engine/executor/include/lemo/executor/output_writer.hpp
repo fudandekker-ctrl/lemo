@@ -24,7 +24,7 @@ struct WrittenPartition {
 // Writes candidate files only; the caller owns publication and failure cleanup.
 class ParquetOutputWriter {
 public:
-    ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
+    ParquetOutputWriter(DuckDBExecutor &executor, StorageSchema schema,
         std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false,
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
         std::vector<size_t> hash_columns = {},

@@ -120,7 +120,7 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         "duplicate hold depended on retired ordinary output");
     auto conflict=manifest;++conflict.outputs[0].rows;
     rejects<std::runtime_error>([&] {store.hold(conflict,0,fingerprint.sha256,1000,acquire);},"network protocol: result lease identity conflict");
-    ResultDescriptor descriptor{key,{{1,"value",{TypeKind::BigInt},false}},{10,1024}};
+    ResultDescriptor descriptor{key,{{1,"value",{LogicalTypeId::BigInt},false}},{10,1024}};
     auto cursor=store.reader(key,"reader",descriptor,"canonical",0);
     check(cursor && store.reader(key,"reader",descriptor,"canonical",0)==cursor && opened==1,
         "reader retry did not preserve cursor");

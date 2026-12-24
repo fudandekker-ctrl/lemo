@@ -17,13 +17,13 @@ void native_broadcast_metadata_cases() {
     dynamic.mutable_spec()->mutable_identity()->set_attempt_id(3);dynamic.mutable_spec()->set_result_port(0);
     equivalent(dynamic,task.spec.computation_base,*native,*metadata);
     // The cache is not tied to the first computation or its total input count.
-    const Schema schema=task.broadcasts[0].schema;
-    const TableDefinition source({"/fixture/input.parquet"},schema);
+    const StorageSchema schema=task.broadcasts[0].schema;
+    const TableDefinition source({"/fixture/input.parquet"},logical_scalar_schema(schema));
     const TableCatalog tables{{"left",source},{"right",source}};
     auto joined_query=test::scan_query_fixture("left",source);
-    TableDefinition fixed({},schema);fixed.snapshot=source.snapshot;
+    TableDefinition fixed({},logical_scalar_schema(schema));fixed.snapshot=source.snapshot;
     joined_query.relational->relations.push_back({2,"right","r",fixed});
-    auto &block=joined_query.native_blocks[0];block.inputs.push_back({2,0,"r",schema});
+    auto &block=joined_query.native_blocks[0];block.inputs.push_back({2,0,"r",logical_scalar_schema(schema)});
     block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
     block.joins.push_back({0,1,2,NativeJoinKind::Inner,
         test::join_key_fixture(test::query_column(joined_query,1,"value"),test::query_column(joined_query,2,"value"))});

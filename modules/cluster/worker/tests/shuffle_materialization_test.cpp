@@ -55,8 +55,8 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     executor.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE ("+std::string(key)+") END::BIGINT k,"
         "(i%101)::BIGINT v,CASE WHEN i%19=0 THEN NULL ELSE repeat(md5((i%31)::VARCHAR),"+
         std::to_string(width)+") END s FROM range("+std::to_string(rows)+") t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
-    const Schema schema{{1,"k",{},true},{2,"v",{},false},{3,"s",{TypeKind::Varchar},true}};
-    const TableDefinition source({input},schema);
+    const StorageSchema schema{{1,"k",{},true},{2,"v",{},false},{3,"s",{StorageTypeId::Varchar},true}};
+    const TableDefinition source({input},logical_scalar_schema(schema));
     const auto query=test::scan_query_fixture("shuffle_input",source);
     TaskSpec spec; spec.identity={"shuffle-comparison",0,0,0};
     spec.native_fragment=test::fixed_task_fragment(query,{{"shuffle_input",source}});
@@ -369,8 +369,8 @@ void worker_policy_contract(const fs::path &root, bool file_backed) {
     DuckDBExecutor executor((root/"policy-spill").string());
     const auto input=root/"policy.parquet";
     executor.query("COPY (SELECT 0::BIGINT k FROM range(8192) t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
-    const Schema schema{{1,"k",{},false}};
-    const TableDefinition source({input},schema);
+    const StorageSchema schema{{1,"k",{},false}};
+    const TableDefinition source({input},logical_scalar_schema(schema));
     const auto query=test::scan_query_fixture("storage_input",source);
     RemoteTask task;task.spec.identity={"default-storage",0,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(query,{{"storage_input",source}});

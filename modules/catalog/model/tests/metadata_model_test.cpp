@@ -1,6 +1,8 @@
 #include "gtest_runner.hpp"
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/catalog/managed_types.hpp"
 #include <algorithm>
+#include <type_traits>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -13,18 +15,19 @@ const std::string table_wire = "\"cat\" \"ns\" \"orders\" ";
 const std::string info_wire = table_wire +
     R"("table-id" "iceberg" "managed" "metadata/v1" "warehouse/orders" 7 12 3 )" + schema_wire;
 const std::string append_wire = table_wire + "\"op\" \"query\" \"table-id\" \"metadata/v1\" 0 3 " + schema_wire;
-Schema schema() { return {{42,"id",{TypeKind::BigInt},false}}; }
+const LogicalSchema logical_id{{42, "id", {LogicalTypeId::BigInt}, false}};
+LogicalSchema schema() { return {{42,"id",{LogicalTypeId::BigInt},false}}; }
 MetadataWrite write() {
     MetadataWrite result;
     result.table={"cat","ns","orders"};result.operation="op";result.query="query";
-    result.table_id="table-id";result.base_metadata="metadata/v1";result.schema_id=3;result.schema=schema();
+    result.table_id="table-id";result.base_metadata="metadata/v1";result.schema_id=3;result.schema=logical_id;
     return result;
 }
 MetadataTableInfo table_info() {
     MetadataTableInfo result;
     result.table={"cat","ns","orders"};result.table_id="table-id";result.format="iceberg";
     result.ownership="managed";result.metadata="metadata/v1";result.location="warehouse/orders";
-    result.revision=7;result.snapshot=12;result.schema_id=3;result.schema=schema();return result;
+    result.revision=7;result.snapshot=12;result.schema_id=3;result.schema=logical_id;return result;
 }
 template<class T> std::string encode(const T &value,void (*writer)(std::ostream &,const T &)) {
     std::ostringstream out;writer(out,value);return out.str();
@@ -48,6 +51,81 @@ void validation(const std::function<void()> &action,const char *message) {
 }
 void check_table(const MetadataTable &table) {
     EXPECT_EQ(table.catalog,"cat");EXPECT_EQ(table.ns,"ns");EXPECT_EQ(table.name,"orders");
+}
+
+static_assert(!std::is_convertible_v<LogicalType, StorageType>);
+static_assert(!std::is_convertible_v<StorageType, LogicalType>);
+static_assert(!std::is_convertible_v<LogicalSchema, StorageSchema>);
+static_assert(std::is_same_v<decltype(MetadataWrite::schema), LogicalSchema>);
+static_assert(std::is_same_v<decltype(MetadataViewDefinition::schema), LogicalSchema>);
+static_assert(std::is_same_v<decltype(MetadataViewCurrentVersion::schema), LogicalSchema>);
+static_assert(!std::is_convertible_v<StorageSchema, LogicalSchema>);
+static_assert(std::is_same_v<decltype(MetadataTableInfo::schema), LogicalSchema>);
+static_assert(std::is_same_v<decltype(MetadataRead::storage_schema), StorageSchema>);
+
+TEST(MetadataModel, TableScalarsKeepWireNumbersAndManagedCarriers) {
+    using L = LogicalTypeId;
+    using S = StorageTypeId;
+    struct Case {
+        LogicalTypeId wire;
+        LogicalType logical;
+        StorageType identity;
+        StorageType managed;
+        const char *annotation;
+    };
+    const Case cases[] = {
+        {LogicalTypeId::BigInt, {L::BigInt}, {S::BigInt}, {S::BigInt}, ""},
+        {LogicalTypeId::Decimal, {L::Decimal, 18, 3}, {S::Decimal, 18, 3}, {S::Decimal, 18, 3}, ""},
+        {LogicalTypeId::Boolean, {L::Boolean}, {S::Boolean}, {S::Boolean}, ""},
+        {LogicalTypeId::Varchar, {L::Varchar}, {S::Varchar}, {S::Varchar}, ""},
+        {LogicalTypeId::Date, {L::Date}, {S::Date}, {S::Date}, ""},
+        {LogicalTypeId::Integer, {L::Integer}, {S::Integer}, {S::Integer}, ""},
+        {LogicalTypeId::Double, {L::Double}, {S::Double}, {S::Double}, ""},
+        {LogicalTypeId::SmallInt, {L::SmallInt}, {S::SmallInt}, {S::Integer}, "lemo.logical-type.v1:SMALLINT"},
+        {LogicalTypeId::Float, {L::Float}, {S::Float}, {S::Float}, ""},
+        {LogicalTypeId::Uuid, {L::Uuid}, {S::Uuid}, {S::Uuid}, ""},
+        {LogicalTypeId::Blob, {L::Blob}, {S::Blob}, {S::Blob}, ""},
+        {LogicalTypeId::Timestamp, {L::Timestamp}, {S::Timestamp}, {S::Timestamp}, ""},
+        {LogicalTypeId::Time, {L::Time}, {S::Time}, {S::Time}, ""},
+        {LogicalTypeId::TimestampTz, {L::TimestampTz}, {S::TimestampTz}, {S::TimestampTz}, ""},
+        {LogicalTypeId::TinyInt, {L::TinyInt}, {S::TinyInt}, {S::Integer}, "lemo.logical-type.v1:TINYINT"},
+        {LogicalTypeId::UTinyInt, {L::UTinyInt}, {S::UTinyInt}, {S::Integer}, "lemo.logical-type.v1:UTINYINT"},
+        {LogicalTypeId::USmallInt, {L::USmallInt}, {S::USmallInt}, {S::Integer}, "lemo.logical-type.v1:USMALLINT"},
+        {LogicalTypeId::UInteger, {L::UInteger}, {S::UInteger}, {S::BigInt}, "lemo.logical-type.v1:UINTEGER"},
+        {LogicalTypeId::UBigInt, {L::UBigInt}, {S::UBigInt}, {S::Decimal, 20, 0}, "lemo.logical-type.v1:UBIGINT"},
+    };
+    static_assert(sizeof(cases) / sizeof(Case) == static_cast<unsigned>(LogicalTypeId::Last) + 1);
+    unsigned number = 0;
+    for (const auto &item : cases) {
+        SCOPED_TRACE(number);
+        EXPECT_EQ(static_cast<unsigned>(item.wire), number++);
+        EXPECT_EQ(scalar_storage_type(item.logical), item.identity);
+        EXPECT_EQ(logical_scalar_type(item.identity), item.logical);
+        EXPECT_EQ(static_cast<unsigned>(item.identity.kind), static_cast<unsigned>(item.wire));
+        EXPECT_EQ(managed_storage_type(item.logical), item.managed);
+        EXPECT_EQ(managed_type_annotation(item.logical), item.annotation);
+        EXPECT_EQ(managed_logical_type(item.managed, item.annotation), item.logical);
+    }
+    EXPECT_EQ(managed_logical_type({S::BigInt}, "lemo.logical-type.v1:TIME"), LogicalType{L::Time});
+    EXPECT_EQ(managed_logical_type({S::BigInt}, "user comment"), LogicalType{L::BigInt});
+}
+
+TEST(MetadataModel, TableScalarsRejectInvalidParametersInternalTypesAndMismatchedAnnotations) {
+    const StorageType invalid[] = {
+        {StorageTypeId::Decimal, 0, 0}, {StorageTypeId::Decimal, 39, 0}, {StorageTypeId::Decimal, 4, 5},
+        {StorageTypeId::BigInt, 3, 0}, {StorageTypeId::Integer, 0, 0, {}, {{StorageTypeId::BigInt}}},
+        {StorageTypeId::InternalList, 0, 0, {}, {{StorageTypeId::BigInt}}}, {static_cast<StorageTypeId>(99)}
+    };
+    for (const auto &type : invalid) {
+        SCOPED_TRACE(static_cast<int>(type.kind));
+        EXPECT_THROW(logical_scalar_type(type), std::invalid_argument);
+        EXPECT_THROW(validate_table_scalar(type), std::invalid_argument);
+    }
+    EXPECT_THROW(scalar_storage_type(LogicalType{LogicalTypeId::Decimal, 40, 1}), std::invalid_argument);
+    EXPECT_THROW(logical_scalar_type(StorageType{static_cast<StorageTypeId>(19)}), std::invalid_argument);
+    EXPECT_THROW(managed_logical_type({StorageTypeId::Integer}, "lemo.logical-type.v1:TIME"), std::invalid_argument);
+    EXPECT_THROW(managed_logical_type({StorageTypeId::Decimal, 20, 1}, "lemo.logical-type.v1:UBIGINT"), std::invalid_argument);
+    EXPECT_THROW(managed_logical_type({StorageTypeId::Integer}, "lemo.logical-type.v2:TINYINT"), std::invalid_argument);
 }
 
 TEST(MetadataModel, ResolveNamesUsesExplicitDefaultsAndPreservesCase) {
@@ -103,11 +181,11 @@ TEST(MetadataModel, TableAndSchemaV1HaveIndependentGoldenEncodings) {
     EXPECT_EQ(encode(MetadataTable{"cat","ns","orders"},metadata_table),table_wire);
     check_table(decode<MetadataTable>(table_wire,metadata_table));
     EXPECT_EQ(encode(schema(),metadata_schema),schema_wire);
-    EXPECT_EQ(decode<Schema>(schema_wire,metadata_schema),schema());
-    Schema fields{{42,"id",{TypeKind::BigInt},false},{99,"amount",{TypeKind::Decimal,12,2},true}};
+    EXPECT_EQ(decode<LogicalSchema>(schema_wire,metadata_schema),schema());
+    LogicalSchema fields{{42,"id",{LogicalTypeId::BigInt},false},{99,"amount",{LogicalTypeId::Decimal,12,2},true}};
     const std::string expected="2 42 \"id\" 0 0 0 0 99 \"amount\" 1 12 2 1 ";
     EXPECT_EQ(encode(fields,metadata_schema),expected);
-    EXPECT_EQ(decode<Schema>(expected,metadata_schema),fields);
+    EXPECT_EQ(decode<LogicalSchema>(expected,metadata_schema),fields);
 }
 
 TEST(MetadataModel, SchemaRejectsTruncationInvalidKindsAndDuplicateIdentities) {
@@ -116,13 +194,13 @@ TEST(MetadataModel, SchemaRejectsTruncationInvalidKindsAndDuplicateIdentities) {
             "1 0 \"id\" 0 0 0 0 ","1 42 \"\" 0 0 0 0 ",
             "2 42 \"id\" 0 0 0 0 42 \"other\" 0 0 0 0 ",
             "2 42 \"id\" 0 0 0 0 99 \"id\" 0 0 0 0 ","1 42 \"id\" 0 0 "}) {
-        SCOPED_TRACE(wire);EXPECT_THROW(decode<Schema>(wire,metadata_schema),std::invalid_argument);
+        SCOPED_TRACE(wire);EXPECT_THROW(decode<LogicalSchema>(wire,metadata_schema),std::invalid_argument);
     }
-    EXPECT_THROW(encode(Schema{},metadata_schema),std::invalid_argument);
-    EXPECT_EQ(decode<Schema>(schema_wire,metadata_schema),schema());
-    Schema boundary;
-    for(uint32_t id=1;id<=1000;++id)boundary.push_back({id,"f"+std::to_string(id),{TypeKind::BigInt},true});
-    EXPECT_EQ(decode<Schema>(encode(boundary,metadata_schema),metadata_schema),boundary);
+    EXPECT_THROW(encode(LogicalSchema{},metadata_schema),std::invalid_argument);
+    EXPECT_EQ(decode<LogicalSchema>(schema_wire,metadata_schema),schema());
+    LogicalSchema boundary;
+    for(uint32_t id=1;id<=1000;++id)boundary.push_back({id,"f"+std::to_string(id),{LogicalTypeId::BigInt},true});
+    EXPECT_EQ(decode<LogicalSchema>(encode(boundary,metadata_schema),metadata_schema),boundary);
 }
 
 TEST(MetadataModel, PropertiesKeepQuotedBytesAndEnforceKeyValueAndCountBounds) {
@@ -165,7 +243,7 @@ TEST(MetadataModel, CatalogNamespaceAndTableInfoPreserveOwnedIdentityAndVersionF
     EXPECT_EQ(encode(info,metadata_table_info),expected);
     const auto result=decode<MetadataTableInfo>(expected,metadata_table_info);
     check_table(result.table);EXPECT_EQ(result.table_id,"table-id");EXPECT_EQ(result.revision,7);
-    EXPECT_EQ(result.snapshot,12);EXPECT_EQ(result.schema_id,3);EXPECT_EQ(result.schema,schema());
+    EXPECT_EQ(result.snapshot,12);EXPECT_EQ(result.schema_id,3);EXPECT_EQ(result.schema,logical_id);
     EXPECT_EQ(result.metadata,"metadata/v1");EXPECT_EQ(result.location,"warehouse/orders");
     EXPECT_EQ(result.format,"iceberg");EXPECT_EQ(result.ownership,"managed");
 }
@@ -175,7 +253,7 @@ TEST(MetadataModel, AppendWritePreservesTheV1EnvelopeWithoutOptionalMarkers) {
     const auto result=read_write(append_wire);
     check_table(result.table);EXPECT_EQ(result.operation,"op");EXPECT_EQ(result.query,"query");
     EXPECT_EQ(result.table_id,"table-id");EXPECT_EQ(result.base_metadata,"metadata/v1");
-    EXPECT_EQ(result.schema_id,3);EXPECT_EQ(result.schema,schema());
+    EXPECT_EQ(result.schema_id,3);EXPECT_EQ(result.schema,logical_id);
     EXPECT_FALSE(result.overwrite);EXPECT_FALSE(result.pg_receipt);EXPECT_FALSE(result.row_delta);
     EXPECT_FALSE(result.cow_delete);EXPECT_FALSE(result.is_partition_overwrite());EXPECT_TRUE(result.rewrite_files.empty());
     auto receipt=write();receipt.pg_receipt=true;
@@ -386,15 +464,38 @@ TEST(MetadataModel, SealSelectionEnforcesRecordAndByteLimits) {
     EXPECT_THROW(read_files("position_bad 0 "),std::invalid_argument);
 }
 
+TEST(MetadataModel, PinnedTimePreservesLegacyPhysicalSchemaPrefix) {
+    const auto prefix = "physical_schema " + schema_wire + table_wire;
+    const std::string logical = R"(1 42 "id" 12 0 0 0 )";
+    const auto info = prefix + R"("table-id" "iceberg" "managed" "metadata/v1" "warehouse/orders" 7 12 3 )" + logical;
+    const auto read = prefix + R"("tx" "table-id" "metadata/v1" 12 3 7 )" + logical + "0 ";
+    const auto table = decode<MetadataTableInfo>(info, metadata_table_info);
+    const auto pinned = decode<MetadataRead>(read, metadata_read);
+    EXPECT_EQ(table.schema, (LogicalSchema{{42, "id", {LogicalTypeId::Time}, false}}));
+    EXPECT_EQ(table.storage_schema, (StorageSchema{{42, "id", {StorageTypeId::BigInt}, false}}));
+    EXPECT_EQ(pinned.schema, table.schema);
+    EXPECT_EQ(pinned.storage_schema, table.storage_schema);
+    EXPECT_EQ(encode(table, metadata_table_info), info);
+    EXPECT_EQ(encode(pinned, metadata_read), read);
+    auto invalid = pinned;
+    invalid.storage_schema.front().id = 17;
+    EXPECT_THROW(encode(invalid, metadata_read), std::invalid_argument);
+    const std::string changed = R"(physical_schema 1 17 "id" 0 0 0 0 )";
+    EXPECT_THROW(decode<MetadataRead>(changed + read.substr(prefix.size() - table_wire.size()), metadata_read),
+                 std::invalid_argument);
+    EXPECT_THROW(decode<MetadataTableInfo>(changed + info.substr(prefix.size() - table_wire.size()), metadata_table_info),
+                 std::invalid_argument);
+}
+
 TEST(MetadataModel, ReadEnvelopePreservesFilesAndSeparatesSnapshotFromCatalogRevision) {
     MetadataRead input;input.table={"cat","ns","orders"};input.transaction_id="tx";input.table_id="table-id";
-    input.metadata="metadata/v1";input.snapshot=12;input.schema_id=3;input.revision=7;input.schema=schema();
+    input.metadata="metadata/v1";input.snapshot=12;input.schema_id=3;input.revision=7;input.schema=logical_id;
     input.files={"data/a","data/b"};
     const auto expected=table_wire+"\"tx\" \"table-id\" \"metadata/v1\" 12 3 7 "+schema_wire+"2 \"data/a\" \"data/b\" ";
     EXPECT_EQ(encode(input,metadata_read),expected);const auto result=decode<MetadataRead>(expected,metadata_read);
     check_table(result.table);EXPECT_EQ(result.transaction_id,"tx");EXPECT_EQ(result.table_id,"table-id");
     EXPECT_EQ(result.metadata,"metadata/v1");EXPECT_EQ(result.snapshot,12);EXPECT_EQ(result.schema_id,3);
-    EXPECT_EQ(result.revision,7);EXPECT_EQ(result.schema,schema());EXPECT_EQ(result.files,input.files);
+    EXPECT_EQ(result.revision,7);EXPECT_EQ(result.schema,logical_id);EXPECT_EQ(result.files,input.files);
     const auto prefix=table_wire+"\"tx\" \"table-id\" \"metadata/v1\" 12 3 7 "+schema_wire;
     EXPECT_THROW(decode<MetadataRead>(prefix+"100001 ",metadata_read),std::invalid_argument);
     EXPECT_THROW(decode<MetadataRead>(prefix+"1 ",metadata_read),std::invalid_argument);
@@ -402,7 +503,7 @@ TEST(MetadataModel, ReadEnvelopePreservesFilesAndSeparatesSnapshotFromCatalogRev
 
 MetadataRewritePreview preview() {
     MetadataRewritePreview value;value.base.table={"cat","ns","orders"};value.base.table_id="table-id";
-    value.base.metadata="metadata/v1";value.base.schema=schema();
+    value.base.metadata="metadata/v1";value.base.schema=logical_id;
     value.files={{"data/a",32,4},{"data/b",64,8}};return value;
 }
 TEST(MetadataModel, RewritePreviewV1AndV2KeepScopeAndFixedBase) {
@@ -453,7 +554,7 @@ TEST(MetadataModel, DescriptionsPreserveHistoricalLayoutsAndUnknownTransformsAsM
     EXPECT_EQ(encode(input,metadata_table_description),expected);
     const auto result=decode<MetadataTableDescription>(expected,metadata_table_description);
     check_table(result.table.table);EXPECT_EQ(result.table.table_id,"table-id");
-    EXPECT_EQ(result.table.metadata,"metadata/v1");EXPECT_EQ(result.table.schema,schema());
+    EXPECT_EQ(result.table.metadata,"metadata/v1");EXPECT_EQ(result.table.schema,logical_id);
     EXPECT_EQ(result.table.revision,7);EXPECT_EQ(result.table.snapshot,12);
     EXPECT_EQ(result.source_identity,"source-id");EXPECT_EQ(result.definition_version,"metadata/v1");
     EXPECT_EQ(result.layout.default_spec_id,1);ASSERT_EQ(result.layout.specs.size(),2u);

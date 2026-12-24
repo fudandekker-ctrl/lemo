@@ -12,7 +12,7 @@ struct DuckDBShuffleWriter::RangeBatch {
     NativeBoundaryEncoder encoder;
 };
 DuckDBShuffleWriter::~DuckDBShuffleWriter()=default;
-DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
+DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const StorageSchema &schema, TaskOutputPort port,
     const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids, PartitionWriteMode mode, bool consolidated, bool sparse, std::shared_ptr<BlockSinkFactory> output_store)
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||

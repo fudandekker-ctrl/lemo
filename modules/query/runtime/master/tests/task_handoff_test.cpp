@@ -80,8 +80,8 @@ std::unique_ptr<NetworkSchedulerBackend> backend(const Endpoint &endpoint, bool 
 }
 
 RemoteTask broadcast_task_value() {
-    const Schema schema{{1, "value", {}, false}};
-    const TableDefinition table({"/fixture/input.parquet"}, schema);
+    const StorageSchema schema{{1, "value", {}, false}};
+    const TableDefinition table({"/fixture/input.parquet"}, logical_scalar_schema(schema));
     auto task = task_value(test::scan_query_fixture("metadata_input", table), {{"metadata_input", table}});
     const auto port = task.spec.computation_base->fragment().sources.at(0).port;
     task.spec.inputs = {{"/network/input-0.parquet", 128}};

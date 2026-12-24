@@ -135,16 +135,16 @@ std::string format_date(std::string_view value) {
     return year > 9999 ? "+" + std::string(value) : std::string(value);
 }
 
-void print_cell(const ResultCell &cell, TypeKind type) {
+void print_cell(const ResultCell &cell, LogicalTypeId type) {
     if (!cell) {
         std::cout << "\\N";
         return;
     }
-    if (type == TypeKind::Date) {
+    if (type == LogicalTypeId::Date) {
         std::cout << format_date(*cell);
         return;
     }
-    if (type == TypeKind::Timestamp || type == TypeKind::TimestampTz) {
+    if (type == LogicalTypeId::Timestamp || type == LogicalTypeId::TimestampTz) {
         std::string_view value = *cell;
         const auto separator = value.find(' ');
         if (separator != std::string_view::npos) {
@@ -157,13 +157,13 @@ void print_cell(const ResultCell &cell, TypeKind type) {
                 value.remove_suffix(bc.size());
             }
             constexpr std::string_view utc = "+00";
-            if (type == TypeKind::TimestampTz && value.size() >= utc.size() &&
+            if (type == LogicalTypeId::TimestampTz && value.size() >= utc.size() &&
                 value.substr(value.size() - utc.size()) == utc) value.remove_suffix(utc.size());
             std::cout << format_date(date) << value.substr(separator);
             return;
         }
     }
-    if (type == TypeKind::Float || type == TypeKind::Double) {
+    if (type == LogicalTypeId::Float || type == LogicalTypeId::Double) {
         const std::string_view value = *cell;
         if (value == "nan" || value == "-nan" || value == "inf" || value == "-inf") {
             std::cout << (value == "inf" ? "Infinity" : value == "-inf" ? "-Infinity" : "NaN");
@@ -172,7 +172,7 @@ void print_cell(const ResultCell &cell, TypeKind type) {
     }
     for (size_t i = 0; i < cell->size(); ++i) {
         const unsigned char c = (*cell)[i];
-        if (type == TypeKind::Decimal && c == '.' && (i == 0 || (i == 1 && cell->front() == '-'))) {
+        if (type == LogicalTypeId::Decimal && c == '.' && (i == 0 || (i == 1 && cell->front() == '-'))) {
             std::cout << '0';
         }
         switch (c) {
@@ -263,12 +263,12 @@ std::string format_binary(std::string_view value, std::string_view style) {
     return output;
 }
 
-void print_batch(const ResultBatch &batch, const Schema &schema, std::string_view binary_style) {
+void print_batch(const ResultBatch &batch, const LogicalSchema &schema, std::string_view binary_style) {
     for (const auto &row : batch.rows) {
         for (size_t i = 0; i < row.size(); ++i) {
             if (i) std::cout << '\t';
-            if (schema[i].type.kind == TypeKind::Blob && row[i]) {
-                print_cell(format_binary(*row[i], binary_style), TypeKind::Varchar);
+            if (schema[i].type.kind == LogicalTypeId::Blob && row[i]) {
+                print_cell(format_binary(*row[i], binary_style), LogicalTypeId::Varchar);
             } else {
                 print_cell(row[i], schema[i].type.kind);
             }
@@ -312,7 +312,7 @@ bool matches_show_pattern(std::string_view name, const std::vector<std::regex> &
 void show_catalogs(const spark_sql::ShowCatalogs &command) {
     const auto name = spark_sql::session_catalog;
     if (!command.pattern || matches_show_pattern(name, compile_show_patterns(*command.pattern))) {
-        print_cell(std::string(name), TypeKind::Varchar);
+        print_cell(std::string(name), LogicalTypeId::Varchar);
         std::cout << '\n';
     }
     std::cout.flush();
@@ -325,7 +325,7 @@ void show_views(const spark_sql::ShowViews &command, const spark_sql::SessionVie
         const auto &name = entry.first;
         if (command.pattern && !matches_show_pattern(name, patterns)) continue;
         std::cout << '\t';
-        print_cell(name, TypeKind::Varchar);
+        print_cell(name, LogicalTypeId::Varchar);
         std::cout << "\ttrue\n";
     }
     std::cout.flush();
@@ -402,7 +402,7 @@ void show_namespaces(const spark_sql::ShowNamespaces &command) {
         names.push_back(name);
     }
     for (const auto &name : names) {
-        print_cell(name, TypeKind::Varchar);
+        print_cell(name, LogicalTypeId::Varchar);
         std::cout << '\n';
     }
     std::cout.flush();
@@ -410,9 +410,9 @@ void show_namespaces(const spark_sql::ShowNamespaces &command) {
 }
 
 void show_current_namespace(const spark_sql::SessionOptions &options) {
-    print_cell(std::string(spark_sql::session_catalog), TypeKind::Varchar);
+    print_cell(std::string(spark_sql::session_catalog), LogicalTypeId::Varchar);
     std::cout << '\t';
-    print_cell(options.current_namespace, TypeKind::Varchar);
+    print_cell(options.current_namespace, LogicalTypeId::Varchar);
     std::cout << '\n';
     std::cout.flush();
     if (!std::cout) throw std::runtime_error("could not write current namespace");
@@ -454,15 +454,15 @@ void show_tables(const spark_sql::ShowTables &command, const spark_sql::SessionV
         }
     }
     for (const auto &table : table_names) {
-        print_cell(command.schema, TypeKind::Varchar);
+        print_cell(command.schema, LogicalTypeId::Varchar);
         std::cout << '\t';
-        print_cell(table, TypeKind::Varchar);
+        print_cell(table, LogicalTypeId::Varchar);
         std::cout << "\tfalse\n";
     }
     for (const auto &[name, view] : views) {
         if (!matches(name)) continue;
         std::cout << '\t';
-        print_cell(name, TypeKind::Varchar);
+        print_cell(name, LogicalTypeId::Varchar);
         std::cout << "\ttrue\n";
     }
     std::cout.flush();
@@ -472,9 +472,9 @@ void show_tables(const spark_sql::ShowTables &command, const spark_sql::SessionV
 void print_column_metadata(const std::string &name, const std::string &type,
                            const std::optional<std::string> &comment = std::nullopt) {
     std::cout << "col_name\t";
-    print_cell(name, TypeKind::Varchar);
+    print_cell(name, LogicalTypeId::Varchar);
     std::cout << "\ndata_type\t" << type << "\ncomment\t";
-    print_cell(comment.value_or("NULL"), TypeKind::Varchar);
+    print_cell(comment.value_or("NULL"), LogicalTypeId::Varchar);
     std::cout << '\n';
 }
 
@@ -518,7 +518,7 @@ void describe_source(const spark_sql::DescribeSource &command) {
         for (const auto &field : schema) types.push_back(spark_sql::spark_type_name(field.type));
     }
     for (size_t i = 0; i < schema.size(); ++i) {
-        print_cell(schema[i].name, TypeKind::Varchar);
+        print_cell(schema[i].name, LogicalTypeId::Varchar);
         if (!command.names_only) std::cout << '\t' << types[i] << "\t\\N";
         std::cout << '\n';
     }
@@ -572,7 +572,7 @@ void describe_query(ClusterClient &client, const std::string &principal, spark_s
                     const spark_sql::DescribeQuery *command) {
     bound.query.native_analysis_only = true;
     const NativeAnalysisRequest request{std::move(bound.query)};
-    const auto &schema = request.query.native_blocks.at(request.query.native_root - 1).output_schema;
+    const auto schema = request.query.native_blocks.at(request.query.native_root - 1).output_schema;
     const auto wire = client.describe_native(principal, encode_native_analysis(request));
     check_interrupt();
     const auto result = decode_native_analysis_result(wire);
@@ -608,10 +608,10 @@ void describe_query(ClusterClient &client, const std::string &principal, spark_s
         print_column_metadata(label(*match), types[*match], comment(*match));
     } else {
         for (size_t i = 0; i < result.fields.size(); ++i) {
-            print_cell(label(i), TypeKind::Varchar);
+            print_cell(label(i), LogicalTypeId::Varchar);
             if (!command->names_only) {
                 std::cout << '\t' << types[i] << '\t';
-                if (const auto value = comment(i)) print_cell(*value, TypeKind::Varchar);
+                if (const auto value = comment(i)) print_cell(*value, LogicalTypeId::Varchar);
                 else std::cout << "\\N";
             }
             std::cout << '\n';
@@ -663,7 +663,7 @@ void execute_query(const spark_sql::Query &statement, QueryAction action, const 
         if (!std::cout) throw std::runtime_error("could not write query plan");
         return;
     }
-    const auto &schema = query.native_blocks.at(query.native_root - 1).output_schema;
+    const auto schema = query.native_blocks.at(query.native_root - 1).output_schema;
     const ResultLimits limits;
     const std::string cursor = "spark-sql-" + std::to_string(getpid());
     check_interrupt();

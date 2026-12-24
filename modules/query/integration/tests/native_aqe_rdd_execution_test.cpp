@@ -3609,8 +3609,8 @@ void source_application_entry(const Directory &directory,const TableDefinition &
     auto &block=query.native_blocks.front();
     const auto key=test::query_column(query,1,"key");
     block.aggregation=true;block.groups={key};
-    block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
     const auto configuration=[](e::PlanningOwnerAccess &) {
         NativeReadPlanningConfiguration value;value.source_coalesced_aqe=true;
         value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
@@ -3619,7 +3619,7 @@ void source_application_entry(const Directory &directory,const TableDefinition &
         return value;
     };
     auto execution=application.compile(query,{{"orders",fixed}},conf,configuration,
-        {p::PlanId(190),0},p::SessionId(191),[] {},block.output_schema);
+        {p::PlanId(190),0},p::SessionId(191),[] {},scalar_storage_schema(block.output_schema));
     check(bool(execution.query.result_action_factory),"explicit application source mode did not install its actual Result action");
     NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
     test::RegisteredCoordinator coordinator(directory.path/"source-application-entry",workers,options);
@@ -3764,7 +3764,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
             };
         };
         return value;
-    },{p::PlanId(780),0},p::SessionId(781),[] {},query.native_blocks.front().output_schema);
+    },{p::PlanId(780),0},p::SessionId(781),[] {},scalar_storage_schema(query.native_blocks.front().output_schema));
     std::optional<TaskIdentity> removed;
     std::optional<TaskIdentity> affected;
     SchedulingHooks hooks;
@@ -3995,8 +3995,8 @@ void source_occurrence_application(const Directory &directory,const TableDefinit
         block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
         block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
             test::query_column(query,1,"key"),test::query_column(query,2,"key"))});block.join_root=3;
-        const auto key=test::query_column(query,1,"key");block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        const auto key=test::query_column(query,1,"key");block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
         auto facts=std::make_shared<CoalescedDriverFacts>();facts->verify_distinct_reads=true;facts->verify_position_proof=true;
         auto execution=application.compile(query,{{"orders",fixed},{"orders_right",fixed}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;value.source_single_hash_aqe=true;
@@ -4019,7 +4019,7 @@ void source_occurrence_application(const Directory &directory,const TableDefinit
                 };
             };
             return value;
-        },{p::PlanId(890+mode),0},p::SessionId(900+mode),[] {},block.output_schema);
+        },{p::PlanId(890+mode),0},p::SessionId(900+mode),[] {},scalar_storage_schema(block.output_schema));
         std::optional<TaskIdentity> removed;std::optional<uint32_t> consumer;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task) {
@@ -4128,8 +4128,8 @@ void source_repartition_application(const Directory &directory,const TableDefini
     auto probe=std::make_shared<e::PlanningRoot<const InitialPhysicalCopy>>();
     auto query=test::scan_query_fixture("orders",fixed);auto &block=query.native_blocks.front();
     const auto key=test::query_column(query,1,"key");block.aggregation=true;block.groups={key};
-    block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
     auto facts=std::make_shared<CoalescedDriverFacts>();
     auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration value;value.source_single_hash_aqe=true;
@@ -4168,7 +4168,7 @@ void source_repartition_application(const Directory &directory,const TableDefini
             };
         };
         return value;
-    },{p::PlanId(950+mode),0},p::SessionId(960+mode),[] {},block.output_schema);
+    },{p::PlanId(950+mode),0},p::SessionId(960+mode),[] {},scalar_storage_schema(block.output_schema));
     if (*probe) host->invoke([&](e::PlanningOwnerAccess &access) {
         check(access.borrow(*probe)->calls()==1,"initial physical extension was not lowered before compilation completed");
     });
@@ -4238,12 +4238,12 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         auto query=test::scan_query_fixture("orders",fixed);
         auto &block=query.native_blocks.front();const auto key=test::query_column(query,1,"key");
-        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
         // Keep value live through scan preparation for the first Hash cut,
         // and independently verify its aggregate alongside the original count.
-        block.aggregates.push_back({"min",{TypeKind::BigInt},{test::query_column(query,1,"value")}});
-        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)},
-            {"minimum",test::aggregate_reference({TypeKind::BigInt},2,true)}});
+        block.aggregates.push_back({"min",{LogicalTypeId::BigInt},{test::query_column(query,1,"value")}});
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)},
+            {"minimum",test::aggregate_reference({LogicalTypeId::BigInt},2,true)}});
         host->invoke([&](e::PlanningOwnerAccess &access) {
             auto thread=util::ThreadContext::bind_root();
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -4272,7 +4272,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
             return value;
-        },{p::PlanId(390+mode),0},p::SessionId(400+mode),[] {},block.output_schema);
+        },{p::PlanId(390+mode),0},p::SessionId(400+mode),[] {},scalar_storage_schema(block.output_schema));
         check(execution.query.stages.size()==3 && execution.query.result_action_factory,
             "application must lower the actual two-Hash input and install its Result action");
         NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=4;
@@ -4372,14 +4372,14 @@ void source_empty_graph_application(const Directory &directory,const TableDefini
         auto query=test::scan_query_fixture("orders",fixed);
         const auto key=test::query_column(query,1,"key");auto &block=query.native_blocks.front();
         block.filter=comparison_expression("=",key,integer_expression(987654321));
-        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
-        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
         auto execution=application.compile(query,{{"orders",fixed}},conf,[](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;value.source_coalesced_aqe=true;
             value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;return value;
-        },{p::PlanId(590+mode),0},p::SessionId(600+mode),[] {},block.output_schema);
+        },{p::PlanId(590+mode),0},p::SessionId(600+mode),[] {},scalar_storage_schema(block.output_schema));
         check(execution.query.stages.size()==2,"empty runtime fixture must start with a real Hash plan");
         NetworkOptions options;options.aqe_enabled=mode!=3;
         test::RegisteredCoordinator coordinator(directory.path/("source-empty-graph-"+std::to_string(mode)),workers,options);
@@ -4781,9 +4781,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         if (second) {
             block.aggregation=true;
             block.groups={probe_value};
-            block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+            block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
             test::query_outputs(query,{{"probe_value",probe_value},
-                {"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+                {"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
         } else if (semi || anti) {
             test::query_outputs(query,{{"probe_value",probe_value}});
         } else {
@@ -4825,7 +4825,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
             return value;
         },{p::PlanId(610+(compare_admission?build_first:mode)),0},
-            p::SessionId(620+(compare_admission?build_first:mode)),[] {},block.output_schema);
+            p::SessionId(620+(compare_admission?build_first:mode)),[] {},scalar_storage_schema(block.output_schema));
         size_t hashes=0;
         for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
             hashes+=exchange.kind==ExchangeKind::Hash;
@@ -5771,7 +5771,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                 };
             };
             return value;
-        },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},block.output_schema);
+        },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},scalar_storage_schema(block.output_schema));
         check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy &&
             execution.query.adaptive->regions.empty(),
             "source Join must not install legacy native Join candidates alongside Shuffle reads");

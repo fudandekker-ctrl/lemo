@@ -231,7 +231,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         check(inputs.size()==3 && inputs.at(0).owner==inputs.at(2).owner && inputs.at(0).boundary==actual->region()->children()[0] &&
             inputs.at(2).boundary==actual->region()->children()[2],"Union lost repeated physical input occurrences");
         const auto layout=prepare_native_rdd_output_layout(actual);layout->validate(*actual,layout->storage_schema());
-        const Schema storage{{101,"published_k",{TypeKind::BigInt},true},{109,"published_v",{TypeKind::BigInt},true}};
+        const StorageSchema storage{{101,"published_k",{StorageTypeId::BigInt},true},{109,"published_v",{StorageTypeId::BigInt},true}};
         for(size_t side=0;side<actual->parents().size();++side) {
             const auto compiled=compile_native_union_branch(*actual,side,storage);
             check(compiled.computation && compiled.output_layout && compiled.output_layout->owner()==actual &&
@@ -255,7 +255,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         check(no_union(*concat_plan.root),"Union concatenation recomputed its branches");
         rejects([&]{compile_native_rdd_region(*actual);},"actual branch or concatenation scope");
         rejects([&]{compile_native_union_branch(*actual,3);},"branch occurrence");
-        auto bad_schema=storage;bad_schema.at(0).type={TypeKind::Boolean};
+        auto bad_schema=storage;bad_schema.at(0).type={StorageTypeId::Boolean};
         rejects([&]{compile_native_union_concat(*actual,bad_schema);},"storage output type/nullability");
         bad_schema=storage;bad_schema.at(0).nullable=false;
         rejects([&]{compile_native_union_branch(*actual,0,bad_schema);},"storage output type/nullability");

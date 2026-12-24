@@ -1,4 +1,5 @@
 #include "provider.hpp"
+#include "lemo/common/schema.hpp"
 #include "lemo/catalog/managed_types.hpp"
 #include "provider_description.hpp"
 #include <iomanip>
@@ -134,63 +135,67 @@ void InternalIcebergProvider::manage(const std::string &op, const std::string &a
         throw MetadataError(MetadataErrorCode::Conflict, e.what());
     }
 }
-Schema iceberg_public_schema(const iceberg::Schema &schema, bool logical) {
-    Schema result;
+IcebergSchemas iceberg_schemas(const iceberg::Schema &schema) {
+    IcebergSchemas result;
+    result.logical.reserve(schema.fields().size());
+    result.storage.reserve(schema.fields().size());
     for (const auto &f : schema.fields()) {
-        DataType t;
+        StorageType t;
         switch (f.type()->type_id()) {
         case iceberg::TypeId::kLong:
-            t.kind = TypeKind::BigInt;
+            t.kind = StorageTypeId::BigInt;
             break;
         case iceberg::TypeId::kInt:
-            t.kind = TypeKind::Integer;
+            t.kind = StorageTypeId::Integer;
             break;
         case iceberg::TypeId::kBoolean:
-            t.kind = TypeKind::Boolean;
+            t.kind = StorageTypeId::Boolean;
             break;
         case iceberg::TypeId::kString:
-            t.kind = TypeKind::Varchar;
+            t.kind = StorageTypeId::Varchar;
             break;
         case iceberg::TypeId::kDate:
-            t.kind = TypeKind::Date;
+            t.kind = StorageTypeId::Date;
             break;
         case iceberg::TypeId::kFloat:
-            t.kind = TypeKind::Float;
+            t.kind = StorageTypeId::Float;
             break;
         case iceberg::TypeId::kDouble:
-            t.kind = TypeKind::Double;
+            t.kind = StorageTypeId::Double;
             break;
         case iceberg::TypeId::kBinary:
-            t.kind = TypeKind::Blob;
+            t.kind = StorageTypeId::Blob;
             break;
         case iceberg::TypeId::kTimestamp:
-            t.kind = TypeKind::Timestamp;
+            t.kind = StorageTypeId::Timestamp;
             break;
         case iceberg::TypeId::kTimestampTz:
-            t.kind = TypeKind::TimestampTz;
+            t.kind = StorageTypeId::TimestampTz;
             break;
         case iceberg::TypeId::kTime:
-            t.kind = TypeKind::Time;
+            t.kind = StorageTypeId::Time;
             break;
         case iceberg::TypeId::kUuid:
-            t.kind = TypeKind::Uuid;
+            t.kind = StorageTypeId::Uuid;
             break;
         case iceberg::TypeId::kDecimal: {
             const auto &decimal = static_cast<const iceberg::DecimalType &>(*f.type());
-            t = {TypeKind::Decimal, static_cast<uint32_t>(decimal.precision()),
+            t = {StorageTypeId::Decimal, static_cast<uint32_t>(decimal.precision()),
                  static_cast<uint32_t>(decimal.scale())};
             break;
         }
         default:
             throw MetadataError(MetadataErrorCode::Unsupported, "unsupported Iceberg type");
         }
-        try { if (logical) t = managed_logical_type(t, f.doc()); }
-        catch (const std::invalid_argument &error) {
+        const auto id = static_cast<uint32_t>(f.field_id());
+        try {
+            result.logical.push_back({id, std::string(f.name()), managed_logical_type(t, f.doc()), f.optional()});
+        } catch (const std::invalid_argument &error) {
             throw MetadataError(MetadataErrorCode::Validation, error.what());
         }
-        result.push_back({static_cast<uint32_t>(f.field_id()), std::string(f.name()), t, f.optional()});
+        result.storage.push_back({id, std::string(f.name()), t, f.optional()});
     }
-    validate_schema(result);
+    validate_schema(result.logical);
     return result;
 }
 } // namespace lemo::metadata

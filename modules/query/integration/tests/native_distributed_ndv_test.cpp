@@ -339,7 +339,7 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
     });
     ASSERT_EQ(stats.rows, 1u);
     if (all_null) { EXPECT_EQ(value, 0u); }
-    const NdvIdentity identity{"data", directory.path.string(), "a,b,a", 1, {TypeKind::BigInt},
+    const NdvIdentity identity{"data", directory.path.string(), "a,b,a", 1, {LogicalTypeId::BigInt},
                                "approx_count_distinct", d::DuckDB::LibraryVersion()};
     NdvEstimate candidate{identity, value};
     auto estimate = Ndv::estimate(candidate, identity, rows, nulls);
@@ -430,8 +430,8 @@ bool eventually(Check check) {
 }
 
 TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
-    const Schema schema{{1, "other", {TypeKind::BigInt}, true}, {2, "k", {TypeKind::BigInt}, true},
-                        {3, "text", {TypeKind::Varchar}, true}};
+    const LogicalSchema schema{{1, "other", {LogicalTypeId::BigInt}, true}, {2, "k", {LogicalTypeId::BigInt}, true},
+                        {3, "text", {LogicalTypeId::Varchar}, true}};
     TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};
     fixed.at("a").snapshot = SourceSnapshot{"left", 1, "left.json", 2};
     fixed.at("b").snapshot = SourceSnapshot{"right", 1, "right.json", 3};
@@ -463,7 +463,7 @@ TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
 }
 
 TEST(DistributedNdv, OuterAndQuantifiedReferencesUseTheirLexicalOwner) {
-    const Schema schema{{1, "k", {TypeKind::BigInt}, true}};
+    const LogicalSchema schema{{1, "k", {LogicalTypeId::BigInt}, true}};
     TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};
     fixed.at("a").snapshot = SourceSnapshot{"outer", 1, "outer.json", 2};
     fixed.at("b").snapshot = SourceSnapshot{"inner", 1, "inner.json", 3};
@@ -483,7 +483,7 @@ TEST(DistributedNdv, OuterAndQuantifiedReferencesUseTheirLexicalOwner) {
     outer.integer = 1;
     outer.children = {key};
     child.filter = comparison_expression(">", std::make_shared<const BoundExpression>(outer), integer_expression(1));
-    BoundExpression marker{ExpressionKind::Scalar, {TypeKind::Boolean}, false};
+    BoundExpression marker{ExpressionKind::Scalar, {LogicalTypeId::Boolean}, false};
     marker.name = "__lemo_native_subquery";
     marker.integer = 1;
     root.filter = std::make_shared<const BoundExpression>(marker);
@@ -539,7 +539,7 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
 }
 
 MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle,
-                        const Schema &schema, uint64_t rows_per_file,
+                        const LogicalSchema &schema, uint64_t rows_per_file,
                         const std::function<std::string(uint32_t)> &projection, uint32_t file_count = 2, bool split = false) {
     const auto base = client.create(table, "create-ndv", schema);
     std::string ids;
@@ -572,7 +572,7 @@ MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, Duck
 }
 
 MetadataRead seed_table(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle) {
-    return seed_files(client, table, oracle, {{1, "other", {TypeKind::BigInt}}, {2, "k", {TypeKind::BigInt}}},
+    return seed_files(client, table, oracle, {{1, "other", {LogicalTypeId::BigInt}}, {2, "k", {LogicalTypeId::BigInt}}},
         8, [](uint32_t task) {
             return "SELECT 1::BIGINT AS other, CASE WHEN i%4<>0 THEN i+" +
                    std::to_string(task * 4) + " END AS k FROM range(8) t(i)";
@@ -663,7 +663,7 @@ TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates
     read.revision = read.snapshot = read.schema_id = 1;
     read.metadata = "metadata.json";
     read.files = {"input.parquet"};
-    read.schema = {{1, "k", {TypeKind::BigInt}, true}};
+    read.schema = {{1, "k", {LogicalTypeId::BigInt}, true}};
     read.selected_file_rows = 8;
     MetadataClient client(fixture.server.endpoint());
     EXPECT_THROW(client.lookup_ndv(read, "missing", {1}, 1000), MetadataError);
@@ -933,7 +933,7 @@ TEST(DistributedNdv, SingleSparseFileBoundsBothTableAndFileEstimates) {
     MetadataClient client(endpoint);
     const MetadataTable table{"local", "default", "ndv"};
     DuckDBExecutor oracle((directory.path / "oracle").string());
-    const auto head = seed_files(client, table, oracle, {{1, "k", {TypeKind::BigInt}}}, 4096,
+    const auto head = seed_files(client, table, oracle, {{1, "k", {LogicalTypeId::BigInt}}}, 4096,
         [](uint32_t) { return "SELECT i * 1000003 AS k FROM range(4096) t(i)"; }, 1);
     const auto read = client.begin_read_transaction(table, "one-file", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 1u);
@@ -977,7 +977,7 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
     MetadataClient client(endpoint);
     const MetadataTable table{"local", "default", "ndv"};
     DuckDBExecutor oracle((directory.path / "oracle").string());
-    const auto head = seed_files(client, table, oracle, {{1, "k", {TypeKind::BigInt}}}, 8192,
+    const auto head = seed_files(client, table, oracle, {{1, "k", {LogicalTypeId::BigInt}}}, 8192,
         [](uint32_t) {
             return "SELECT CASE WHEN i < 2048 THEN CASE WHEN i%4<>0 THEN i%4 END "
                    "WHEN i < 4096 THEN i%17 WHEN i < 6144 THEN 999 END AS k FROM range(8192) t(i)";
@@ -1029,8 +1029,8 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         const auto key = test::query_column(query, 1, "k");
         block.aggregation = true;
         block.groups = {key};
-        block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
         validate_native_query(query);
         std::string plan, id;
         RpcTraceContext trace("00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-abababababababab-01");
@@ -1093,7 +1093,7 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
     const MetadataTable table{"local", "default", "ndv"};
     DuckDBExecutor oracle((directory.path / "oracle").string());
     // Identical domains in all four files. Each packed pair must count NULL once.
-    const auto head = seed_files(client, table, oracle, {{1, "k", {TypeKind::BigInt}}}, 1024,
+    const auto head = seed_files(client, table, oracle, {{1, "k", {LogicalTypeId::BigInt}}}, 1024,
         [](uint32_t) { return "SELECT CASE WHEN i%10<>0 THEN (i%257)*1000003 END AS k FROM range(1024) t(i)"; }, 4);
     const auto read = client.begin_read_transaction(table, "packed", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 4u);
@@ -1128,8 +1128,8 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
         const auto key = test::query_column(query, 1, "k");
         block.aggregation = true;
         block.groups = {key};
-        block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
         validate_native_query(query);
         std::string plan, id;
         RpcTraceContext trace("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-abababababababab-01");
@@ -1258,9 +1258,9 @@ void verify_group_decisions(Layout layout, bool encoding = false) {
         profiles = {{"dense_repeat", {257, 257}, 257}, {"sparse_repeat", {257, 257}, 257},
                     {"dense_unique", {4096, 4096}, 4096}, {"sparse_unique", {4096, 4096}, 4096}};
     }
-    Schema schema;
+    LogicalSchema schema;
     for (uint32_t i = 0; i < profiles.size(); ++i)
-        schema.push_back({i + 1, profiles[i].name, {TypeKind::BigInt}});
+        schema.push_back({i + 1, profiles[i].name, {LogicalTypeId::BigInt}});
     const auto file_count = sliced ? 1u : packed ? 4u : 2u;
     const auto head = seed_files(client, table, oracle, schema, 8192 / file_count, [packed, sliced](uint32_t file) {
         if (sliced) {
@@ -1346,8 +1346,8 @@ void verify_group_decisions(Layout layout, bool encoding = false) {
             const auto key = test::query_column(query, 1, name);
             block.aggregation = true;
             block.groups = {key};
-            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-            test::query_outputs(query, {{name, key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+            test::query_outputs(query, {{name, key}, {"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
             validate_native_query(query);
             const auto expected = "SELECT " + name + ", count(*)" + from + " GROUP BY " + name;
             const auto trace_id = std::string(30, trace_prefix) + std::to_string(pass * 10 + i);
@@ -1513,12 +1513,12 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
         {"constant_key", "42::BIGINT", 8192, 1},
         {"all_null", "NULL::BIGINT", 0, 0},
         {"sparse_repeat", "(i % 257) * 1000003", 8192, 257}};
-    Schema schema;
+    LogicalSchema schema;
     std::vector<uint32_t> fields;
     std::string projection;
     for (const auto &profile : profiles) {
         fields.push_back(static_cast<uint32_t>(fields.size() + 1));
-        schema.push_back({fields.back(), profile.name, {TypeKind::BigInt}});
+        schema.push_back({fields.back(), profile.name, {LogicalTypeId::BigInt}});
         if (!projection.empty()) projection += ", ";
         projection += profile.expression + " AS " + profile.name;
     }
@@ -1540,7 +1540,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     for (const std::string mode : {"disabled", "cold", "both", "invalidated"}) {
         if (mode == "invalidated") {
             client.add_nullable_column({table, "invalidate", head.table_id, head.metadata,
-                                        head.schema_id, "note", {TypeKind::Varchar}});
+                                        head.schema_id, "note", {LogicalTypeId::Varchar}});
             ASSERT_FALSE(lookup());
             MetadataClient::FileNdvBatch stale{1};
             ASSERT_FALSE(file_lookup(stale));
@@ -1615,8 +1615,8 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
             block.aggregation = true;
             block.groups = {key};
             if (filtered) block.filter = comparison_expression(">", key, integer_expression(1));
-            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-            test::query_outputs(query, {{column, key}, {"n", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+            test::query_outputs(query, {{column, key}, {"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)}});
             validate_native_query(query);
             Trial trial{"", mode + "-" + name, 1, mode == "both" ? 1u : 0u, filtered ? 0u : id, repeat};
             trial.trace = std::string(30, 'a') + std::to_string(10 + trials.size());
@@ -1932,7 +1932,8 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         }
         EXPECT_GE(std::chrono::steady_clock::now() - failed_at, options.retry_delay);
         EXPECT_EQ(ordinal, 1u);
-        EXPECT_EQ(fixed.schema, read.schema);
+        EXPECT_EQ(fixed.schema, (LogicalSchema{{1, "other", {LogicalTypeId::BigInt}, true},
+                                      {2, "k", {LogicalTypeId::BigInt}, true}}));
         EXPECT_EQ(fixed.selected_file_rows, read.selected_file_rows);
         if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.files.size() != 2)
             throw std::runtime_error("lost NDV input identity");
@@ -2025,7 +2026,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         NdvMaintenance conflict(options, endpoint, reads, [] { return true; },
             [&](const auto &, size_t, const auto &, const auto &) {
                 client.add_nullable_column({table, "ndv-change", head.table_id, head.metadata,
-                                            head.schema_id, "note", {TypeKind::Varchar}});
+                                            head.schema_id, "note", {LogicalTypeId::Varchar}});
                 return metadata::NdvSample{16, 16, 1};
             });
         conflict.observe(other, sources, tables);

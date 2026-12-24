@@ -5,7 +5,7 @@ namespace lemo {
 namespace {
 void require(bool valid, const char *message) { if (!valid) throw std::invalid_argument(message); }
 }
-Expression bind_column(uint32_t relation, const std::string &qualifier, const Schema &schema, const std::string &name) {
+Expression bind_column(uint32_t relation, const std::string &qualifier, const LogicalSchema &schema, const std::string &name) {
     validate_schema(schema);
     require(relation > 0 && !qualifier.empty(), "invalid relation binding");
     const auto &field = find_column(schema, name);
@@ -15,12 +15,12 @@ Expression bind_column(uint32_t relation, const std::string &qualifier, const Sc
 Expression integer_expression(int64_t value) {
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer, {}, false, 0, 0, {}, {}, value, {}});
 }
-Expression null_expression(DataType type) {
+Expression null_expression(LogicalType type) {
     type_sql(type);
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Null, type, true, 0, 0, {}, {}, 0, {}});
 }
 namespace {
-Expression cast(Expression e, DataType t) {
+Expression cast(Expression e, LogicalType t) {
     if (e->type == t) return e;
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast, t, e->nullable, 0, 0, {}, {}, 0, {e}});
 }
@@ -34,7 +34,7 @@ Expression decimal_expression(const std::string &value) {
         require(i == dot || (value[i] >= '0' && value[i] <= '9'), "unsupported decimal literal");
     const auto width = static_cast<uint32_t>(value.size() - start - 1);
     const auto scale = static_cast<uint32_t>(value.size() - dot - 1);
-    DataType type{TypeKind::Decimal, width, scale}; type_sql(type);
+    LogicalType type{LogicalTypeId::Decimal, width, scale}; type_sql(type);
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral, type, false, 0, 0, {}, value, 0, {}});
 }
 
@@ -44,7 +44,7 @@ Expression decimal_expression(const std::string &value) {
 
 namespace lemo {
 
-Expression cast_expression(Expression e,DataType t) {require(bool(e),"missing cast argument");type_sql(t);return cast(e,t);}
+Expression cast_expression(Expression e,LogicalType t) {require(bool(e),"missing cast argument");type_sql(t);return cast(e,t);}
 
 } // namespace lemo
 

@@ -67,7 +67,7 @@ void identity_contracts() {
         a->function_identity()!=s->function_identity(),"same carrier collapsed Count argument and CountStar roles");
     check(a->arguments()==std::vector<d::LogicalType>{d::LogicalType::INTEGER} && s->arguments().empty(),"actual native argument signature lost");
     check(a->state_type().IsAggregateState() && a->state_type().EqualsIncludingCollation(count->definition()->state_type()) &&
-        a->carrier_type().EqualsIncludingCollation(lemo::native_boundary_storage_type(a->state_type())) &&
+        a->carrier_type().EqualsIncludingCollation(lemo::native_boundary_vector_type(a->state_type())) &&
         a->engine_version()==d::DuckDB::LibraryVersion() &&
         a->codec_identity()==std::string("LEMO_NATIVE_IO_1:")+lemo::native_engine_build_id,"state/carrier/codec does not reuse actual native owner facts");
     const auto &identity=a->function_identity();

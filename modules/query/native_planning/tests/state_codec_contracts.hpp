@@ -104,13 +104,13 @@ inline PackedState pack_state(d::Connection &connection,const std::string &call,
     auto wire=lemo::encode_native_boundary(*chunk);
     if (batch_bytes) *batch_bytes = wire->GetAllocationSize();
     const auto value = wire->GetValue(0,0);
-    const auto storage = lemo::native_boundary_storage_type(exported.types[0]);
+    const auto storage = lemo::native_boundary_vector_type(exported.types[0]);
     require(storage != d::LogicalType::BLOB || exported.types[0].id() == d::LogicalTypeId::BLOB,
         "non-BLOB state used a transport envelope");
     return {exported.types[0], value, lemo::native_boundary_metadata({exported.types[0]})};
 }
 inline Rows decode_state(d::Connection &connection,const PackedState &state) {
-    const auto storage = lemo::native_boundary_storage_type(state.type);
+    const auto storage = lemo::native_boundary_vector_type(state.type);
     const auto metadata = state.metadata.empty() ? lemo::native_boundary_metadata({state.type}) : state.metadata;
     lemo::NativeBoundaryDecoder decoder({state.type}, {0}, {metadata});
     d::DataChunk wire;wire.Initialize(d::Allocator::DefaultAllocator(),{storage});
@@ -153,7 +153,7 @@ inline void aggregate_state_contracts() {
             require(lemo::native_state_type_identity(average.type.WithExtensionInfo(std::move(changed)))!=
                 lemo::native_state_type_identity(average.type),"state identity discarded function metadata");
         }
-        require(lemo::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
+        require(lemo::native_boundary_vector_type(count.type) == d::LogicalType::BIGINT,
             "scalar count state still uses a BLOB envelope");
         require(count.scalar.type() == d::LogicalType::BIGINT,
             "scalar state performed per-value serialization");
@@ -194,7 +194,7 @@ inline void aggregate_state_contracts() {
         fails([&] { lemo::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
         const auto minimum_text=pack_state(owner,"min(repeat(unused,32))");
         require(minimum_text.type.id()==d::LogicalTypeId::VARCHAR &&
-            lemo::native_boundary_storage_type(minimum_text.type)==d::LogicalType::VARCHAR,
+            lemo::native_boundary_vector_type(minimum_text.type)==d::LogicalType::VARCHAR,
             "native text state did not retain a VARCHAR column");
         values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false"),
             minimum_text,pack_state(owner,"max(repeat(unused,32))"),pack_state(owner,"min(repeat(unused,32))"," WHERE false")};
@@ -206,7 +206,7 @@ inline void aggregate_state_contracts() {
             for (const auto &filter : {std::string(),std::string(" WHERE false"),std::string(" WHERE v IS NULL")}) {
                 const auto state=pack_state(owner,expression,filter);
                 require(state.type.id()==d::LogicalTypeId::BLOB &&
-                    lemo::native_boundary_storage_type(state.type)==d::LogicalType::BLOB,
+                    lemo::native_boundary_vector_type(state.type)==d::LogicalType::BLOB,
                     "native binary state did not retain a BLOB column");
                 fails([&] { lemo::NativeBoundaryDecoder decoder({minimum_text.type}, {0}, {state.metadata}); },
                     "function/type mismatch");
@@ -281,7 +281,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory, In
         wire_values={wire->GetValue(0,0),wire->GetValue(0,1)};
     }
     const auto metadata=d::Value::BLOB_RAW(lemo::native_boundary_metadata({type})).ToSQLString();
-    const auto storage=lemo::native_boundary_storage_type(type).ToString();
+    const auto storage=lemo::native_boundary_vector_type(type).ToString();
     execute(producer,"COPY (SELECT CAST("+wire_values[0].ToSQLString()+" AS "+storage+") AS v UNION ALL SELECT CAST("+
         wire_values[1].ToSQLString()+" AS "+storage+")) TO "+d::Value(good.string()).ToSQLString()+
         " (FORMAT PARQUET, KV_METADATA { '"+lemo::native_boundary_metadata_key+"': "+metadata+" })");
@@ -300,7 +300,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory, In
     lemo::register_native_fragment_source(receiver,source);
     auto body=lemo::test::bind_fragment(receiver,parse(receiver,"SELECT v FROM lemo_fragment_input_1()"));
     const auto native=lemo::serialize_native_fragment(receiver,body);
-    const lemo::Schema schema{{1,"v",lemo::encode_duckdb_storage_type(lemo::native_boundary_storage_type(type)),true}};
+    const lemo::StorageSchema schema{{1,"v",lemo::encode_duckdb_storage_type(lemo::native_boundary_vector_type(type)),true}};
     const auto fragment=lemo::native_task_fragment(native,{{1,source.identity,schema}},schema);
     // Establish the page error independently of fragment restoration and file binding.
     auto reference = producer.Query("SELECT v FROM read_parquet(" + d::Value(bad.string()).ToSQLString() + ")");
@@ -405,15 +405,15 @@ inline void filter_projection_contracts(const std::filesystem::path &directory, 
         d::Value::BLOB_RAW(lemo::native_boundary_metadata(source.types)).ToSQLString() + " })");
     d::Connection receiver(database);
     lemo::register_native_fragment_source(receiver,source);
-    lemo::Schema schema;
+    lemo::StorageSchema schema;
     for(size_t i=0;i<source.types.size();++i) schema.push_back({static_cast<uint32_t>(i+1),source.names[i],
-        lemo::encode_duckdb_storage_type(lemo::native_boundary_storage_type(source.types[i])),true});
+        lemo::encode_duckdb_storage_type(lemo::native_boundary_vector_type(source.types[i])),true});
     const std::vector<std::pair<std::string,Rows>> checks{
         {"SELECT k FROM lemo_fragment_input_1() WHERE v>1::HUGEINT",{{"1"},{"2"}}},
         {"SELECT v,k FROM lemo_fragment_input_1() WHERE k>=1",{{"2","1"},{"3","2"}}}};
     for(const auto &check:checks) {
         auto plan=lemo::test::bind_fragment(receiver,parse(receiver,check.first));
-        auto storage=plan.types;for(auto &type:storage)type=lemo::native_boundary_storage_type(type);
+        auto storage=plan.types;for(auto &type:storage)type=lemo::native_boundary_vector_type(type);
         auto output=lemo::native_intermediate_schema(storage);
         for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();
         const auto fragment=lemo::native_task_fragment(lemo::serialize_native_fragment(receiver,plan),{{1,source.identity,schema}},output);

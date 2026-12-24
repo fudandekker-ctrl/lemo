@@ -15,8 +15,10 @@ void text(const std::string &value,size_t limit,bool empty=false){
 }
 void inferred(const NativeInferredType &type){
     text(type.kernel_type,4096);
-    if(type.public_type){const auto expected=type_sql(*type.public_type);require(type.public_type->kind==TypeKind::Decimal || (!type.public_type->precision && !type.public_type->scale),"unexpected public type modifiers");
-        require(type.kernel_type==expected || (type.public_type->kind==TypeKind::TimestampTz && type.kernel_type=="TIMESTAMP WITH TIME ZONE"),"public type differs from kernel type");}
+    if (type.public_type) {
+        const auto expected = type_sql(*type.public_type);
+        require(type.kernel_type == expected, "public type differs from kernel type");
+    }
 }
 void write_type(std::ostream &out,const NativeInferredType &type){
     out<<type.id<<' '<<std::quoted(type.kernel_type)<<' '<<bool(type.public_type);
@@ -30,7 +32,7 @@ struct Reader {
     void tag(const char *value){require(token()==value,"unexpected field");}
     uint32_t number(uint32_t max=UINT32_MAX){return wire_text::integer(token(),max);}
     std::string quoted(size_t limit){auto value=wire_text::quoted(in);require(value.size()<=limit && value.find('\0')==std::string::npos,"text limit/NUL");return value;}
-    NativeInferredType type(){NativeInferredType value;value.id=number();value.kernel_type=quoted(4096);if(number(1)){DataType type{static_cast<TypeKind>(number(unsigned(TypeKind::Last))),number(38),number(38)};value.public_type=type;}return value;}
+    NativeInferredType type(){NativeInferredType value;value.id=number();value.kernel_type=quoted(4096);if(number(1)){LogicalType type{static_cast<LogicalTypeId>(number(unsigned(LogicalTypeId::Last))),number(38),number(38)};validate_table_scalar(type);value.public_type=type;}return value;}
 };
 }
 void validate_native_analysis(const NativeAnalysisRequest &request){

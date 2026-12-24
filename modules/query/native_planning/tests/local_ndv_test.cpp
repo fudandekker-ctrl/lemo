@@ -39,7 +39,7 @@ protected:
         };
         require(scalar("count(*)") == sample.rows && scalar("count(v)") == sample.non_null,
                 sample.name + " input counts");
-        const NdvIdentity identity{"a", sample.name, "whole-table", 2, {TypeKind::BigInt},
+        const NdvIdentity identity{"a", sample.name, "whole-table", 2, {LogicalTypeId::BigInt},
                                    "approx_count_distinct", d::DuckDB::LibraryVersion()};
         for (int round = 0; round <= 3; ++round) {
             auto start = Clock::now();

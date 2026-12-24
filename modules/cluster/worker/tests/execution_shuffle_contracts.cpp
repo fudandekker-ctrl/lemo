@@ -156,8 +156,8 @@ void normal_shuffle_digest_contract(lemo::DuckDBExecutor &executor,const std::fi
     NetworkServer producer({"127.0.0.1",0},"127.0.0.1",directory/"shuffle-producer");
     producer.publish("selected-block",corrupt);producer.start();
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",directory/"shuffle-consumer");worker.start();
-    const Schema schema{{1,"k",{},true}};
-    const TableDefinition source({selected},schema);
+    const StorageSchema schema{{1,"k",{},true}};
+    const TableDefinition source({selected},logical_scalar_schema(schema));
     const auto bound=test::scan_query_fixture("digest_input",source);
     RemoteTask task;task.spec.identity={"normal-shuffle-digest",1,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(bound,{{"digest_input",source}});
@@ -872,7 +872,7 @@ void reader_contract(const std::filesystem::path &directory) {
         RemoteTask task;task.spec.identity={query,2,0,0};task.files.resize(input+1);
         task.files[input]=file;task.input_sha256.emplace(input,digest);
         BroadcastObject object;object.id=std::string(64,'a');
-        object.schema={{1,"payload",{TypeKind::Varchar},true}};
+        object.schema={{1,"payload",{StorageTypeId::Varchar},true}};
         object.blocks={{input,{query,1,0,0},"cache-source-incarnation",0,0}};
         object.version=broadcast_version(task,object);task.broadcasts={object};return task;
     };
@@ -986,8 +986,8 @@ void managed_scan_input_contract(DuckDBExecutor &executor,const std::filesystem:
     const auto proof=fingerprint_local_file(file);
     NetworkServer producer({"127.0.0.1",0},"127.0.0.1",directory/"managed-scan-source");
     producer.publish_buffer("keys",std::make_shared<MemoryManagedBuffer>(bytes),proof.sha256);producer.start();
-    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
-    const TableDefinition table({file},schema);
+    const StorageSchema schema{{1,"k",{StorageTypeId::BigInt},false}};
+    const TableDefinition table({file},logical_scalar_schema(schema));
     RemoteTask task;task.spec.identity={"managed-scan",2,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(test::scan_query_fixture("probe",table),{{"probe",table}});
     ScanKeyDomain domain;domain.target_port=task.spec.native_fragment->sources.front().port;domain.schema=schema;

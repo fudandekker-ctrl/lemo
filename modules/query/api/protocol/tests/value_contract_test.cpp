@@ -77,7 +77,7 @@ TEST(QueryWriteResultContracts, IdentityLengthsNulAndRevisionRejectWithValidBoun
 }
 
 ResultDescriptor descriptor() {
-    return {"result-7", {{1, "value", {TypeKind::BigInt}, true}}, {2, 1024}};
+    return {"result-7", {{1, "value", {LogicalTypeId::BigInt}, true}}, {2, 1024}};
 }
 
 TEST(QueryResultWireContracts, DescriptorPreservesSchemaTokenAndNegotiatedLimits) {
@@ -172,9 +172,9 @@ TEST(QueryResultWireContracts, DescriptorInclusiveNameAndFieldCountLimitsHaveDis
     EXPECT_EQ(protobuf::from_wire(protobuf::to_wire(value)).schema, value.schema);
     value.schema.clear();
     for (uint32_t index = 0; index < 10000; ++index)
-        value.schema.push_back({index + 1, "c" + std::to_string(index), {TypeKind::BigInt}, true});
+        value.schema.push_back({index + 1, "c" + std::to_string(index), {LogicalTypeId::BigInt}, true});
     EXPECT_EQ(protobuf::from_wire(protobuf::to_wire(value)).schema.size(), 10000u);
-    value.schema.push_back({10001, "extra", {TypeKind::BigInt}, true});
+    value.schema.push_back({10001, "extra", {LogicalTypeId::BigInt}, true});
     EXPECT_THROW(protobuf::to_wire(value), std::invalid_argument); // Public schema width guard runs first.
     auto bad_wire = protobuf::to_wire(descriptor());
     for (uint32_t index = 1; index <= 10000; ++index) {
@@ -187,7 +187,7 @@ TEST(QueryResultWireContracts, DescriptorInclusiveNameAndFieldCountLimitsHaveDis
 TEST(QueryResultWireContracts, DescriptorRejectsAggregateEnvelopeBelowIndividualFieldLimits) {
     auto value = descriptor(); value.schema.clear();
     for (uint32_t index = 0; index < 100; ++index)
-        value.schema.push_back({index + 1, std::to_string(index) + std::string(12000, 'n'), {TypeKind::BigInt}, true});
+        value.schema.push_back({index + 1, std::to_string(index) + std::string(12000, 'n'), {LogicalTypeId::BigInt}, true});
     EXPECT_THROW(protobuf::to_wire(value), std::runtime_error);
     // An untrusted protobuf can carry a large descriptor without using the checked encoder.
     auto wire = protobuf::to_wire(descriptor()); wire.clear_schema();

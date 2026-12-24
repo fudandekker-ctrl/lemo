@@ -137,7 +137,7 @@ class Operations {
     std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns, int timeout_ms = 300000);
     MetadataTableInfo describe_table(const MetadataTable &, const CancellationContext & = {});
     bool table_exists(const MetadataTable &);
-    MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
+    MetadataRead create(const MetadataTable &, const std::string &operation, const LogicalSchema &);
     MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
                                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
                                          const CancellationContext & = {});
@@ -297,7 +297,7 @@ MetadataViewSnapshot Operations<Rpc>::commit_view(const MetadataTable &view, con
     return view_snapshot(reply);
 }
 template<class Rpc>
-MetadataRead Operations<Rpc>::create(const MetadataTable &t,const std::string &op,const Schema &schema) {
+MetadataRead Operations<Rpc>::create(const MetadataTable &t,const std::string &op,const LogicalSchema &schema) {
     wire::MetadataCreateRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_operation(op);for(const auto &f:schema)*q.add_schema()=protobuf::to_wire(f);
     auto r=exchange<wire::MetadataRead>(rpc_,endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);
 }

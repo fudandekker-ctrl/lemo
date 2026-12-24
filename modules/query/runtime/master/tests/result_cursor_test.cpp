@@ -18,7 +18,7 @@ int main() {
         fs::create_directories(root);auto instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{1,64000000,{}});
         DuckDBExecutor db(instance);auto file=root/"result.parquet";
         db.query("COPY (SELECT i::BIGINT AS n, CASE WHEN i%7=0 THEN NULL ELSE repeat('你好',20) END AS label FROM range(3000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-        Schema schema{{1,"n",{},false},{2,"label",{TypeKind::Varchar},true}};
+        LogicalSchema schema{{1,"n",{},false},{2,"label",{LogicalTypeId::Varchar},true}};
         ResultDescriptor descriptor{"result-123",schema,{17,900}};
         const auto encoded=protobuf::to_wire(descriptor);const auto decoded=protobuf::from_wire(encoded);
         check(decoded.schema==schema && decoded.token==descriptor.token && decoded.limits.bytes==900);

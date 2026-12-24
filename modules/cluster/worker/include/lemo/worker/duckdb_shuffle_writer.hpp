@@ -10,7 +10,7 @@ struct MaterializedShuffleBlock;
 // Hash uses the exact declared key/bucket layout. No selection or publication.
 class DuckDBShuffleWriter {
 public:
-    DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
+    DuckDBShuffleWriter(DuckDBExecutor &executor, const StorageSchema &schema, TaskOutputPort port,
         const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
         PartitionWriteMode mode = PartitionWriteMode::Immediate, bool consolidated = false, bool sparse = false, std::shared_ptr<BlockSinkFactory> output_store = {});
     ~DuckDBShuffleWriter();

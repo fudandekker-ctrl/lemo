@@ -62,7 +62,7 @@ template<class Error, class F> void rejects(F action, int line = __builtin_LINE(
     throw std::runtime_error("expected native read analysis rejection at line " + std::to_string(line));
 }
 LP read_query(d::Connection &connection) {
-    Schema schema{{7, "key", {TypeKind::BigInt}, false}, {31, "value", {TypeKind::Varchar}, true}};
+    LogicalSchema schema{{7, "key", {LogicalTypeId::BigInt}, false}, {31, "value", {LogicalTypeId::Varchar}, true}};
     auto query = test::scan_query_fixture("fixed_table", TableDefinition({"must_not_be_read.parquet"}, schema));
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query, 1, "key"), integer_expression(2));
     test::query_outputs(query, {{"first", test::query_column(query, 1, "value")},
@@ -296,7 +296,7 @@ void native_domain(d::Connection &connection) {
     auto leaf = planning_node<c::OneRowRelation>();
     validate_native_analyzer_read_plan(connection, leaf);
     check(!leaf->analyzed(), "OneRow leaf declarations are not compiled as empty-scope references");
-    const Schema schema{{9, "k", {TypeKind::BigInt}, false}};
+    const LogicalSchema schema{{9, "k", {LogicalTypeId::BigInt}, false}};
     TableDefinition definition({}, schema);
     TableCatalog tables{{"left", definition}, {"right", definition}};
     for (auto kind : {NativeJoinKind::Inner, NativeJoinKind::Left, NativeJoinKind::Right, NativeJoinKind::Full}) {

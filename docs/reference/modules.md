@@ -94,7 +94,7 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_ex
 
 Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
 
-`catalog/model/managed_types.hpp` 拥有内表逻辑类型到标准存储类型的纯值映射及版本化字段标记。原生文件适配和 Worker 只私有依赖 `lemo_metadata_model_headers`，不依赖元信息客户端、Catalog 或事务实现；实际向量转换仍归 DuckDB。固定读取提供者与扫描适配据同一映射生成物理读取 Schema。
+`foundation/common` 的 `table_types.hpp` 定义 Catalog、DDL、查询、视图和结果描述共用的逻辑字段，表文件与 Task 使用的存储字段，以及各自的 Schema 和标量映射，不依赖方言或引擎。`catalog/model/managed_types.hpp` 拥有内表逻辑类型到标准存储类型的纯值映射及版本化字段标记。原生文件适配和 Worker 只私有依赖 `lemo_metadata_model_headers`，不依赖元信息客户端、Catalog 或事务实现；实际向量转换仍归 DuckDB。固定读取提供者与扫描适配据同一映射生成物理读取 Schema。
 
 实际物理 Schema 随 `MetadataRead`/`MetadataTableInfo` 从同一原生版本派生，经 TableOutput、Task 文本及 Worker Protobuf 传递；计划比较、保存与调度容量核算包含该字段。TIME 的微秒向量适配归原生文件入口与 Worker 表输出，复用 DuckDB `Vector::Reinterpret`，不进入公共 SQL cast 注册或 Shuffle 编码。
 
@@ -403,7 +403,7 @@ V2 connector 的可选统计值快照归原 Catalyst connector/read 描述；Dat
 
 `plan/native_analysis.hpp` 与 `modules/query/plan/src/native_analysis.cpp` 归 `lemo_query_plan`，
 拥有 metadata-only request/result、analysis-only purpose 校验及独立 codec；
-opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
+引擎类型名和可选的公共 `LogicalType` 都是值，不链接 DuckDB 或角色实现。
 `native_planning/semantic.hpp` 仅兼容 include；表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)、局部函数/聚合/转换绑定及[LocalRelation 原生列数据](planning-kernel.md#native-local-relation-data)归独立 lemo_duckdb_semantics，不依赖 Catalyst。早期小型 LP 原型已退役，当前入口见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `lemo_native_query_analysis`，
 复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；

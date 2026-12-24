@@ -19,8 +19,8 @@ NativeFragmentSource native_source(const NativeTaskSource &source) {
     return result;
 }
 
-bool wire_type_matches(const DataType &wire,const d::LogicalType &type) {
-    return decode_duckdb_type(wire).EqualsIncludingCollation(native_boundary_storage_type(type));
+bool wire_type_matches(const StorageType &wire,const d::LogicalType &type) {
+    return wire == native_boundary_storage_type(type);
 }
 
 const std::vector<NativeFragmentSource> &TaskFragmentReader::sources() & {
@@ -134,10 +134,10 @@ NativeFragmentSource native_source_definition(const NativeTaskSource &source) {
     return native_source(source);
 }
 
-Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
-    Schema result;
+StorageSchema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
+    StorageSchema result;
     for (const auto &type : types) {
-        DataType mapped;
+        StorageType mapped;
         try { mapped = encode_duckdb_storage_type(type); }
         catch (const UnsupportedTypeEncoding &) {
             throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
@@ -150,7 +150,7 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
 }
 
 static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fragment,
-    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    std::vector<NativeTaskSource> sources, StorageSchema output_schema) {
     if (fragment.full_outer_stage && !(fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::Single &&
         fragment.partitioning->keys.empty() && fragment.output_lineage.empty() && !fragment.topn && !fragment.range &&
         !fragment.offset && !fragment.rank && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
@@ -342,7 +342,7 @@ static void validate_native_task_signature(const NativeFragment &fragment, const
 }
 
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
-    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    std::vector<NativeTaskSource> sources, StorageSchema output_schema) {
     auto result=assemble_native_task_fragment(fragment,std::move(sources),std::move(output_schema));
     validate_native_task_fragment(result);
     validate_native_task_signature(fragment,result);
@@ -350,7 +350,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
 }
 
 std::shared_ptr<const TaskComputationBase> finalize_native_task_fragment(const NativeFragment &fragment,
-    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    std::vector<NativeTaskSource> sources, StorageSchema output_schema) {
     auto result=make_task_computation_base(assemble_native_task_fragment(fragment,std::move(sources),std::move(output_schema)));
     validate_native_task_signature(fragment,result->fragment());
     return result;

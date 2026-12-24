@@ -34,7 +34,7 @@ NativeAggregateStateBinding::GCArgs NativeAggregateStateBinding::prepare(executi
         !call->Function().HasGetStateTypeCallback() || !call->Function().HasStateCombineCallback() ||
         call->Function().HasExportAggregateStateCallback() != call->Function().HasImportAggregateStateCallback())
         throw std::invalid_argument("Native aggregate state does not have a qualified native restoration/codec contract");
-    auto carrier = native_boundary_storage_type(state);
+    auto carrier = native_boundary_vector_type(state);
     auto arguments = native_facts.argument_types;
     auto stored_definition = access.member(definition);
     auto stored_facts = c::qualify_native(std::move(native_facts));

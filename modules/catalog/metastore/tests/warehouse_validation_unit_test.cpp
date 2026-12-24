@@ -102,7 +102,7 @@ protected:
         environment_changed = true;
         unsetenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
         schema = std::make_shared<iceberg::Schema>(std::vector<iceberg::SchemaField>{iceberg::SchemaField::MakeRequired(9, "id", std::make_shared<iceberg::LongType>())});
-        write.table = {"local", "analytics", "orders"}; write.operation = "operation"; write.query = "query"; write.table_id = "table-id"; write.base_metadata = "/metadata"; write.schema_id = 0; write.schema = {{9, "id", {TypeKind::BigInt}, false}};
+        write.table = {"local", "analytics", "orders"}; write.operation = "operation"; write.query = "query"; write.table_id = "table-id"; write.base_metadata = "/metadata"; write.schema_id = 0; write.schema = {{9, "id", {LogicalTypeId::BigInt}, false}};
         MetadataFile input; input.query = "query"; input.path = "hdfs://warehouse/data.parquet"; input.rows = 3; input.bytes = 7; input.sha256.assign(64, 'a'); selected = {input};
         auto data = std::make_shared<iceberg::DataFile>(); data->content = iceberg::DataFile::Content::kData; data->file_format = iceberg::FileFormatType::kParquet; data->file_path = input.path; data->record_count = 3; data->file_size_in_bytes = 7; data->partition_spec_id = 0;
         material.files = {data}; material.identities = {"stable-token"};

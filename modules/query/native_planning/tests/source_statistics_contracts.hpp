@@ -118,7 +118,7 @@ inline void verify_native_source_statistics(const TableCatalog &tables) {
         if (mode == 3) column.range_exact = false;
         if (mode == 4) column.maximum.reset();
         if (mode == 5) column.minimum = 23;
-        if (mode == 6) column.type = {TypeKind::Varchar};
+        if (mode == 6) column.type = {LogicalTypeId::Varchar};
         if (mode == 7) column.range_evidence.origin = StatisticsOrigin::Provided;
         if (mode == 9) column.range_evidence.origin = StatisticsOrigin::TypeModel;
         if (mode == 10) column.range_evidence.origin = StatisticsOrigin::Derived;
@@ -127,7 +127,7 @@ inline void verify_native_source_statistics(const TableCatalog &tables) {
         auto query = scan_query_fixture("l",table);
         NativePlanningOptions options;
         if (mode == 8) options.source_layout = [](const std::string &,const TableDefinition &definition) {
-            NativeSourceLayout layout; layout.physical_schema = definition.schema;
+            NativeSourceLayout layout; layout.physical_schema = scalar_storage_schema(definition.schema);
             std::reverse(layout.physical_schema.begin(),layout.physical_schema.end());
             for (size_t i = 0; i < definition.schema.size(); ++i)
                 layout.logical_to_physical.push_back(static_cast<uint32_t>(definition.schema.size()-i-1));

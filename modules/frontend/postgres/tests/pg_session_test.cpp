@@ -5,10 +5,10 @@ namespace {
 using namespace lemo;
 using namespace lemo::test::pg;
 SourceBinding source() {
-    return {"orders",{{42,"id",{TypeKind::BigInt},false}},SourceSnapshot{"orders-id",3,"/tmp/v3",3}};
+    return {"orders",{{42,"id",{LogicalTypeId::BigInt},false}},SourceSnapshot{"orders-id",3,"/tmp/v3",3}};
 }
 std::string prepare(TransportScope &scope) {
-    const auto binding=source();scope.state->schema=binding.source_schema;scope.state->bindings={binding};
+    const auto binding=source();scope.state->schema={{42,"id",{LogicalTypeId::BigInt},false}};scope.state->bindings={binding};
     return encode_native_query(rewrite_files_query(binding));
 }
 
@@ -345,20 +345,20 @@ StatementPlan write_statement(WriteMode mode, const SourceBinding &target) {
         statement.cow_delete = StatementPlan::DeleteEquality{42, -7};
         statement.cow_update = mode == WriteMode::Update;
         auto &block = statement.query.native_blocks.front();
-        BoundExpression predicate{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+        BoundExpression predicate{ExpressionKind::Compare, {LogicalTypeId::Boolean}, true};
         predicate.name = "=";
         predicate.children = {block.projections[0].expression, integer_expression(-7)};
         const auto match = std::make_shared<const BoundExpression>(predicate);
         if (mode == WriteMode::Update) {
-            BoundExpression assignment{ExpressionKind::Case, {TypeKind::BigInt}, true};
+            BoundExpression assignment{ExpressionKind::Case, {LogicalTypeId::BigInt}, true};
             assignment.children = {match, integer_expression(9), block.projections[1].expression};
             block.projections[1].expression = std::make_shared<const BoundExpression>(assignment);
             block.projections.push_back({"match", match});
-            block.output_schema.push_back({100, "match", {TypeKind::Boolean}, false});
+            block.output_schema.push_back({100, "match", {LogicalTypeId::Boolean}, false});
         } else {
-            BoundExpression truth{ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false};
+            BoundExpression truth{ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false};
             truth.integer = 1;
-            BoundExpression keep{ExpressionKind::Scalar, {TypeKind::Boolean}, false};
+            BoundExpression keep{ExpressionKind::Scalar, {LogicalTypeId::Boolean}, false};
             keep.name = "distinct_from";
             keep.children = {match, std::make_shared<const BoundExpression>(truth)};
             block.filter = std::make_shared<const BoundExpression>(keep);
@@ -398,7 +398,7 @@ class PgWriteConfirmation : public ::testing::TestWithParam<WriteConfirmationCas
 TEST_P(PgWriteConfirmation, AcceptsOnlyMatchingCommitOrLegalNoop) {
     TransportScope scope;
     auto target = source();
-    target.source_schema.push_back({99, "value", {TypeKind::BigInt}, true});
+    target.source_schema.push_back({99, "value", {LogicalTypeId::BigInt}, true});
     scope.state->bindings = {target};
     const auto &test = GetParam();
     const auto statement = write_statement(test.mode, target);
@@ -495,7 +495,7 @@ TEST(PgSession, DescriptorMismatchPreventsFetchAndDoesNotInventOpenedCursor) {
     for(bool limits:{false,true}) {
         TransportScope scope;const auto wire=prepare(scope);
         if(limits)scope.state->descriptor_limits=ResultLimits{2,256};
-        else scope.state->schema[0].type={TypeKind::Integer};
+        else scope.state->schema[0].type={LogicalTypeId::Integer};
         auto session=std::make_unique<Session>(scope.endpoint,wire,"reader",1,ResultLimits{1,256});
         LemoPgError error{};EXPECT_EQ(wait(*session,error),-1);
         EXPECT_STREQ(error.sqlstate,"0A000");EXPECT_STREQ(error.message,"result descriptor mismatch");
@@ -524,7 +524,7 @@ TEST(PgSession, FinalDescriptorMayWidenNullabilityWithoutChangingLayout) {
 }
 
 TEST(PgSession, ResultSchemaOnlyAdmitsMonotonicNullabilityChanges) {
-    const Schema bound{{42,"id",{TypeKind::BigInt},false}};
+    const LogicalSchema bound{{42,"id",{LogicalTypeId::BigInt},false}};
     auto actual=bound;actual[0].nullable=true;
     EXPECT_TRUE(result_schema_matches_binding(actual,bound));
     EXPECT_FALSE(result_schema_matches_binding(bound,actual));
@@ -532,7 +532,7 @@ TEST(PgSession, ResultSchemaOnlyAdmitsMonotonicNullabilityChanges) {
         auto changed=actual;
         if(fault==0)changed[0].id=43;
         if(fault==1)changed[0].name="other";
-        if(fault==2)changed[0].type={TypeKind::Integer};
+        if(fault==2)changed[0].type={LogicalTypeId::Integer};
         if(fault==3)changed.clear();
         EXPECT_FALSE(result_schema_matches_binding(changed,bound));
     }

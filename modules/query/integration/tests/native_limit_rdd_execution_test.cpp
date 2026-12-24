@@ -274,7 +274,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     check(scenario.shape==Shape::Local ? local>0 && global==0 : global>0,"actual selected Limit family missing");
     if(scenario.alias_before_limit)check(alias_order,"fixture lost the actual renamed Limit input ordering");
     if(scenario.alias_chain)check(intermediate_alias,"optional-off fixture collapsed the actual alias chain");
-    Schema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
+    StorageSchema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
     if(scenario.duplicate_alias)storage.insert(storage.begin()+1,{103,"pg_again",{},true});
     const auto before_export = services->compilations;
     const auto sealed = e::export_execution_rdd(wrapper);

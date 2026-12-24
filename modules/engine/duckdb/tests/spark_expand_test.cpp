@@ -122,7 +122,7 @@ auto input(d::Connection &con,const std::string &sql){
     con.context->RunFunctionInTransaction([&]{d::Planner planner(*con.context);planner.CreatePlan(std::move(statements.at(0)));result=std::move(planner.plan);});return result;
 }
 auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
-lemo::Schema named_task_output(lemo::Schema schema, const lemo::NativeLogicalPlan &plan) {
+lemo::StorageSchema named_task_output(lemo::StorageSchema schema, const lemo::NativeLogicalPlan &plan) {
     check(schema.size() == plan.names.size(), "compiled output schema width differs");
     for (size_t i = 0; i < schema.size(); ++i) schema[i].name = plan.names[i].GetIdentifierName();
     return schema;
@@ -151,7 +151,7 @@ void replicate_rows_contract() {
         auto plan = build();
         const auto fragment = lemo::serialize_native_replicate_rows_fragment(sender, plan);
         auto input_schema = lemo::native_intermediate_schema(
-            {lemo::native_boundary_storage_type(count->data_type()), d::LogicalType::INTEGER});
+            {lemo::native_boundary_vector_type(count->data_type()), d::LogicalType::INTEGER});
         for (size_t i = 0; i < input_schema.size(); ++i) input_schema[i].name = source.names[i];
         const auto task_source = lemo::NativeTaskSource{1, source.identity, std::move(input_schema)};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(lemo::native_intermediate_schema(plan.types), plan));
@@ -367,7 +367,7 @@ void map_generate_contract() {
         const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
         const auto storage_schema = [](const auto &types) {
             d::vector<d::LogicalType> storage;
-            for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
+            for (const auto &type : types) storage.push_back(lemo::native_boundary_vector_type(type));
             return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
@@ -469,7 +469,7 @@ void inline_generate_contract() {
         const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
         const auto storage_schema = [](const auto &types) {
             d::vector<d::LogicalType> storage;
-            for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
+            for (const auto &type : types) storage.push_back(lemo::native_boundary_vector_type(type));
             return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};

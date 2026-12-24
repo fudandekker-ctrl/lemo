@@ -327,7 +327,7 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
         check(coalesce_fields[i]->fast_equals(*child_fields[i]), "Coalesce changed actual output attributes");
     const auto fields = root->region()->output();
     check(fields.size() == 2, "actual Coalesce consumer changed the declared public width");
-    Schema storage{{101, "published_first", encode_duckdb_storage_type(fields[0]->data_type()), true},
+    StorageSchema storage{{101, "published_first", encode_duckdb_storage_type(fields[0]->data_type()), true},
         {109, "published_second", encode_duckdb_storage_type(fields[1]->data_type()), true}};
     const auto before_export = services->compilations;
     const auto sealed = e::export_execution_rdd(wrapper);

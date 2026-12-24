@@ -93,7 +93,7 @@ std::vector<OutputFile> preserve_table_input(const TaskSpec &spec,const std::vec
     uint64_t rows=0;
     executor.query(DuckDBPlan{[&](d::Connection &connection) {
         const auto &fragment=*task_native_fragment(spec);
-        require(fragment.sources.size()==1 && fragment.sources.front().schema==spec.table_output->schema,
+        require(fragment.sources.size()==1 && fragment.sources.front().schema==scalar_storage_schema(spec.table_output->schema),
             "preserved import source Schema differs from target");
         prove_complete_copy(connection,fragment);
         copy_bytes(connection,executor,binding.locations.front(),path);

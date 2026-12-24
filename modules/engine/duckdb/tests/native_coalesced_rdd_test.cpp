@@ -168,7 +168,7 @@ void exercise(const TableDefinition &table) {
                 "Coalesce rewrote PP requested count to actual parent count");
             auto compiled=compile_native_coalesced_region(*actual);
             check(compiled.output_layout && compiled.output_layout->owner()==actual && compiled.source_port==1 &&
-                compiled.computation->fragment().sources.size()==1 && compiled.computation->fragment().sources.at(0).schema==table.schema &&
+                compiled.computation->fragment().sources.size()==1 && compiled.computation->fragment().sources.at(0).schema==scalar_storage_schema(table.schema) &&
                 compiled.output_layout->business_attributes().size()==scan->output().size(),
                 "Coalesce compilation lost actual owner/raw source/native output layout");
             compiled.output_layout->validate(*actual,compiled.computation->fragment().output_schema);
@@ -192,7 +192,7 @@ void exercise(const TableDefinition &table) {
             NativeRDDRegionSelection selection;selection.root=actual;
             for(const auto &input:actual->task_inputs())selection.inputs.push_back({input.boundary,input.owner,{}});
             rejects([&]{compile_native_rdd_region(selection);},"actual grouped-source scope");
-            auto invalid=prepare_native_rdd_output_schema(*actual);invalid.at(0).type={TypeKind::Boolean};
+            auto invalid=prepare_native_rdd_output_schema(*actual);invalid.at(0).type={StorageTypeId::Boolean};
             rejects([&]{compile_native_coalesced_region(*actual,invalid);},"storage output type/nullability");
         }
         auto executed=test::native_rdd::make<e::CoalesceExec>(3,scan);executed->bind_rdd_backend(backend);

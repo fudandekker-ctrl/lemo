@@ -215,7 +215,7 @@ void prove_state_windows(d::ClientContext &context,d::LogicalOperator &op) {
         require(w.GetReturnType().IsAggregateState() && w.GetChildren().size()==1 &&
             w.GetChildren()[0]->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
             w.GetChildren()[0]->GetReturnType()==w.GetReturnType() && !w.Filter(),"state Window type/argument");
-        (void)native_boundary_storage_type(w.GetReturnType());
+        (void)native_boundary_vector_type(w.GetReturnType());
         auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,
             d::QualifiedName("system","main",d::Identifier("combine_aggr")));
         d::vector<std::pair<d::Identifier,d::unique_ptr<d::Expression>>> args;

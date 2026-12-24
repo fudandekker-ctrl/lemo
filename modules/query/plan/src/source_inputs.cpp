@@ -9,7 +9,7 @@ std::string fixed_source_uri(const std::string &location) {
 
 void append_fixed_source_inputs(std::vector<PlanInput> &inputs, std::vector<PlanInputPort> &ports,
         SourcePartitionDomain source, const PhysicalSourcePartition &split,
-        const Schema &parquet_read_schema, uint32_t native_port) {
+        const StorageSchema &parquet_read_schema, uint32_t native_port) {
     PlanInputPort read; read.port = native_port; read.kind = PartitionReadKind::Source;
     for (const auto &slice : split.slices) {
         const auto &fixed = source.ranges.at(slice.range);

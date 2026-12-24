@@ -121,8 +121,8 @@ void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> r
     f::rejects([&]{restore_lineage(rdd->services(),changed);});
     changed=fragment;changed.output_lineage.at(0).output=schema.at(1).id;
     f::rejects([&]{restore_lineage(rdd->services(),changed);});
-    changed=fragment;changed.sources.at(0).schema.at(0).type={TypeKind::Integer};
-    changed.output_schema.at(0).type={TypeKind::Integer};
+    changed=fragment;changed.sources.at(0).schema.at(0).type={StorageTypeId::Integer};
+    changed.output_schema.at(0).type={StorageTypeId::Integer};
     f::rejects([&]{restore_lineage(rdd->services(),changed);});
     changed=fragment;changed.state_codec=!changed.state_codec;
     f::rejects([&]{restore_lineage(rdd->services(),changed);});

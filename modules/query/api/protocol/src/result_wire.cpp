@@ -4,18 +4,20 @@
 namespace lemo::protobuf {
 using wire_text::require;
 wire::ResultDescriptor to_wire(const ResultDescriptor &value) {
-    value.limits.validate(); validate_schema(value.schema);
+    value.limits.validate();
+    const auto schema = value.schema;
+    validate_schema(schema);
     require(wire_text::valid_key(value.token) && !value.schema.empty(),"invalid result descriptor");
     require(value.schema.size()<=10000,"result descriptor too wide");
     for(const auto &field:value.schema)require(field.name.size()<=16384,"result descriptor field name too long");
     wire::ResultDescriptor result; result.set_token(value.token);
     result.mutable_limits()->set_rows(value.limits.rows); result.mutable_limits()->set_bytes(value.limits.bytes);
-    for (const auto &field:value.schema) *result.add_schema()=to_wire(field);
+    for (const auto &field : schema) *result.add_schema() = to_wire(field);
     require(result.ByteSizeLong()<=1024*1024,"result descriptor too large"); return result;
 }
 ResultDescriptor from_wire(const wire::ResultDescriptor &value) {
     ResultDescriptor result; result.token=value.token(); result.limits={value.limits().rows(),value.limits().bytes()};
-    for(const auto &field:value.schema())result.schema.push_back(from_wire(field));
+    for (const auto &field : value.schema()) result.schema.push_back(from_wire(field));
     (void)to_wire(result);return result;
 }
 wire::ResultRow to_wire(const ResultRow &value) {

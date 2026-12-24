@@ -24,7 +24,7 @@ TEST_F(ParquetContract, GroupDistinctCountsStayWithinFooterBudget) {
     for (const auto &g : groups) {
         ASSERT_EQ(g.distinct.size(), 1u);
         EXPECT_EQ(g.distinct[0].field_id, 1u);
-        EXPECT_EQ(g.distinct[0].type.kind, TypeKind::BigInt);
+        EXPECT_EQ(g.distinct[0].type.kind, LogicalTypeId::BigInt);
     }
     EXPECT_EQ(groups[0].distinct[0].distinct, 3u);
     EXPECT_EQ(groups[0].distinct[0].nulls, 512u);
@@ -36,7 +36,7 @@ TEST_F(ParquetContract, GroupDistinctCountsStayWithinFooterBudget) {
     for (const auto &g : source.file_row_groups.at(file.string())) EXPECT_TRUE(g.distinct.empty());
 }
 
-struct TypeCase {const char *name,*sql;DataType expected;};
+struct TypeCase {const char *name,*sql;LogicalType expected;};
 class ParquetType : public ParquetContract,public testing::WithParamInterface<TypeCase> {};
 TEST_P(ParquetType, ScalarSchemaMapsExactPublicTypeAndOrdinalIdentity) {
     const auto &value=GetParam();const auto file=parquet(std::string("SELECT CAST(NULL AS ")+value.sql+") AS field");
@@ -50,15 +50,15 @@ TEST_P(ParquetType, ScalarSchemaMapsExactPublicTypeAndOrdinalIdentity) {
     EXPECT_EQ(source.statistics->columns.at(1).null_count,1u);
 }
 INSTANTIATE_TEST_SUITE_P(PublicParquetTypes,ParquetType,testing::Values(
-    TypeCase{"BigInt","BIGINT",{}},TypeCase{"Integer","INTEGER",{TypeKind::Integer}},
-    TypeCase{"SmallInt","SMALLINT",{TypeKind::SmallInt}},TypeCase{"TinyInt","TINYINT",{TypeKind::TinyInt}},
-    TypeCase{"UTinyInt","UTINYINT",{TypeKind::UTinyInt}},TypeCase{"USmallInt","USMALLINT",{TypeKind::USmallInt}},
-    TypeCase{"UInteger","UINTEGER",{TypeKind::UInteger}},TypeCase{"UBigInt","UBIGINT",{TypeKind::UBigInt}},
-    TypeCase{"Boolean","BOOLEAN",{TypeKind::Boolean}},TypeCase{"Varchar","VARCHAR",{TypeKind::Varchar}},
-    TypeCase{"Blob","BLOB",{TypeKind::Blob}},TypeCase{"Uuid","UUID",{TypeKind::Uuid}},TypeCase{"Date","DATE",{TypeKind::Date}},
-    TypeCase{"Time","TIME",{TypeKind::Time}},TypeCase{"Timestamp","TIMESTAMP",{TypeKind::Timestamp}},
-    TypeCase{"TimestampTz","TIMESTAMPTZ",{TypeKind::TimestampTz}},TypeCase{"Float","FLOAT",{TypeKind::Float}},
-    TypeCase{"Double","DOUBLE",{TypeKind::Double}},TypeCase{"Decimal","DECIMAL(38,9)",{TypeKind::Decimal,38,9}}),
+    TypeCase{"BigInt","BIGINT",{}},TypeCase{"Integer","INTEGER",{LogicalTypeId::Integer}},
+    TypeCase{"SmallInt","SMALLINT",{LogicalTypeId::SmallInt}},TypeCase{"TinyInt","TINYINT",{LogicalTypeId::TinyInt}},
+    TypeCase{"UTinyInt","UTINYINT",{LogicalTypeId::UTinyInt}},TypeCase{"USmallInt","USMALLINT",{LogicalTypeId::USmallInt}},
+    TypeCase{"UInteger","UINTEGER",{LogicalTypeId::UInteger}},TypeCase{"UBigInt","UBIGINT",{LogicalTypeId::UBigInt}},
+    TypeCase{"Boolean","BOOLEAN",{LogicalTypeId::Boolean}},TypeCase{"Varchar","VARCHAR",{LogicalTypeId::Varchar}},
+    TypeCase{"Blob","BLOB",{LogicalTypeId::Blob}},TypeCase{"Uuid","UUID",{LogicalTypeId::Uuid}},TypeCase{"Date","DATE",{LogicalTypeId::Date}},
+    TypeCase{"Time","TIME",{LogicalTypeId::Time}},TypeCase{"Timestamp","TIMESTAMP",{LogicalTypeId::Timestamp}},
+    TypeCase{"TimestampTz","TIMESTAMPTZ",{LogicalTypeId::TimestampTz}},TypeCase{"Float","FLOAT",{LogicalTypeId::Float}},
+    TypeCase{"Double","DOUBLE",{LogicalTypeId::Double}},TypeCase{"Decimal","DECIMAL(38,9)",{LogicalTypeId::Decimal,38,9}}),
     [](const testing::TestParamInfo<TypeCase> &value){return value.param.name;});
 TEST_F(ParquetContract, FooterFactsUseFixedRowsAndPhysicalFileSize) {
     const auto file=parquet("SELECT i::BIGINT k FROM range(5000) t(i)");
@@ -79,10 +79,10 @@ TEST_F(ParquetContract, FileColumnsUseIcebergIdsAndPreserveUnknownDistinctCount)
     const auto file = parquet("SELECT * FROM (VALUES (3::INTEGER), (9001), (NULL)) t(k)");
     auto stats = parquet_statistics(*db_, file.string());
     uint64_t remaining = 1;
-    collect_parquet_file_columns(*db_, file.string(), {{37, "k", {TypeKind::Integer}, true}}, stats, remaining);
+    collect_parquet_file_columns(*db_, file.string(), {{37, "k", {LogicalTypeId::Integer}, true}}, stats, remaining);
     ASSERT_EQ(stats.columns.size(), 1u);
     const auto &key = stats.columns.at(37);
-    EXPECT_TRUE(statistics_has_exact_range(key, {TypeKind::Integer}));
+    EXPECT_TRUE(statistics_has_exact_range(key, {LogicalTypeId::Integer}));
     EXPECT_EQ(key.minimum, 3);
     EXPECT_EQ(key.maximum, 9001);
     EXPECT_EQ(key.null_count, 1u);
@@ -92,7 +92,7 @@ TEST_F(ParquetContract, FileColumnsUseIcebergIdsAndPreserveUnknownDistinctCount)
 
 TEST_F(ParquetContract, FileColumnsShareBudgetAndRejectPartialRowGroupFacts) {
     const auto file = parquet("SELECT i k FROM range(5000) t(i)");
-    const Schema schema{{37, "k", {}, true}};
+    const LogicalSchema schema{{37, "k", {}, true}};
     auto stats = parquet_statistics(*db_, file.string());
     uint64_t remaining = 1;
     collect_parquet_file_columns(*db_, file.string(), schema, stats, remaining);

@@ -30,7 +30,7 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     const auto add=[&](uint64_t value) {
         check(value<=(std::numeric_limits<uint64_t>::max()-size)/2,"dispatch charge overflow"); size+=value*2;
     };
-    const auto schema=[&](const Schema &fields) { for(const auto &f:fields)add(128+f.name.size()); };
+    const auto schema=[&](const auto &fields) { for(const auto &f:fields)add(128+f.name.size()); };
     add(request.spec.identity.query_id.size()+request.spec.output_directory.native().size());
     for(const auto &input:request.spec.inputs)add(128+input.path.native().size()+input.uri.size());
     for(const auto &port:request.spec.input_ports)add(64+port.inputs.size()*16);

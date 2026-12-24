@@ -11,7 +11,7 @@ namespace lemo {
 // file and row group own the identity and coverage of these counts.
 struct ParquetGroupDistinct {
     uint32_t field_id;
-    DataType type;
+    LogicalType type;
     uint64_t nulls, distinct;
     std::optional<int64_t> minimum = {}, maximum = {};
 };
@@ -26,7 +26,7 @@ struct ParquetSourceMetadata {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
     bool empty_source = false;
-    Schema schema;
+    LogicalSchema schema;
     std::optional<TableStatistics> statistics;
     std::map<std::string, TableStatistics> file_statistics;
     std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
@@ -37,7 +37,7 @@ struct ParquetMetadataView {
     const std::vector<std::filesystem::path> &files;
     const std::vector<std::string> &object_uris;
     bool empty_source;
-    const Schema &schema;
+    const LogicalSchema &schema;
     std::optional<TableStatistics> &statistics;
     std::map<std::string, TableStatistics> &file_statistics;
     std::map<std::string, std::vector<ParquetRowGroup>> &file_row_groups;

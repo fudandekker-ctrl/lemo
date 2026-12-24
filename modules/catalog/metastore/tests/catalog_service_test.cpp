@@ -284,10 +284,10 @@ int main(int argc, char **argv) {
         check(client.commit(request).revision == 1, "remote create failed");
         auto typed = request; typed.name = "typed_dates"; typed.table_id += "-typed"; typed.request_id += "-typed";
         typed.metadata_uri += ".typed";
-        typed.schema = {{1,"day",{TypeKind::Date}},{2,"number",{TypeKind::Integer}}};
+        typed.schema = {{1,"day",{LogicalTypeId::Date}},{2,"number",{LogicalTypeId::Integer}}};
         check(client.commit(typed).schema == typed.schema && client.load(typed.name).schema == typed.schema,
               "DATE/INTEGER catalog transport lost schema");
-        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
+        for(auto kind:{LogicalTypeId::TinyInt,LogicalTypeId::UTinyInt,LogicalTypeId::USmallInt,LogicalTypeId::UInteger,LogicalTypeId::UBigInt}){
             auto integer=request;integer.name=type_sql({kind});integer.table_id+="-"+integer.name;integer.request_id+="-"+integer.name;
             integer.metadata_uri+="."+integer.name;integer.schema={{1,"value",{kind},true}};
             check(client.commit(integer).schema==integer.schema && client.load(integer.name).schema==integer.schema,"integer catalog transport lost schema");
@@ -415,8 +415,8 @@ int main(int argc, char **argv) {
         check(replayed.size()==receipts.size() && replayed[0].uri==receipts[0].uri && replayed[0].bytes==receipts[0].bytes &&
             replayed[0].sha256==receipts[0].sha256,"restart lost valid publication receipt");
 
-        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt})
-            check(restarted.load(type_sql({kind})).schema==Schema{{1,"value",{kind},true}},"integer catalog restart lost schema");
+        for(auto kind:{LogicalTypeId::TinyInt,LogicalTypeId::UTinyInt,LogicalTypeId::USmallInt,LogicalTypeId::UInteger,LogicalTypeId::UBigInt})
+            check(restarted.load(type_sql({kind})).schema==LogicalSchema{{1,"value",{kind},true}},"integer catalog restart lost schema");
         check(restarted.snapshot_reference_index(group_write.table_id, 1)->groups.size() == 1 &&
               restarted.reference_group_registered(group_write.table_id, group_object) &&
               restarted.commit(group_write).revision == 1, "restart lost hierarchical RPC commit");

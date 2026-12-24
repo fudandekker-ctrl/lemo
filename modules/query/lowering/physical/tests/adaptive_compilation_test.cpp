@@ -11,7 +11,7 @@ void adaptive_shuffle_read_policy_contract() {
         try { action(); } catch (const std::invalid_argument &) { return; }
         throw std::runtime_error("adaptive read policy admitted a mismatched permission");
     };
-    const Schema schema{{1,"v",{TypeKind::BigInt},true}};
+    const StorageSchema schema{{1,"v",{StorageTypeId::BigInt},true}};
     NativeTaskFragment fragment;
     fragment.format_version = 2;
     fragment.engine_version = "v2.0.0";

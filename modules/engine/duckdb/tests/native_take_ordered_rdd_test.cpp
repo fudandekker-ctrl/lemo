@@ -232,7 +232,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             final->region()),final);},"same-query parent RDD");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,final,{},
             NativeRDDRegionInputRole::SourceComputationOutput}}});},"selected immediate Sort/Aggregate/Limit parent");
-        auto wrong_schema=merged.output_layout->storage_schema();wrong_schema.at(0).type={TypeKind::Boolean};
+        auto wrong_schema=merged.output_layout->storage_schema();wrong_schema.at(0).type={StorageTypeId::Boolean};
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,final,wrong_schema}}});},
             "storage output type/nullability");
         // Candidate can even have an identity final project: identical PP output

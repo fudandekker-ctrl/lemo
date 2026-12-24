@@ -10,15 +10,41 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 多方言的目标采用[DuckDB 侧语义与编译期实现绑定](planning/spark-framework.md#dialect-semantic-binding)：frontend 决定方言，DuckDB 及其版本化扩展统一提供相应计算语义；类型和优化所需事实在逻辑优化前确定，执行使用固定定义。该目标尚未完整实现，不改变本节当前默认基准和已登记兼容边界；类型语义身份、逻辑参数与物理表示不因名称相同或宽度相同而混为一体。
 
-## 2. 逻辑类型、物理表示与公共Schema
+<a id="2-逻辑类型物理表示与公共schema"></a>
+<a id="type-model"></a>
+## 2. 逻辑类型、计算类型与存储类型
 
-逻辑类型决定值域、精度、合法CAST、函数重载、比较/排序/Hash、聚合状态和客户端描述，不只影响存储。物理表示决定向量载荷、读取/写出和执行模板；同一物理表示可以承载不同逻辑语义。例如VARCHAR/BLOB共享物理VARCHAR，BIGINT/TIME/TIMESTAMP共享INT64，都不能因此互换比较、单位或协议含义。
+### 三层模型与映射规则（设计目标）
 
-后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 lemo 拥有。
+| 类型 | 回答的问题 | 定义与责任 |
+|---|---|---|
+| 逻辑类型 `LogicalType` | 字段或公开表达式的值具有什么含义？ | Lemo 定义与方言、引擎和文件格式无关的值域及参数，包括精度、标度、时间单位等。Catalog 用它描述表字段，字段身份、可空性和其他持久约束由 Schema 保留 |
+| 计算类型 `ComputeType` | 引擎按什么类型绑定和执行运算？ | 直接采用完整的 `duckdb::LogicalType`，包括类型参数。表达式、键和聚合签名使用原生计算类型，内部中间值无需取得公共逻辑类型 |
+| 存储类型 `StorageType` | 物化后如何无损恢复数据？ | 表格式适配层或 Shuffle 描述各自的存储载体、编码和恢复所需的类型标记。具体表示取决于格式、版本和用途 |
 
-公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。公共标量使用`kind/precision/scale`，非Decimal参数必须为0；内部 Task 存储另有 `InternalStruct` 的 `child_names/children` 递归描述，不作为公共 SQL 嵌套类型开放；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。公开 SQL 嵌套类型还需要定义递归子类型及各层 NULL 在参数、结果与持久格式中的交接。
+三层分别使用独立的枚举或类，各自的 Schema 也不能隐式互换。即使名称相同，跨层也须显式映射并校验。计算层直接复用 DuckDB 的类型定义，存储适配可借用原生向量，但存储描述与计算签名在 Lemo 接口上必须可区分。协议使用稳定编码，解码时按目标层校验，不能把协议枚举用作各层共用的类型。
 
-| 公共kind / ID | DuckDB逻辑类型 | DuckDB物理表示 | PG可见类型 / OID |
+**方言与逻辑类型。** `PgType`、`SparkType` 表示前端各自的类型。前端将声明映射为逻辑类型及约束，再将表字段或查询结果映射为当前方言可见的类型。例如，同一逻辑字符串列可以在 PG 中显示为 `text`，在 Spark SQL 中显示为 `string`。若声明还限制长度，必须保留并执行该约束，无法保证时拒绝声明。可见类型允许无损拓宽，不能据此反推或修改[表字段定义](metadata.md#catalog-column-types)。
+
+**逻辑类型与计算类型。** 多个逻辑类型可以共用计算类型。绑定时保留影响语义的逻辑参数和约束。若运算语义依赖方言，将方言作为[计算语义绑定](planning/spark-framework.md#dialect-semantic-binding)的输入，固定所需转换和结果类型。计算类型和存储类型的定义不随调用方言变化。返回结果时使用已绑定的输出声明，不能单凭计算载荷推断方言类型。
+
+**存储选择与读写。** 新表按逻辑类型、字段约束和目标格式的内建规则选择存储表示。读取已有数据以固定版本的实际存储描述为准。对准入值域内的值，写出再读取必须保留值、精度、NULL 和计算所需的类型身份。缺少必要标记、标记冲突或值域不兼容时明确拒绝。Shuffle 可直接在内部计算类型与存储类型之间映射，不经过前端或 Catalog。
+
+### 当前实现与公共 Schema
+
+后端计算计划使用 `duckdb::LogicalType`，在引擎接口中也称为 `ComputeType`。其复制不携带 Connection、Binder 或运行状态。DuckDB 的 `PhysicalType` 描述内存载荷，由引擎内部及原生向量适配使用。例如 `BIGINT`、`TIME` 和 `TIMESTAMP` 都可使用 `INT64`，但单位、合法运算和文件类型仍由完整描述决定。
+
+Catalog 的[表描述与固定读取](metadata.md#catalog-column-types)已分别使用 `LogicalType` 和 `StorageType`。两者使用独立枚举，覆盖下表 19 种标量，在协议边界校验参数并拒绝内部嵌套类型。表定义只使用逻辑字段，存储字段用于解释具体版本。两者都不持有方言类型。
+
+[元数据写请求和视图](metadata.md#catalog-column-types)、[来源与写入目标](../../modules/query/plan/include/lemo/plan/source_binding.hpp)、[语句结果](../../modules/query/plan/include/lemo/plan/statement.hpp)和[公开结果描述](../../modules/query/api/protocol/include/lemo/protocol/result_batch.hpp)都使用 `LogicalSchema`。PG 的预备语句与 Spark SQL 的描述、结果检查使用相同的字段身份、类型参数和可空性规则。[分析结果](../../modules/query/plan/include/lemo/plan/native_analysis.hpp)将引擎类型名与可选的 `LogicalType` 分开，只有引擎表示的中间值可以没有公共类型。公开结果只允许既有的可空性放宽。
+
+[逻辑类型与存储类型](../../modules/foundation/common/include/lemo/common/table_types.hpp)有各自的枚举和字段类，不能隐式互换。建表和加列请求、`TableDefinition.schema`、`NativeQueryInput.schema`、`NativeQueryBlock.output_schema`、表达式声明和统计信息使用逻辑类型。文件的 `parquet_read_schema`、Task 输入与输出、广播与缓存布局使用 `StorageSchema`。`TableOutput` 同时保留目标表的逻辑定义与固定版本的写入布局，逐字段核对身份、可空性和允许的映射。
+
+[校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。标量按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时要按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[旧协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
+
+公共标量使用稳定的 `kind/precision/scale` 编码，非 Decimal 类型的两个参数必须为 0。内部 Task 存储还可递归描述 `InternalStruct` 的具名字段和 `InternalList` 的单个无名子类型，两者均未作为公共 SQL 类型开放。`LogicalField` 与 `StorageField` 分别保存字段 ID、名称和 nullable。字段的 nullable 表示是否允许 NULL，表达式的 nullable 表示结果是否可能为 NULL，实际值是否为 NULL 由有效位或协议标记表达。
+
+| 公共 kind / ID | 计算类型（DuckDB LogicalType） | DuckDB 内存表示 | PG 可见类型 / OID |
 |---|---|---|---|
 | BigInt / 0 | BIGINT | INT64 | bigint / 20 |
 | Decimal / 1 | DECIMAL(p,s)，p≤38 | INT16/INT32/INT64/INT128，按精度 | numeric(p,s) / 1700 |
@@ -40,7 +66,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 | UInteger / 17 | UINTEGER | UINT32 | 显式拓宽为bigint / 20 |
 | UBigInt / 18 | UBIGINT | UINT64 | 显式拓宽为numeric(20,0) / 1700 |
 
-[`duckdb/types.hpp`](../../modules/engine/duckdb/include/lemo/duckdb/types.hpp) 声明 `decode_duckdb_type/encode_duckdb_type`，用于公共标量与原生类型互换：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
+[`duckdb/types.hpp`](../../modules/engine/duckdb/include/lemo/duckdb/types.hpp) 声明 `decode_duckdb_type/encode_duckdb_type`，用于公共标量与原生计算类型互换。Worker 可直接从存储描述恢复原生列类型，`encode_duckdb_storage_type` 负责生成存储类型。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
 
 日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界。
 
@@ -56,18 +82,9 @@ PG adapter 按派生查询的实际输出位置识别整数 SUM 的公开结果�
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 
-### 四层类型表示与分布式交接
+### 计算类型与分布式交接
 
-存储 Schema/文件编码、引擎逻辑类型、引擎物理载荷、分布式交接合同分别回答不同问题。TIME 的逻辑身份为 `LogicalType::TIME`，INT64 是微秒日内时间的内存载荷；选择整数载荷不是 SQL `CAST(TIME AS BIGINT)`，不能丢弃单位、比较或函数语义。存储 Schema 还须与具体文件编码区分，Reader 按完整类型解释载荷。
-
-| 层次 | 当前职责与表示 | 不可据此推导 |
-|---|---|---|
-| 来源/存储 | Catalog 固定 Schema，文件格式保存值和必要类型注释，Reader 核对实际 Schema | 文件里使用整数编码不表示业务列是整数 |
-| 计算逻辑类型 | Catalyst Expression、物理计划列和键保存 DuckDB LogicalType | 类型名相同不证明 Spark/PG/DuckDB 运算完全等价 |
-| 内存物理表示 | DuckDB Vector 的固定宽度、变长或嵌套载荷及有效位 | 相同物理宽度不赋予相同 CAST、排序或 Hash 语义 |
-| 分布式交接 | 计算类型、稳定存储 Schema、必要原始类型元数据及字段/NULL/Hash 合同 | 存储载体相同不允许交换类型身份或复用分区 |
-
-普通标量在边界保留同名逻辑类型。特殊内部值按 `LogicalType → native_boundary_storage_type → encode_duckdb_storage_type → DataType` 生成存储 Schema；HUGEINT/UHUGEINT 使用 UUID 16 字节载体，受限 STRUCT 递归映射，合格 AggregateState 使用已证明的原生标量/结构布局。此映射是可逆 I/O 适配，不向计算计划引入 UUID 业务运算，也不新增公共类型支持。
+普通标量在 Shuffle 边界保留同名计算类型。[Shuffle 适配](../../modules/query/native_fragment/include/lemo/native_planning/state.hpp)通过 `native_boundary_storage_type` 生成独立的 `StorageType`。底层 `native_boundary_vector_type` 给出 DuckDB 向量绑定所需的原生载体，原始计算签名随现有文件元数据校验。HUGEINT/UHUGEINT 使用 UUID 16 字节载体，受限嵌套列递归映射，合格 AggregateState 使用已证明的原生标量或结构布局。此映射是可逆 I/O 适配，不向计算计划引入 UUID 业务运算，也不新增公共类型支持。复用分区还须核对原始键类型和比较语义。
 
 2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../modules/cluster/protocol/src/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../modules/query/native_fragment/src/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
 
@@ -140,7 +157,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 | 公共 Schema/表达式 | 稳定 kind/参数、字段身份、完整类型/nullable 与合法结构 | Schema 有效不表示某个运算或所有格式已支持该类型 |
 | PG 接入与结果描述 | 原绑定类型与公共推导一致，显式表达兼容拓宽/CAST，Describe 与 Portal 签名一致 | OID、显示名或相同物理宽度不能证明语义相同 |
 | Worker 原生绑定/输出批次 | 固定计划在当前 DuckDB 绑定；检查实际列数、类型及声明非空合同 | 不重复逐值证明所有原生算术，也不扩大全局求值域 |
-| Parquet 与结果读取 | 文件 Schema 与公共类型匹配，按规范单元格编码，区分 NULL/空/EOF | 显示为文本不表示业务类型变为 VARCHAR；文件可读不证明完整 SQL 操作集可用 |
+| Parquet 与结果读取 | 文件 Schema 与固定存储映射匹配，恢复后核对目标类型，按规范单元格编码并区分 NULL/空/EOF | 显示为文本不表示业务类型变为 VARCHAR；文件可读不证明完整 SQL 操作集可用 |
 | 客户端返回 | PG Datum 输入、文本/二进制编码及当前准入范围检查 | 客户端转换失败仍是消费错误，不能跳过该行或据此重新执行 |
 
 类型不兼容在拥有信息的最早边界明确拒绝；跨任务聚合状态、Hash 键及版本要求仍由各自合同检查。DuckDB 原生错误与 lemo 显式兼容守卫分开，错误不能伪装成 NULL、零行或 EOF。批次句柄只在提供者声明的借用范围内有效，不能跨 RPC 或异步回调保存其指针。
@@ -178,6 +195,36 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 兼容路径按依赖推进：先确定无损表示及PG边界，再定公共参数/子结构和稳定编码，随后接原生绑定与操作，最后验证分布/持久重放。INTERVAL可作为未来无损存储切片的候选；纳秒、大整数、嵌套/枚举各需独立合同。此处只记录前提，不排期、不继续实现，也不预选新的文件格式或建立旁路执行链路。
 
 新增公共 kind 只能追加稳定 ID，并在相应查询、Task 和结果协议中声明能力要求；具体版本由协议参考维护。解码、表达式、派发及持久输出均须核对类型身份、精度、Hash 和函数实现版本，接收端明确拒绝未知能力，不由本节承诺混版本运行。
+
+<a id="type-system-goals"></a>
+### 类型体系重构与统一
+
+目标是让新增方言复用同一份表定义，让存储格式变化不改变计算语义。沿用 [EPIC-DIALECT-BASE](planning/spark-framework.md#dialect-semantic-binding) 和[统一看板](../development/spark-tracker/index.html)，以下为同级事项。Component 为类型与方言，工作线为类型完善。既有能力核实与具体实现分别验收，保留 T47、T48、T49 和 DIALECT-PG-TYPES 的证据与范围。
+
+| 事项 | 交付边界 | 完成条件 |
+|---|---|---|
+| <a id="type-logical"></a>TYPE-LOGICAL · Feature | 统一 19 种公共标量的逻辑类型和参数，迁移 Catalog 及公共查询描述 | 同一字段跨方言保持身份、值域和约束。逻辑 Schema 无法接收计算专用类型和内部存储类型，既有表定义往返一致 |
+| <a id="type-compute"></a>TYPE-COMPUTE · Feature | 复用 DuckDB 原生类型和 Binder，显式映射输入及公开结果 | 逻辑参数在绑定时生效。原生中间结果独立存在，表达式、算子及聚合签名不靠物理宽度或公共枚举推断 |
+| <a id="type-storage"></a>TYPE-STORAGE · Feature | 隔离表、文件与 Shuffle 的存储描述，区分默认写入选择与固定版本读取 | 合法值、精度、单位、NULL 和原始类型身份无损恢复。拒绝不兼容类型、错配标记和超出声明域的值 |
+| <a id="type-adapter"></a>TYPE-ADAPTER · Feature | 限定前端声明、参数与结果映射，复用方言已有类型描述 | PG 的 Describe、Portal、实际结果一致，现有 Spark SQL 入口沿用同一逻辑 Schema，不能准确表达的类型明确拒绝 |
+| <a id="type-consistency"></a>TYPE-CONSISTENCY · Task | 核对声明、绑定、执行、物化和返回，清理跨层通用描述 | 编译期隔离与实际转换均有证据。既有协议、历史文件、计算及已支持的分布、重试和恢复路径分项验收 |
+
+第一步覆盖 TYPE-LOGICAL 和 TYPE-STORAGE 的表描述、固定读取及对应的提交校验。依据 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `SchemaField`、`json_serde.cc` 和 `SchemaJsonTest.RoundTrip`，读取字段 ID、名称、类型、可空性与文档。字段文档中的版本化标记是 [Lemo 受管表约定](managed-tables.md#内表逻辑类型与-parquet-存储类型)。DuckDB 2.0.0 的 `types.hpp`、`types.cpp`、`vector.cpp` 和 `test_logical_type_immutable.cpp` 用于核对计算类型与向量表示的分界，计算绑定尚未在这一步改造。
+
+写请求、视图和公开查询描述迁移时，按 PostgreSQL 17.4 的 `exec_describe_statement_message`、`SendRowDescriptionMessage` 和 `prepare.sql` 核对预备语句的结果描述与协议类型参数。DuckDB 2.0.0 的 `PreparedStatement` 和 `BaseQueryResult` 使用完整计算类型。Lemo 在适配层转换公开字段，描述与取数共用逻辑合同。建表与加列、查询声明、统计、物化和恢复沿用上述边界。另核对 DuckDB 2.0.0 的 `LogicalType::EqualsIncludingCollation`、`LIST`、`STRUCT`、`Vector::Reference` 和 `test_parquet_schema_incompatible_nested_types.test`，对载体相同而签名不同的情况保留完整类型核验。迁移保留已有协议编号和编码，优先使用显式边界转换。以上目标不增加 SQL 类型、复杂类型操作、存储格式或方言运算规则。排序默认值与函数实现选择另循[方言绑定设计](planning/spark-framework.md#dialect-semantic-binding)。
+
+### 五项目标集成前的本地验证
+
+基于 `6a3883037079` 的本地 Debug 工作树已接入五项目标。编译期检查逻辑、计算和存储描述不能隐式互换，保留 Protobuf 原有类型编号。以下为按改动范围分轮取得的证据。上游源码和测试用于核对合同，未执行上游测试。
+
+| 入口和报告编号 | 验证范围与限制 |
+|---|---|
+| `20261224T055149Z-5bbacc0c`、`20261224T055421Z-c0053bf2` | 19 种标量、参数及异常类型、表达式与聚合绑定、协议、文件、Shuffle、AQE 和恢复。扩大回归通过 120/121 个入口，NDV 双 Worker 断言失败，后续单列复验 |
+| `20261224T061456Z-8bf5094b`、`20261224T062454Z-b9f9cb7c` | 修正同型字段配对后 25 个入口通过。再用同一逻辑 TIME 和不同合法存储布局补测固定扫描及超限回退，核对匹配、拒绝、事务身份与读取清理 |
+| `20261224T062147Z-5d04cfc5` | PG 类型参数、预备语句、Describe 与 Portal 分批返回通过。NDV 17/17 通过，旧夹具出现过参与者波动，主线已[修正双 Worker 参与验证](../reference/optimizer-statistics.md#ndv-map-placement)。另有热 Join 取消用例未触发取消 |
+| `20261224T062617Z-29f248f5`、`20261224T062923Z-a3e0783f` | 复现 PG 夹具误用 EXPLAIN Stage 编号。按运行时结果作业与派发记录同步后，同一制品和输入下的 Portal、取消和连接恢复均通过。集成采用主线按实际执行计划与派发记录匹配的夹具 |
+
+按各入口最近一次完整结果去重，共覆盖 59 个 UT、71 个 IT、9 个 E2E 和 2 个工程检查入口。225 个具名 E2E 场景包含 PG 建表、加列、分区、协议和 Spark SQL 目录、视图、写入，未逐条统计 SQL。证据限于已选本地场景，不代表全量回归、远端部署、任意历史版本或所有类型与算子的组合。
 
 <a id="type-boundary-followups"></a>
 ### 类型交接待办与证据缺口

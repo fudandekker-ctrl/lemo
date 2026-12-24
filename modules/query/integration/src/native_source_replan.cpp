@@ -79,7 +79,7 @@ NativeSourceReplanCompilation::NativeSourceReplanCompilation(e::PlanningOwnerAcc
 std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::compile(e::PlanningOwnerAccess &access,
         e::QueryExecutionSession::Ptr session,NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,
-        physical::PlanIdentity identity,physical::SessionId session_id,const std::optional<Schema> &storage_schema,
+        physical::PlanIdentity identity,physical::SessionId session_id,const std::optional<StorageSchema> &storage_schema,
         a::AdaptiveExecutionContext::Ptr source_context, native_rdd_execution_detail::RangeCompilationReuse *reuse) {
     require(session && registry && base && candidate,"source replan compilation requires actual query owners");
     auto active = session->activate_query();

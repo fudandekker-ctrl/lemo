@@ -244,7 +244,7 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     job->definition = proof;
     query.native_job = job;
     const auto payload = encode_native_task_fragment(*stage.native_fragment);
-    auto target = stage.native_fragment->output_schema;
+    auto target = logical_scalar_schema(stage.native_fragment->output_schema);
     target.front().name = "renamed_target";
     target.front().id = 777;
     TableOutput output{0, target};
@@ -255,7 +255,7 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     EXPECT_EQ(query.validation, proof);
     EXPECT_FALSE(query.stages.front().table_output);
     auto wrong_type = output;
-    wrong_type.schema.front().type = {TypeKind::Varchar};
+    wrong_type.schema.front().type = {LogicalTypeId::Varchar};
     EXPECT_THROW(bind_table_write_output(query, wrong_type), std::invalid_argument);
     EXPECT_EQ(query.native_job, job);
     EXPECT_EQ(query.validation, proof);

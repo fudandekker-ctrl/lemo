@@ -92,14 +92,14 @@ struct StageEvidence {
 using Aliases=std::map<std::pair<uint32_t,uint32_t>,uint32_t>;
 inline const std::vector<uint32_t> &no_keys() { static const std::vector<uint32_t> value;return value; }
 inline const std::vector<PhysicalShuffleReadGroup> &no_reads() { static const std::vector<PhysicalShuffleReadGroup> value;return value; }
-inline const Schema &no_read_schema() { static const Schema value;return value; }
+inline const StorageSchema &no_read_schema() { static const StorageSchema value;return value; }
 inline const std::string &no_uri() { static const std::string value;return value; }
 struct InputView {
     const std::string &uri;
     std::optional<ProducerPartition> producer;
     bool empty=false;
     std::optional<ParquetReadRange> range;
-    const Schema &parquet_read_schema;
+    const StorageSchema &parquet_read_schema;
     std::optional<SharedShuffleRead> shuffle = {};
     std::optional<CachedPartitionRef> cache = {};
 };
@@ -276,6 +276,6 @@ struct GraphView {
 inline const NativeTaskFragment &plan_native_fragment(const NodeView &stage,const TaskView &task) { return task.native_variant?stage.native_variants.at(task.native_variant-1):stage.native_fragment.value(); }
 inline bool is_table_output(const NodeView &stage) { return bool(stage.table_output); }
 inline bool has_native_partition_domains(const NodeView &stage) {for(const auto &task:stage.tasks)if(task.partition_id)return true;return false;}
-inline const Schema &stage_output_schema(const NodeView &stage,uint32_t port=0) {if(port)throw std::invalid_argument("unknown native output port");return stage.native_fragment->output_schema;}
+inline const StorageSchema &stage_output_schema(const NodeView &stage,uint32_t port=0) {if(port)throw std::invalid_argument("unknown native output port");return stage.native_fragment->output_schema;}
 inline std::shared_ptr<const TaskComputationBase> checked_stage_computation(const NodeView &stage,uint32_t variant) {return stage.definition.computations.at(variant);}
 }

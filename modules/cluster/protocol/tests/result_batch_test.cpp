@@ -18,6 +18,32 @@ ResultBatch typed_batch() {
     return batch;
 }
 
+TEST(ResultDescriptorContract, LegacyDecimalKeepsParametersAndRejectsInternalLists) {
+    wire::ResultDescriptor message;
+    message.set_token("result-contract");
+    message.mutable_limits()->set_rows(3);
+    message.mutable_limits()->set_bytes(512);
+    auto *field = message.add_schema();
+    field->set_id(9);
+    field->set_name("amount");
+    field->set_nullable(true);
+    auto *type = field->mutable_type();
+    type->set_kind(wire::TYPEKIND_DECIMAL);
+    type->set_precision(18);
+    type->set_scale(3);
+    const auto result = protobuf::from_wire(message);
+    EXPECT_EQ(result.schema, (LogicalSchema{{9, "amount", {LogicalTypeId::Decimal, 18, 3}, true}}));
+    const auto encoded = protobuf::to_wire(result);
+    ASSERT_EQ(encoded.schema_size(), 1);
+    EXPECT_EQ(encoded.schema(0).type().kind(), wire::TYPEKIND_DECIMAL);
+    EXPECT_EQ(encoded.schema(0).type().precision(), 18u);
+    EXPECT_EQ(encoded.schema(0).type().scale(), 3u);
+    type->Clear();
+    type->set_kind(wire::TYPEKIND_INTERNAL_LIST);
+    type->add_children()->set_kind(wire::TYPEKIND_BIGINT);
+    EXPECT_THROW(protobuf::from_wire(message), std::invalid_argument);
+}
+
 TEST(ResultBatch, TypedCellBoundsAndResultBatchEncoding) {
     const ResultLimits limits{3,256};const auto batch=typed_batch();
     const auto encoded=protobuf::to_wire(batch);
@@ -82,7 +108,7 @@ TEST(ResultBatch, DescriptorIdentityLimitsAndSchema) {
     const auto decoded=protobuf::from_wire(encoded);
     EXPECT_EQ(decoded.token,"result-test");EXPECT_EQ(decoded.limits.rows,3u);EXPECT_EQ(decoded.limits.bytes,256u);
     check(decoded.schema==descriptor.schema);
-    descriptor.schema[0].type={TypeKind::Time};descriptor.schema.push_back({3,"real",{TypeKind::Float},true});
+    descriptor.schema[0].type={LogicalTypeId::Time};descriptor.schema.push_back({3,"real",{LogicalTypeId::Float},true});
     check(protobuf::from_wire(protobuf::to_wire(descriptor)).schema==descriptor.schema);
     auto invalid=protobuf::to_wire(descriptor);invalid.set_token("../invalid");rejects([&]{protobuf::from_wire(invalid);});
     descriptor.schema[0].name=std::string(16385,'x');rejects([&]{protobuf::to_wire(descriptor);});

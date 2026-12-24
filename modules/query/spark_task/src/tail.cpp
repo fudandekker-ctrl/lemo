@@ -99,7 +99,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_tail(e
     return phase(NativeCollectTailScope::Final, shuffled);
 }
 NativeRDDCompiledRegion compile_native_tail_phase(const NativeCollectTailPlanningRDD &rdd,
-        const NativeRDDRegionSelection &selection, const std::optional<Schema> &storage) {
+        const NativeRDDRegionSelection &selection, const std::optional<StorageSchema> &storage) {
     auto actual = e::CurrentAccess::get().cast<const e::CollectTailExec>(rdd.region());
     require(actual && selection.inputs.size() == 1 && selection.inputs[0].owner == rdd.parent() &&
         selection.inputs[0].boundary == rdd.region()->children()[0], "Tail requires its exact computed cutoff");

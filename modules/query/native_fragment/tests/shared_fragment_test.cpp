@@ -36,7 +36,7 @@ int main() {
         check(first.equals(same) && !first.equals(other), "shared hash contract identity changed");
         const auto schema = lemo::native_intermediate_schema({duckdb::LogicalType::BIGINT, duckdb::LogicalType::VARCHAR});
         check(schema.size() == 2 && schema[0].id == 1 && schema[1].id == 2 &&
-              schema[0].type.kind == lemo::TypeKind::BigInt && schema[1].type.kind == lemo::TypeKind::Varchar,
+              schema[0].type.kind == lemo::StorageTypeId::BigInt && schema[1].type.kind == lemo::StorageTypeId::Varchar,
               "shared Task schema changed its existing positional contract");
         return 0;
     } catch (const std::exception &error) {

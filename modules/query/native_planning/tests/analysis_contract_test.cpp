@@ -10,9 +10,9 @@ lemo::NativeAnalysisRequest numeric_request(const std::string &text, uint32_t ob
     query.native_analysis_only = true; query.relational = LogicalPlan{}; query.native_root = 1;
     NativeQueryInput input;
     input.kind = NativeQueryInputKind::Values; input.alias = "v";
-    input.schema = {{1, "v", {TypeKind::Decimal, 38, 0}, true}}; input.infer_numeric_columns = {0};
-    BoundExpression literal{ExpressionKind::TextLiteral, {TypeKind::Varchar}, false}; literal.name = text;
-    BoundExpression numeric{ExpressionKind::Scalar, {TypeKind::Decimal, 38, 0}, true};
+    input.schema = {{1, "v", {LogicalTypeId::Decimal, 38, 0}, true}}; input.infer_numeric_columns = {0};
+    BoundExpression literal{ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false}; literal.name = text;
+    BoundExpression numeric{ExpressionKind::Scalar, {LogicalTypeId::Decimal, 38, 0}, true};
     numeric.name = "__lemo_native_analysis_numeric";
     numeric.children = {std::make_shared<const BoundExpression>(literal)};
     input.rows = {{std::make_shared<const BoundExpression>(numeric)}};
@@ -22,7 +22,7 @@ lemo::NativeAnalysisRequest numeric_request(const std::string &text, uint32_t ob
     const auto observed = std::make_shared<const BoundExpression>(observer);
     NativeQueryBlock block;
     block.inputs = {input}; block.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}}; block.join_root = 1;
-    block.output_schema = {{1, "v", {TypeKind::Decimal, 38, 0}, true}};
+    block.output_schema = {{1, "v", {LogicalTypeId::Decimal, 38, 0}, true}};
     block.projections = {{"v", observed}}; block.aggregation = true; block.groups = {observed};
     query.native_blocks = {block};
     return request;
@@ -31,7 +31,7 @@ void expect_decimal(const lemo::NativeInferredType &type, uint32_t id, uint32_t 
     EXPECT_EQ(type.id, id);
     EXPECT_EQ(type.kernel_type, "DECIMAL(" + std::to_string(precision) + "," + std::to_string(scale) + ")");
     ASSERT_TRUE(type.public_type);
-    EXPECT_EQ(*type.public_type, (lemo::DataType{lemo::TypeKind::Decimal, precision, scale}));
+    EXPECT_EQ(*type.public_type, (lemo::LogicalType{lemo::LogicalTypeId::Decimal, precision, scale}));
 }
 
 TEST(NativeAnalysisContract, NativeBinderInfersLiteralScaleAndDeduplicatesRepeatedObserver) {

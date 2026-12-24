@@ -17,7 +17,7 @@ void run_contract(const std::string &name,const std::filesystem::path &root) {
     const auto file = root / "empty.parquet";
     writer.query("COPY (SELECT 1::BIGINT AS value WHERE false) TO " +
         lemo::sql_string(file.string()) + " (FORMAT PARQUET)");
-    const lemo::Schema schema{{1, "value", {}, false}};
+    const lemo::LogicalSchema schema{{1, "value", {}, false}};
     if (name == "empty-eof") {
         for (const auto start : {lemo::ResultStreamStart::Immediate, lemo::ResultStreamStart::Deferred}) {
             lemo::ParquetResultStream reader(instance, file.string(), schema, start);

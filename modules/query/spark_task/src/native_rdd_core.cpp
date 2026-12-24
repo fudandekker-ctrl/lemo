@@ -198,7 +198,7 @@ private:
 };
 }
 NativeCartesianMapRDD::NativeCartesianMapRDD(std::shared_ptr<NativeBatchRDD> parent,
-        std::shared_ptr<NativeBatchShuffleDependency> dependency, Schema schema)
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, StorageSchema schema)
     : NativeBatchRDD(parent->context(), {dependency}, parent->services()), parent_(std::move(parent)),
       dependency_(std::move(dependency)), schema_(std::move(schema)) {
     const auto handle = std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle());
@@ -224,7 +224,7 @@ NativeShuffledRDDPartition::NativeShuffledRDDPartition(int32_t index, std::share
         "native Shuffle partition requires a valid index and specification");
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent,
-        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, Schema schema,
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, StorageSchema schema,
         std::optional<execution::PartitionSpecs> selected, bool rectangular_read)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(services)), parent_(std::move(parent)),
       dependency_(std::move(dependency)), handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),

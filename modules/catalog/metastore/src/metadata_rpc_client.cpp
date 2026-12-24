@@ -69,7 +69,7 @@ MetadataViewSnapshot MetadataClient::commit_view(const MetadataTable &view, cons
     metadata_client_detail::NativeRpc rpc;
     return metadata_client_detail::Operations<metadata_client_detail::NativeRpc>(endpoint_,rpc).commit_view(view,definition,expected);
 }
-MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op,const Schema &schema) {
+MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op,const LogicalSchema &schema) {
     metadata_client_detail::NativeRpc rpc;
     return metadata_client_detail::Operations<metadata_client_detail::NativeRpc>(endpoint_,rpc).create(t,op,schema);
 }

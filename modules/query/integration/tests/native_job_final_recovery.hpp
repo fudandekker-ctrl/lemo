@@ -156,7 +156,7 @@ void final_result_recovery(const Directory &directory,QueryResultDelivery delive
                 const auto schema=discover_parquet_table({path}).schema;
                 check(schema.size()==frozen.size(),"retained final recovery downloaded schema width changed");
                 for(size_t column=0;column<schema.size();++column)
-                    check(schema[column].name==frozen[column].name && schema[column].type==frozen[column].type,
+                    check(schema[column].name==frozen[column].name && scalar_storage_type(schema[column].type)==frozen[column].type,
                         "retained final recovery downloaded schema differs from the current selected Task definition");
                 if(!paths.empty())paths+=',';
                 paths+=sql_string(path.string());

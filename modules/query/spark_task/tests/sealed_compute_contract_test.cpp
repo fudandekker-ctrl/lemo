@@ -15,9 +15,9 @@ class SealedComputeContract : public ::testing::Test {
 protected:
     d::DuckDB database_{nullptr};
     d::Connection connection_{database_};
-    const lemo::Schema schema_{{901, "k", {lemo::TypeKind::BigInt}, true}};
+    const lemo::StorageSchema schema_{{901, "k", {lemo::StorageTypeId::BigInt}, true}};
     std::shared_ptr<const lemo::TaskComputationBase> computation() {
-        const lemo::NativeTaskSource source{1, "sealed-compute-source@3", {{41, "k", {lemo::TypeKind::BigInt}, true}}};
+        const lemo::NativeTaskSource source{1, "sealed-compute-source@3", {{41, "k", {lemo::StorageTypeId::BigInt}, true}}};
         lemo::register_native_fragment_source(connection_, lemo::native_source_definition(source));
         d::Parser parser(*connection_.context);
         parser.ParseQuery("SELECT k FROM lemo_fragment_input_1()");

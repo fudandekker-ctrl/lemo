@@ -516,7 +516,7 @@ void ordered_join_contracts() {
         const uint32_t outer=kind==4?1:kind==5?2:0;
         d::DuckDB database(nullptr);d::Connection owner(database);
         execute(owner,"PRAGMA disable_optimizer");
-        NativeTaskSource left{1,"ordered-left",{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}}};
+        NativeTaskSource left{1,"ordered-left",{{1,"k",{StorageTypeId::BigInt},true},{2,"v",{StorageTypeId::BigInt},true}}};
         auto right=left;right.port=2;right.identity="ordered-right";
         for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
         const std::string keys=composite?"k ASC NULLS FIRST,v ASC NULLS FIRST":"k ASC NULLS FIRST";
@@ -566,7 +566,7 @@ void ordered_join_contracts() {
                 "SELECT a.k AS lk,b.k AS rk,a.v,CAST(b.v AS HUGEINT) AS rv FROM " + lhs + " a " + join + rhs +
                 " b ON " + predicate + output_sort));
             auto storage_types = wide.types;
-            for (auto &type : storage_types) type = native_boundary_storage_type(type);
+            for (auto &type : storage_types) type = native_boundary_vector_type(type);
             auto wide_schema = native_intermediate_schema(storage_types);
             for (size_t i = 0; i < wide_schema.size(); ++i) wide_schema[i].name = wide.names[i].GetIdentifierName();
             for (bool retain_lineage : {false, true}) {
@@ -598,7 +598,7 @@ void ordered_join_contracts() {
             forged.join_keys = true;
             forged.partitioning = fragment.partitioning;
             auto storage_types = list.types;
-            for (auto &type : storage_types) type = native_boundary_storage_type(type);
+            for (auto &type : storage_types) type = native_boundary_vector_type(type);
             auto list_schema = native_intermediate_schema(storage_types);
             for (size_t i = 0; i < list_schema.size(); ++i) list_schema[i].name = list.names[i].GetIdentifierName();
             auto wire = native_task_fragment(forged, {left, right}, list_schema);
@@ -661,7 +661,7 @@ void ordered_join_contracts() {
         };
         changed=task;changed.format_version=outer==1?93:outer==2?92:existence==1?77:existence==2?76:left_outer?65:72;rejected_restore(changed);
         changed=task;changed.partitioning.keys.front().port=2;rejected_restore(changed);
-        changed=task;changed.sources.front().schema.front().type={TypeKind::Integer};rejected_restore(changed);
+        changed=task;changed.sources.front().schema.front().type={StorageTypeId::Integer};rejected_restore(changed);
         if(composite) {changed=task;std::swap(changed.partitioning.keys[0],changed.partitioning.keys[1]);rejected_restore(changed);}
         for(size_t selected_order=0;selected_order<(outer==2?2u:3u);++selected_order) {
             auto altered=restore_native_task_plan(owner,decoded);size_t index=0;bool changed_order=false;
@@ -747,8 +747,8 @@ void composite_join_contracts() {
     for(unsigned kind:{0u,1u,2u,3u}) for(bool null_safe:{false,true}) for(bool repeated:{false,true}) {
         d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
         execute(owner,"PRAGMA disable_optimizer");
-        NativeTaskSource left{1,"tuple-left",{{1,"k",{TypeKind::BigInt},true},
-            {2,"v",{TypeKind::Varchar},true},{3,"p",{TypeKind::BigInt},true}}};
+        NativeTaskSource left{1,"tuple-left",{{1,"k",{StorageTypeId::BigInt},true},
+            {2,"v",{StorageTypeId::Varchar},true},{3,"p",{StorageTypeId::BigInt},true}}};
         auto right=left;right.port=2;right.identity="tuple-right";
         for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
         const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
@@ -843,7 +843,7 @@ void preserved_join_lineage_contracts() {
             Scenario{"RIGHT ANTI JOIN",true,true,false}, Scenario{"FULL JOIN",false,false,true}}) {
         d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
         execute(owner,"PRAGMA disable_optimizer");
-        NativeTaskSource left{1,"preserved-left",{{1,"k",{TypeKind::BigInt},true}}};
+        NativeTaskSource left{1,"preserved-left",{{1,"k",{StorageTypeId::BigInt},true}}};
         NativeTaskSource right{2,"preserved-right",left.schema};
         for (const auto &source : {left,right}) register_native_fragment_source(owner,native_source_definition(source));
         const std::string select=scenario.semi?(scenario.right?"b.k":"a.k"):"a.k,b.k";
@@ -902,7 +902,7 @@ void preserved_join_lineage_contracts() {
 void join_key_capability_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    NativeTaskSource left{1,"broad-left",{{1,"k",{TypeKind::Double},true}}},right{2,"broad-right",left.schema};
+    NativeTaskSource left{1,"broad-left",{{1,"k",{StorageTypeId::Double},true}}},right{2,"broad-right",left.schema};
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
     const auto sql="SELECT a.k AS ak,b.k AS bk FROM lemo_fragment_input_1() a JOIN lemo_fragment_input_2() b ON a.k IS NOT DISTINCT FROM b.k";
     auto graph=lemo::test::bind_fragment(owner,parse(owner,sql));const auto fragment=serialize_native_fragment(owner,graph);
@@ -964,7 +964,7 @@ void join_key_capability_contracts() {
 void codec_topn_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    NativeTaskSource source{1,"codec-topn",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{1,"codec-topn",{{7,"k",{StorageTypeId::BigInt},true},{9,"v",{StorageTypeId::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     d::Parser parser(*owner.context);
     parser.ParseQuery("SELECT k,v AS v FROM (SELECT k,CAST(v AS HUGEINT) AS v FROM "+
@@ -972,7 +972,7 @@ void codec_topn_contracts() {
     auto plan=lemo::test::bind_fragment(owner,std::move(parser.statements.front()));
     const auto fragment=serialize_native_topn_fragment(owner,plan,NativeTopNRole::Local);
     auto storage_types=plan.types;
-    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    for (auto &type:storage_types) type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(storage_types);schema[0].name="k";schema[1].name="v";
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==32 && task.state_codec && task.topn->role==NativeTopNRole::Local,
@@ -996,7 +996,7 @@ void seeded_generator_contracts() {
     for (const bool codec : {false,true}) {
         d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
         execute(owner,"PRAGMA disable_optimizer");
-        NativeTaskSource source{1,"generator-seeds",{{1,"k",{TypeKind::BigInt},true}}};
+        NativeTaskSource source{1,"generator-seeds",{{1,"k",{StorageTypeId::BigInt},true}}};
         register_native_fragment_source(owner,native_source_definition(source));
         auto seed=lemo::test::bind_fragment(owner,parse(owner,"SELECT 1::BIGINT AS s,3::BIGINT AS e,1::BIGINT AS step,"+
             std::string(codec?"k::HUGEINT":"k")+" AS payload FROM "+native_source_function(1)+"()"));
@@ -1023,7 +1023,7 @@ void seeded_generator_contracts() {
         });
         const auto fragment=serialize_native_seeded_generator_fragment(owner,plan);
         auto storage_types=plan.types;
-    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    for (auto &type:storage_types) type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(storage_types);
         for (size_t i=0;i<schema.size();++i) schema[i].name=plan.names[i].GetIdentifierName();
         auto task=native_task_fragment(fragment,{source},schema);
@@ -1046,7 +1046,7 @@ void global_ntile_phase_contracts() {
     const auto integers=[](uint32_t port,const std::vector<std::string> &names) {
         NativeTaskSource source{port,"rank-"+std::to_string(port),{}};
         for (size_t i=0;i<names.size();++i)
-            source.schema.push_back({uint32_t(i+1),names[i],{TypeKind::BigInt},false});
+            source.schema.push_back({uint32_t(i+1),names[i],{StorageTypeId::BigInt},false});
         return source;
     };
     const auto values=[](const Rows &rows,size_t width) {
@@ -1165,8 +1165,8 @@ void global_ntile_phase_contracts() {
 void offset_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
-    NativeTaskSource data{1,"offset-data",{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}}};
-    NativeTaskSource metadata{2,"offset-prefix",{{1,"pid",{TypeKind::BigInt},false},{2,"skip",{TypeKind::BigInt},false}}};
+    NativeTaskSource data{1,"offset-data",{{1,"k",{StorageTypeId::BigInt},false},{2,"v",{StorageTypeId::BigInt},false}}};
+    NativeTaskSource metadata{2,"offset-prefix",{{1,"pid",{StorageTypeId::BigInt},false},{2,"skip",{StorageTypeId::BigInt},false}}};
     register_native_fragment_source(owner,native_source_definition(data));
     register_native_fragment_source(owner,native_source_definition(metadata));
     for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
@@ -1180,7 +1180,7 @@ void offset_contracts() {
         try {fragment=serialize_native_offset_fragment(owner,plan,contract);}
         catch(const std::exception &error) {throw std::runtime_error("Offset role "+std::to_string(unsigned(role))+": "+error.what());}
         auto storage_types=plan.types;
-    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    for (auto &type:storage_types) type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(storage_types);for(size_t i=0;i<schema.size();++i){schema[i].nullable=false;schema[i].name=fragment.names[i];}
         auto task=native_task_fragment(fragment,sources,schema);
         require(task.offset && *task.offset==contract && native_task_validation_class(task)==53,"Offset phase envelope lost proof");
@@ -1227,7 +1227,7 @@ void local_pipeline_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
     execute(owner,"PRAGMA disable_optimizer");
-    NativeTaskSource source{1,"local-slice",{{7,"k",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{1,"local-slice",{{7,"k",{StorageTypeId::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     const auto scan=native_source_function(1)+"()";
     for (const auto &sql : {"SELECT k FROM "+scan+" LIMIT 5", "SELECT k+1 AS k FROM "+scan+" ORDER BY k DESC",
@@ -1236,7 +1236,7 @@ void local_pipeline_contracts() {
         auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=serialize_native_local_pipeline_fragment(owner,plan);
         auto storage_types=plan.types;
-    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    for (auto &type:storage_types) type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(storage_types); schema.front().name="k";
         auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==(fragment.state_codec?40u:39u) && task.state_codec==fragment.state_codec && task.partitioning.scope==NativePartitionScope::RowLocal,"local pipeline lost proof");
@@ -1254,7 +1254,7 @@ void local_pipeline_contracts() {
 void full_outer_stage_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    NativeTaskSource source{1,"full-bnlj-row-instances",{{1,"k",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{1,"full-bnlj-row-instances",{{1,"k",{StorageTypeId::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     execute(owner,"PRAGMA disable_optimizer");
     const auto scan=native_source_function(1)+"()";
@@ -1319,7 +1319,7 @@ void full_outer_stage_contracts() {
 void partial_group_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
-    NativeTaskSource source{1,"local-groups",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{1,"local-groups",{{7,"k",{StorageTypeId::BigInt},true},{9,"v",{StorageTypeId::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     auto grouped=[&](const std::string &sql) {
         d::Parser parser(*owner.context);parser.ParseQuery(sql);
@@ -1328,7 +1328,7 @@ void partial_group_contracts() {
     auto plan=grouped("SELECT k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
     auto fragment=serialize_native_partial_groups_fragment(owner,plan);
     auto storage_types=plan.types;
-    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    for (auto &type:storage_types) type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(storage_types);schema[0].name="k";schema[1].name="v";
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==46 && task.partitioning.scope==NativePartitionScope::PartialGroups,"local group proof missing");
@@ -1346,7 +1346,7 @@ void partial_group_contracts() {
 void set_partition_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);
-    const Schema fields{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}};
+    const StorageSchema fields{{7,"k",{StorageTypeId::BigInt},true},{9,"v",{StorageTypeId::BigInt},true}};
     NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
     register_native_fragment_source(owner,native_source_definition(left));
     register_native_fragment_source(owner,native_source_definition(right));
@@ -1364,7 +1364,7 @@ void set_partition_contracts() {
         plan.types=plan.root->types;
         const auto fragment=serialize_native_fragment(owner,plan);
         auto wire_types=plan.types;
-        for(auto &type:wire_types)type=native_boundary_storage_type(type);
+        for(auto &type:wire_types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
         auto task=native_task_fragment(fragment,{left,right},schema);
         require(task.format_version==30 && task.partitioning.scope==NativePartitionScope::HashSet,
@@ -1382,7 +1382,7 @@ void set_partition_contracts() {
     auto distinct=lemo::test::bind_fragment(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,distinct);
     auto wire_types=distinct.types;
-    for(auto &type:wire_types)type=native_boundary_storage_type(type);
+    for(auto &type:wire_types)type=native_boundary_vector_type(type);
     auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
     const auto task=native_task_fragment(fragment,{left},schema);
     require(task.format_version==30 && task.state_codec && task.partitioning.scope==NativePartitionScope::HashDistinct,
@@ -1399,7 +1399,7 @@ void set_partition_contracts() {
             encoded.partitioning->keys.size()==1 && encoded.partitioning->keys[0].field==1,
             "Distinct did not select its later legal target");
         auto later_types=later.types;
-        for(auto &type:later_types)type=native_boundary_storage_type(type);
+        for(auto &type:later_types)type=native_boundary_vector_type(type);
         auto later_schema=native_intermediate_schema(later_types);
         for(size_t i=0;i<later_schema.size();++i)later_schema[i].name=encoded.names.at(i);
         const auto later_task=native_task_fragment(encoded,{left},later_schema);
@@ -1414,7 +1414,7 @@ void composite_set_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
-    NativeTaskSource left{1,"tuple-set-left",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
+    NativeTaskSource left{1,"tuple-set-left",{{7,"k",{},true},{9,"v",{StorageTypeId::Varchar},true}}};
     auto right=left;right.port=2;right.identity="tuple-set-right";
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
     for(bool except:{false,true})for(bool all:{false,true}) {
@@ -1454,14 +1454,14 @@ void composite_distinct_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     configure_native_planning_kernel(d::DBConfig::GetConfig(*owner.context));
-    NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
+    NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{StorageTypeId::Varchar},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for(bool ordered:{false,true})for(bool reverse:{false,true}) {
         const auto keys=std::string(reverse?"v,k":"k,v");
         auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT DISTINCT "+(ordered?"ON ("+keys+") ":"")+keys+
             (ordered?",CAST(k AS HUGEINT) wide":"")+" FROM "+native_source_function(1)+"()"));
         const auto fragment=ordered?serialize_native_ordered_distinct_fragment(owner,plan,true):serialize_native_composite_distinct_fragment(owner,plan);
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==(ordered?58u:57u) && native_task_validation_class(task)==(ordered?69u:68u) && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
@@ -1520,7 +1520,7 @@ void dedup_lineage_contracts() {
         NativeFragmentSource a{1,"dedup-wide-left",{"k","v"},{d::LogicalType::HUGEINT,d::LogicalType::BIGINT}};
         auto b=a;b.port=2;b.identity="dedup-wide-right";
         for(const auto &source:{a,b})register_native_fragment_source(wide,source);
-        NativeTaskSource wa{1,a.identity,{{7,"k",{TypeKind::Uuid},true},{9,"v",{},true}}};auto wb=wa;wb.port=2;wb.identity=b.identity;
+        NativeTaskSource wa{1,a.identity,{{7,"k",{StorageTypeId::Uuid},true},{9,"v",{},true}}};auto wb=wa;wb.port=2;wb.identity=b.identity;
         for(bool set:{false,true}) {
             auto graph=lemo::test::bind_fragment(wide,parse(wide,set?"SELECT k,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT k,v FROM "+native_source_function(2)+"()":
                 "SELECT DISTINCT k,v FROM "+native_source_function(1)+"()"));
@@ -1528,7 +1528,7 @@ void dedup_lineage_contracts() {
                 require(graph.root->children.size()==1,"wide Set fixture lost operation");auto child=std::move(graph.root->children.front());graph.root=std::move(child);
             }
             graph.types=graph.root->types;auto encoded=serialize_native_fragment(wide,graph);attach_native_dedup_lineage(encoded,graph);
-            auto storage=graph.types;for(auto &type:storage)type=native_boundary_storage_type(type);
+            auto storage=graph.types;for(auto &type:storage)type=native_boundary_vector_type(type);
             auto schema=native_intermediate_schema(storage);for(size_t i=0;i<schema.size();++i)schema[i].name=encoded.names[i];
             const auto task=native_task_fragment(encoded,set?std::vector<NativeTaskSource>{wa,wb}:std::vector<NativeTaskSource>{wa},schema);
             require(task.state_codec && task.partitioning.keys.size()==(set?2u:1u) && task.output_lineage.size()==2,
@@ -1551,7 +1551,7 @@ void window_lineage_contracts() {
             " OVER (PARTITION BY k"+(tuple?",v":"")+" ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) n FROM "+native_source_function(1)+"()"));
         auto fragment=tuple?serialize_native_composite_window_fragment(owner,plan):serialize_native_fragment(owner,plan);
         attach_native_window_lineage(fragment,plan);
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==61 && native_task_validation_class(task)==72 && task.output_lineage.size()==2 &&
@@ -1669,9 +1669,9 @@ void ordered_hash_window_contracts() {
             fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
             wrong=task;wrong.partitioning.keys.front().port=99;
             fails([&]{validate_native_task_fragment(wrong);},"native partition source");
-            wrong=task;wrong.output_schema.back().type={TypeKind::Varchar};
+            wrong=task;wrong.output_schema.back().type={StorageTypeId::Varchar};
             fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native I/O output schema mismatch");
-            wrong=task;wrong.sources[0].schema[0].type={TypeKind::Varchar};
+            wrong=task;wrong.sources[0].schema[0].type={StorageTypeId::Varchar};
             fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native I/O source schema mismatch");
             if(composite) {
                 wrong=task;std::swap(wrong.partitioning.keys.front(),wrong.partitioning.keys.back());
@@ -1795,7 +1795,7 @@ void composite_window_contracts() {
         "SELECT row_number() OVER (PARTITION BY k,k,v ORDER BY v DESC NULLS FIRST) AS n FROM "+native_source_function(1)+"()"}) {
         auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=serialize_native_composite_window_fragment(owner,plan);
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==55 && native_task_validation_class(task)==66 && task.partitioning.keys.size()>1,"Window tuple lost capability");
@@ -1822,7 +1822,7 @@ void composite_window_contracts() {
         }
         require(window,"fallback fixture lost Window");
         const auto fragment=serialize_native_fragment(owner,plan);
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto fallback=native_task_fragment(fragment,{source},schema);
         require(fallback.format_version!=55 && fallback.partitioning.scope==(all_unsupported?NativePartitionScope::Single:NativePartitionScope::HashWindow),
@@ -1835,13 +1835,13 @@ void codec_window_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
-    NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    NativeTaskSource source{1,"codec-window",{{7,"k",{StorageTypeId::BigInt},true},{9,"v",{StorageTypeId::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     d::Parser parser(*owner.context);
     parser.ParseQuery("SELECT SUM(v) OVER (PARTITION BY k ORDER BY v) AS total FROM "+native_source_function(1)+"()");
     auto plan=lemo::test::bind_fragment(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,plan);
-    Schema schema{{1,"total",{TypeKind::Uuid},true}};
+    StorageSchema schema{{1,"total",{StorageTypeId::Uuid},true}};
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==29 && task.state_codec && task.window &&
         task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
@@ -1876,7 +1876,7 @@ void composite_aggregate_lineage_contracts() {
         auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=mode==2?serialize_native_partial_groups_fragment(owner,plan):serialize_native_fragment(owner,plan);
         attach_native_aggregate_lineage(fragment,plan,true);
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==62 && native_task_validation_class(task)==73 && task.partitioning.keys.size()==2 &&
@@ -1897,9 +1897,9 @@ void composite_aggregate_lineage_contracts() {
         register_native_fragment_source(wide,typed);
         auto graph=lemo::test::bind_fragment(wide,parse(wide,"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v"));
         auto encoded=serialize_native_fragment(wide,graph);attach_native_aggregate_lineage(encoded,graph,true);
-        auto storage=graph.types;for(auto &type:storage)type=native_boundary_storage_type(type);
+        auto storage=graph.types;for(auto &type:storage)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(storage);for(size_t i=0;i<schema.size();++i)schema[i].name=encoded.names[i];
-        NativeTaskSource wire{1,"wide-group",{{7,"k",{TypeKind::Uuid},true},{9,"v",{},true}}};
+        NativeTaskSource wire{1,"wide-group",{{7,"k",{StorageTypeId::Uuid},true},{9,"v",{},true}}};
         const auto task=native_task_fragment(encoded,{wire},schema);
         require(task.state_codec && task.output_lineage.size()==2,"wide ordinary grouping tuple lost direct-key proof");
         (void)restore_native_task_plan(wide_receiver,task);
@@ -1921,7 +1921,7 @@ void aggregate_lineage_contracts() {
         auto fragment=serialize_native_fragment(owner,plan);attach_native_aggregate_lineage(fragment,plan);
         require(fragment.output_lineage.size()==1 && fragment.output_lineage.front().output==0 &&
             fragment.output_lineage.front().source.field==0,"aggregate proof included a computed aggregate output");
-        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_vector_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
         require(task.format_version==54 && native_task_validation_class(task)==65,"aggregate output proof capability missing");
@@ -1952,8 +1952,8 @@ void codec_lineage_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
-    NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
-        {9,"raw",{TypeKind::Uuid},true}}};
+    NativeTaskSource source{1,"codec-lineage",{{7,"k",{StorageTypeId::BigInt},true},
+        {9,"raw",{StorageTypeId::Uuid},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     auto plan=lemo::test::bind_fragment(owner,parse(owner,
         "SELECT k,k::HUGEINT AS payload FROM lemo_fragment_input_1()"));
@@ -1961,8 +1961,8 @@ void codec_lineage_contracts() {
     require(fragment.state_codec && fragment.output_lineage.size()==1 &&
         fragment.output_lineage.front().output==0 && fragment.output_lineage.front().source.field==0,
         "codec payload borrowed a direct field identity");
-    auto task=native_task_fragment(fragment,{source},{{11,"k",{TypeKind::BigInt},true},
-        {13,"payload",{TypeKind::Uuid},true}});
+    auto task=native_task_fragment(fragment,{source},{{11,"k",{StorageTypeId::BigInt},true},
+        {13,"payload",{StorageTypeId::Uuid},true}});
     require(task.format_version==28 && task.state_codec && native_task_validation_class(task)==38 &&
         task.output_lineage.front().source.field==7 && task.output_lineage.front().output==11,
         "codec lineage lost type/field/version identity");
@@ -2011,7 +2011,7 @@ void iceberg_field_id_contracts() {
     const auto directory=std::filesystem::temp_directory_path()/("lemo-schema-read-"+std::to_string(getpid()));
     std::filesystem::create_directories(directory);
     d::DuckDB database(nullptr),worker(nullptr);d::Connection owner(database),receiver(worker);
-    Schema schema{{7,"k",{TypeKind::BigInt},true},{12,"note",{TypeKind::Varchar},true}};
+    StorageSchema schema{{7,"k",{StorageTypeId::BigInt},true},{12,"note",{StorageTypeId::Varchar},true}};
     NativeTaskSource source{1,"iceberg-fixed",schema};register_native_fragment_source(owner,native_source_definition(source));
     auto graph=lemo::test::bind_fragment(owner,parse(owner,"SELECT k,note FROM lemo_fragment_input_1()"));
     auto native=serialize_native_fragment(owner,graph);auto output=native_intermediate_schema(graph.types);
@@ -2022,7 +2022,7 @@ void iceberg_field_id_contracts() {
     execute(receiver,"COPY (SELECT 'new'::VARCHAR physical_note,2::BIGINT physical_key) TO "+sql_string(fresh)+" (FORMAT PARQUET,FIELD_IDS {physical_note:12,physical_key:7})");
     execute(receiver,"COPY (SELECT 1::BIGINT k,'x'::VARCHAR note) TO "+sql_string(invalid)+" (FORMAT PARQUET)");
     execute(receiver,"COPY (SELECT 'wrong'::VARCHAR k) TO "+sql_string(wrong)+" (FORMAT PARQUET,FIELD_IDS {k:7})");
-    const auto run=[&](std::vector<std::string> files,Schema mapping,std::vector<std::optional<ParquetReadRange>> ranges={}) {
+    const auto run=[&](std::vector<std::string> files,StorageSchema mapping,std::vector<std::optional<ParquetReadRange>> ranges={}) {
         NativeFileInput input;input.port=1;input.locations=std::move(files);input.ranges=std::move(ranges);input.parquet_read_schema=std::move(mapping);
         auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(restore_native_task(receiver,fragment,{input})));
         auto rows=collect(*result);std::sort(rows.begin(),rows.end());return rows;
@@ -2059,7 +2059,7 @@ void parquet_timestamp_input_contracts() {
     require(mkdtemp(directory.data()) != nullptr, "cannot create Parquet time fixture directory");
     d::DuckDB database(nullptr), worker(nullptr);
     d::Connection owner(database), receiver(worker);
-    const Schema schema{{7, "ts", {TypeKind::Timestamp}, true}};
+    const StorageSchema schema{{7, "ts", {StorageTypeId::Timestamp}, true}};
     const NativeTaskSource source{1, "timestamp-fixed", schema};
     register_native_fragment_source(owner, native_source_definition(source));
     auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT ts FROM lemo_fragment_input_1()"));
@@ -2116,9 +2116,9 @@ void parquet_decimal_input_contracts() {
     execute(receiver, "COPY (SELECT 1.5::DOUBLE AS x) TO " + sql_string(approximate) + " (FORMAT PARQUET, FIELD_IDS {x:7})");
     execute(receiver, "COPY (SELECT " + sql_string(exact_value) + "::DECIMAL(38,2) AS x) TO " +
         sql_string(exact) + " (FORMAT PARQUET, FIELD_IDS {x:7})");
-    const auto read = [&](DataType type, std::vector<std::string> files, bool mapped, bool ranged = false) {
+    const auto read = [&](StorageType type, std::vector<std::string> files, bool mapped, bool ranged = false) {
         d::Connection owner(database), reader(worker);
-        const Schema schema{{7, "x", type, true}};
+        const StorageSchema schema{{7, "x", type, true}};
         const NativeTaskSource source{1, "decimal-fixed", schema};
         register_native_fragment_source(owner, native_source_definition(source));
         auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT x FROM lemo_fragment_input_1()"));
@@ -2137,10 +2137,10 @@ void parquet_decimal_input_contracts() {
     };
     const std::string diagnostic = "x: DECIMAL(39,2) exceeds the supported precision of 38";
     for (bool mapped : {false, true}) {
-        require(read({TypeKind::Double}, {approximate}, mapped) == Rows{{"1.5"}}, "declared DOUBLE changed");
-        require(read({TypeKind::Decimal, 38, 2}, {exact}, mapped) == Rows{{exact_value}}, "DECIMAL(38,2) changed");
-        fails([&] { (void)read({TypeKind::Double}, {approximate, wide_decimal}, mapped); }, diagnostic);
-        fails([&] { (void)read({TypeKind::Double}, {wide_decimal}, mapped, true); }, diagnostic);
+        require(read({StorageTypeId::Double}, {approximate}, mapped) == Rows{{"1.5"}}, "declared DOUBLE changed");
+        require(read({StorageTypeId::Decimal, 38, 2}, {exact}, mapped) == Rows{{exact_value}}, "DECIMAL(38,2) changed");
+        fails([&] { (void)read({StorageTypeId::Double}, {approximate, wide_decimal}, mapped); }, diagnostic);
+        fails([&] { (void)read({StorageTypeId::Double}, {wide_decimal}, mapped, true); }, diagnostic);
     }
     std::filesystem::remove_all(directory);
 }
@@ -2151,9 +2151,9 @@ void parquet_unsigned_input_contracts() {
     const auto signed_file = (fixtures / "int64_signed.parquet").string();
     const auto unsigned_file = (fixtures / "uint64_compatible.parquet").string();
     const auto modern_only = (fixtures / "uint64_modern_only.parquet").string();
-    const auto read = [&](TypeKind kind, std::vector<std::string> files, bool mapped, bool ranged = false) {
+    const auto read = [&](StorageTypeId kind, std::vector<std::string> files, bool mapped, bool ranged = false) {
         d::Connection owner(database), reader(worker);
-        const Schema schema{{7, "x", {kind}, true}};
+        const StorageSchema schema{{7, "x", {kind}, true}};
         const NativeTaskSource source{1, "unsigned-fixed", schema};
         register_native_fragment_source(owner, native_source_definition(source));
         auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT x FROM lemo_fragment_input_1()"));
@@ -2177,34 +2177,34 @@ void parquet_unsigned_input_contracts() {
     combined.insert(combined.end(), unsigned_rows.begin(), unsigned_rows.end());
     std::sort(combined.begin(), combined.end());
     for (bool mapped : {false, true}) {
-        require(read(TypeKind::BigInt, {signed_file}, mapped) ==
+        require(read(StorageTypeId::BigInt, {signed_file}, mapped) ==
             Rows{{"-1"}, {"-9223372036854775808"}, {"9223372036854775807"}}, "signed INT64 changed");
-        require(read(TypeKind::UBigInt, {unsigned_file, modern_only}, mapped) == combined,
+        require(read(StorageTypeId::UBigInt, {unsigned_file, modern_only}, mapped) == combined,
             "mixed UINT64 annotations changed the unsigned values");
-        require(read(TypeKind::UBigInt, {modern_only}, mapped, true) == Rows{{"9223372036854775807"}},
+        require(read(StorageTypeId::UBigInt, {modern_only}, mapped, true) == Rows{{"9223372036854775807"}},
             "ranged UINT64 input changed the unsigned values");
         const std::string diagnostic = mapped ? "Parquet field ID type mismatch" : "native file physical schema mismatch";
-        fails([&] { (void)read(TypeKind::BigInt, {signed_file, modern_only}, mapped); }, diagnostic);
-        fails([&] { (void)read(TypeKind::BigInt, {modern_only}, mapped, true); }, diagnostic);
+        fails([&] { (void)read(StorageTypeId::BigInt, {signed_file, modern_only}, mapped); }, diagnostic);
+        fails([&] { (void)read(StorageTypeId::BigInt, {modern_only}, mapped, true); }, diagnostic);
     }
     // Managed tables store narrow/unsigned domains in standard Iceberg types.
     // Field-ID mapping must recover the logical type using DuckDB native casts.
     const auto directory = std::filesystem::temp_directory_path() /
         ("lemo-managed-integers-" + std::to_string(getpid()));
     require(std::filesystem::create_directory(directory), "managed type fixture already exists");
-    struct Domain { TypeKind logical; DataType physical; const char *minimum; const char *maximum;
+    struct Domain { StorageTypeId logical; StorageType physical; const char *minimum; const char *maximum;
         const char *expected_minimum = nullptr; const char *expected_maximum = nullptr; };
     for (const auto &domain : {
-            Domain{TypeKind::TinyInt, {TypeKind::Integer}, "-128", "127"},
-            Domain{TypeKind::SmallInt, {TypeKind::Integer}, "-32768", "32767"},
-            Domain{TypeKind::UTinyInt, {TypeKind::Integer}, "0", "255"},
-            Domain{TypeKind::USmallInt, {TypeKind::Integer}, "0", "65535"},
-            Domain{TypeKind::UInteger, {TypeKind::BigInt}, "0", "4294967295"},
-            Domain{TypeKind::UBigInt, {TypeKind::Decimal, 20, 0}, "0", "18446744073709551615"},
-            Domain{TypeKind::Time, {TypeKind::BigInt}, "0", "86400000000", "00:00:00", "24:00:00"}}) {
+            Domain{StorageTypeId::TinyInt, {StorageTypeId::Integer}, "-128", "127"},
+            Domain{StorageTypeId::SmallInt, {StorageTypeId::Integer}, "-32768", "32767"},
+            Domain{StorageTypeId::UTinyInt, {StorageTypeId::Integer}, "0", "255"},
+            Domain{StorageTypeId::USmallInt, {StorageTypeId::Integer}, "0", "65535"},
+            Domain{StorageTypeId::UInteger, {StorageTypeId::BigInt}, "0", "4294967295"},
+            Domain{StorageTypeId::UBigInt, {StorageTypeId::Decimal, 20, 0}, "0", "18446744073709551615"},
+            Domain{StorageTypeId::Time, {StorageTypeId::BigInt}, "0", "86400000000", "00:00:00", "24:00:00"}}) {
         d::Connection planner(database), reader(worker);
-        const Schema logical{{7, "x", {domain.logical}, true}};
-        const Schema physical{{7, "x", domain.physical, true}};
+        const StorageSchema logical{{7, "x", {domain.logical}, true}};
+        const StorageSchema physical{{7, "x", domain.physical, true}};
         const NativeTaskSource source{1, "managed-integer", logical};
         register_native_fragment_source(planner, native_source_definition(source));
         auto graph = lemo::test::bind_fragment(planner, parse(planner, "SELECT x FROM lemo_fragment_input_1()"));
@@ -2227,7 +2227,7 @@ void parquet_unsigned_input_contracts() {
         std::sort(rows.begin(), rows.end());
         std::sort(expected.begin(), expected.end());
         require(rows == expected, "managed physical domain read lost boundary values or NULL");
-        if (domain.logical==TypeKind::Time) fails([&] {
+        if (domain.logical==StorageTypeId::Time) fails([&] {
             auto ordinary=reader.Query("SELECT CAST(86400000000::BIGINT AS TIME)");
             (void)collect(*ordinary);
         },"Unimplemented type for cast");
@@ -2245,8 +2245,8 @@ void map_join_execution_contracts() {
     // Freeze only the master's initial fixture tree. Worker optimizers keep
     // their defaults on a separate database, as in production.
     execute(owner,"SET disabled_optimizers='join_order,build_side_probe_side'");
-    const Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true},
-                        {3,"city",{TypeKind::Varchar},true}};
+    const StorageSchema schema{{1,"k",{StorageTypeId::BigInt},true},{2,"v",{StorageTypeId::BigInt},true},
+                        {3,"city",{StorageTypeId::Varchar},true}};
     std::vector<NativeTaskSource> sources;
     std::vector<NativeFileInput> inputs;
     std::vector<std::string> relations;
@@ -2359,11 +2359,11 @@ void pruned_map_filter_contracts() {
     d::DuckDB master(nullptr),worker(nullptr);
     d::Connection owner(master),receiver(worker);
     execute(owner,"SET disabled_optimizers='join_order,build_side_probe_side'");
-    Schema schema;
+    StorageSchema schema;
     std::string columns;
     for (unsigned i=0;i<16;++i) {
         const auto name="c"+std::to_string(i);
-        schema.push_back({i+1,name,{TypeKind::BigInt},true});
+        schema.push_back({i+1,name,{StorageTypeId::BigInt},true});
         if (!columns.empty()) columns+=",";
         columns+=(i==12?"i":"i%7")+std::string("::BIGINT ")+name;
     }
