@@ -386,6 +386,9 @@ struct MaterializedJoinInput {
         auto last = stats.upper_bound({domain.port, UINT32_MAX});
         return std::make_pair(first, last);
     }
+    uint64_t bucket_bytes(uint32_t bucket) const {
+        return source.statistics.port_partitions.at({domain.port, bucket}).stored_bytes;
+    }
     AdaptiveSourceBinding source_binding() const {
         return {domain.stage, source.generation, source.statistics.selected};
     }
@@ -520,50 +523,72 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
     trace.skew_reason="missing-bucket-statistics";
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
     std::map<Block, uint64_t> sizes;
-    std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
-    for(size_t side=0;side<2;++side) {
+    std::array<uint64_t, 2> thresholds;
+    for (size_t side = 0; side < inputs.size(); ++side) {
         const auto &binding = inputs[side];
-        for (const auto &block : binding.source.blocks)
-            if (block.output.port == binding.domain.port)
-                require(sizes.emplace(identity({binding.domain.stage, block.producer.task_id,
-                    block.output.partition, binding.domain.port}), block.output.bytes).second, "adaptive sources overlap");
         const auto [begin, end] = binding.bucket_statistics();
+        if (begin == end) return {};
+        std::vector<uint64_t> bytes;
         for (auto bucket = begin; bucket != end; ++bucket)
-            bucket_sizes[side].emplace(bucket->first.second, bucket->second.stored_bytes);
-        std::vector<uint64_t> all;for(const auto &v:bucket_sizes[side])all.push_back(v.second);
-        if(all.empty())return {};std::sort(all.begin(),all.end());
-        const auto middle=all.size()/2;const auto median=all.size()%2?all[middle]:all[middle-1]+(all[middle]-all[middle-1])/2;
-        const auto scaled=options.skew_factor && median>UINT64_MAX/options.skew_factor?UINT64_MAX:median*options.skew_factor;
-        thresholds[side]=std::max(options.target_bytes,scaled);
+            bytes.push_back(bucket->second.stored_bytes);
+        std::sort(bytes.begin(), bytes.end());
+        const auto middle = bytes.size() / 2;
+        const auto median = bytes.size() % 2 ? bytes[middle] :
+            bytes[middle - 1] + (bytes[middle] - bytes[middle - 1]) / 2;
+        const auto scaled = median > UINT64_MAX / options.skew_factor ? UINT64_MAX : median * options.skew_factor;
+        thresholds[side] = std::max(options.target_bytes, scaled);
+
+        // The selected manifests and full output layouts have already been
+        // checked. Only a hot bucket needs individual sizes to choose splits.
+        if (bytes.back() <= thresholds[side]) continue;
+        for (const auto &block : binding.source.blocks) {
+            const auto &file = block.output;
+            if (file.port != binding.domain.port || binding.bucket_bytes(file.partition) <= thresholds[side]) continue;
+            require(sizes.emplace(Block{binding.domain.stage, block.producer.task_id, file.port, file.partition},
+                                  file.bytes).second, "adaptive sources overlap");
+        }
     }
-    trace.skew_thresholds=std::array<uint64_t,2>{thresholds[0],thresholds[1]};
+    trace.skew_thresholds = thresholds;
     const bool map_blocks = adaptive_detail::needs_split_mapping(plan, sink);
     adaptive_detail::TaskReplacements mapping;
     updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;size_t input_count=0;
     for(const auto &old:sink.tasks) {
         trace.skew_reason="incompatible-shuffle-input";
-        std::vector<std::vector<PlanInput>> groups[2];std::optional<uint32_t> bucket;
+        std::vector<std::vector<PlanInput>> groups[2];
+        std::optional<uint32_t> bucket;
+        std::array<uint64_t, 2> bucket_bytes{};
         for(size_t side=0;side<2;++side) {
             const auto &binding = inputs[side];
             const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==binding.native_port;});
             if(port==old.input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
-            uint64_t current=0;PlanTask group;PlanInputPort group_port;
+            uint64_t current = 0;
+            PlanTask group;
+            PlanInputPort group_port;
             const auto append = [&](const ProducerPartition &ref) {
                 require(ref.stage_id == binding.domain.stage && ref.port == binding.domain.port,
                     "adaptive skew read differs from the selected Exchange");
-                const auto found = sizes.find(identity(ref));
-                if (found == sizes.end())
-                    require(binding.source.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
-                const auto size = found == sizes.end() ? 0 : found->second;
-                const bool hot=bucket_sizes[side].at(ref.partition)>thresholds[side];
-                if(hot && !group.inputs.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {
-                    groups[side].push_back(std::move(group.inputs));group.inputs.clear();group_port.inputs.clear();current=0;
+                // Every group flush is followed by an append, so only the
+                // first block of this input needs the original bucket total.
+                if (group.inputs.empty()) bucket_bytes[side] = binding.bucket_bytes(ref.partition);
+                if (bucket_bytes[side] > thresholds[side]) {
+                    const auto found = sizes.find(identity(ref));
+                    if (found == sizes.end())
+                        require(binding.source.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
+                    const auto size = found == sizes.end() ? 0 : found->second;
+                    if (!group.inputs.empty() && size > options.target_bytes - std::min(current, options.target_bytes)) {
+                        groups[side].push_back(std::move(group.inputs));
+                        group.inputs.clear();
+                        group_port.inputs.clear();
+                        current = 0;
+                    }
+                    current = add(current, size);
                 }
-                append_shared_plan_input(group,group_port,compact_block(ref, binding.domain));current=add(current,size);
+                append_shared_plan_input(group, group_port, compact_block(ref, binding.domain));
             };
             for(auto index:port->inputs) {
                 const auto &in=old.inputs.at(index);if(!in.producer)return {};
-                if(bucket && *bucket!=in.producer->partition)return {};bucket=in.producer->partition;
+                if (bucket && *bucket != in.producer->partition) return {};
+                bucket = in.producer->partition;
                 if(in.shuffle) {
                     if(in.shuffle->bucket_end!=*bucket+1)return {};
                     domains.for_each_block(in,append);
@@ -572,10 +597,9 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
             if(!group.inputs.empty())groups[side].push_back(std::move(group.inputs));
         }
         split|=groups[0].size()>1 || groups[1].size()>1;
-        const auto left_bytes=bucket_sizes[0].at(*bucket),right_bytes=bucket_sizes[1].at(*bucket);
         trace.skew_reason="replication-budget";
         const auto cost = adaptive_detail::split_replication_cost(
-            replication, left_bytes, right_bytes, groups[0].size(), groups[1].size());
+            replication, bucket_bytes[0], bucket_bytes[1], groups[0].size(), groups[1].size());
         trace.skew_extra_replication_bytes = cost.bytes;
         if (!cost.fits(options.replication_bytes)) return {};
         replication = *cost.bytes;

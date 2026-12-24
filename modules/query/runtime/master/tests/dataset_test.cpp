@@ -483,6 +483,204 @@ Materialization shuffle_materialization(const ExecutionPlanSnapshot &base, size_
     return source;
 }
 
+class PhysicalSkew : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    AdaptivePhysicalPlan context;
+    AdaptiveOptimizationOptions options;
+    AdaptiveDecisionDiagnostic trace;
+    std::shared_ptr<const ExecutionPlanSnapshot> base;
+    size_t encodes = 0;
+
+    void SetUp() override {
+        namespace p = lemo::physical;
+        plan = test::native_join_tasks({"a", "b"}, {"c", "d"}, 4);
+        base = make_plan_snapshot(plan, "skew");
+        const auto &sink = plan.stages.back();
+        auto &region = context.regions[sink.id];
+        region.original = *sink.native_fragment;
+        region.keys = region.original.partitioning.keys;
+        ASSERT_EQ(region.keys.size(), 2u);
+        region.ordinary_join = true;
+        auto &request = region.request.emplace();
+        request.kind = p::PhysicalNodeKind::HashPartitionedJoin;
+        const p::RegionRef predicate{p::SessionId(1), p::RegionId(1)};
+        const p::ComparisonSemantics comparison{"contract:BIGINT", "", false, false, {}};
+        const auto input = [&](uint32_t side) {
+            const p::ValueId value(side + 1);
+            p::InputPort port;
+            port.port = region.keys[side].port;
+            port.producer = {p::NodeId(side + 1), 0};
+            port.domain = p::ConsumptionDomain::CoPartitioned;
+            port.columns = {{value, "user_id", duckdb::LogicalType::BIGINT, true, p::ValueRole::Business, comparison}};
+            port.bindings = {{0, 0, value}};
+            return port;
+        };
+        const auto left = input(0), right = input(1);
+        request.node = {p::NodeId(3), {left, right}, {{0, p::DatasetId(3), left.columns}}, {predicate}, {}};
+        p::JoinSpec join;
+        join.predicate = predicate;
+        join.buckets = plan.partition_count;
+        join.hash = {"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {duckdb::LogicalType::BIGINT}, {comparison}};
+        join.keys.push_back({{left.producer, 0, left.columns.front().value},
+                             {right.producer, 0, right.columns.front().value}, p::EqualityMode::Ordinary});
+        request.selected_node = std::make_shared<p::HashPartitionedJoinNode>(request.node, join);
+        // Exercise physical planning and plan validation only. No Worker executes this fixture.
+        context.encode = [this](const p::FragmentRequest &replacement) {
+            ++encodes;
+            EXPECT_TRUE(replacement.partition_pairs);
+            auto fragment = *plan.stages.back().native_fragment;
+            fragment.partition_pairs = true;
+            fragment.format_version = 27;
+            return p::EncodedPhysicalFragment{fragment, {}, make_task_computation_base(fragment)};
+        };
+        options.broadcast = false;
+        options.target_bytes = 10;
+        options.skew_factor = 2;
+    }
+
+    void use_shared_reads(bool merge_first_two) {
+        auto &tasks = plan.stages.back().tasks;
+        if (merge_first_two) tasks.erase(tasks.begin() + 1);
+        for (auto &task : tasks) {
+            const auto end = merge_first_two && task.id == 0 ? 2u : task.id + 1;
+            task.inputs.clear();
+            for (auto &port : task.input_ports) {
+                port.inputs = {static_cast<uint32_t>(task.inputs.size())};
+                PlanInput input;
+                input.producer = ProducerPartition{port.exchange - 1, 0, task.id, 0};
+                input.shuffle = SharedShuffleRead{0, 2, end};
+                task.inputs.push_back(std::move(input));
+            }
+        }
+        base = make_plan_snapshot(plan, "shared-skew");
+    }
+
+    Materialization source(size_t side, std::array<uint64_t, 4> totals) const {
+        auto result = shuffle_materialization(*base, side);
+        for (auto &selected : result.blocks.producers) {
+            auto manifest = std::make_shared<ResultManifest>(*selected);
+            for (auto &file : manifest->outputs) {
+                const auto total = totals.at(file.partition);
+                file.bytes = manifest->identity.task_id ? total / 2 : total - total / 2;
+                result.statistics.port_partitions.at({file.port, file.partition}).stored_bytes = total;
+            }
+            selected = manifest;
+        }
+        return result;
+    }
+
+    std::optional<AdaptiveResultPlan> candidate(const Materialization &left, const Materialization &right) {
+        return replan_physical_stage(context, plan, plan.result_stage, left, right, options, nullptr, &trace);
+    }
+
+    static void expect_one_split(const ExecutionPlanSnapshot &snapshot, uint32_t split_side) {
+        const auto &tasks = snapshot.plan().stages.back().tasks;
+        ASSERT_EQ(tasks.size(), 5u);
+        for (uint32_t map = 0; map < 2; ++map) {
+            const auto &task = tasks.at(3 + map);
+            ASSERT_EQ(task.inputs.size(), 2u);
+            ASSERT_TRUE(task.inputs[0].shuffle && task.inputs[1].shuffle);
+            EXPECT_EQ(*task.inputs[split_side].shuffle, (SharedShuffleRead{map, map + 1, 4}));
+            EXPECT_EQ(*task.inputs[1 - split_side].shuffle, (SharedShuffleRead{0, 2, 4}));
+        }
+    }
+
+    void TearDown() override {
+        if (base) EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
+    }
+};
+
+TEST_F(PhysicalSkew, ExactMedianAndTargetThresholdsKeepOriginalTasks) {
+    // floor((6 + 9) / 2) * 2 = 14. The right side is bounded by the target.
+    EXPECT_FALSE(candidate(source(0, {4, 6, 9, 14}), source(1, {2, 4, 4, 10})));
+    ASSERT_TRUE(trace.skew_thresholds);
+    EXPECT_EQ(*trace.skew_thresholds, (std::array<uint64_t, 2>{14, 10}));
+    EXPECT_STREQ(trace.skew_reason, "no-splittable-bucket");
+    EXPECT_EQ(trace.skew_extra_replication_bytes, 0u);
+    EXPECT_EQ(encodes, 0u);
+}
+
+TEST_F(PhysicalSkew, MedianScalingSaturatesWithoutWrapping) {
+    const auto large = UINT64_MAX / 4;
+    options.skew_factor = 5;
+    EXPECT_FALSE(candidate(source(0, {large, large, large, large}), source(1, {2, 4, 4, 10})));
+    ASSERT_TRUE(trace.skew_thresholds);
+    EXPECT_EQ(trace.skew_thresholds->at(0), UINT64_MAX);
+    EXPECT_STREQ(trace.skew_reason, "no-splittable-bucket");
+    EXPECT_EQ(encodes, 0u);
+}
+
+TEST_F(PhysicalSkew, ColdSideStillRequiresCompleteOutputs) {
+    auto left = source(0, {4, 6, 9, 14});
+    auto missing = std::make_shared<ResultManifest>(*left.blocks.producers.front());
+    missing->outputs.pop_back();
+    left.blocks.producers.front() = missing;
+    try {
+        (void)candidate(left, source(1, {2, 4, 4, 10}));
+        FAIL() << "accepted a missing cold block";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string(error.what()).find("incomplete result ports/partitions"), std::string::npos);
+    }
+    EXPECT_EQ(encodes, 0u);
+}
+
+TEST_F(PhysicalSkew, ColdSharedReadAcrossBucketsKeepsIncompatibleReason) {
+    use_shared_reads(true);
+    EXPECT_FALSE(candidate(source(0, {4, 6, 9, 14}), source(1, {2, 4, 4, 10})));
+    EXPECT_STREQ(trace.skew_reason, "incompatible-shuffle-input");
+    EXPECT_FALSE(trace.skew_extra_replication_bytes);
+    EXPECT_EQ(encodes, 0u);
+}
+
+TEST_F(PhysicalSkew, SharedRightSplitChargesTheUnsplitLeftBucket) {
+    use_shared_reads(false);
+    const auto result = candidate(source(0, {4, 6, 9, 14}), source(1, {2, 4, 4, 11}));
+    ASSERT_TRUE(result && result->snapshot) << trace.skew_reason;
+    EXPECT_EQ(trace.skew_extra_replication_bytes, 14u);
+    EXPECT_EQ(encodes, 1u);
+    expect_one_split(*result->snapshot, 1);
+}
+
+TEST_F(PhysicalSkew, OneHotSideChargesOppositeBucketAtBudgetBoundary) {
+    const auto left = source(0, {4, 6, 9, 15});
+    const auto right = source(1, {2, 4, 4, 10});
+    options.replication_bytes = 9;
+    EXPECT_FALSE(candidate(left, right));
+    EXPECT_STREQ(trace.skew_reason, "replication-budget");
+    EXPECT_EQ(trace.skew_extra_replication_bytes, 10u);
+    EXPECT_EQ(encodes, 0u);
+
+    options.replication_bytes = 10;
+    const auto result = candidate(left, right);
+    ASSERT_TRUE(result && result->snapshot) << trace.skew_reason;
+    EXPECT_EQ(result->rule, AdaptiveRule::Skew);
+    EXPECT_EQ(trace.skew_extra_replication_bytes, 10u);
+    EXPECT_EQ(encodes, 1u);
+    expect_one_split(*result->snapshot, 0);
+}
+
+TEST_F(PhysicalSkew, TwoHotSidesKeepAllPairsAndOriginalBucketCosts) {
+    const auto result = candidate(source(0, {4, 6, 9, 15}), source(1, {2, 4, 4, 13}));
+    ASSERT_TRUE(result && result->snapshot) << trace.skew_reason;
+    EXPECT_EQ(trace.skew_extra_replication_bytes, 28u);
+    EXPECT_EQ(encodes, 1u);
+    const auto &tasks = result->snapshot->plan().stages.back().tasks;
+    ASSERT_EQ(tasks.size(), 7u);
+    for (uint32_t pair = 0; pair < 4; ++pair) {
+        const auto &task = tasks.at(3 + pair);
+        ASSERT_EQ(task.inputs.size(), 2u);
+        for (size_t side = 0; side < 2; ++side) {
+            const auto &input = task.inputs[side];
+            ASSERT_TRUE(input.producer && input.shuffle);
+            const auto map = side ? pair % 2 : pair / 2;
+            EXPECT_EQ(input.producer->stage_id, side);
+            EXPECT_EQ(input.producer->partition, 3u);
+            EXPECT_EQ(*input.shuffle, (SharedShuffleRead{map, map + 1, 4}));
+        }
+    }
+}
+
 class SharedCoalesceEvidence : public ::testing::Test {
 protected:
     ExecutionPlan plan;
