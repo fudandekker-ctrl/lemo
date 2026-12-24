@@ -50,7 +50,9 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 [合并任务组装](../../../modules/query/adaptive/native/src/shuffle_reads.cpp)按当前输入版本查找原任务。原生候选的统计和组装共用已验证快照的索引，独立传入值计划时共用一次建立的索引。显式来源边界按原 reducer 区间顺序生成任务。多阶段来源重放时，上游修订可能已经改变下游绑定，因此按当前待合并的任务建立索引，保留原任务直到后继重绑结束。重放保留计划中存活任务的顺序，各组成员仍按 reducer 顺序合并。
 
-Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
+Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。
+
+下游重绑只改写候选副本。每个受检输入槽位只属于一个端口，两条路径按端口顺序移动输入并重建槽位，显式块在端口内去重。原生候选核对生产 Exchange 身份，来源重放仅对已改变的生产域合并共享读取区间。两者遇到受影响的部分 Map 范围都放弃候选，保留当前计划。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
 大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。并行度来源、按组分配方式和分区大小策略见 [Master 的 AQE 修订合同](../master.md#aqe-的有效状态与修订边界)。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v25](../../reference/protocols/execution-plan.md#编码格式与兼容)。
 

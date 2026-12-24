@@ -418,6 +418,145 @@ TEST(Dataset, CoalesceGroupRejectsMissingMiddleBucketAndOverflowOnSparseTaskIds)
     EXPECT_THROW(measure(), std::runtime_error);
 }
 
+void check_coalesced_input_budget(uint32_t maps, uint32_t buckets, bool accepted) {
+    std::vector<std::filesystem::path> files;
+    for (uint32_t map = 0; map < maps; ++map) files.emplace_back("input-" + std::to_string(map));
+    auto plan = test::native_shuffle_tasks(files, buckets);
+    auto &sink = plan.stages.back();
+    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto before = proof;
+    const auto base = make_plan_snapshot_from_validation(plan, "budget", proof);
+    const SourceShuffleReadBoundaries request{sink.id, sink.shuffle_reads.front().id, {0, buckets}};
+    std::string reason;
+    const auto result = replay_source_shuffle_read_boundaries(base, {request}, proof, &reason);
+    ASSERT_TRUE(same_adaptive_plan(base->plan(), plan));
+    if (!accepted) {
+        EXPECT_FALSE(result);
+        EXPECT_EQ(reason, "source-read-input-budget");
+        EXPECT_EQ(proof, before);
+        return;
+    }
+    ASSERT_TRUE(result);
+    ASSERT_TRUE(execution_plan_matches_validation(result->plan(), proof));
+    const auto &tasks = result->plan().stages.back().tasks;
+    ASSERT_EQ(tasks.size(), 1u);
+    const auto &task = tasks.front();
+    ASSERT_EQ(task.inputs.size(), 10000u);
+    ASSERT_EQ(task.input_ports.size(), 1u);
+    ASSERT_EQ(task.input_ports.front().inputs.size(), 10000u);
+    for (uint32_t slot = 0; slot < 10000; ++slot) {
+        ASSERT_EQ(task.input_ports.front().inputs[slot], slot);
+        const auto &ref = task.inputs[slot].producer;
+        ASSERT_TRUE(ref);
+        ASSERT_EQ(ref->task_id, slot % maps);
+        ASSERT_EQ(ref->partition, slot / maps);
+    }
+}
+
+TEST(Dataset, CoalesceAcceptsExactlyTenThousandExplicitInputs) {
+    check_coalesced_input_budget(100, 100, true);
+}
+
+TEST(Dataset, CoalesceRejectsTenThousandAndOneInputsWithoutReplacingProof) {
+    check_coalesced_input_budget(73, 137, false);
+}
+
+enum class ConsumerRead { Explicit, Shared, Partial };
+
+void check_coalesced_consumer(ConsumerRead mode) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 2);
+    auto consumer = plan.stages.back();
+    auto &middle = plan.stages.back();
+    middle.exchanges = {{2, 0, ExchangeKind::Hash, 2, 1}};
+    for (auto &task : middle.tasks) task.output_ports = {{0, OutputLayout::Hash, 2, 0, 1}};
+    middle.shuffle_reads = analyze_physical_shuffle_reads(plan, middle).groups;
+    ASSERT_EQ(middle.shuffle_reads.size(), 1u);
+    const SourceShuffleReadBoundaries request{middle.id, middle.shuffle_reads.front().id, {0, 2}};
+    consumer.id = 2;
+    for (auto &task : consumer.tasks) {
+        auto &port = task.input_ports.front();
+        port.exchange = 2;
+        for (auto &input : task.inputs) input.producer->stage_id = 1;
+        if (mode == ConsumerRead::Shared) {
+            task.inputs.resize(1);
+            port.inputs = {0};
+            task.inputs[0].shuffle = SharedShuffleRead{0, 2, task.id + 1};
+        } else if (mode == ConsumerRead::Partial) {
+            for (uint32_t map = 0; map < 2; ++map)
+                task.inputs[map].shuffle = SharedShuffleRead{map, map + 1, task.id + 1};
+        }
+    }
+    plan.result_stage = consumer.id;
+    plan.stages.push_back(std::move(consumer));
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto before = proof;
+    const auto base = make_plan_snapshot_from_validation(plan, "rebind", proof);
+    Materialization source;
+    source.generation = 1;
+    std::vector<ResultManifest> manifests;
+    for (uint32_t map = 0; map < 2; ++map) {
+        ResultManifest manifest{{base->query(), 0, map, 0}, {}};
+        for (uint32_t bucket = 0; bucket < 2; ++bucket)
+            manifest.outputs.push_back({bucket, "/block-" + std::to_string(map) + "-" + std::to_string(bucket), 1, 10, 0});
+        source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+        manifests.push_back(std::move(manifest));
+    }
+    source.statistics = summarize_stage(plan, base->query(), base->sha256(), 0, manifests);
+    std::string native_reason, replay_reason;
+    const auto native = coalesce_shuffle_reads(base->plan(), 1, source, nullptr, 1024, &native_reason);
+    const auto replay = replay_source_shuffle_read_boundaries(base, {request}, proof, &replay_reason);
+    ASSERT_TRUE(same_adaptive_plan(base->plan(), plan));
+    if (mode == ConsumerRead::Partial) {
+        EXPECT_FALSE(native);
+        EXPECT_EQ(native_reason, "unproved-shared-map-subdomain-rebinding");
+        EXPECT_FALSE(replay);
+        EXPECT_EQ(replay_reason, "source-replay-needs-partial-map-consumer-lowering");
+        EXPECT_EQ(proof, before);
+        return;
+    }
+    ASSERT_TRUE(native) << native_reason;
+    ASSERT_TRUE(replay) << replay_reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    for (const auto *candidate : {&native->plan, &replay->plan()}) {
+        ASSERT_EQ(candidate->stages.at(1).tasks.size(), 1u);
+        const auto &tasks = candidate->stages.at(2).tasks;
+        ASSERT_EQ(tasks.size(), 2u);
+        for (uint32_t bucket = 0; bucket < 2; ++bucket) {
+            const auto &task = tasks[bucket];
+            ASSERT_EQ(task.inputs.size(), 1u);
+            ASSERT_EQ(task.input_ports.size(), 1u);
+            EXPECT_EQ(task.input_ports[0].inputs, std::vector<uint32_t>{0});
+            const auto &input = task.inputs.front();
+            ASSERT_TRUE(input.producer);
+            EXPECT_EQ(input.producer->stage_id, 1u);
+            EXPECT_EQ(input.producer->task_id, 0u);
+            EXPECT_EQ(input.producer->partition, bucket);
+            if (mode == ConsumerRead::Shared) {
+                ASSERT_TRUE(input.shuffle);
+                EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 1, bucket + 1}));
+            } else EXPECT_FALSE(input.shuffle);
+        }
+    }
+}
+
+TEST(Dataset, CoalesceDeduplicatesReboundExplicitMapsPerReducer) {
+    check_coalesced_consumer(ConsumerRead::Explicit);
+}
+
+TEST(Dataset, CoalesceRebindsCompleteSharedMapRanges) {
+    check_coalesced_consumer(ConsumerRead::Shared);
+}
+
+TEST(Dataset, CoalesceRefusesPartialMapRangesWithoutChangingTheBase) {
+    check_coalesced_consumer(ConsumerRead::Partial);
+}
+
 TEST(Dataset, CoalesceTargetsAndBoundaries) {
     constexpr uint64_t mib = 1024 * 1024;
     check(coalesce_group_parallelism({90,10},16) == std::vector<uint32_t>({14,2}));
