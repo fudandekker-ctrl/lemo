@@ -2149,6 +2149,7 @@ struct CoalescedDriverFacts {
     bool result_has_projected_local_probe=false;
     bool result_has_anti_broadcast=false;
     bool result_has_shuffled_hash=false;
+    std::optional<bool> result_hash_build_left;
     bool result_has_sort_merge=false;
     bool result_has_left_outer_build_left=false;
     bool result_has_right_outer_build_right=false;
@@ -2278,7 +2279,9 @@ public:
             return bool(access.cast<const e::joins::SortMergeJoinExec>(node));
         });
         facts_->result_has_shuffled_hash=record->stage()->plan()->exists([&](const auto &node) {
-            return bool(access.cast<const e::joins::ShuffledHashJoinExec>(node));
+            const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+            if (join) facts_->result_hash_build_left=join->build_side()==c::BuildLeft;
+            return bool(join);
         });
         facts_->result_has_left_outer_build_left=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
@@ -5459,7 +5462,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
+enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, SkewDirectionCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
 
 // Count logical input bytes on the installed plan, excluding retries and cache effects.
 // Each side has three maps with one nonempty block each, all for the same key.
@@ -5532,7 +5535,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         ShuffleReplanSelection selection=ShuffleReplanSelection::All) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
-    const bool compare_sides=selection==ShuffleReplanSelection::SkewSideCost;
+    const bool direction=selection==ShuffleReplanSelection::SkewDirectionCost;
+    const bool compare_sides=direction || selection==ShuffleReplanSelection::SkewSideCost;
     const bool cost=compare_sides || selection==ShuffleReplanSelection::SkewCost;
     constexpr size_t map_rows=256;
     if (cost) {
@@ -5570,7 +5574,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
             Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft,Scenario::DefaultFloor};
-    uint64_t left_bytes=0,right_bytes=0,threshold=0;
+    uint64_t original_left=0,original_right=0,threshold=0;
     if (compare_sides) {
         // Warm up with the unsplit plan first, then measure all six orders.
         scenarios={Scenario::Disabled,Scenario::SingleSide,Scenario::Installed};
@@ -5585,8 +5589,13 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         scenarios.push_back(pair%2?Scenario::Installed:Scenario::Disabled);
         scenarios.push_back(pair%2?Scenario::Disabled:Scenario::Installed);
     }
-    size_t trial=0;
-    for (const auto scenario : scenarios) {
+    // Pair the same mode on the same Workers. Reverse which orientation
+    // runs first every group, independently of the three-mode permutation.
+    const size_t orientations=direction?2:1;
+    for (size_t trial=0;trial<scenarios.size()*orientations;++trial) {
+        const auto ordinal=trial/orientations;
+        const auto scenario=scenarios[ordinal];
+        const bool swapped=direction && trial%2!=(ordinal/3)%2;
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
         const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
@@ -5599,14 +5608,14 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const bool dynamic_outer=dynamic_left || dynamic_right;
         const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_outer;
         const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_outer;
-        const auto &left_input=dynamic_left?outer_right:dynamic_right?outer_left:left;
-        const auto &right_input=dynamic_left?outer_left:dynamic_right?outer_right:right;
+        const auto &left_input=dynamic_left?outer_right:dynamic_right?outer_left:swapped?right:left;
+        const auto &right_input=dynamic_left?outer_left:dynamic_right?outer_right:swapped?left:right;
         const auto expected=dynamic_outer?
             "SELECT l.value,r.value FROM read_parquet("+sql_string((dynamic_left?outer_rhs:outer_lhs).string())+
                 ") l "+(dynamic_left?"LEFT":"RIGHT")+" JOIN read_parquet("+
                 sql_string((dynamic_left?outer_lhs:outer_rhs).string())+") r ON l.key=r.key":
-            "SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l "+
-                (skew_left_outer?"LEFT JOIN ":skew_right_outer?"RIGHT JOIN ":"JOIN ")+repeated_scan(rhs)+
+            "SELECT l.value,r.value FROM "+repeated_scan(swapped?rhs:lhs)+" l "+
+                (skew_left_outer?"LEFT JOIN ":skew_right_outer?"RIGHT JOIN ":"JOIN ")+repeated_scan(swapped?lhs:rhs)+
                 " r ON l.key=r.key"+(skew_outer?" AND l.value>r.value":"");
         const auto name="source-skew-join-"+std::to_string(int(scenario))+(cost?"-"+std::to_string(trial):"");
         auto facts=std::make_shared<CoalescedDriverFacts>();
@@ -5837,12 +5846,14 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             for (const auto &part:plan.stages) for (const auto &task:part.tasks)
                 check(selected.count({part.id,task.id})==1,"missing skew comparison task");
             check(selected.size()==6+stage->tasks.size(),"unexpected skew comparison attempts");
+            const auto &left_bytes=swapped?original_right:original_left;
+            const auto &right_bytes=swapped?original_left:original_right;
             const bool split_left=installed && (!single || left_bytes>right_bytes);
             const bool split_right=installed && (!single || right_bytes>left_bytes);
             const auto reads=check_skew_read_cost(plan,*stage,*facts,split_left,split_right,map_rows,map_rows);
             if (compare_sides && trial==0) {
-                left_bytes=reads.left_bytes;
-                right_bytes=reads.right_bytes;
+                original_left=reads.left_bytes;
+                original_right=reads.right_bytes;
                 const auto smaller=std::min(left_bytes,right_bytes),larger=std::max(left_bytes,right_bytes);
                 check(larger>smaller+1,"single-side comparison needs distinct hot bucket sizes");
                 threshold=smaller+(larger-smaller)/2;
@@ -5855,17 +5866,20 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             }
             std::ostringstream sample;
             log_worker_timings(sample,offsets,coordinator.query_id(),selected.size());
-            sample << (compare_sides?"AQE_SKEW_SIDE_COST":"AQE_SKEW_COST")
+            sample << (direction?"AQE_SKEW_DIRECTION_COST":compare_sides?"AQE_SKEW_SIDE_COST":"AQE_SKEW_COST")
                 << " query=" << coordinator.query_id() << " result=" << stage->id;
+            if (direction) {
+                check(facts->result_hash_build_left.has_value(),"missing submitted Shuffle Hash Join");
+                sample << " swapped=" << swapped << " build_left=" << *facts->result_hash_build_left;
+            }
             if (compare_sides) {
-                sample << " group=" << trial/3 << " position=" << trial%3
+                sample << " group=" << ordinal/3 << " position=" << ordinal%3
                     << " left=" << split_left << " right=" << split_right << " threshold=" << (single?threshold:1)
                     << " left_bytes=" << left_bytes << " right_bytes=" << right_bytes;
             } else sample << " pair=" << trial/2 << " position=" << trial%2 << " split=" << installed;
             sample << " unique_bytes=" << reads.unique_bytes << " read_bytes=" << reads.read_bytes
                 << " largest_bytes=" << reads.largest_bytes << " action_us=" << action_us;
             std::cerr << sample.str() << '\n';
-            ++trial;
             continue;
         }
         if (!installed) {
@@ -6771,6 +6785,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--skew-direction-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewDirectionCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--skew-side-cost") {

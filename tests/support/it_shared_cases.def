@@ -77,6 +77,7 @@ LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-pr
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_lifecycle, "--lifecycle")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_nested_shuffle_recovery, "--nested-shuffle-recovery")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_projected_broadcast_probe, "--projected-broadcast-probe")
+LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_skew_direction_cost, "--skew-direction-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_skew_side_cost, "--skew-side-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_skew_join_cost, "--skew-join-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_projected_skew_join, "--projected-skew-join")
