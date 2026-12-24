@@ -4485,9 +4485,9 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, MultiplicityCost, RejectBuild, CancelBuild, ProbeLoss };
 
-// Key 1 matches five build rows. Keep frequencies and projected values
+// Only key 1 matches the build. Keep frequencies and projected values
 // identical. The three nonmatching keys share the matching bucket or fill the other three.
 void write_matched_probe(DuckDBExecutor &oracle,const fs::path &file,bool dense,size_t rows) {
     check(rows>0 && rows%4==0,"matched probe needs four equal groups");
@@ -4547,10 +4547,11 @@ void log_scale_probe_reads(const ExecutionPlan &plan,const CoalescedDriverFacts 
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All,
-        size_t probe_rows=4096,bool descending=false) {
+        size_t probe_rows=4096,bool descending=false,size_t copies=5) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
-    const bool scale=selection==BroadcastReplanSelection::ScaleCost;
+    const bool multiplicity=selection==BroadcastReplanSelection::MultiplicityCost;
+    const bool scale=multiplicity || selection==BroadcastReplanSelection::ScaleCost;
     const bool matched=scale || selection==BroadcastReplanSelection::MatchedCost;
     if (matched) write_matched_probe(oracle,probe_file,true,probe_rows);
     else oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
@@ -5088,8 +5089,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
         if (matched) {
-            check(oracle.query("SELECT l.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key").rows==5*(probe_rows/4) &&
-                oracle.query(actual).rows==2*probe_rows,"matched probe lost duplicates or unmatched rows");
+            check(oracle.query("SELECT l.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key").rows==copies*(probe_rows/4) &&
+                oracle.query(actual).rows==(copies+3)*(probe_rows/4),"matched probe lost duplicates or unmatched rows");
         }
         if (outer)
             check(oracle.query("SELECT l.value FROM "+scan+" l WHERE NOT EXISTS "
@@ -5215,7 +5216,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         }
                         check(durations==selected.size(),"incomplete scale Worker timings");
                     }
-                    sample_log << "AQE_SCALE_COST rows=" << probe_rows
+                    if (multiplicity) sample_log << "AQE_MULTIPLICITY_COST copies=" << copies;
+                    else sample_log << "AQE_SCALE_COST";
+                    sample_log << " rows=" << probe_rows
                         << " order=" << (descending?"descending":"ascending");
                 } else sample_log << "AQE_MATCH_COST";
                 sample_log << " input=" << (dense?"dense":"sparse") << " rejections=" << facts->broadcast_rejections;
@@ -5833,6 +5836,30 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         }
         if (shuffle_selection!=ShuffleReplanSelection::All) {
             source_shuffle_join_replan(directory, workers, shuffle_selection);
+            return;
+        }
+        if (broadcast_selection==BroadcastReplanSelection::MultiplicityCost) {
+            // A is scanned twice and B contributes one match. Change only
+            // non-null keys in A, keeping the five-copy fixture as the midpoint.
+            for (bool descending:{false,true}) {
+                for (size_t level:{1U,5U,9U}) {
+                    const auto copies=descending?10-level:level;
+                    Directory sample(directory.path/((descending?"down-":"up-")+std::to_string(copies)));
+                    fs::create_directory(sample.path);
+                    const auto file=sample.path/"build.parquet";
+                    oracle.query("COPY (SELECT CASE WHEN i=0 THEN NULL WHEN i<="+std::to_string((copies-1)/2)+
+                        " THEN 1 ELSE 2 END::BIGINT AS key, CASE WHEN i=1 THEN 10 END::BIGINT AS value"
+                        " FROM range(5) t(i) ORDER BY i) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                    const auto build=discover_parquet_table({file,b,file});
+                    const auto scan="read_parquet(["+sql_string(file.string())+","+sql_string(b.string())+","+
+                        sql_string(file.string())+"])";
+                    check(oracle.query("SELECT 1 FROM "+scan).rows==14 &&
+                        oracle.query("SELECT 1 FROM "+scan+" WHERE key=1").rows==copies &&
+                        oracle.query("SELECT 1 FROM "+scan+" WHERE key=2").rows==10-copies,
+                        "unexpected build key multiplicities");
+                    source_broadcast_join_replan(sample,build,scan,workers,broadcast_selection,262144,descending,copies);
+                }
+            }
             return;
         }
         if (broadcast_selection==BroadcastReplanSelection::ScaleCost) {
@@ -6567,6 +6594,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-multiplicity-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::MultiplicityCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-scale-cost") {
