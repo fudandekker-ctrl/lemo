@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "../src/query/coalesce_groups.hpp"
 #include "../../../../../tests/schema_fixture.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/plan_task_fixture.hpp"
@@ -369,6 +370,52 @@ void native_range_contracts() {
     bad=plan;bad.stages[1].native_fragment->range.reset();bad.stages[1].native_fragment->format_version=2;rejects([&]{validate_plan(bad);});
     bad=plan;auto second_bag=evaluated;second_bag.id=5;second_bag.exchanges={{5,0,ExchangeKind::Gather,1,0}};bad.stages.insert(bad.stages.begin()+1,second_bag);
     for(auto &input:bad.stages[2].tasks[0].inputs)input.producer->stage_id=5;bad.stages[2].tasks[0].input_ports[0].exchange=5;rejects([&]{validate_plan(bad);});
+}
+
+TEST(Dataset, CoalesceGroupCountsEachSelectedBucketOnceAcrossMapsAndJoinSides) {
+    auto plan = test::native_join_tasks({"left-a", "left-b"}, {"right-a", "right-b"}, 3);
+    auto &join = plan.stages.back();
+    join.shuffle_reads = analyze_physical_shuffle_reads(plan, join).groups;
+    const auto snapshot = make_plan_snapshot(std::move(plan), "coalesce-join");
+    Materialization left, right;
+    left.statistics.port_partitions = {{{0, 0}, {1, 10}}, {{0, 1}, {0, 0}}, {{0, 2}, {1, 20}},
+        {{1, 0}, {1, UINT64_MAX}}};
+    right.statistics.port_partitions = {{{0, 0}, {1, 4}}, {{0, 1}, {1, 5}}, {{0, 2}, {1, 6}}};
+    std::vector<uint32_t> lookups;
+    const auto groups = detail::coalesce_group_bytes(*snapshot, snapshot->plan().stages.back(),
+        [&](uint32_t id) {
+            lookups.push_back(id);
+            return id == 0 ? &left : &right;
+        });
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.at({0, 1}), 45u);
+    EXPECT_EQ(lookups, (std::vector<uint32_t>{0, 1}));
+}
+
+TEST(Dataset, CoalesceGroupRejectsMissingMiddleBucketAndOverflowOnSparseTaskIds) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    auto &stage = plan.stages.back();
+    for (auto &task : stage.tasks) {
+        task.partition_id = task.id;
+        task.id = 101 - 7 * task.id;
+    }
+    stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
+    const auto snapshot = make_plan_snapshot(std::move(plan), "coalesce-sparse");
+    Materialization source;
+    auto &partitions = source.statistics.port_partitions;
+    partitions = {{{0, 0}, {1, UINT64_MAX}}, {{0, 2}, {0, 0}}};
+    const auto measure = [&] {
+        return detail::coalesce_group_bytes(*snapshot, snapshot->plan().stages.back(),
+            [&](uint32_t id) {
+                EXPECT_EQ(id, 0u);
+                return &source;
+            });
+    };
+    EXPECT_THROW(measure(), std::runtime_error);
+    partitions[{0, 1}] = {0, 0};
+    EXPECT_EQ(measure().at({0, UINT32_MAX}), UINT64_MAX);
+    partitions.at({0, 2}).stored_bytes = 1;
+    EXPECT_THROW(measure(), std::runtime_error);
 }
 
 TEST(Dataset, CoalesceTargetsAndBoundaries) {

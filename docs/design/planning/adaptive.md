@@ -50,6 +50,6 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
-大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标和 min(1MiB,target) 最小分区；尚不迁移 Spark defaultParallelism 分配策略。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v25](../../reference/protocols/execution-plan.md#编码格式与兼容)。
+大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。并行度来源、按组分配方式和分区大小策略见 [Master 的 AQE 修订合同](../master.md#aqe-的有效状态与修订边界)。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v25](../../reference/protocols/execution-plan.md#编码格式与兼容)。
 
 实际阅读 ReuseExchangeAndSubquerySuite 的重复 Join/CTE 引用、AdaptiveQueryExecSuite 的合并读取与 SPARK-42101 Union 独立合并断言，以及 Spark v4.0.1 CoalesceShufflePartitionsSuite 的聚合/Join 合并与最小并行度断言；上游测试未运行。EXPLAIN 的 `shuffle_read_group`/`shuffle_read_skipped` 说明初始合同/拒绝原因；AQE advisory 的 coalesce candidate reason 区分选中、没有缩减/缺少协同来源、输入预算及未证明的消费域。诊断不授权共享或替代当前物化证明。安装仍是既有串行流程，不新增原子回滚、master 重启接续或完整 Spark AQE 保证。
