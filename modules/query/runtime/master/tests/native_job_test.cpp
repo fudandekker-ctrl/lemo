@@ -90,7 +90,7 @@ struct State {
     size_t registrations = 0, failures = 0;
     std::vector<NativeResultPartitionReceipt> receipts;
     std::vector<NativeTablePartitionReceipt> table_receipts;
-    std::exception_ptr throw_on_success, failure;
+    std::exception_ptr throw_on_success, throw_on_failure, failure;
     int32_t throw_index = 0;
     size_t observer_created = 0, observer_destroyed = 0;
     bool terminal_order_valid = true;
@@ -120,30 +120,29 @@ public:
         const auto job = state_->job.lock();
         check(bool(job), "listener observes original registered source Job");
         const auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage);
-        if (value.type() == typeid(NativeTablePartitionReceipt)) {
-            const auto &receipt = std::any_cast<const NativeTablePartitionReceipt &>(value);
-            check(receipt.selected && receipt.selected->table_output && receipt.output_id == uint32_t(index) &&
-                job->finished.at(index),"table handoff must identify an accepted selected partition");
-            if (job->num_finished == job->num_partitions)
-                check(!result->active_job() && result->job_ids.empty(),"table Job cleanup precedes last callback");
-            state_->table_receipts.push_back(receipt);
-            if (state_->throw_on_success && index == state_->throw_index) std::rethrow_exception(state_->throw_on_success);
-            return;
-        }
-        const auto &receipt = std::any_cast<const NativeResultPartitionReceipt &>(value);
-        check(index >= 0 && receipt.output_id == uint32_t(index) && job->finished.at(index), "source outputId marked before callback");
+        check(index >= 0 && job->finished.at(index) && job->num_finished == index + 1,
+            "source outputId and count advance before callback");
         const bool last = job->num_finished == job->num_partitions;
         check(bool(result->active_job()) == !last, "source cleanup precedes final success callback only");
         if (last) {
             check(result->job_ids.empty(), "final source membership removed before last listener");
             for (const auto &parent : result->parents) check(parent->job_ids.empty(), "source parent membership removed before last listener");
         }
-        state_->receipts.push_back(receipt);
+        if (value.type() == typeid(NativeTablePartitionReceipt)) {
+            const auto &receipt = std::any_cast<const NativeTablePartitionReceipt &>(value);
+            check(receipt.selected && receipt.selected->table_output && receipt.output_id == uint32_t(index),
+                "table handoff must identify an accepted selected partition");
+            state_->table_receipts.push_back(receipt);
+        } else {
+            const auto &receipt = std::any_cast<const NativeResultPartitionReceipt &>(value);
+            check(receipt.output_id == uint32_t(index), "result receipt must match source outputId");
+            state_->receipts.push_back(receipt);
+        }
         if (state_->throw_on_success && index == state_->throw_index) std::rethrow_exception(state_->throw_on_success);
     }
     void job_failed(std::exception_ptr error) override {
         check(bool(error), "failure listener retains exact exception");
-        if (state_->receipts.empty()) {
+        if (state_->receipts.empty() && state_->table_receipts.empty()) {
             const auto job = state_->job.lock();
             check(job && job->final_stage->job_ids.empty() &&
                 !std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)->active_job(),
@@ -152,6 +151,7 @@ public:
         }
         state_->failure = error;
         ++state_->failures;
+        if (state_->throw_on_failure) std::rethrow_exception(state_->throw_on_failure);
     }
 private:
     std::shared_ptr<State> state_;
@@ -166,12 +166,17 @@ struct Fixture {
     std::unique_ptr<NativeJobExecution> owner;
     explicit Fixture(bool observe_result = true,
             std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false,
-            bool table_write = false, decltype(NativeJobCompilation::make_metrics_completion) metrics_factory = {}) {
+            bool table_write = false, decltype(NativeJobCompilation::make_metrics_completion) metrics_factory = {},
+            bool reverse_result_ids = false) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
             task.id = task.id ? 5 : 2;
             for (auto &input : task.inputs) if (input.producer) input.producer->task_id = input.producer->task_id ? 5 : 2;
+        }
+        if (reverse_result_ids) {
+            auto &tasks = plan.stages.back().tasks;
+            std::swap(tasks.at(0).id, tasks.at(1).id);
         }
         if(zero_result) {plan.stages.erase(plan.stages.begin());plan.stages.front().tasks.clear();}
         if(table_write)plan.stages.back().table_output=TableOutput{plan.result_port,stage_output_schema(plan.stages.back(),plan.result_port)};
@@ -224,8 +229,10 @@ struct Fixture {
         const auto job = owner->job();
         check(job && state->registrations == 1 && state->job.lock() == job, "one actual source Job registered");
         check(job->num_partitions == 2 && job->finished == std::vector<bool>({false, false}), "source Job owns dense output domain");
-        check(job->final_stage->native_input()->domain()->partitions()[0].task_id == 2 &&
-            job->final_stage->native_input()->domain()->partitions()[1].task_id == 5, "sparse Task identity retained independently of outputId");
+        const auto &parts = job->final_stage->native_input()->domain()->partitions();
+        const auto &tasks = plan.stages.back().tasks;
+        check(parts.at(0).task_id == tasks.at(0).id && parts.at(1).task_id == tasks.at(1).id,
+            "sparse Task identity retained independently of outputId");
         return job;
     }
     std::shared_ptr<const Materialization> complete(uint64_t round = 1) {
@@ -1217,6 +1224,62 @@ TEST(NativeJob, ZeroResultJob) {
 
 TEST(NativeJob, SuccessAndSelection) {
     success_and_selection();
+}
+
+TEST(NativeJob, ResultReceiptsFollowPlanOrderForUnsortedTaskIds) {
+    Fixture f(true, {}, false, false, {}, /*reverse_result_ids=*/true);
+    const auto job = f.begin();
+    const auto current = f.complete();
+    ASSERT_EQ(current->statistics.selected.size(), 2u);
+    EXPECT_EQ(current->statistics.selected[0].task_id, 2u);
+    EXPECT_EQ(current->statistics.selected[1].task_id, 5u);
+    f.owner->prepare_result(f.snapshot, current);
+    f.owner->published(fingerprint_bytes("reordered"), false);
+    ASSERT_FALSE(f.owner->action_failure());
+    ASSERT_EQ(f.state->receipts.size(), 2u);
+    EXPECT_EQ(f.state->receipts[0].output_id, 0u);
+    EXPECT_EQ(f.state->receipts[0].selected->identity.task_id, 5u);
+    EXPECT_EQ(f.state->receipts[1].output_id, 1u);
+    EXPECT_EQ(f.state->receipts[1].selected->identity.task_id, 2u);
+    EXPECT_EQ(job->num_finished, 2);
+    EXPECT_TRUE(f.state->terminal_order_valid);
+}
+
+TEST(NativeJob, FailureListenerCannotReplaceFirstErrorOrInterruptCompletion) {
+    for (bool table : {false, true}) {
+        SCOPED_TRACE(table);
+        Fixture f(!table, {}, false, table);
+        const auto job = f.begin();
+        const auto current = f.complete();
+        const auto first = std::make_exception_ptr(std::runtime_error("partition callback"));
+        const auto second = std::make_exception_ptr(std::runtime_error("failure callback"));
+        f.state->throw_on_success = first;
+        f.state->throw_on_failure = second;
+        std::vector<std::exception_ptr> errors;
+        f.compilation->action_failed = [&](auto error) { errors.push_back(error); };
+        if (table) {
+            f.owner->prepare_table_result(f.snapshot);
+            f.owner->table_handed_off();
+        } else {
+            f.owner->prepare_result(f.snapshot, current);
+            f.owner->published(fingerprint_bytes("durable"), true);
+        }
+        f.owner->close(first);
+        EXPECT_EQ(errors, (std::vector<std::exception_ptr>{first, second}));
+        EXPECT_EQ(f.owner->action_failure(), first);
+        EXPECT_EQ(f.state->failure, first);
+        EXPECT_EQ(f.state->failures, 1u);
+        EXPECT_EQ(job->num_finished, 2);
+        EXPECT_TRUE(job->final_stage->job_ids.empty());
+        EXPECT_EQ(f.state->receipts.size(), table ? 0u : 2u);
+        EXPECT_EQ(f.state->table_receipts.size(), table ? 2u : 0u);
+        ASSERT_EQ(f.state->terminals.size(), table ? 0u : 1u);
+        if (!table) {
+            EXPECT_TRUE(f.state->terminal_order_valid);
+            EXPECT_TRUE(f.state->terminals.front().first);
+            EXPECT_EQ(f.state->terminals.front().second, first);
+        }
+    }
 }
 
 TEST(NativeJob, ExchangePreparationHandoff) {

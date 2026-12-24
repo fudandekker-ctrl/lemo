@@ -113,6 +113,8 @@ Native Job 的登记由 master 的 NativeJobExecution 统一处理。每个活�
 
 ### Native 表 action 的完成边界
 
+查询发布和表写入交接分别校验成功条件，再由 NativeJobExecution 统一按计划中的任务顺序标记分区完成。查询物化清单及统计均按任务 ID 排序，准备回执时优先核对同一位置，顺序不同时按 ID 二分定位，并与输出跟踪器核对完整 Attempt 身份。最后一个分区回调前解除登记，空结果直接解除登记。分区回调抛错时将原异常交给失败监听器，后续回调仍继续执行，保留首个 action 错误。查询结果观察者在全部分区回调结束后收到发布回执和错误。
+
 写入输入的 native Job 复用上述 Stage provenance、当前执行定义、选中 Attempt 与退出围栏；表输出绑定后重新验证定义，保持原 Stage/Task 域，不以新建 Job 或重算替代表写入交接。NativeJobCompilation 的 action 明确区分 Result 与 TableWrite，执行器核对 action 与末端输出合同一致。
 
 表 action 只在 Coordinator 的完整选中集合交接赢得取消围栏后完成，并传 NativeTablePartitionReceipt（dense outputId、原选中 Manifest、当前执行定义及实际 Stage round）。不接受普通查询结果摘要作为表 action 的成功依据；不安装查询结果 observer。零分区写入由原 Coalesce(1) 提供真实空 writer 分区，不改普通读取域；空输出也沿同一 Job 退出顺序，最后 listener 前解除登记，所有回调仍在原 scheduler detach 后清理。表提交、Unknown 及恢复继续归[Catalog/TM](../design/managed-tables.md#与前端计算的交接)。

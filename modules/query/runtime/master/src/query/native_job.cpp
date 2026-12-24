@@ -322,6 +322,13 @@ struct NativeJobExecution::Impl {
     const NativeCompiledStage &result_for_preparation(
         const std::shared_ptr<const ExecutionPlanSnapshot> &, NativeJobCompilation::Action) const;
 
+    uint64_t completed_result_round(const char *error) const {
+        const auto &stage = result_job->final_stage;
+        require(stage->native_round() && stage->latest_info()->completion_time &&
+            !stage->latest_info()->failure_reason, error);
+        return *stage->native_round();
+    }
+
     void event(const char *name) noexcept {
         capture_log([&] {log.append(LogRecord("master", "native_job", "INFO", name)
             .field("query_id", initial->query()));});
@@ -420,6 +427,33 @@ struct NativeJobExecution::Impl {
         if (auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)) result->remove_active_job();
         else if (auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage)) map->remove_active_job(job);
         jobs.erase(entry);
+    }
+
+    // The coordinator has already published the result or handed off the table
+    // selection. Fence reentry before notifying any listener, including on error.
+    template <class MakeReceipt>
+    void complete_partitions(const char *event_name, MakeReceipt make_receipt) noexcept {
+        publication = true;
+        const auto job = result_job;
+        auto results = std::move(prepared_results);
+        const auto finish_job = [&] {
+            unlink(job);
+            event(event_name);
+        };
+        if (results.empty()) finish_job();
+        for (size_t i = 0; i < results.size(); ++i) {
+            // Spark ResultTask marks outputId, then cleans up before the last callback.
+            job->finished[i] = true;
+            if (++job->num_finished == job->num_partitions) finish_job();
+            try {
+                job->listener->task_succeeded(count(i), make_receipt(uint32_t(i), results[i]));
+            } catch (...) {
+                auto error = std::current_exception();
+                action_failed(error);
+                try { job->listener->job_failed(error); }
+                catch (...) { action_failed(std::current_exception()); }
+            }
+        }
     }
 };
 
@@ -747,9 +781,7 @@ const NativeCompiledStage &NativeJobExecution::Impl::result_for_preparation(
     outputs->require_active();
     const auto &definition = *index->definitions.at(index->job->result_stage);
     domains.at(definition.execution_stage)->matches(*snapshot);
-    const auto source = stages.at(definition.id);
-    require(source->native_round() && source->latest_info()->completion_time &&
-        !source->latest_info()->failure_reason, "native Result Stage has no accepted completed round");
+    completed_result_round("native Result Stage has no accepted completed round");
     return definition;
 }
 void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
@@ -763,24 +795,31 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
         "native Job result is not the current original materialization");
     if (lemo_query_trace_enabled()) trace_single_hash_output(snapshot->plan(), *impl_->index->job, *impl_->outputs);
     const auto &tasks = stage_definition(*snapshot, definition.execution_stage).tasks;
-    require(tasks.size() == materialization->blocks.producers.size() &&
-        tasks.size() == materialization->statistics.selected.size(), "native Job result selection incomplete");
-    std::map<uint32_t, std::shared_ptr<const ResultManifest>> by_task;
-    for (const auto &selected : materialization->blocks.producers) {
-        require(selected && selected->identity.query_id == snapshot->query() &&
-            selected->identity.stage_id == definition.execution_stage &&
-            !selected->table_output &&
-            by_task.emplace(selected->identity.task_id, selected).second, "native Job invalid selected result");
-        const auto current = impl_->outputs->find(definition.execution_stage, selected->identity.task_id);
-        require(current && current->local.identity == selected->identity &&
-            std::find(materialization->statistics.selected.begin(), materialization->statistics.selected.end(), selected->identity) !=
-                materialization->statistics.selected.end(), "native Job selected Attempt is no longer current");
-    }
+    const auto &producers = materialization->blocks.producers;
+    const auto &attempts = materialization->statistics.selected;
+    require(tasks.size() == producers.size() && tasks.size() == attempts.size(),
+        "native Job result selection incomplete");
+    // MaterializationState and its statistics both sort by unique Task ID.
+    // Output IDs follow plan order, which may differ even for a frozen Stage.
     std::vector<std::shared_ptr<const ResultManifest>> ordered;
-    for (const auto &task : tasks) {
-        const auto found = by_task.find(task.id);
-        require(found != by_task.end(), "native Job missing dense result output");
-        ordered.push_back(found->second);
+    ordered.reserve(tasks.size());
+    for (size_t i = 0; i < tasks.size(); ++i) {
+        const auto id = tasks[i].id;
+        size_t position = i;
+        if (attempts[i].task_id != id) {
+            const auto found = std::lower_bound(attempts.begin(), attempts.end(), id,
+                [](const TaskIdentity &attempt, uint32_t task) { return attempt.task_id < task; });
+            require(found != attempts.end() && found->task_id == id, "native Job missing dense result output");
+            position = size_t(found - attempts.begin());
+        }
+        const auto &selected = producers[position];
+        require(selected && selected->identity.query_id == snapshot->query() &&
+            selected->identity.stage_id == definition.execution_stage && selected->identity.task_id == id &&
+            !selected->table_output, "native Job invalid selected result");
+        const auto current = impl_->outputs->find(definition.execution_stage, id);
+        require(current && current->local.identity == selected->identity && attempts[position] == selected->identity,
+            "native Job selected Attempt is no longer current");
+        ordered.push_back(selected);
     }
     impl_->prepared_results.swap(ordered);
     impl_->prepared = std::move(materialization);
@@ -813,34 +852,12 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
             impl_->result_job && impl_->prepared && impl_->prepared_definition && receipt.sha256.size() == 64 &&
             receipt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
             "native Job publication missing prepared receipt");
-        const auto source = impl_->result_job->final_stage;
-        require(source->native_round() && source->latest_info()->completion_time &&
-            !source->latest_info()->failure_reason, "native Job publication missing completed source round");
-        round = *source->native_round();
+        round = impl_->completed_result_round("native Job publication missing completed source round");
     } catch (...) { impl_->action_failed(std::current_exception()); return; }
-    impl_->publication = true;
-    const auto job = impl_->result_job;
-    auto results = std::move(impl_->prepared_results);
     auto definition = std::move(impl_->prepared_definition);
-    // Spark ResultTask success: record outputId, and on the last output clean
-    // registration/emit JobEnd before invoking that final listener callback.
-    if (results.empty()) {
-        impl_->unlink(job); impl_->event("native_job_succeeded");
-    }
-    for (size_t i = 0; i < results.size(); ++i) {
-        job->finished[i] = true; ++job->num_finished;
-        if (job->num_finished == job->num_partitions) {
-            impl_->unlink(job); impl_->event("native_job_succeeded");
-        }
-        try {
-            job->listener->task_succeeded(count(i), NativeResultPartitionReceipt{
-                uint32_t(i), results[i], definition, round, receipt, remote});
-        } catch (...) {
-            auto error = std::current_exception(); impl_->action_failed(error);
-            try { job->listener->job_failed(error); }
-            catch (...) { impl_->action_failed(std::current_exception()); }
-        }
-    }
+    impl_->complete_partitions("native_job_succeeded", [&](uint32_t id, const auto &selected) {
+        return NativeResultPartitionReceipt{id, selected, definition, round, receipt, remote};
+    });
     // The final listener can still fail after JobEnd. Observe only after every
     // original callback attempt, outside scheduler locks and after publication.
     if (!impl_->result_observer || impl_->action_notified) return;
@@ -861,32 +878,14 @@ void NativeJobExecution::table_handed_off() noexcept {
         require(impl_->index->job->action == NativeJobCompilation::Action::TableWrite &&
             impl_->result_job && impl_->prepared_definition && !impl_->result_observer,
             "native table Job handoff missing its prepared selection");
-        const auto source = impl_->result_job->final_stage;
-        require(source->native_round() && source->latest_info()->completion_time &&
-            !source->latest_info()->failure_reason,"native table Job handoff missing completed source round");
-        round = *source->native_round();
+        round = impl_->completed_result_round("native table Job handoff missing completed source round");
     } catch (...) { impl_->action_failed(std::current_exception()); return; }
     // Only the computation action is complete. The caller still has to commit
     // this exact selected set through the original table transaction owner.
-    impl_->publication = true;
-    const auto job = impl_->result_job;
-    auto results = std::move(impl_->prepared_results);
-    auto definition = std::move(impl_->prepared_definition);
-    if (results.empty()) { impl_->unlink(job); impl_->event("native_table_job_handed_off"); }
-    for (size_t i = 0; i < results.size(); ++i) {
-        job->finished[i] = true; ++job->num_finished;
-        if (job->num_finished == job->num_partitions) {
-            impl_->unlink(job); impl_->event("native_table_job_handed_off");
-        }
-        try {
-            job->listener->task_succeeded(count(i),NativeTablePartitionReceipt{
-                uint32_t(i),results[i],definition,round});
-        } catch (...) {
-            auto error = std::current_exception(); impl_->action_failed(error);
-            try { job->listener->job_failed(error); }
-            catch (...) { impl_->action_failed(std::current_exception()); }
-        }
-    }
+    const auto definition = std::move(impl_->prepared_definition);
+    impl_->complete_partitions("native_table_job_handed_off", [&](uint32_t id, const auto &selected) {
+        return NativeTablePartitionReceipt{id, selected, definition, round};
+    });
     impl_->prepared.reset();
 }
 void NativeJobExecution::close(std::exception_ptr error) noexcept {
