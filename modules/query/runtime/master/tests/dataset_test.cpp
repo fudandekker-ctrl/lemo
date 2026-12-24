@@ -4,6 +4,7 @@
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/plan_task_fixture.hpp"
 #include "lemo/adaptive/native_planning.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/master/materialization.hpp"
@@ -465,7 +466,7 @@ TEST(Dataset, CoalesceRejectsTenThousandAndOneInputsWithoutReplacingProof) {
     check_coalesced_input_budget(73, 137, false);
 }
 
-Materialization shuffle_materialization(const ExecutionPlanSnapshot &base, size_t stage_index = 0) {
+Materialization shuffle_materialization(const ExecutionPlanSnapshot &base, size_t stage_index = 0, uint64_t bytes = 10) {
     Materialization source;
     source.generation = 1;
     std::vector<ResultManifest> manifests;
@@ -474,12 +475,173 @@ Materialization shuffle_materialization(const ExecutionPlanSnapshot &base, size_
         const auto map = task.id;
         ResultManifest manifest{{base.query(), stage.id, map, 0}, {}};
         for (uint32_t bucket = 0; bucket < base.plan().partition_count; ++bucket)
-            manifest.outputs.push_back({bucket, "/block-" + std::to_string(map) + "-" + std::to_string(bucket), 1, 10, 0});
+            manifest.outputs.push_back({bucket, "/block-" + std::to_string(map) + "-" + std::to_string(bucket), 1, bytes, 0});
         source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
         manifests.push_back(std::move(manifest));
     }
     source.statistics = summarize_stage(base.plan(), base.query(), base.sha256(), stage.id, manifests);
     return source;
+}
+
+class SharedCoalesceEvidence : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    std::shared_ptr<const ExecutionPlanSnapshot> base;
+    Materialization source;
+
+    void SetUp() override {
+        plan = test::native_shuffle_tasks({"a", "b"}, 3);
+        auto &sink = plan.stages.back();
+        for (auto &task : sink.tasks) {
+            task.inputs.resize(1);
+            task.input_ports.front().inputs = {0};
+            task.inputs.front().shuffle = SharedShuffleRead{0, 2, task.id + 1};
+        }
+        sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+        ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+        base = make_plan_snapshot(plan, "shared");
+        source = shuffle_materialization(*base);
+    }
+
+    void expect_rejection(const Materialization &invalid, const char *message,
+                          const Materialization *secondary = nullptr) {
+        try {
+            (void)coalesce_shuffle_reads(plan, 1, invalid, secondary, 40, nullptr, nullptr, 1, 1);
+            FAIL() << "accepted invalid materialization";
+        } catch (const std::runtime_error &error) {
+            EXPECT_NE(std::string(error.what()).find(message), std::string::npos) << error.what();
+        }
+        EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
+        const auto retry = coalesce_shuffle_reads(plan, 1, source, nullptr, 40, nullptr, nullptr, 1, 1);
+        ASSERT_TRUE(retry);
+        EXPECT_EQ(retry->task_groups, (std::vector<std::vector<uint32_t>>{{0, 1}, {2}}));
+    }
+};
+
+TEST_F(SharedCoalesceEvidence, DuplicateBlockRetainsItsDiagnostic) {
+    auto invalid = source;
+    auto manifest = std::make_shared<ResultManifest>(*invalid.blocks.producers.back());
+    manifest->outputs[2].partition = 1;
+    invalid.blocks.producers.back() = manifest;
+    expect_rejection(invalid, "duplicate adaptive block");
+}
+
+TEST_F(SharedCoalesceEvidence, ForeignBlockRetainsItsDiagnostic) {
+    auto invalid = source;
+    auto manifest = std::make_shared<ResultManifest>(*invalid.blocks.producers.back());
+    manifest->identity.stage_id = 1;
+    invalid.blocks.producers.back() = manifest;
+    expect_rejection(invalid, "foreign adaptive block");
+}
+
+TEST_F(SharedCoalesceEvidence, MissingBlockNeedsEmptyBucketProof) {
+    auto invalid = source;
+    auto manifest = std::make_shared<ResultManifest>(*invalid.blocks.producers.back());
+    manifest->outputs.pop_back();
+    invalid.blocks.producers.back() = manifest;
+    expect_rejection(invalid, "incomplete result ports/partitions");
+}
+
+TEST_F(SharedCoalesceEvidence, StaleBucketTotalsCannotDriveCoalescing) {
+    auto invalid = source;
+    ++invalid.statistics.port_partitions.at({0, 1}).stored_bytes;
+    expect_rejection(invalid, "adaptive statistics differ from complete selected blocks");
+}
+
+TEST_F(SharedCoalesceEvidence, DuplicateSourceCannotReplacePrimary) {
+    expect_rejection(source, "duplicate/foreign adaptive source", &source);
+}
+
+TEST_F(SharedCoalesceEvidence, UnknownStageRetainsSourceDiagnostic) {
+    auto invalid = source;
+    invalid.statistics.stage_id = 99;
+    expect_rejection(invalid, "duplicate/foreign adaptive source");
+}
+
+TEST(Dataset, ByteCoalesceIsolatesExplicitBytesAtIdenticalJoinCoordinates) {
+    auto plan = test::native_join_tasks({"a"}, {"b"}, 3);
+    auto &sink = plan.stages.back();
+    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+    const auto base = make_plan_snapshot(plan, "paired");
+    const auto left = shuffle_materialization(*base, 0, 10);
+    const auto right = shuffle_materialization(*base, 1, 30);
+    const auto result = coalesce_shuffle_reads(plan, 2, left, &right, 80, nullptr, nullptr, 1, 1);
+    ASSERT_TRUE(result);
+    // Each bucket costs 40. Using either side twice would fit all three or only one.
+    EXPECT_EQ(result->task_groups, (std::vector<std::vector<uint32_t>>{{0, 1}, {2}}));
+    EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
+}
+
+TEST(Dataset, ByteCoalesceCountsSharedAndExplicitJoinSidesSeparately) {
+    auto plan = test::native_join_tasks({"a", "b"}, {"c"}, 3);
+    auto &sink = plan.stages.back();
+    for (auto &task : sink.tasks) {
+        // The left port covers both maps in one read. The right keeps its
+        // explicit block, including the same task, port and bucket coordinates.
+        ASSERT_EQ(task.inputs.size(), 3u);
+        ASSERT_EQ(task.inputs.at(0).producer.value().stage_id, 0u);
+        ASSERT_EQ(task.inputs.at(2).producer.value().stage_id, 1u);
+        task.inputs.erase(task.inputs.begin() + 1);
+        for (auto &port : task.input_ports) {
+            if (port.exchange == 1) port.inputs = {0};
+            else port.inputs = {1};
+        }
+        task.inputs[0].shuffle = SharedShuffleRead{0, 2, task.id + 1};
+    }
+    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+    const auto base = make_plan_snapshot(plan, "mixed");
+    const auto left = shuffle_materialization(*base);
+    const auto right = shuffle_materialization(*base, 1);
+    const auto result = coalesce_shuffle_reads(plan, 2, left, &right, 60, nullptr, nullptr, 1, 1);
+    ASSERT_TRUE(result);
+    // 20 + 10 bytes per bucket, so only the first two fit together.
+    EXPECT_EQ(result->task_groups, (std::vector<std::vector<uint32_t>>{{0, 1}, {2}}));
+    EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
+}
+
+TEST(Dataset, ByteCoalesceCountsCompactEmptyBucketsInPartialMapReads) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    auto &sink = plan.stages.back();
+    for (auto &task : sink.tasks) {
+        for (uint32_t map = 0; map < 2; ++map)
+            task.inputs[map].shuffle = SharedShuffleRead{map, map + 1, task.id + 1};
+    }
+    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+    const auto base = make_plan_snapshot(plan, "partial");
+    OutputTracker tracker(plan, base->query(), base->sha256());
+    const auto &stage = plan.stages.front();
+    for (const auto &task : stage.tasks) {
+        ResultManifest manifest;
+        manifest.identity = {base->query(), stage.id, task.id, 0};
+        std::vector<std::string> hashes;
+        for (uint32_t bucket = 0; bucket < 3; ++bucket) {
+            const auto key = remote_task_key(manifest.identity) + output_suffix(0, bucket);
+            const bool empty = bucket == 1;
+            auto &file = manifest.outputs.emplace_back();
+            file.partition = bucket;
+            file.path = std::filesystem::path("/objects") / key;
+            file.rows = empty ? 0 : 1;
+            file.bytes = empty ? 0 : 10;
+            hashes.push_back(empty ? empty_sha256() : std::string(64, 'b'));
+        }
+        auto spec = plan_task_spec(plan, stage, task, manifest.identity, "/producer");
+        spec.sparse_shuffle = true;
+        const SchedulingWorker worker{{"127.0.0.1", 9001}, "worker-a", "registration-a", 2};
+        tracker.register_selected(OutputTracker::prepare_selected(spec, manifest, worker, hashes));
+    }
+    const auto *source = tracker.complete(0);
+    ASSERT_NE(source, nullptr);
+    ASSERT_EQ(source->blocks.size(), 4u);
+    ASSERT_TRUE(source->blocks.is_empty(0, 0, 1));
+    ASSERT_TRUE(source->blocks.is_empty(1, 0, 1));
+    const auto result = coalesce_shuffle_reads(plan, 1, *source, nullptr, 20, nullptr, nullptr, 1, 1);
+    ASSERT_TRUE(result);
+    // The middle bucket takes no bytes but keeps its original position.
+    EXPECT_EQ(result->task_groups, (std::vector<std::vector<uint32_t>>{{0, 1}, {2}}));
+    EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
 }
 
 TEST(Dataset, CoalesceBoundariesCoverBothSparseJoinProducersPerBucket) {

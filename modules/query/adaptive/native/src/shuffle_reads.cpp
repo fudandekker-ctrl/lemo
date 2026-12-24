@@ -443,22 +443,59 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
     require(sink != plan.stages.end(),"unknown adaptive consumer");
     if (sink->shuffle_reads.empty()) return skip("no-declared-read-groups");
-    using Block = std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
-    std::map<Block,uint64_t> sizes;
-    std::set<uint32_t> sources;
+    struct ReadSource {
+        using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+        const Materialization &value;
+        std::optional<std::map<Block, uint64_t>> sizes;
+        std::map<uint32_t, std::vector<uint64_t>> prefixes;
+
+        // The statistics validator already checks identity and output coverage.
+        // Recover the more specific legacy diagnostics only on invalid layouts.
+        void diagnose_source(const ExecutionPlan &plan) const {
+            require(std::any_of(plan.stages.begin(), plan.stages.end(),
+                [&](const auto &stage) { return stage.id == value.statistics.stage_id; }),
+                "duplicate/foreign adaptive source");
+            std::set<Block> seen;
+            for (const auto &block : value.blocks) {
+                require(block.producer.stage_id == value.statistics.stage_id, "foreign adaptive block");
+                require(seen.emplace(block.producer.task_id, block.output.port, block.output.partition).second,
+                    "duplicate adaptive block");
+            }
+        }
+
+        uint64_t block_bytes(const ProducerPartition &ref) {
+            // A full shared read needs only bucket totals. Even an all-empty
+            // materialization must build its explicit lookup at most once.
+            if (!sizes) {
+                sizes.emplace();
+                for (const auto &block : value.blocks) {
+                    const auto &file = block.output;
+                    sizes->emplace(Block{block.producer.task_id, file.port, file.partition}, file.bytes);
+                }
+            }
+            const auto found = sizes->find({ref.task_id, ref.port, ref.partition});
+            if (found != sizes->end()) return found->second;
+            require(value.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
+            return 0;
+        }
+    };
+    std::map<uint32_t, ReadSource> sources;
     for (const auto *source : {&producer,secondary}) if (source) {
         require(source->generation > 0,"unversioned materialization");
         require(source->statistics.query_id == producer.statistics.query_id &&
             source->statistics.plan_sha256 == producer.statistics.plan_sha256,"mixed adaptive source snapshots");
-        const auto parent = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == source->statistics.stage_id;});
-        require(parent != plan.stages.end() && sources.insert(parent->id).second,"duplicate/foreign adaptive source");
-        for (const auto &block : source->blocks) {
-            const auto &identity = block.producer;
-            require(identity.stage_id == parent->id, "foreign adaptive block");
-            require(sizes.emplace(Block{parent->id,identity.task_id,block.output.port,block.output.partition},block.output.bytes).second,
-                "duplicate adaptive block");
+        const auto [entry, inserted] = sources.emplace(source->statistics.stage_id, ReadSource{*source, {}, {}});
+        require(inserted, "duplicate/foreign adaptive source");
+        StageStatistics checked;
+        try {
+            checked = summarize_materialized_stage(plan, *source, validated);
+        } catch (const std::invalid_argument &) {
+            entry->second.diagnose_source(plan);
+            throw;
+        } catch (const std::runtime_error &) {
+            entry->second.diagnose_source(plan);
+            throw;
         }
-        const auto checked = summarize_materialized_stage(plan, *source, validated);
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
@@ -478,49 +515,39 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         require(buckets == bytes.size(), "adaptive query-stage bucket domain differs");
     }
     const PlanShuffleDomains domains(plan);
-    std::map<uint32_t, const Materialization *> materializations{{producer.statistics.stage_id, &producer}};
-    if (secondary) materializations.emplace(secondary->statistics.stage_id, secondary);
-    const auto block_bytes = [&](const ProducerPartition &ref) {
-        const auto found = sizes.find({ref.stage_id, ref.task_id, ref.port, ref.partition});
-        if (found != sizes.end()) return found->second;
-        require(materializations.at(ref.stage_id)->blocks.is_empty(ref.task_id, ref.port, ref.partition),
-            "missing adaptive block");
-        return uint64_t{0};
-    };
     bool observed_input = false;
-    std::map<std::pair<uint32_t,uint32_t>,std::vector<uint64_t>> prefixes;
-    const auto read_bytes = [&](const PlanInput &input) {
+    const auto read_bytes = [&](ReadSource &source, const PlanInput &input) {
         uint64_t bytes = 0;
         const auto add_bytes = [&](uint64_t value) {require(value<=UINT64_MAX-bytes,"adaptive byte count overflow");bytes+=value;};
         const auto &ref = *input.producer;
         if (!input.shuffle) {
             require(!statistics || ref.stage_id != producer.statistics.stage_id || ref.port != statistics->port,
                 "query-stage statistics require a complete shared Shuffle read");
-            add_bytes(block_bytes(ref));return bytes;
+            return source.block_bytes(ref);
         }
         const auto &domain = domains.check(input); const auto &read = *input.shuffle;
         if (!read.map_begin && read.map_end == domain.maps->size()) {
-            const auto key = std::make_pair(ref.stage_id,ref.port);
-            auto found = prefixes.find(key);
-            if (found == prefixes.end()) {
-                std::vector<uint64_t> prefix{0};
-                const auto &stats = materializations.at(ref.stage_id)->statistics;
-                for (uint32_t bucket=0;bucket<domain.buckets;++bucket) {
-                    const bool observed = statistics && ref.stage_id == producer.statistics.stage_id && ref.port == statistics->port;
-                    observed_input |= observed;
-                    if (observed) require(statistics->bucket_bytes->size() == domain.buckets,
-                        "adaptive query-stage read bucket domain differs");
+            auto [found, inserted] = source.prefixes.try_emplace(ref.port);
+            if (inserted) {
+                auto &prefix = found->second;
+                prefix.reserve(size_t(domain.buckets) + 1);
+                prefix.push_back(0);
+                const bool observed = statistics && ref.stage_id == producer.statistics.stage_id && ref.port == statistics->port;
+                observed_input |= observed;
+                if (observed) require(statistics->bucket_bytes->size() == domain.buckets,
+                    "adaptive query-stage read bucket domain differs");
+                for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) {
                     const auto value = observed ? statistics->bucket_bytes->at(bucket) :
-                        stats.port_partitions.at({ref.port,bucket}).stored_bytes;
-                    require(value<=UINT64_MAX-prefix.back(),"adaptive bucket prefix overflow");prefix.push_back(prefix.back()+value);
+                        source.value.statistics.port_partitions.at({ref.port, bucket}).stored_bytes;
+                    require(value <= UINT64_MAX - prefix.back(), "adaptive bucket prefix overflow");
+                    prefix.push_back(prefix.back() + value);
                 }
-                found=prefixes.emplace(key,std::move(prefix)).first;
             }
             return found->second.at(read.bucket_end)-found->second.at(ref.partition);
         }
         require(!statistics || ref.stage_id != producer.statistics.stage_id || ref.port != statistics->port,
             "query-stage statistics require complete map domain");
-        domains.for_each_block(input,[&](const auto &block) {add_bytes(block_bytes(block));});
+        domains.for_each_block(input,[&](const auto &block) {add_bytes(source.block_bytes(block));});
         return bytes;
     };
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
@@ -552,8 +579,9 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                 for (auto index : port->inputs) {
                     const auto &ref = *task.inputs.at(index).producer;
                     uses_primary |= ref.stage_id == producer.statistics.stage_id;
-                    if (!sources.count(ref.stage_id)) { applicable = false; break; }
-                    const auto bytes = read_bytes(task.inputs.at(index));
+                    const auto source = sources.find(ref.stage_id);
+                    if (source == sources.end()) { applicable = false; break; }
+                    const auto bytes = read_bytes(source->second, task.inputs.at(index));
                     require(bytes <= UINT64_MAX-size,"missing/oversized adaptive input"); size += bytes;
                 }
             }

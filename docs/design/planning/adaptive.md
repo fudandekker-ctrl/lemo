@@ -52,6 +52,8 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、已证明的 PartialWindow 局部排名候选、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；PartialWindow 仅保留候选并由最终 Window/Filter 重算，边界见[窗口候选合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 
+按字节合并时，每个生产 Stage 对应一份物化记录。先核对全部选中任务、输出布局和统计，包含压缩空桶的证明。完整 Map 范围的共享读取按来源端口复用桶字节前缀和。显式块或部分 Map 范围首次需要逐块计量时，才为对应来源建立按任务、端口和桶查询的字节索引。只有已证明的空桶可以在缺少实体块时按零字节计量。
+
 [合并任务组装](../../../modules/query/adaptive/native/src/shuffle_reads.cpp)按当前输入版本查找原任务。原生候选的统计和组装共用已验证快照的索引，独立传入值计划时共用一次建立的索引。显式来源边界按原 reducer 区间顺序生成任务。多阶段来源重放时，上游修订可能已经改变下游绑定，因此按当前待合并的任务建立索引，保留原任务直到后继重绑结束。重放保留计划中存活任务的顺序，各组成员仍按 reducer 顺序合并。
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。
