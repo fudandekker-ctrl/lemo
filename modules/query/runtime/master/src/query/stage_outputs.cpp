@@ -115,18 +115,21 @@ std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     return result;
 }
 void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {
-    require(missing(id).empty(), "incomplete Stage output");
-    const bool already_ready=tracker_.ready(id);
-    const auto *value = tracker_.complete(id);
-    if (value && !already_ready) capture_log([&] {
+    require(try_commit(id, stage_round), "incomplete Stage output");
+}
+bool StageOutputTracker::try_commit(uint32_t id, uint64_t stage_round) {
+    const auto result = tracker_.try_complete(id);
+    if (!result) return false;
+    if (result->newly_ready && result->materialization) capture_log([&] {
         auto identity=context();identity.stage_id=id;if(stage_round)identity.stage_round=stage_round;
         LogRecord record("master", "stage_outputs", "INFO", "materialization_ready");
         const auto snapshot=tracker_.materialization_snapshot(id);
         record.field("message", "").context(identity)
-            .field("generation", value->generation).deferred_field("statistics",
+            .field("generation", snapshot->generation).deferred_field("statistics",
                 [snapshot]{return encode_stage_statistics(snapshot->statistics);},snapshot->retained_bytes);
         events_.append(std::move(record));
     });
+    return true;
 }
 
 std::vector<TaskIdentity> StageOutputTracker::stage_identities(uint32_t stage) const {

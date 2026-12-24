@@ -773,26 +773,40 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
         impl_->event("native_broadcast_job_completed");
     }
 }
-void NativeJobExecution::exchanges_prepared() {
+void NativeJobExecution::exchanges_prepared(const PreparedExchangeOutputs &receipt) {
     require(!impl_->closed && !impl_->publication && !impl_->result_job &&
         impl_->index->job->action == NativeJobCompilation::Action::ExchangePreparation,
         "native Exchange completion outside preparation action");
     impl_->outputs->require_active();
-    for (auto id : impl_->index->job->preparation_stages) {
-        const auto source = impl_->outputs->materialization_snapshot(id);
-        require(source && source->generation && impl_->outputs->missing(id).empty(),
+    const auto &outputs = receipt.outputs;
+    require(receipt.definition == impl_->installed && outputs.size() == impl_->index->job->preparation_stages.size(),
+        "native Exchange completion differs from preparation targets");
+    // The receipt keeps snapshots alive, but invalidation revokes readiness.
+    // Check every target, including cache hits without a registered Job.
+    std::optional<uint32_t> previous;
+    for (const auto &source : outputs) {
+        require(source && source->generation, "native Exchange completion has no materialization");
+        const auto id = source->statistics.stage_id;
+        const auto group = impl_->index->groups.find(id);
+        require((!previous || *previous < id) && group != impl_->index->groups.end() && group->second.preparation,
+            "native Exchange completion differs from preparation targets");
+        require(impl_->outputs->materialization(id) == source.get(),
             "native Exchange completion has no current complete selection");
+        previous = id;
     }
     while (!impl_->preparation_jobs.empty()) {
         const auto entry = *impl_->preparation_jobs.begin();
         const auto &definition = *impl_->index->definitions.at(entry.first);
-        const auto source = impl_->outputs->materialization_snapshot(definition.execution_stage);
+        const auto source = std::lower_bound(outputs.begin(), outputs.end(), definition.execution_stage,
+            [](const auto &value, uint32_t id) { return value->statistics.stage_id < id; });
+        require(source != outputs.end() && (*source)->statistics.stage_id == definition.execution_stage,
+            "native Exchange Job has no prepared output");
         const auto job = entry.second;
         std::fill(job->finished.begin(), job->finished.end(), true);
         job->num_finished = job->num_partitions;
         impl_->unlink(job);
         impl_->preparation_jobs.erase(entry.first);
-        job->listener->task_succeeded(0, source);
+        job->listener->task_succeeded(0, *source);
     }
     impl_->publication = true; // Preparation handoff only; no result publication.
     impl_->event("native_exchange_preparation_completed");

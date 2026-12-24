@@ -324,6 +324,8 @@ TEST_F(StageOutputLifecycleContracts, PendingCollectAndCommitAreDistinctPublicat
     ASSERT_NE(outputs->find(0, 0), nullptr);
     EXPECT_EQ(outputs->find(0, 0)->local.identity, first.local.identity);
     EXPECT_EQ(outputs->missing(0), (std::vector<uint32_t>{1}));
+    EXPECT_THROW(outputs->commit(0), std::runtime_error);
+    EXPECT_FALSE(outputs->ready(0));
     EXPECT_THROW(outputs->completed(0), std::invalid_argument);
     outputs->selected(second); outputs->collect(0, {second.local});
     EXPECT_TRUE(outputs->missing(0).empty());

@@ -449,18 +449,15 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                 StartupTrace timing("master", "stage.collect_outputs", event.execution.stage_id, outputs_.query().c_str());
                 outputs_.collect(event.execution.stage_id, event.results);
             }
-            if (outputs_.missing(event.execution.stage_id).empty()) {
-                {
-
-                    StartupTrace timing("master", "stage.commit_outputs", event.execution.stage_id, outputs_.query().c_str());
-                    outputs_.commit(event.execution.stage_id,event.execution.round);
-                    stage.failed_rounds.clear();
-                }
-                {
-
-                    // A complete selected downstream remains valid after an upstream loss.
-                    set_state(event.execution.stage_id,State::Completed,{},&event);
-                }
+            bool committed;
+            {
+                StartupTrace timing("master", "stage.commit_outputs", event.execution.stage_id, outputs_.query().c_str());
+                committed = outputs_.try_commit(event.execution.stage_id, event.execution.round);
+            }
+            if (committed) {
+                stage.failed_rounds.clear();
+                // A complete selected downstream remains valid after an upstream loss.
+                set_state(event.execution.stage_id,State::Completed,{},&event);
                 if (callbacks.committed) callbacks.committed(event.execution.stage_id, event.execution.round);
                 if (callbacks.completed) { StartupTrace timing("master", "stage.completed_callback", event.execution.stage_id, outputs_.query().c_str()); callbacks.completed(event.execution.stage_id); }
             } else {

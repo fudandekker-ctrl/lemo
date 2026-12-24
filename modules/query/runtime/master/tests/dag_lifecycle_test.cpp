@@ -293,6 +293,29 @@ TEST_F(DagEventContracts, DeferredFactoriesOwnRequestsAndReleaseThemAfterDispatc
     for (const auto &factory : *factories) EXPECT_TRUE(factory.expired());
 }
 
+TEST_F(DagRecoveryContracts, LossDuringRepairDefersCommitUntilTheRemainingMapReturns) {
+    ASSERT_NO_THROW(execute(true));
+    const auto first = selection(0, 0).local.identity;
+    const auto sibling = selection(0, 1).local.identity;
+    ASSERT_TRUE(dag->output_lost(first, *query, callbacks, "first map lost"));
+    dag->submit_ready(*query, callbacks);
+    const auto events = query->wait_events(std::chrono::steady_clock::now() + 5s);
+    ASSERT_EQ(events.size(), 1u);
+    ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
+    ASSERT_TRUE(dag->output_lost(sibling, *query, callbacks, "sibling lost during repair"));
+    dag->handle_events(*query, callbacks, events, {});
+    query->acknowledge_events();
+    EXPECT_FALSE(outputs->ready(0));
+    EXPECT_EQ(outputs->missing(0), std::vector<uint32_t>{1});
+    EXPECT_EQ(committed.size(), 1u);
+    EXPECT_EQ(completed.size(), 1u);
+    ASSERT_NO_THROW(execute());
+    EXPECT_EQ(begun, (std::vector<Begin>{{0, 1, {0, 1}}, {0, 2, {0}}, {0, 3, {1}}}));
+    EXPECT_EQ(committed, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 1}, {0, 3}}));
+    EXPECT_EQ(generation(0), 2u);
+    EXPECT_FALSE(outputs->ready(1));
+}
+
 TEST_F(DagRecoveryContracts, FinalOutputRepairReusesAllValidParentSelections) {
     ASSERT_NO_THROW(execute());
     const auto lost = selection(1, 0).local.identity;

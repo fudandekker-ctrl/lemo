@@ -1233,9 +1233,10 @@ struct NetworkCoordinator::Impl {
             PreparedExchangeOutputs receipt;
             receipt.definition = active_plan;
             receipt.default_parallelism = task_scheduler->default_parallelism();
+            receipt.outputs.reserve(exchange_preparation_roots.size());
             for (auto id : exchange_preparation_roots) {
                 auto current = outputs->materialization_snapshot(id);
-                check(current && current->generation && outputs->missing(id).empty(),
+                check(current && current->generation,
                     "Exchange preparation has no complete selected output");
                 receipt.outputs.push_back(std::move(current));
             }
@@ -1244,7 +1245,7 @@ struct NetworkCoordinator::Impl {
                 check_cancelled();
                 terminal = true;
             }
-            native_job->exchanges_prepared();
+            native_job->exchanges_prepared(receipt);
             prepared_exchanges = std::move(receipt);
             return {};
         }

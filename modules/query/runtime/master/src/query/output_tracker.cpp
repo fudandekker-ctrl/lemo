@@ -285,9 +285,18 @@ size_t OutputTracker::selected_count(uint32_t id) const {
     return selections(id).tasks.size();
 }
 const Materialization *OutputTracker::complete(uint32_t id) {
-    const auto &planned=stage_definition(id);auto &outputs=stages_.at(id);
-    require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");
-    if (outputs.ready) return materializations_.ready(id);
+    const auto result = try_complete(id);
+    require(result.has_value(), "incomplete stage");
+    return result->materialization;
+}
+std::optional<OutputTracker::Completion> OutputTracker::try_complete(uint32_t id) {
+    const auto &planned = stage_definition(id);
+    auto &outputs = stages_.at(id);
+    // Registration admits one selection per planned Task. The installed
+    // domain cannot be revised while any of its selections are retained.
+    if (outputs.tasks.size() < planned.tasks.size()) return std::nullopt;
+    require(outputs.tasks.size() == planned.tasks.size(), "incomplete stage");
+    if (outputs.ready) return Completion{materializations_.ready(id), false};
     const Materialization *view=nullptr;
     if (!is_table_output(planned)) {
         MaterializedBlocks manifests;
@@ -298,7 +307,8 @@ const Materialization *OutputTracker::complete(uint32_t id) {
         }
         view=&materializations_.build(id,manifests);
     }
-    outputs.ready=true;return view;
+    outputs.ready = true;
+    return Completion{view, true};
 }
 std::shared_ptr<const Materialization> OutputTracker::materialization_snapshot(uint32_t id) const {
     require(ready(id),"stage not ready");return materializations_.snapshot(id);

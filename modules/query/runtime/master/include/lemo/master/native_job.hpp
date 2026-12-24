@@ -49,7 +49,9 @@ public:
         std::shared_ptr<const NativeJobCompilation> = {}) const;
     void install_plan(PlanInstallation);
     void stage_completed(uint32_t stage, uint64_t round);
-    void exchanges_prepared();
+    // The coordinator collects the current snapshots in execution Stage ID
+    // order before winning cancellation. Recheck them before notifying Jobs.
+    void exchanges_prepared(const PreparedExchangeOutputs &receipt);
     void prepare_result(std::shared_ptr<const ExecutionPlanSnapshot>,
         std::shared_ptr<const Materialization>);
     void prepare_table_result(std::shared_ptr<const ExecutionPlanSnapshot>);

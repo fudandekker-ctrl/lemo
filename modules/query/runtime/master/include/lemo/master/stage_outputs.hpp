@@ -54,7 +54,9 @@ public:
     std::optional<InputLoss> input_lost(const RemoteTask &task, uint32_t index,
         const std::optional<ShuffleBlockIdentity> &shared = {}) const;
 private:
-    friend class DAGScheduler; // Diagnostic identity only; output authority stays private.
+    friend class DAGScheduler;
+    // The DAG can wait for missing selections. Direct commits still reject them.
+    bool try_commit(uint32_t stage, uint64_t stage_round);
     std::string query_, request_id_, master_session_;
     LogContext context() const { LogContext value;value.request_id=request_id_;value.query_id=query_;value.master_session=master_session_;return value; }
     OutputTracker tracker_;

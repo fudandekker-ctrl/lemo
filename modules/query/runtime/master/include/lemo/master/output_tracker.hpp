@@ -2,6 +2,7 @@
 #include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/materialization.hpp"
 #include "lemo/cluster/resources.hpp"
+#include <optional>
 #include <tuple>
 #include <atomic>
 
@@ -65,6 +66,13 @@ public:
     // Call only after DAG dependency checks. Returns null for table handoffs,
     // which are deliberately excluded from Shuffle/materialization statistics.
     const Materialization *complete(uint32_t stage);
+    // A missing selection can still be repaired by the DAG. A completed
+    // table handoff has a result here, with a null materialization.
+    struct Completion {
+        const Materialization *materialization;
+        bool newly_ready;
+    };
+    std::optional<Completion> try_complete(uint32_t stage);
     bool ready(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const;
     // Extends read lifetime only. An old snapshot is not evidence of current validity.

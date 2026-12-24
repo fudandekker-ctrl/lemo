@@ -214,13 +214,22 @@ struct Fixture {
         receipt.metrics.emplace_back();
         return execution.prepare_task_metrics(spec, receipt);
     }
-    void select(uint32_t stage, uint32_t task, uint32_t attempt = 0) {
+    static SelectedStageOutput selection(const TaskIdentity &id, uint32_t buckets, bool table = false) {
         ResultManifest manifest;
-        manifest.identity = {snapshot->query(), stage, task, attempt};
-        manifest.table_output = stage == plan.result_stage && bool(plan.stages.back().table_output);
-        for (uint32_t bucket = 0; bucket < (stage ? 1U : 2U); ++bucket)
-            manifest.outputs.push_back({bucket, "/metadata/s"+std::to_string(stage)+"t"+std::to_string(task)+"a"+std::to_string(attempt)+"b"+std::to_string(bucket), 0, 32});
-        outputs->register_selected(test::selected_output(manifest));
+        manifest.identity = id;
+        manifest.table_output = table;
+        for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
+            auto &file = manifest.outputs.emplace_back();
+            file.partition = bucket;
+            file.path = "/metadata/s" + std::to_string(id.stage_id) + "t" + std::to_string(id.task_id) +
+                "a" + std::to_string(id.attempt_id) + "b" + std::to_string(bucket);
+            file.bytes = 32;
+        }
+        return test::selected_output(manifest);
+    }
+    void select(uint32_t stage, uint32_t task, uint32_t attempt = 0) {
+        outputs->register_selected(selection({snapshot->query(), stage, task, attempt}, stage ? 1U : 2U,
+            stage == plan.result_stage && bool(plan.stages.back().table_output)));
     }
     std::shared_ptr<const s::ActiveJob> begin() {
         owner->before_begin(snapshot, 0, 1, {2, 5});
@@ -301,11 +310,15 @@ void exchange_preparation_handoff() {
         f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
         f.owner->stage_completed(0, 1);
         const auto selected = f.outputs->materialization_snapshot(0);
-        f.owner->exchanges_prepared();
+        const PreparedExchangeOutputs receipt{f.snapshot, {selected}};
+        rejects([&] { f.owner->exchanges_prepared({f.snapshot, {}}); });
+        rejects([&] { f.owner->exchanges_prepared({f.snapshot, {nullptr}}); });
+        rejects([&] { f.owner->exchanges_prepared({make_plan_snapshot(f.plan, f.snapshot->query()), {selected}}); });
+        f.owner->exchanges_prepared(receipt);
         check(selected && f.outputs->materialization_snapshot(0) == selected && !f.owner->job() &&
             !f.outputs->ready(1) && f.state->registrations == 0 && f.state->receipts.empty(),
             "Exchange preparation preserves the original selection without submitting or publishing Result");
-        rejects([&] { f.owner->exchanges_prepared(); });
+        rejects([&] { f.owner->exchanges_prepared(receipt); });
     }
     {
         Fixture f(false);
@@ -313,8 +326,15 @@ void exchange_preparation_handoff() {
         f.owner->before_begin(f.snapshot, 0, 1, {2, 5});
         f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
         f.owner->stage_completed(0, 1);
+        const PreparedExchangeOutputs stale{f.snapshot, {f.outputs->materialization_snapshot(0)}};
         check(f.outputs->invalidate({f.snapshot->query(), 0, 2, 0}), "fixture invalidates a selected prefix output");
-        rejects([&] { f.owner->exchanges_prepared(); });
+        rejects([&] { f.owner->exchanges_prepared(stale); });
+        f.owner->before_begin(f.snapshot, 0, 2, {2});
+        f.select(0, 2, 1);
+        rejects([&] { f.owner->exchanges_prepared(stale); });
+        f.outputs->commit(0, 2);
+        f.owner->stage_completed(0, 2);
+        rejects([&] { f.owner->exchanges_prepared(stale); });
         f.owner->close(std::make_exception_ptr(std::runtime_error("cancel prefix")));
         check(!f.outputs->ready(1) && !f.owner->job(), "failed prefix cannot publish a result");
     }
@@ -322,6 +342,48 @@ void exchange_preparation_handoff() {
         Fixture f(false);
         rejects([&] { prepare(f, targets); });
     }
+}
+TEST(NativeJob, ExchangePreparationChecksEveryTargetBeforeNotification) {
+    Fixture f(false);
+    f.owner->close({});
+    const auto plan = test::native_join_tasks({"left"}, {"right"}, 2);
+    const auto snapshot = make_plan_snapshot(plan, "prefix");
+    std::filesystem::create_directory(f.directory.path / "prefix");
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, "prefix", snapshot->sha256(), f.directory.path / "prefix");
+    auto compilation = std::make_shared<NativeJobCompilation>();
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, compilation->definition, reuse);
+    const auto provenance = f.compilation->stages.front().provenance;
+    compilation->stages = {{10, 0, 0, 1, 79, provenance, {}}, {11, 1, 0, 2, 80, provenance, {}},
+        {12, 2, 0, {}, {}, provenance, {10, 11}}};
+    compilation->result_stage = 12;
+    compilation->action = NativeJobCompilation::Action::ExchangePreparation;
+    compilation->preparation_stages = {1, 0};
+    AsyncLogFile history(f.directory.path / "prefix" / "history.log", 16384);
+    NativeJobExecution job(compilation, snapshot, outputs, history);
+    for (uint32_t stage : {0u, 1u}) {
+        job.before_begin(snapshot, stage, 1, {0});
+        outputs->register_selected(Fixture::selection({"prefix", stage, 0, 0}, 2));
+        outputs->commit(stage, 1);
+        job.stage_completed(stage, 1);
+    }
+    const auto left = outputs->materialization_snapshot(0);
+    const auto right = outputs->materialization_snapshot(1);
+    EXPECT_THROW(job.exchanges_prepared({snapshot, {left, left}}), std::invalid_argument);
+    EXPECT_THROW(job.exchanges_prepared({snapshot, {right, left}}), std::invalid_argument);
+    EXPECT_THROW(job.exchanges_prepared({snapshot, {left, std::make_shared<Materialization>(*right)}}), std::invalid_argument);
+    // The preparation listener records one event per notified source Job.
+    const std::string event = "native_exchange_prepared";
+    EXPECT_EQ(history.tail(16384).find(event), std::string::npos);
+    EXPECT_NO_THROW(job.exchanges_prepared({snapshot, {left, right}}));
+    job.close({});
+    drain_logging();
+    const auto log = history.tail(16384);
+    const auto first = log.find(event);
+    ASSERT_NE(first, std::string::npos);
+    const auto second = log.find(event, first + event.size());
+    ASSERT_NE(second, std::string::npos);
+    EXPECT_EQ(log.find(event, second + event.size()), std::string::npos);
 }
 void table_action_handoff() {
     NativeTablePartitionReceipt retained;
@@ -1382,7 +1444,7 @@ int main(int argc, char **argv) {
     if (argc == 2) {
         const std::string mode = argv[1];
         if (mode == "--exchange-preparation") {
-            testing::GTEST_FLAG(filter) = "NativeJob.ExchangePreparationHandoff";
+            testing::GTEST_FLAG(filter) = "NativeJob.ExchangePreparation*";
         } else {
             return 1;
         }

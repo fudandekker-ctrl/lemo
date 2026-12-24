@@ -327,7 +327,12 @@ void tracker_table_handoff() {
     auto value=tracked(manifest);
     auto bad=value;bad.sources[0].bytes++;
     rejects([&]{tracker.register_selected(bad);});
+    check(!tracker.try_complete(stage.id) && !tracker.ready(stage.id));
     tracker.register_selected(value);
+    const auto first = tracker.try_complete(stage.id);
+    check(first && first->newly_ready && !first->materialization && tracker.ready(stage.id));
+    const auto repeated = tracker.try_complete(stage.id);
+    check(repeated && !repeated->newly_ready && !repeated->materialization);
     check(!tracker.complete(stage.id) && tracker.ready(stage.id) && !tracker.materialization(stage.id));
     check(tracker.stage_outputs(stage.id)[0].sources.size()==1);
     rejects([&]{tracker.block({stage.id,manifest.identity.task_id,0,0});});
