@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -921,7 +921,25 @@
 
 24 次各记录一条提案和一条安装事件，均安装原广播，结果与 DuckDB 双向 `EXCEPT ALL` 一致。在动作前和日志排空后读取同一进程的 [logging_status](runtime-observability.md)，文件和进程队列拒收、写入失败及捕获失败的增量均为零。计数由报告外复核，非零不会自动使 IT 失败。单独运行后从本次 `LastTest.log` 提取 `AQE_REVIEW` 行，保存为报告目录内的 `aqe-review.json`。复测需在下次运行覆盖日志前提取，XML 只报告整个用例。共享回归 `20261224T014142Z-127bc80e` 的 8 个入口通过，未混入计时样本。
 
-未模拟日志队列饱和。动作耗时差异方向不一致，不能据此判断性能收益、线上日志丢失率或自然完成顺序下的命中率。**下一项 D10-19** 建议取消夹具的完成顺序约束，观察实际新增广播提案和可复核比例，仍不改变准入。
+未模拟日志队列饱和。动作耗时差异方向不一致，不能据此判断性能收益、线上日志丢失率或自然完成顺序下的命中率。
+
+<a id="d10-natural"></a>
+### D10-19 自然完成顺序下的复核覆盖 · 本地小样本通过
+
+[双 Worker IT](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp) 新增独立入口 `native_aqe_broadcast_natural`。沿用 D10-18 的左外连接、4,096 行探测侧、4 桶、A15 为 0.5，保持动态选型与 trace 开启，去掉任务预留限制和固定顺序观察器。每轮交替跑稀疏和密集各 12 次。按原始两个生产 Stage 的物化回调区分先后，不推断 Worker 实际结束时刻。每次核对图提案序号、安装图摘要、回执、最终 Join、任务和 DuckDB 双向 `EXCEPT ALL` 结果。查询所有者退出后逐一核对安装图释放。每轮只有一个具名 IT，内部查询数不计作入口数。
+
+本地 Release 独立运行 `20261224T015840Z-f499b219`、`20261224T020050Z-6cb07110`、`20261224T020055Z-2ea36ad8`，按查询去重共 72 次。各轮从对应的 `LastTest.log` 读取 `AQE_NATURAL` 行，保留到报告目录的 `aqe-natural.json`。共享回归 `20261224T020059Z-71e2c101` 的 9 个入口通过，未混入统计。
+
+| 输入 | 先完成侧 | 查询 | 图提案 | 新增广播 | 复核结果 |
+|---|---|---:|---:|---:|---|
+| 稀疏 | 探测 | 34 | 34 | 0 | 未执行 |
+| 稀疏 | 构建 | 2 | 2 | 2 | 建议拒绝，实际安装 |
+| 密集 | 探测 | 31 | 62 | 31 | 无法绑定输入，跳过 |
+| 密集 | 构建 | 5 | 5 | 5 | 建议保留 |
+
+103 条图提案中有 38 条新增广播，分布在 38/72 次查询中。按[事件口径](runtime-observability.md#source-proposal)，只有 `keep` 和 `would_reject` 计作明确建议，共 7/38（18.4%）。建议拒绝占全部查询 2/72，占稀疏组 2/36。三轮分别新增广播 12、12、14 次，只有第三轮出现建议拒绝。所有新增广播均按原准入安装。补齐图释放断言前的三轮（`015329Z`、`015446Z`、`015452Z`）另有 72 次查询，37 次新增广播、5 次明确建议、1 次建议拒绝，未并入表中。样本未覆盖线上负载，不能从建议次数推断收益。
+
+**后续判断。** 暂不改变准入。31 次 `unbound_inputs` 均先安装了不含广播的图，第二条提案才新增广播。绑定检查早于可见性检查，跳过原因不足以说明补齐绑定就能给出建议。D10-20 建议先在夹具中区分输入绑定与两侧统计的可见性，确认是否还有晚到的探测侧，再决定是否值得扩大绑定范围。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

@@ -4406,7 +4406,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, RejectBuild, CancelBuild, ProbeLoss };
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
@@ -4422,14 +4422,15 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
     constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23, cancel_build = 24, probe_loss = 25;
     const auto sparse_file=directory.path/"ordered-probe.parquet";
-    const bool ordered=selection==BroadcastReplanSelection::ProbeFirst ||
+    const bool natural=selection==BroadcastReplanSelection::Natural;
+    const bool tracked=natural || selection==BroadcastReplanSelection::ProbeFirst ||
         selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild ||
         selection==BroadcastReplanSelection::CancelBuild || selection==BroadcastReplanSelection::ProbeLoss;
-    if (ordered)
+    if (tracked)
         oracle.query("COPY (SELECT 100::BIGINT AS key,range AS value FROM range(4096)) TO "+
             sql_string(sparse_file.string())+" (FORMAT PARQUET)");
     std::optional<TableDefinition> sparse_probe;
-    if (ordered) sparse_probe=discover_parquet_table({sparse_file});
+    if (tracked) sparse_probe=discover_parquet_table({sparse_file});
     const auto modes=selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
         selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11,rule_off,rule_on} :
         selection==BroadcastReplanSelection::ProbeFirst ? std::vector<int>{probe_first} :
@@ -4443,32 +4444,42 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     enum class ProbeCase { Sparse, Dense, Excluded };
     struct Sample { ProbeCase input; bool omit; };
     std::vector<Sample> samples;
-    if (selection==BroadcastReplanSelection::BuildFirst) {
+    if (natural) {
+        for (int round=0;round<12;++round) {
+            samples.push_back({ProbeCase::Sparse,false});
+            samples.push_back({ProbeCase::Dense,false});
+        }
+    } else if (selection==BroadcastReplanSelection::BuildFirst) {
         for (const auto input : {ProbeCase::Sparse,ProbeCase::Dense,ProbeCase::Excluded})
             for (bool omit : {true,false,false,true,false,true,true,false})
                 samples.push_back({input,omit});
     }
-    std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
+    std::vector<std::weak_ptr<const ExecutionPlanSnapshot>> tracked_graphs;
+    const auto check_released=[&] {
+        for (const auto &graph:tracked_graphs)
+            check(graph.expired(),"broadcast proposal survived query owner teardown");
+        tracked_graphs.clear();
+    };
     for (size_t index=0;index<(samples.empty()?modes.size():samples.size());++index) {
-        if (ordered) check(reviewed_graph.expired(),"previous proposal survived query owner teardown");
+        check_released();
         const int mode=samples.empty()?modes[index]:build_first;
         const Sample sample=samples.empty()?Sample{ProbeCase::Sparse,false}:samples[index];
         const bool dense=sample.input==ProbeCase::Dense, excluded=sample.input==ProbeCase::Excluded;
-        const auto &ordered_file=dense?probe_file:sparse_file;
+        const auto &tracked_file=dense?probe_file:sparse_file;
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
-        const bool installed=ordered ? (mode==build_first || mode==probe_loss) : !demote && mode!=rule_off && (mode==1 || mode>=3);
+        bool installed=tracked ? (mode==build_first || mode==probe_loss) : !demote && mode!=rule_off && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
         // Both fixture inputs fit the production adaptive threshold. A left
         // outer join makes the right side the sole legal broadcast build.
         const bool rule_case = mode == rule_off || mode == rule_on;
-        const bool outer = mode==13 || mode==14 || rule_case || ordered;
+        const bool outer = mode==13 || mode==14 || rule_case || tracked;
         const bool semi=mode==15, anti=mode==16;
         const bool cross=mode==17 || mode==18;
         const bool build_left = mode==12 || mode==14 || mode==18;
-        const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
-        const bool lose_probe = mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
-        const auto &input=ordered?(dense?probe:*sparse_probe):local?local_probe:second && !live_broadcast?miss:probe;
+        const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case && !tracked) || semi || anti || cross;
+        const bool lose_probe = mode==9 || build_left || (outer && !rule_case && !tracked) || semi || anti || cross;
+        const auto &input=tracked?(dense?probe:*sparse_probe):local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->check_trace_disabled=mode==rule_on;
         facts->omit_review=sample.omit;
@@ -4492,7 +4503,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
         if (local) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
-        if (ordered) {
+        if (tracked) {
             conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.5");
             conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
         }
@@ -4569,21 +4580,24 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             hashes+=exchange.kind==ExchangeKind::Hash;
         check(hashes==(second?3U:2U) && execution.query.stages.size()==hashes+1,
             "initial no-hint Join lost its expected Hash producers");
-        if (ordered) {
+        uint32_t probe_stage=0,build_stage=0;
+        if (tracked) {
             std::set<uint32_t> left,right;
             for (const auto &stage:execution.query.stages) {
                 for (const auto &task:stage.tasks) for (const auto &scan:task.inputs) {
                     if (scan.uri.empty()) continue;
-                    (fs::path(scan.uri).filename()==ordered_file.filename() ? left : right).insert(stage.id);
+                    (fs::path(scan.uri).filename()==tracked_file.filename() ? left : right).insert(stage.id);
                 }
             }
-            check(left.size()==1 && right.size()==1 && left!=right,"ordered join requires two distinct scan stages");
-            facts->order=std::make_shared<BroadcastInputOrder>(*left.begin(),*right.begin(),mode!=probe_first);
+            check(left.size()==1 && right.size()==1 && left!=right,"tracked join requires two distinct scan stages");
+            probe_stage=*left.begin();
+            build_stage=*right.begin();
+            if (!natural) facts->order=std::make_shared<BroadcastInputOrder>(probe_stage,build_stage,mode!=probe_first);
         }
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if (ordered && !facts->order->ready(consumer.stage_id)) return false;
+            if (facts->order && !facts->order->ready(consumer.stage_id)) return false;
             if((mode!=3 && !lose_probe && mode!=probe_loss) || removed || consumer.stage_id!=execution.query.result_stage) return true;
             check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
             if (lose_probe) {
@@ -4655,18 +4669,21 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             }
             throw std::runtime_error("no selected Broadcast file at Result dispatch");
         };
+        // No scheduling gate or ordered observer in the natural sample.
+        if (natural) hooks.reserve={};
         const auto job=directory.path/("adaptive-broadcast-"+std::to_string(mode)+"-"+std::to_string(index));
         test::RegisteredCoordinator coordinator(job,workers,{},hooks);
         // Select trace at execution, independently of the compiled query.
         std::optional<RpcTraceContext> trace;
-        if (ordered || mode==rule_on)
-            trace.emplace(ordered ? "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" : "");
+        if (tracked || mode==rule_on)
+            trace.emplace(tracked ? "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" : "");
         std::string before;
         int64_t action_us=0;
-        if (!samples.empty()) {
+        if (!natural && !samples.empty()) {
             drain_logging();
             before=logging_status_json();
         }
+        bool probe_completed_first=false;
         const auto check_proposals=[&] {
             if (!trace) return;
             drain_logging();
@@ -4674,16 +4691,27 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             check(bool(events),"missing coordinator events");
             size_t proposals=0, broadcasts=0, revisions=0, bytes=0;
             uint64_t review_us=0;
+            std::string advice="none", review_reason="no_new_broadcast";
             std::string line;
             while (std::getline(events,line)) {
                 const auto has=[&](const std::string &field) { return line.find(field)!=std::string::npos; };
                 if (has(R"("event":"adaptive_source_revision")")) ++revisions;
                 if (!has(R"("event":"adaptive_source_proposal")")) continue;
                 ++proposals;
-                check(ordered &&
+                check(tracked &&
                     has("\"query_id\":\""+coordinator.query_id()+"\"") &&
                     has("\"proposal_seq\":"+std::to_string(proposals)+","),
                     "unexpected source proposal identity");
+                if (natural) {
+                    // Result admission also reports internal fallbacks that
+                    // never reached the coordinator. Match graph receipts only.
+                    check(proposals<=facts->graph_installations.size() &&
+                        (proposals==1 || has("\"base_sha256\":\""+facts->graph_installations[proposals-2]->sha256()+"\"")) &&
+                        has("\"plan_sha256\":\""+facts->graph_installations[proposals-1]->sha256()+"\"") &&
+                        has(R"("installation":"installed")") && has(R"("receipt_completed":1)") &&
+                        has(R"("status":"completed")") && has(R"("step":"settled")"),
+                        "natural proposal did not match the installed graph and receipt");
+                }
                 if (!has(R"("adds_broadcast":1)")) {
                     check(has(R"("review":"not_run")") && has(R"("review_reason":"no_new_broadcast")"),
                         "unexpected review without a new broadcast");
@@ -4698,19 +4726,30 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     check(has(R"("review":"not_run")") && !has(R"("a15":)") && !review_us,
                         "control executed a review");
                 } else {
-                    const auto decision=excluded?"skip":dense?"keep":"would_reject";
-                    const auto reason=excluded?"ineligible_policy":dense?"sparsity_condition_unmet":"sparse_probe";
-                    check(has(std::string("\"review\":\"")+decision+"\"") &&
-                        has(std::string("\"review_reason\":\"")+reason+"\"") &&
-                        has(dense ? R"("probe_nonempty":4,)" : R"("probe_nonempty":1,)") &&
-                        has(R"("probe_buckets":4,)") && has(R"("build_buckets":4)") && has(R"("a15":"0.5")"),
+                    if (probe_completed_first) {
+                        // A previous graph change can prevent binding even before
+                        // the eligibility check observes the published probe.
+                        advice="skip";
+                        review_reason=proposals>1 && has(R"("review_reason":"unbound_inputs")")
+                            ? "unbound_inputs" : "not_late_probe";
+                        check(!has(R"("a15":)"),"early skip unexpectedly reported bucket statistics");
+                    } else {
+                        advice=excluded?"skip":dense?"keep":"would_reject";
+                        review_reason=excluded?"ineligible_policy":dense?"sparsity_condition_unmet":"sparse_probe";
+                        check(has(dense ? R"("probe_nonempty":4,)" : R"("probe_nonempty":1,)") &&
+                            has(R"("probe_buckets":4,)") && has(R"("build_buckets":4)") && has(R"("a15":"0.5")"),
+                            "unexpected broadcast review statistics");
+                    }
+                    check(has("\"review\":\""+advice+"\"") && has("\"review_reason\":\""+review_reason+"\""),
                         "unexpected broadcast review");
                 }
                 ++broadcasts;
-                const auto &order=*facts->order;
-                check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
-                    has("\"plan_sha256\":\""+order.proposed_digest+"\""),
-                    "source proposal does not match the reviewed graph");
+                if (!natural) {
+                    const auto &order=*facts->order;
+                    check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
+                        has("\"plan_sha256\":\""+order.proposed_digest+"\""),
+                        "source proposal does not match the reviewed graph");
+                }
                 check(has(installed ? R"("installation":"installed")" : R"("installation":"not_installed")") &&
                     has(mode==reject_build ? R"("reason":"source-validation-rejected")" : R"("reason":"none")"),
                     "incorrect source admission outcome");
@@ -4720,9 +4759,17 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     has(cancelled ? R"("step":"before_install")" : R"("step":"settled")"),
                     "incorrect source proposal terminal state");
             }
-            check(broadcasts==size_t(ordered && mode!=probe_first),"missing or repeated broadcast proposal");
+            check(broadcasts==size_t(natural ? installed : tracked && mode!=probe_first),"missing or repeated broadcast proposal");
             if (installed) check(revisions>0,"missing original installed revision event");
-            if (!samples.empty()) {
+            if (natural) {
+                check(proposals==facts->graph_installations.size(),
+                    "natural proposal or receipt was lost");
+                std::cerr << "AQE_NATURAL index=" << index << " query=" << coordinator.query_id()
+                    << " input=" << (dense?"dense":"sparse")
+                    << " first=" << (probe_completed_first?"probe":"build")
+                    << " proposals=" << proposals << " broadcasts=" << broadcasts
+                    << " review=" << advice << " reason=" << review_reason << " installed=" << installed << '\n';
+            } else if (!samples.empty()) {
                 const auto after=logging_status_json();
                 std::cerr << "AQE_REVIEW input=" << (dense?"dense":excluded?"excluded":"sparse")
                     << " enabled=" << !sample.omit << " action_us=" << action_us << " review_us=" << review_us
@@ -4751,7 +4798,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 order.released && !order.pending && !order.checked_receipt && !order.checked_result &&
                 !facts->submitted && !facts->installed && !facts->rejected && !facts->final,
                 "cancelled broadcast must close once without a receipt, installation or Result");
-            reviewed_graph=order.reviewed_graph;
+            tracked_graphs.push_back(order.reviewed_graph);
             for (const auto &attempt : coordinator.attempts())
                 check(attempt.identity.stage_id==order.probe || attempt.identity.stage_id==order.build,
                     "cancelled broadcast dispatched a downstream task");
@@ -4761,6 +4808,36 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto result=execute_source_action(coordinator,execution.query);
         action_us=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count();
+        if (natural) {
+            // The driver records materialization callbacks before advancing AQE.
+            // Only the first two are original producers, never the new broadcast.
+            check(facts->generations.size()>=2 && facts->closed==1 && !facts->error &&
+                facts->submitted==1 && facts->invalidated.empty(),"incomplete natural join");
+            const auto &first=facts->generations[0]->statistics;
+            const auto &second_input=facts->generations[1]->statistics;
+            probe_completed_first=first.stage_id==probe_stage;
+            check(first.stage_id==(probe_completed_first?probe_stage:build_stage) &&
+                second_input.stage_id==(probe_completed_first?build_stage:probe_stage),
+                "natural completion order lost an original producer");
+            for (const auto *input : {&first,&second_input}) {
+                const auto &parts=input->port_partitions;
+                const auto nonempty=std::count_if(parts.begin(),parts.end(),
+                    [](const auto &part) { return part.second.stored_bytes!=0; });
+                check(parts.size()==4 && (input->stage_id==probe_stage ? nonempty==(dense?4:1) : nonempty>=2),
+                    "unexpected natural input density");
+            }
+            for (const auto &graph:facts->graph_installations) tracked_graphs.emplace_back(graph);
+            // A graph replacement can preserve the shuffled join. Only a new
+            // broadcast exchange counts, independently of the trace event.
+            installed=std::any_of(facts->graph_installations.begin(),facts->graph_installations.end(),
+                [](const auto &snapshot) {
+                    for (const auto &stage:snapshot->plan().stages)
+                        for (const auto &exchange:stage.exchanges)
+                            if (exchange.kind==ExchangeKind::Broadcast) return true;
+                    return false;
+                });
+            check(installed==(dense || !probe_completed_first),"unexpected natural broadcast outcome");
+        }
         check_proposals();
         if (second) {
             const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string((live_broadcast?probe_file:miss_file).string())+
@@ -4821,7 +4898,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             continue;
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
-        const auto file=sql_string((ordered?ordered_file:probe_file).string());
+        const auto file=sql_string((tracked?tracked_file:probe_file).string());
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
@@ -4879,21 +4956,21 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         stage.exchanges.front().kind==ExchangeKind::Broadcast;
                 }),"newly completed Stage must be an installed Broadcast cut");
         }
-        if (ordered) {
+        if (tracked && !natural) {
             check(facts->closed==1 && !facts->error && facts->order->released && !facts->order->pending &&
-                !facts->order->closed_pending,"ordered broadcast did not settle before normal close");
+                !facts->order->closed_pending,"tracked broadcast did not settle before normal close");
             if (installed)
                 check(facts->graph_installations.size()==1 &&
                     facts->order->reviewed_graph.lock()==facts->graph_installations.front(),
                     "installed graph differs from the reviewed broadcast");
-            reviewed_graph=facts->order->reviewed_graph;
+            tracked_graphs.push_back(facts->order->reviewed_graph);
             const auto expected=excluded?e::adaptive::BroadcastReview::Skip:
                 dense?e::adaptive::BroadcastReview::Keep:e::adaptive::BroadcastReview::WouldReject;
             check(mode==probe_first ? !facts->order->review : facts->order->review==expected,
                 "unexpected advice from the independent selected-input check");
             check(facts->order->checked_prepare && facts->order->checked_result &&
                 facts->order->checked_stale==(mode!=probe_first) &&
-                facts->order->checked_receipt==(mode!=probe_first),"missing ordered broadcast observations");
+                facts->order->checked_receipt==(mode!=probe_first),"missing tracked broadcast observations");
         }
         if (mode==2 || mode==reject_build) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
@@ -4957,11 +5034,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 "Broadcast Join recovery must replace the exact lost selected Attempt");
         }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
-            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote && mode!=rule_off && mode!=probe_first),
+            check((access.borrow(observed)->broadcast_candidates()>0)==(natural ? installed : adaptive && !demote && mode!=rule_off && mode!=probe_first),
                 "runtime Broadcast candidate must respect AQE, the broadcast rule and sparse-build demotion");
         });
     }
-    if (ordered) check(reviewed_graph.expired(),"broadcast proposal survived query owner teardown");
+    check_released();
 }
 
 void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -6223,6 +6300,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-natural") {
+            run(directory,true,false,false,BroadcastReplanSelection::Natural);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-build-first") {
