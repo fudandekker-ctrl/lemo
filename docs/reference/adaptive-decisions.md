@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -973,7 +973,23 @@
 
 计时从调用 `execute_source_action` 到返回，包含调度、执行、原生重规划、诊断采集及夹具回调，排除初始编译、前后日志排空、验数和用例收尾。使用同机两个 Worker，单入口串行测量，未隔离整机负载或清空缓存。动作差值不能单独归因于少 4 个任务，也不能替代 [D10 完整请求验收](#d10-precommit)。
 
-**下一项 D10-22** 建议增加有真实匹配和重复键的稀疏输入，以及密集输入对照，区分稀疏度、连接输出量和小任务开销的影响。仍只在测试驱动切换准入。
+<a id="d10-matched-cost"></a>
+### D10-22 重复键与等量匹配对照 · 本地小样本通过
+
+**保留生产准入。** 同一匹配量下，拒绝广播在稀疏和密集输入上都更快。当前证据不足以把收益归因于稀疏度，或据此调整 A15。两组拒绝后均少了 4 个广播构建任务，额外阶段的固定成本可能影响结果，尚未单独测量。
+
+[双 Worker IT](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp) 新增 `native_aqe_broadcast_matched_cost`。沿用 [D10-21](#d10-admission-cost) 的 4 桶、A15、构建表、固定时序、trace、动作计时和任务校验。两组各 4,096 行，4 个 BIGINT 键各出现 1,024 次，键 1 在构建侧匹配 5 行，其余 3 个键不匹配。按 DuckDB 的桶哈希选择未匹配键，稀疏组与键 1 同桶，密集组填满其余 3 个桶。独立核对实际非空桶数、5,120 行匹配结果和 8,192 行左外连接输出。重复行和 NULL 由 DuckDB 双向 `EXCEPT ALL` 校验。
+
+| 探测侧 | 首次建议 | 接受广播中位数 | 拒绝广播中位数 | 降幅 | 拒绝更快 | 接受 / 拒绝任务数 |
+|---|---|---:|---:|---:|---:|---:|
+| 1/4 桶非空 | 拒绝 | 43.780 ms | 37.883 ms | 13.47% | 48/48 | 12 / 8 |
+| 4/4 桶非空 | 保留 | 43.731 ms | 37.547 ms | 14.14% | 48/48 | 12 / 8 |
+
+**密集组的拒绝路径有两次提案。** 首次由测试驱动拒绝后，原图不变。探测侧统计发布后，规划器再次提出广播，复核跳过并记录 `not_late_probe`。测试驱动再次拒绝，保留 Shuffle Join。核对两个不同的候选图摘要、同一原图、选中输入、两次回执与快照释放。动作耗时包含第二次规划和拒绝。该路径没有重复执行任务，不能当作自动拒绝一次的效果。
+
+本地 Release 独立运行 `20261224T024616Z-364467b2`、`20261224T024650Z-a2114d87`、`20261224T024657Z-25926274`，每轮一个具名 IT。两组各预热 1 对，再各测 16 对，逐对反转准入顺序，每两对反转稀疏与密集顺序。每轮 68 次查询，三轮去预热后共 192 次。逐次数据取自对应 `LastTest.log` 的 `AQE_MATCH_COST` 行，保存为报告目录下的 `aqe-matched-cost.json`。表中降幅按未舍入中位数计算。共享回归 `20261224T024704Z-ca366efe` 的 11 个入口通过，未混入计时。
+
+**下一项 D10-23** 建议固定构建侧、桶数和匹配比例，按相同倍数增加两组探测行数，观察任务量和动作耗时随输入规模的变化。先确认较大输入下广播是否出现优势，再考虑选型依据。仍由测试驱动控制拒绝。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

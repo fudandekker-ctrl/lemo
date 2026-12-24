@@ -88,6 +88,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -2109,7 +2110,9 @@ struct BroadcastInputOrder {
     e::PlanningObjectIdentity candidate;
     std::optional<e::adaptive::BroadcastReview> review;
     std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
-    std::string base_digest, proposed_digest;
+    std::string base_digest, proposed_digest, followup_digest;
+    std::weak_ptr<const ExecutionPlanSnapshot> followup_graph;
+    bool followup_settled=false;
     bool closed_pending=false, released=false;
     bool pending=false, checked_prepare=false, checked_stale=false, checked_receipt=false, checked_result=false;
     BroadcastInputOrder(uint32_t left,uint32_t right,bool right_first)
@@ -2329,6 +2332,13 @@ public:
             check_visibility(false,true);
             order->checked_receipt=true;
             clear_candidate(*order);
+        } else if (receipt && order && !order->followup_digest.empty() && !order->followup_settled) {
+            auto access=e::CurrentAccess::get();
+            check(!*receipt && access.matches_identity(order->candidate,
+                access.borrow(controller_)->provisional_replan_plan()),"dense follow-up was not rejected");
+            check_visibility(true,true);
+            order->followup_settled=true;
+            clear_candidate(*order);
         }
         return receipt;
     }
@@ -2391,10 +2401,10 @@ public:
                     }
                     check(cancelled && !admitted && !order->review,"cancelled selection reached broadcast admission");
                 }
-                if (facts_->natural) {
+                if (facts_->natural || (order && order->checked_receipt && facts_->dense_probe && facts_->reject_broadcast)) {
                     check(result->sources.size()==2 && facts_->generations.size()==2 &&
                         std::is_permutation(result->sources.begin(),result->sources.end(),facts_->generations.begin()),
-                        "natural proposal changed the selected inputs");
+                        "proposal changed the selected inputs");
                 }
                 pending_graph_=result->decision.snapshot;
                 return result;
@@ -2518,6 +2528,21 @@ public:
             check(summary,"traced broadcast did not request a review");
             if (!next_->validate_prepared(access,controller,base,proposed,
                     facts_->omit_review ? nullptr : summary)) return false;
+            // Rejecting the dense candidate leaves the original join eligible
+            // for a second proposal once the queued probe has been published.
+            if (order->checked_receipt && facts_->dense_probe && facts_->reject_broadcast) {
+                const auto candidate=controller->provisional_replan_plan();
+                check(candidate && order->followup_digest.empty() && base->sha256()==order->base_digest &&
+                    proposed->sha256()!=order->proposed_digest && order->review==e::adaptive::BroadcastReview::Keep,
+                    "invalid dense follow-up broadcast");
+                check_visibility(true,true);
+                order->candidate=access.identity_key(candidate);
+                order->pending=true;
+                order->followup_graph=proposed;
+                order->followup_digest=proposed->sha256();
+                ++facts_->broadcast_rejections;
+                return false;
+            }
             // Observe only after the production admission checks and before the
             // fixture injects rejection. Never use the observation as a receipt.
             check(!order->review && order->checked_stale &&
@@ -4460,13 +4485,31 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, RejectBuild, CancelBuild, ProbeLoss };
+
+// Key 1 matches five build rows. Keep frequencies and projected values
+// identical. The three nonmatching keys share the matching bucket or fill the other three.
+void write_matched_probe(DuckDBExecutor &oracle,const fs::path &file,bool dense) {
+    const std::string keys=dense
+        ? "SELECT min(k) AS k FROM candidates GROUP BY hash(k)%4"
+        : "SELECT k FROM candidates WHERE hash(k)%4=hash(1::BIGINT)%4 ORDER BY k LIMIT 4";
+    oracle.query("COPY (WITH candidates AS (SELECT range AS k FROM range(1,512) WHERE range<>2),"
+        " keys AS ("+keys+"), slots AS (SELECT k,row_number() OVER (ORDER BY k)-1 AS slot FROM keys)"
+        " SELECT k AS key,range AS value FROM range(4096) JOIN slots ON range%4=slot ORDER BY range) TO "+
+        sql_string(file.string())+" (FORMAT PARQUET)");
+    const auto scan="read_parquet("+sql_string(file.string())+")";
+    check(oracle.query("SELECT key FROM "+scan+" GROUP BY key HAVING count(*)=1024").rows==4 &&
+        oracle.query("SELECT value FROM "+scan+" WHERE key=1").rows==1024,
+        "matched probe requires four equally frequent keys including key 1");
+}
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
-    oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
+    const bool matched=selection==BroadcastReplanSelection::MatchedCost;
+    if (matched) write_matched_probe(oracle,probe_file,true);
+    else oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(probe_file.string())+" (FORMAT PARQUET)");
     const auto probe=discover_parquet_table({probe_file});
     const auto miss_file=directory.path/"broadcast-join-miss.parquet";
@@ -4477,22 +4520,25 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23, cancel_build = 24, probe_loss = 25;
     const auto sparse_file=directory.path/"ordered-probe.parquet";
     const bool natural=selection==BroadcastReplanSelection::Natural;
-    const bool compare_admission=selection==BroadcastReplanSelection::AdmissionCost;
+    const bool compare_admission=matched || selection==BroadcastReplanSelection::AdmissionCost;
     const bool tracked=natural || compare_admission || selection==BroadcastReplanSelection::ProbeFirst ||
         selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild ||
         selection==BroadcastReplanSelection::CancelBuild || selection==BroadcastReplanSelection::ProbeLoss;
-    if (tracked)
+    if (matched) write_matched_probe(oracle,sparse_file,false);
+    else if (tracked)
         oracle.query("COPY (SELECT 100::BIGINT AS key,range AS value FROM range(4096)) TO "+
             sql_string(sparse_file.string())+" (FORMAT PARQUET)");
     std::optional<TableDefinition> sparse_probe;
     if (tracked) sparse_probe=discover_parquet_table({sparse_file});
     // Pair zero warms both paths. Reverse the order on alternate measured
-    // pairs, keeping the same sparse files, trace settings and two workers.
+    // pairs. In matched runs also reverse density order every two pairs,
+    // balancing density order independently of the admission order.
+    const size_t trials_per_pair=matched?4:2;
     std::vector<int> admission_modes;
     if (compare_admission) {
-        for (int pair=0;pair<=16;++pair) {
-            admission_modes.push_back(pair%2?reject_build:build_first);
-            admission_modes.push_back(pair%2?build_first:reject_build);
+        for (size_t pair=0;pair<=16;++pair) {
+            for (size_t trial=0;trial<trials_per_pair;++trial)
+                admission_modes.push_back(trial%2==pair%2?build_first:reject_build);
         }
     }
     const auto modes=compare_admission ? std::move(admission_modes) :
@@ -4529,7 +4575,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         check_released();
         const int mode=samples.empty()?modes[index]:build_first;
         const Sample sample=samples.empty()?Sample{ProbeCase::Sparse,false}:samples[index];
-        const bool dense=sample.input==ProbeCase::Dense, excluded=sample.input==ProbeCase::Excluded;
+        const auto pair=index/trials_per_pair;
+        const bool dense_first=(pair/2)%2==1;
+        const bool dense=matched ? ((index%4<2)==dense_first) : sample.input==ProbeCase::Dense;
+        const bool excluded=sample.input==ProbeCase::Excluded;
+        const bool reject_twice=matched && dense && mode==reject_build;
         const auto &tracked_file=dense?probe_file:sparse_file;
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
@@ -4789,7 +4839,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 check(pos!=std::string::npos,"missing review timing");
                 review_us=std::stoull(line.substr(pos+timing.size()));
                 bytes=line.size();
-                if (sample.omit) {
+                const bool followup=reject_twice && broadcasts==1;
+                if (followup) {
+                    check(has(R"("review":"skip")") && has(R"("review_reason":"not_late_probe")") &&
+                        !has(R"("a15":)"),"dense follow-up must skip late-probe review");
+                } else if (sample.omit) {
                     check(has(R"("review":"not_run")") && !has(R"("a15":)") && !review_us,
                         "control executed a review");
                 } else {
@@ -4818,8 +4872,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 ++broadcasts;
                 if (!natural) {
                     const auto &order=*facts->order;
+                    const auto &digest=followup?order.followup_digest:order.proposed_digest;
                     check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
-                        has("\"plan_sha256\":\""+order.proposed_digest+"\""),
+                        has("\"plan_sha256\":\""+digest+"\""),
                         "source proposal does not match the reviewed graph");
                 }
                 check(has(installed ? R"("installation":"installed")" : R"("installation":"not_installed")") &&
@@ -4831,7 +4886,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     has(cancelled ? R"("step":"before_install")" : R"("step":"settled")"),
                     "incorrect source proposal terminal state");
             }
-            check(broadcasts==size_t(natural ? installed : tracked && mode!=probe_first),"missing or repeated broadcast proposal");
+            const size_t expected_broadcasts=reject_twice?2:size_t(natural ? installed : tracked && mode!=probe_first);
+            check(broadcasts==expected_broadcasts,"missing or repeated broadcast proposal");
             if (installed) check(revisions>0,"missing original installed revision event");
             if (natural) {
                 const auto &observed=*facts->natural;
@@ -4980,6 +5036,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
+        if (matched) {
+            check(oracle.query("SELECT l.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key").rows==5120 &&
+                oracle.query(actual).rows==8192,"matched probe lost duplicates or unmatched rows");
+        }
         if (outer)
             check(oracle.query("SELECT l.value FROM "+scan+" l WHERE NOT EXISTS "
                 "(SELECT 1 FROM "+source+" r WHERE l.key=r.key)").rows > 0,
@@ -5042,6 +5102,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     facts->order->reviewed_graph.lock()==facts->graph_installations.front(),
                     "installed graph differs from the reviewed broadcast");
             tracked_graphs.push_back(facts->order->reviewed_graph);
+            if (reject_twice) {
+                check(facts->order->followup_settled,"missing dense follow-up receipt");
+                tracked_graphs.push_back(facts->order->followup_graph);
+            }
             const auto expected=excluded?e::adaptive::BroadcastReview::Skip:
                 dense?e::adaptive::BroadcastReview::Keep:e::adaptive::BroadcastReview::WouldReject;
             check(mode==probe_first ? !facts->order->review : facts->order->review==expected,
@@ -5069,13 +5133,18 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             }
             const size_t broadcast_tasks=installed?new_stages.begin()->second:0;
             check(selected.size()==original_tasks+broadcast_tasks &&
-                facts->broadcast_rejections==size_t(!installed) && facts->submitted==1,
+                facts->broadcast_rejections==size_t(!installed)+size_t(reject_twice) && facts->submitted==1,
                 "unexpected task or admission count in broadcast cost sample");
-            std::cerr << "AQE_ADMISSION_COST pair=" << index/2 << " position=" << index%2
+            std::ostringstream sample_log;
+            if (matched) sample_log << "AQE_MATCH_COST input=" << (dense?"dense":"sparse")
+                << " rejections=" << facts->broadcast_rejections;
+            else sample_log << "AQE_ADMISSION_COST";
+            sample_log << " pair=" << pair << " position=" << index%2
                 << " query=" << coordinator.query_id() << " installed=" << installed
                 << " original_tasks=" << original_tasks << " result_tasks=" << reducers
                 << " broadcast_tasks=" << broadcast_tasks << " tasks=" << selected.size()
-                << " action_us=" << action_us << '\n';
+                << " action_us=" << action_us;
+            std::cerr << sample_log.str() << '\n';
         }
         if (semi || anti) check(facts->result_has_semi_broadcast==semi && facts->result_has_anti_broadcast==anti,
             "local probe fixture must submit the intended ordinary semi or anti broadcast Join");
@@ -6403,6 +6472,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-matched-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::MatchedCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-admission-cost") {
