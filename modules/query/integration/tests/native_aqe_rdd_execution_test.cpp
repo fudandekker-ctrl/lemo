@@ -2120,6 +2120,8 @@ struct BroadcastInputOrder {
 };
 struct CoalescedDriverFacts {
     bool check_trace_disabled=false;
+    bool omit_review=false;
+    bool dense_probe=false;
     std::shared_ptr<BroadcastInputOrder> order;
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
@@ -2180,8 +2182,8 @@ public:
             const auto nonempty=std::count_if(partitions.begin(),partitions.end(),[](const auto &p) {
                 return p.second.stored_bytes!=0;
             });
-            check(partitions.size()==4 && (stage==order->probe ? nonempty==1 : nonempty>=2),
-                "ordered join needs a sparse probe and a broadcast-eligible non-sparse build");
+            check(partitions.size()==4 && (stage==order->probe ? nonempty==(facts_->dense_probe?4:1) : nonempty>=2),
+                "ordered join has unexpected probe density or sparse build");
             const bool first=!order->first_completed.load();
             check((stage==(order->build_first ? order->build : order->probe))==first,
                 "unexpected broadcast input completion order");
@@ -2500,7 +2502,11 @@ public:
             pending_graph_==proposed && !has_broadcast(base) && has_broadcast(proposed);
         if (review) {
             const auto &order=facts_->order;
-            if (!next_->validate_prepared(access,controller,base,proposed,summary)) return false;
+            // Same traced proposal and admission in both arms. Only the test
+            // decorator can withhold the optional diagnostic output.
+            check(summary,"traced broadcast did not request a review");
+            if (!next_->validate_prepared(access,controller,base,proposed,
+                    facts_->omit_review ? nullptr : summary)) return false;
             // Observe only after the production admission checks and before the
             // fixture injects rejection. Never use the observation as a receipt.
             check(!order->review && order->checked_stale &&
@@ -2517,13 +2523,13 @@ public:
                 for (uint32_t bucket=0;bucket<binding.buckets;++bucket)
                     bytes.push_back(source.port_partitions.at({binding.output_port,bucket}).stored_bytes);
                 const auto nonempty=std::count_if(bytes.begin(),bytes.end(),[](auto n) { return n!=0; });
-                check(side.stage==binding.producer_stage && side.port==binding.output_port &&
+                if (!facts_->omit_review) check(side.stage==binding.producer_stage && side.port==binding.output_port &&
                     side.generation==snapshot->generation && side.buckets==bytes.size() &&
                     side.nonempty==uint64_t(nonempty),"review disagrees with exact selected input");
                 return MapOutputStatistics(binding.shuffle_id,std::move(bytes));
             };
             // prepare() verified both snapshots against the exact proposal.
-            check(summary && summary->threshold==0.5,"missing production review or incorrect A15");
+            check(facts_->omit_review || summary->threshold==0.5,"missing production review or incorrect A15");
             const auto probe=stats(probe_,facts_->generations.back(),summary->probe);
             const auto build=stats(build_,facts_->generations.front(),summary->build);
             const auto published=access.borrow(build_)->map_stats();
@@ -4432,10 +4438,23 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         selection==BroadcastReplanSelection::CancelBuild ? std::vector<int>{cancel_build} :
         selection==BroadcastReplanSelection::ProbeLoss ? std::vector<int>{probe_loss} :
         std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,rule_off,rule_on};
-    // Each ordered selector owns one compilation. The planning heap and
-    // coordinator can still retain snapshots while their owners are alive.
+    // Cross over the control and observed arms on the same files and workers.
+    // Each query owns its plan, coordinator, and job directory.
+    enum class ProbeCase { Sparse, Dense, Excluded };
+    struct Sample { ProbeCase input; bool omit; };
+    std::vector<Sample> samples;
+    if (selection==BroadcastReplanSelection::BuildFirst) {
+        for (const auto input : {ProbeCase::Sparse,ProbeCase::Dense,ProbeCase::Excluded})
+            for (bool omit : {true,false,false,true,false,true,true,false})
+                samples.push_back({input,omit});
+    }
     std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
-    for(int mode : modes) {
+    for (size_t index=0;index<(samples.empty()?modes.size():samples.size());++index) {
+        if (ordered) check(reviewed_graph.expired(),"previous proposal survived query owner teardown");
+        const int mode=samples.empty()?modes[index]:build_first;
+        const Sample sample=samples.empty()?Sample{ProbeCase::Sparse,false}:samples[index];
+        const bool dense=sample.input==ProbeCase::Dense, excluded=sample.input==ProbeCase::Excluded;
+        const auto &ordered_file=dense?probe_file:sparse_file;
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
         const bool installed=ordered ? (mode==build_first || mode==probe_loss) : !demote && mode!=rule_off && (mode==1 || mode>=3);
@@ -4449,9 +4468,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const bool build_left = mode==12 || mode==14 || mode==18;
         const bool local=mode==8 || mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
         const bool lose_probe = mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
-        const auto &input=ordered?*sparse_probe:local?local_probe:second && !live_broadcast?miss:probe;
+        const auto &input=ordered?(dense?probe:*sparse_probe):local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->check_trace_disabled=mode==rule_on;
+        facts->omit_review=sample.omit;
+        facts->dense_probe=dense;
         facts->reject_broadcast=mode==2 || mode==reject_build;
         facts->reject_second_graph=mode==5;
         facts->reject_live_broadcast_graph=mode==7;
@@ -4475,6 +4496,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.5");
             conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
         }
+        if (excluded) conf->set_conf_string("spark.sql.adaptive.optimizer.excludedRules",
+            e::adaptive::DynamicJoinSelection::rule_identifier);
         if (demote) {
             conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.75");
             conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
@@ -4551,7 +4574,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             for (const auto &stage:execution.query.stages) {
                 for (const auto &task:stage.tasks) for (const auto &scan:task.inputs) {
                     if (scan.uri.empty()) continue;
-                    (fs::path(scan.uri).filename()==sparse_file.filename() ? left : right).insert(stage.id);
+                    (fs::path(scan.uri).filename()==ordered_file.filename() ? left : right).insert(stage.id);
                 }
             }
             check(left.size()==1 && right.size()==1 && left!=right,"ordered join requires two distinct scan stages");
@@ -4632,18 +4655,25 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             }
             throw std::runtime_error("no selected Broadcast file at Result dispatch");
         };
-        const auto job=directory.path/("adaptive-broadcast-"+std::to_string(mode));
+        const auto job=directory.path/("adaptive-broadcast-"+std::to_string(mode)+"-"+std::to_string(index));
         test::RegisteredCoordinator coordinator(job,workers,{},hooks);
         // Select trace at execution, independently of the compiled query.
         std::optional<RpcTraceContext> trace;
         if (ordered || mode==rule_on)
             trace.emplace(ordered ? "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" : "");
+        std::string before;
+        int64_t action_us=0;
+        if (!samples.empty()) {
+            drain_logging();
+            before=logging_status_json();
+        }
         const auto check_proposals=[&] {
             if (!trace) return;
             drain_logging();
             std::ifstream events(job/"events.log");
             check(bool(events),"missing coordinator events");
-            size_t proposals=0, broadcasts=0, revisions=0;
+            size_t proposals=0, broadcasts=0, revisions=0, bytes=0;
+            uint64_t review_us=0;
             std::string line;
             while (std::getline(events,line)) {
                 const auto has=[&](const std::string &field) { return line.find(field)!=std::string::npos; };
@@ -4659,10 +4689,23 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         "unexpected review without a new broadcast");
                     continue;
                 }
-                check(has(R"("review":"would_reject")") && has(R"("review_reason":"sparse_probe")") &&
-                    has(R"("probe_nonempty":1,)") && has(R"("probe_buckets":4,)") &&
-                    has(R"("build_buckets":4)") && has(R"("review_us":)") && has(R"("a15":"0.5")"),
-                    "missing sparse probe review");
+                const std::string timing="\"review_us\":";
+                const auto pos=line.find(timing);
+                check(pos!=std::string::npos,"missing review timing");
+                review_us=std::stoull(line.substr(pos+timing.size()));
+                bytes=line.size();
+                if (sample.omit) {
+                    check(has(R"("review":"not_run")") && !has(R"("a15":)") && !review_us,
+                        "control executed a review");
+                } else {
+                    const auto decision=excluded?"skip":dense?"keep":"would_reject";
+                    const auto reason=excluded?"ineligible_policy":dense?"sparsity_condition_unmet":"sparse_probe";
+                    check(has(std::string("\"review\":\"")+decision+"\"") &&
+                        has(std::string("\"review_reason\":\"")+reason+"\"") &&
+                        has(dense ? R"("probe_nonempty":4,)" : R"("probe_nonempty":1,)") &&
+                        has(R"("probe_buckets":4,)") && has(R"("build_buckets":4)") && has(R"("a15":"0.5")"),
+                        "unexpected broadcast review");
+                }
                 ++broadcasts;
                 const auto &order=*facts->order;
                 check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
@@ -4679,6 +4722,13 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             }
             check(broadcasts==size_t(ordered && mode!=probe_first),"missing or repeated broadcast proposal");
             if (installed) check(revisions>0,"missing original installed revision event");
+            if (!samples.empty()) {
+                const auto after=logging_status_json();
+                std::cerr << "AQE_REVIEW input=" << (dense?"dense":excluded?"excluded":"sparse")
+                    << " enabled=" << !sample.omit << " action_us=" << action_us << " review_us=" << review_us
+                    << " proposals=" << proposals << " revisions=" << revisions << " broadcast_bytes=" << bytes
+                    << " before=" << before << " after=" << after << '\n';
+            }
         };
         if (mode==cancel_build) {
             bool requested=false;
@@ -4707,7 +4757,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     "cancelled broadcast dispatched a downstream task");
             continue;
         }
+        const auto started=std::chrono::steady_clock::now();
         const auto result=execute_source_action(coordinator,execution.query);
+        action_us=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count();
         check_proposals();
         if (second) {
             const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string((live_broadcast?probe_file:miss_file).string())+
@@ -4768,7 +4821,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             continue;
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
-        const auto file=sql_string((ordered?sparse_file:probe_file).string());
+        const auto file=sql_string((ordered?ordered_file:probe_file).string());
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
@@ -4834,9 +4887,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     facts->order->reviewed_graph.lock()==facts->graph_installations.front(),
                     "installed graph differs from the reviewed broadcast");
             reviewed_graph=facts->order->reviewed_graph;
-            check(mode==probe_first ? !facts->order->review :
-                facts->order->review==e::adaptive::BroadcastReview::WouldReject,
-                "late sparse probe must give the same advice for accepted and rejected broadcasts");
+            const auto expected=excluded?e::adaptive::BroadcastReview::Skip:
+                dense?e::adaptive::BroadcastReview::Keep:e::adaptive::BroadcastReview::WouldReject;
+            check(mode==probe_first ? !facts->order->review : facts->order->review==expected,
+                "unexpected advice from the independent selected-input check");
             check(facts->order->checked_prepare && facts->order->checked_result &&
                 facts->order->checked_stale==(mode!=probe_first) &&
                 facts->order->checked_receipt==(mode!=probe_first),"missing ordered broadcast observations");
