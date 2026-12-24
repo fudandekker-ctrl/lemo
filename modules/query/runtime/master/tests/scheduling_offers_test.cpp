@@ -431,6 +431,33 @@ TEST_F(SchedulerAdmissionContracts, ForeignIdentityAndDuplicateTaskRejectWithout
     EXPECT_EQ(query->last_stage_round(3), 1u);
 }
 
+TEST_F(SchedulerAdmissionContracts, RejectionOrderPreservesRoundAndTaskSetNumberForRetry) {
+    query->initialize();
+    const auto first = query->submit_tasks({3, 1}, {request()});
+    auto other = request(3, 99);
+    other.spec.identity.query_id = "foreign";
+    auto duplicate = request();
+    duplicate.spec.identity.attempt_id = 8;
+    const auto reject = [&](uint64_t round, const std::vector<RemoteTask> &work, const char *reason) {
+        try {
+            query->submit_tasks({3, round}, work);
+            FAIL() << "accepted invalid TaskSet";
+        } catch (const std::runtime_error &error) {
+            EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what();
+        }
+        EXPECT_EQ(query->last_stage_round(3), 1u);
+    };
+    reject(1, {other}, "stale or duplicate Stage Attempt");
+    reject(2, {request(), duplicate, other}, "task belongs to another query/stage");
+    reject(2, {request(), request(4, 9)}, "task belongs to another query/stage");
+    reject(2, {request(), duplicate}, "stage already has an active task set");
+    query->retire_stages({3});
+    EXPECT_THROW(query->submit_tasks({3, 2}, {request(), request(3, 99), duplicate}), std::invalid_argument);
+    EXPECT_EQ(query->last_stage_round(3), 1u);
+    EXPECT_EQ(query->submit_tasks({3, 2}, {request(3, 99), request()}), first + 1);
+    EXPECT_EQ(query->last_stage_round(3), 2u);
+}
+
 TEST_F(SchedulerAdmissionContracts, RetiredStageAcceptsNewRoundAndOtherStageRemainsIndependent) {
     query->initialize();
     const auto first = query->submit_tasks({3, 1}, {request()});
@@ -502,6 +529,24 @@ TEST(TaskSetAdmissionContracts, EmptyAndPendingSetsExposeOnlySelectedResults) {
     EXPECT_FALSE(pending.finished()); EXPECT_FALSE(pending.in_flight()); EXPECT_FALSE(pending.has_results());
     EXPECT_THROW((TaskSetManager({3, 1}, {first, first})), std::invalid_argument);
     EXPECT_FALSE(pending.finished()); EXPECT_FALSE(pending.has_results());
+}
+
+TEST(TaskSetAdmissionContracts, DirectConstructionChecksTheWholeBatchWithoutUsingAttemptAsTaskId) {
+    RemoteTask first;
+    first.spec.identity = {"q", 3, 99, 5};
+    RemoteTask second;
+    second.spec.identity = {"q", 3, 2, 0};
+    EXPECT_THROW((TaskSetManager({4, 1}, {first, second})), std::invalid_argument);
+    auto last = first;
+    last.spec.identity.attempt_id = 7;
+    EXPECT_THROW((TaskSetManager({3, 1}, {first, second, last})), std::invalid_argument);
+    last.spec.identity = {"other", 3, 4, 0};
+    EXPECT_THROW((TaskSetManager({3, 1}, {first, second, last})), std::invalid_argument);
+    last.spec.identity = {"q", 4, 4, 0};
+    EXPECT_THROW((TaskSetManager({3, 1}, {first, second, last})), std::invalid_argument);
+    last.spec.identity = {"", 3, 4, 0};
+    EXPECT_THROW((TaskSetManager({3, 1}, {last})), std::invalid_argument);
+    EXPECT_NO_THROW((TaskSetManager({3, 1}, {first, second})));
 }
 } // namespace
 

@@ -133,4 +133,23 @@ std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
 // physical task in one submission. Attempt IDs are allocated by the scheduler.
 void validate_task_set(const std::vector<TaskIdentity> &tasks);
 
+namespace master_detail {
+enum class TaskSetCheck { Valid, Foreign, Duplicate };
+
+// Keep the checked requests together until the scheduler has also ruled out
+// a conflicting live TaskSet. Only the manager consumes the submitted work.
+class TaskSetSubmission {
+public:
+    TaskSetSubmission(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
+        const std::string *query = nullptr);
+    bool matches_owner() const { return check_ != TaskSetCheck::Foreign; }
+    StageExecutionIdentity execution() const { return execution_; }
+    std::vector<RemoteTask> take_requests() &&;
+private:
+    StageExecutionIdentity execution_;
+    std::vector<RemoteTask> requests_;
+    TaskSetCheck check_ = TaskSetCheck::Valid;
+};
+}
+
 } // namespace lemo

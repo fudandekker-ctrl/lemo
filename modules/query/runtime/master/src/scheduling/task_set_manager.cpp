@@ -78,10 +78,9 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
 }
 }
 TaskSetManager::TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> work)
-    : requests_(std::move(work)), tasks_(requests_.size()), execution_(execution) {
-    std::vector<TaskIdentity> identities;
-    for (const auto &request : requests_) identities.push_back(request.spec.identity);
-    validate_task_set(identities);
+    : TaskSetManager(master_detail::TaskSetSubmission(execution, std::move(work))) {}
+TaskSetManager::TaskSetManager(master_detail::TaskSetSubmission &&submission)
+    : requests_(std::move(submission).take_requests()), tasks_(requests_.size()), execution_(submission.execution()) {
     for (size_t i = 0; i < requests_.size(); ++i) {
         unprepared_.insert(i);
     }

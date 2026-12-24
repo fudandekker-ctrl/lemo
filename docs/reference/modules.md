@@ -715,7 +715,8 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
 - `master/dispatch_budget.hpp`：调度子系统的本地准备/发送条目及字节额度，不拥有 Registry 资源或 Attempt 状态。
-- `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
+- `master/scheduling.hpp` 定义 `TaskSetEvent` 和 `RemoteAttempt`。网络调度器通过 `TaskSetSubmission` 直接读取请求中的身份，在一次遍历中核对每个任务所属的 Query 和 Stage，并检查物理 Task ID 是否重复。调度器先检查轮次，再依次拒绝归属错误、同一 Stage 的活跃任务集冲突和重复任务。直接构造 `TaskSetManager` 也会核对指定的 Stage。接受身份向量的 `validate_task_set` 与请求入口共用校验逻辑。
+- `reserve_worker` 使用查询局部的候选节点占用视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留，调用者继续负责原有释放及未知结果核对。
 - `adaptive/native_planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/parquet.hpp` 读取 Parquet footer 的逐文件/行组元数据，统计值与合并归 `common/statistics.hpp` / `modules/foundation/common/src/statistics.cpp`，公共 `plan/logical.hpp` 只承载计划及固定来源组合值；master 规划使用原生类型值，不直接调用 DuckDB 执行器。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 5，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。

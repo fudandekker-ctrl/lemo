@@ -95,15 +95,42 @@ std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     return offers.reserve(start, attempt, hooks.reserve);
 }
 
+namespace {
+using master_detail::TaskSetCheck;
+template<class Tasks, class Identity>
+TaskSetCheck check_tasks(const Tasks &tasks, const std::string &query, uint32_t stage, Identity identity) {
+    if (query.empty()) return TaskSetCheck::Foreign;
+    std::set<uint32_t> ids;
+    bool duplicate = false;
+    for (const auto &item : tasks) {
+        const auto &task = identity(item);
+        if (task.query_id != query || task.stage_id != stage) return TaskSetCheck::Foreign;
+        // Ownership errors take precedence even after an earlier duplicate.
+        if (!duplicate && !ids.insert(task.task_id).second) duplicate = true;
+    }
+    return duplicate ? TaskSetCheck::Duplicate : TaskSetCheck::Valid;
+}
+void require_valid_tasks(TaskSetCheck result) {
+    if (result != TaskSetCheck::Valid)
+        throw std::invalid_argument("task set mixes queries/stages or repeats a task");
+}
+}
 void validate_task_set(const std::vector<TaskIdentity> &tasks) {
-    // Empty stages are handled by existing plan validation and need no dispatch.
     if (tasks.empty()) return;
     const auto &first = tasks.front();
-    std::set<uint32_t> ids;
-    for (const auto &task : tasks) {
-        if (task.query_id.empty() || task.query_id != first.query_id ||
-            task.stage_id != first.stage_id || !ids.insert(task.task_id).second)
-            throw std::invalid_argument("task set mixes queries/stages or repeats a task");
-    }
+    require_valid_tasks(check_tasks(tasks, first.query_id, first.stage_id,
+        [](const TaskIdentity &id) -> const TaskIdentity & { return id; }));
+}
+master_detail::TaskSetSubmission::TaskSetSubmission(StageExecutionIdentity execution,
+    std::vector<RemoteTask> requests, const std::string *query)
+    : execution_(execution), requests_(std::move(requests)) {
+    if (requests_.empty()) return;
+    const auto &owner = query ? *query : requests_.front().spec.identity.query_id;
+    check_ = check_tasks(requests_, owner, execution.stage_id,
+        [](const RemoteTask &task) -> const TaskIdentity & { return task.spec.identity; });
+}
+std::vector<RemoteTask> master_detail::TaskSetSubmission::take_requests() && {
+    require_valid_tasks(check_);
+    return std::move(requests_);
 }
 } // namespace lemo

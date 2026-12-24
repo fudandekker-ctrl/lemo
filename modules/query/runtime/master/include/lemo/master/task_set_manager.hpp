@@ -80,6 +80,7 @@ public:
         std::optional<ResultWaitQueue::iterator> read_waiter, confirm_waiter;
     };
     TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
+    explicit TaskSetManager(master_detail::TaskSetSubmission &&submission);
     bool finished() const;
     bool in_flight() const;
     bool has_results() const { return selected_count_ != 0; }

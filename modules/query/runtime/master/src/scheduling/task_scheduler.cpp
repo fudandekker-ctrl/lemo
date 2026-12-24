@@ -498,13 +498,12 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
     check(!stopped_ && !detached_, "scheduler stopped");
     if (failure_) std::rethrow_exception(failure_);
     check(execution.round > latest_round_[execution.stage_id], "stale or duplicate Stage Attempt submission");
-    for (const auto &request : requests)
-        check(request.spec.identity.query_id == query_ && request.spec.identity.stage_id == execution.stage_id,
-            "task belongs to another query/stage");
+    master_detail::TaskSetSubmission submission(execution, std::move(requests), &query_);
+    check(submission.matches_owner(), "task belongs to another query/stage");
     for (const auto &entry : task_sets_)
         check(entry.second->zombie_ || entry.second->execution_.stage_id != execution.stage_id,
             "stage already has an active task set");
-    auto manager = std::make_shared<TaskSetManager>(execution, std::move(requests));
+    auto manager = std::make_shared<TaskSetManager>(std::move(submission));
     manager->materialize_ = std::move(materialize);
     manager->enable_events(options_);
     const auto id = next_task_set_++;
