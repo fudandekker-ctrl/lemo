@@ -5499,11 +5499,13 @@ struct SkewReplay {
         throw std::runtime_error("missing skew replay block");
     }
 
-    void observe(const PlanStage &stage, const PlanTask &task, std::vector<NativeFileInput> &inputs, size_t rows) {
+    void observe(const PlanStage &stage, const PlanTask &task, std::vector<NativeFileInput> &inputs,
+            size_t left_map_rows, size_t right_map_rows) {
         check(inputs[0].locations.size()==(swapped?3U:1U) && inputs[1].locations.size()==(swapped?1U:3U) &&
             task.input_ports.size()==2,"skew replay requires one block on the split side and three on the other");
-        const auto left_rows=rows*inputs[0].locations.size();
-        const auto right_rows=rows*inputs[1].locations.size();
+        const auto left_rows=left_map_rows*inputs[0].locations.size();
+        const auto right_rows=right_map_rows*inputs[1].locations.size();
+        check(left_rows!=right_rows,"equal cardinalities cannot identify the build side");
         std::set<uint32_t> bound;
         for (const auto &binding : task.input_ports) {
             check(binding.inputs.size()==1 && bound.insert(binding.inputs.front()).second,"unexpected replay binding");
@@ -5516,12 +5518,12 @@ struct SkewReplay {
         if (enabled->HasError()) enabled->ThrowError();
         auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
         if (result->HasError()) result->ThrowError();
-        check(result->RowCount()==3*rows*rows,"unexpected skew replay output");
+        check(result->RowCount()==left_rows*right_rows,"unexpected skew replay output");
         size_t joins=0;
         const auto visit=[&](auto &self, const d::ProfilingNode &node) -> void {
             const auto &metrics=node.GetOperatorMetrics();
             if (metrics.operator_type==d::PhysicalOperatorType::HASH_JOIN) {
-                check(node.children.size()==2 && metrics.elements_returned==3*rows*rows,"unexpected physical hash join");
+                check(node.children.size()==2 && metrics.elements_returned==left_rows*right_rows,"unexpected physical hash join");
                 // DuckDB 2.0.0 builds children[1]. All keys match, so the
                 // asymmetric row counts identify the original sides after optimization.
                 const auto probe=node.children[0]->GetOperatorMetrics().elements_returned;
@@ -5590,7 +5592,7 @@ SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &te
         }
         for (auto left : maps[0]) for (auto right : maps[1])
             check(pairs.emplace(left, right).second, "repeated skew map pair");
-        if (bytes && replay) replay->observe(terminal,task,inputs,left_rows);
+        if (bytes && replay) replay->observe(terminal,task,inputs,left_rows,right_rows);
         if (bytes) ++hot_tasks;
         read_bytes += bytes;
         largest = std::max(largest, bytes);
@@ -5611,20 +5613,25 @@ SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &te
 }
 
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers,
-        ShuffleReplanSelection selection=ShuffleReplanSelection::All) {
-    DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
-    const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
+        ShuffleReplanSelection selection=ShuffleReplanSelection::All, size_t rhs_map_rows=256) {
+    constexpr size_t lhs_map_rows=256;
+    auto root=directory.path;
+    if (selection==ShuffleReplanSelection::SkewBuildProfile) {
+        root/="profile-"+std::to_string(rhs_map_rows);
+        check(fs::create_directory(root),"cannot isolate skew profile inputs");
+    }
+    DuckDBExecutor oracle((root/"skew-join-oracle").string());
+    const auto lhs=root/"skew-join-left.parquet",rhs=root/"skew-join-right.parquet";
     const bool direction=selection==ShuffleReplanSelection::SkewDirectionCost;
     const bool profile=selection==ShuffleReplanSelection::SkewBuildProfile;
     const bool pin_build=profile || selection==ShuffleReplanSelection::SkewBuildCost;
     const bool compare_sides=pin_build || direction || selection==ShuffleReplanSelection::SkewSideCost;
     const bool cost=compare_sides || selection==ShuffleReplanSelection::SkewCost;
-    constexpr size_t map_rows=256;
     if (cost) {
         for (const auto &path:{lhs,rhs}) {
             const std::string value=path==lhs?"i":"i+1000";
             oracle.query("COPY (SELECT 1::BIGINT AS key,CASE WHEN i%17<>0 THEN "+value+
-                " END AS value FROM range("+std::to_string(map_rows)+") r(i)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+                " END AS value FROM range("+std::to_string(path==lhs?lhs_map_rows:rhs_map_rows)+") r(i)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
         }
     } else {
         oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
@@ -5637,8 +5644,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const auto file=sql_string(path.string());
         return "read_parquet(["+file+","+file+","+file+"])";
     };
-    const auto outer_lhs=directory.path/"dynamic-right-probe.parquet";
-    const auto outer_rhs=directory.path/"dynamic-right-build.parquet";
+    const auto outer_lhs=root/"dynamic-right-probe.parquet";
+    const auto outer_rhs=root/"dynamic-right-build.parquet";
     oracle.query("COPY (SELECT 1::BIGINT key,CAST(hash(range) % 9223372036854775807 AS BIGINT) AS value FROM range(8192)) TO "+
         sql_string(outer_lhs.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(2,40),(NULL,50)) t(key,value)) TO "+
@@ -5693,6 +5700,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const bool dynamic_outer=dynamic_left || dynamic_right;
         const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_outer;
         const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_outer;
+        const auto left_map_rows=swapped?rhs_map_rows:lhs_map_rows;
+        const auto right_map_rows=swapped?lhs_map_rows:rhs_map_rows;
         const auto &left_input=dynamic_left?outer_right:dynamic_right?outer_left:swapped?right:left;
         const auto &right_input=dynamic_left?outer_left:dynamic_right?outer_right:swapped?left:right;
         const auto expected=dynamic_outer?
@@ -5795,7 +5804,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             });
             check(stage!=plan.stages.end(),"missing installed Result");
             if (observe) {
-                check_skew_read_cost(plan,*stage,*facts,!swapped,swapped,map_rows,map_rows,&replay);
+                check_skew_read_cost(plan,*stage,*facts,!swapped,swapped,left_map_rows,right_map_rows,&replay);
                 return true;
             }
             const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &value) {
@@ -5832,7 +5841,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             }
             return true; // Cold reducer Tasks may precede the hot reducer.
         };
-        test::RegisteredCoordinator coordinator(directory.path/name,workers,{},hooks);
+        test::RegisteredCoordinator coordinator(root/name,workers,{},hooks);
         std::map<fs::path,uintmax_t> offsets;
         if (cost) {
             drain_logging();
@@ -5926,7 +5935,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "CROSS fixture must submit the explicit Cross SHJ with skew reads");
         if (cost) {
             check_shuffle_producers();
-            check(oracle.query(actual).rows==9*map_rows*map_rows,"skew cost changed the output count");
+            check(oracle.query(actual).rows==9*left_map_rows*right_map_rows,"skew cost changed the output count");
             // Even without skew reads AQE may revise Result projections.
             check(!installed || facts->admitted,"missing installed skew plan");
             const auto &plan=facts->admitted?facts->admitted->plan():execution.query;
@@ -5947,7 +5956,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             const auto &right_bytes=swapped?original_left:original_right;
             const bool split_left=installed && (!single || left_bytes>right_bytes);
             const bool split_right=installed && (!single || right_bytes>left_bytes);
-            const auto reads=check_skew_read_cost(plan,*stage,*facts,split_left,split_right,map_rows,map_rows);
+            const auto reads=check_skew_read_cost(plan,*stage,*facts,split_left,split_right,left_map_rows,right_map_rows);
             if (compare_sides && trial==0) {
                 original_left=reads.left_bytes;
                 original_right=reads.right_bytes;
@@ -6119,6 +6128,10 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         }
         if (shuffle_selection!=ShuffleReplanSelection::All) {
             source_shuffle_join_replan(directory, workers, shuffle_selection);
+            // Keep the split side at 256 rows. The replicated side now has
+            // three blocks but fewer rows in total (3 x 64 instead of 3 x 256).
+            if (shuffle_selection==ShuffleReplanSelection::SkewBuildProfile)
+                source_shuffle_join_replan(directory,workers,shuffle_selection,64);
             return;
         }
         const bool split_build=broadcast_selection==BroadcastReplanSelection::BlockLayoutCost;
