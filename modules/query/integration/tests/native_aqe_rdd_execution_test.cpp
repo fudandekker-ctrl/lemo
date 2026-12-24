@@ -4504,6 +4504,47 @@ void write_matched_probe(DuckDBExecutor &oracle,const fs::path &file,bool dense,
         "matched probe requires four equally frequent keys including key 1");
 }
 
+// Attribute selected probe blocks to the actual Result reads. A mapper-local
+// read can split one bucket across tasks. Stored bytes are not wire traffic.
+void log_scale_probe_reads(const ExecutionPlan &plan,const CoalescedDriverFacts &facts,
+        uint32_t probe,const std::string &query,size_t rows) {
+    PlanShuffleDomains domains(plan);
+    std::set<std::pair<uint32_t,uint32_t>> seen;
+    uint64_t total=0;
+    for (const auto &stage:plan.stages) if (stage.id==plan.result_stage) {
+        for (const auto &task:stage.tasks) {
+            std::vector<uint64_t> bytes(4);
+            for (const auto &input:task.inputs) {
+                if (!input.producer || input.producer->stage_id!=probe) continue;
+                const auto &ref=*input.producer;
+                for (const auto &source:facts.generations) {
+                    if (source->statistics.stage_id!=probe) continue;
+                    for (const auto &manifest:source->blocks.producers) {
+                        const auto map=manifest->identity.task_id;
+                        if (input.shuffle) {
+                            const auto &maps=*domains.check(input).maps;
+                            const auto &range=*input.shuffle;
+                            if (!std::binary_search(maps.begin()+range.map_begin,maps.begin()+range.map_end,map)) continue;
+                        } else if (map!=ref.task_id) continue;
+                        const auto end=input.shuffle?input.shuffle->bucket_end:ref.partition+1;
+                        for (const auto &file:manifest->outputs) {
+                            if (file.port!=ref.port || file.partition<ref.partition || file.partition>=end) continue;
+                            check(seen.emplace(map,file.partition).second,"duplicate scale probe block");
+                            bytes.at(file.partition)+=file.bytes;
+                            total+=file.rows;
+                        }
+                    }
+                }
+            }
+            std::ostringstream out;
+            out << "AQE_PROBE_READ query=" << query << " task=" << task.id << " bytes=";
+            for (size_t b=0;b<bytes.size();++b) out << (b?",":"") << bytes[b];
+            std::cerr << out.str() << '\n';
+        }
+    }
+    check(total==rows,"scale Result did not cover the probe rows");
+}
+
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All,
         size_t probe_rows=4096,bool descending=false) {
@@ -4803,6 +4844,12 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         if (!natural && !samples.empty()) {
             drain_logging();
             before=logging_status_json();
+        }
+        const bool breakdown=scale && probe_rows>=65536;
+        std::map<fs::path,uintmax_t> offsets;
+        if (breakdown) for (const auto *worker:{"graph-worker-a","graph-worker-b"}) {
+            const auto path=directory.path.parent_path()/worker/"logs"/"worker.log";
+            offsets[path]=fs::exists(path)?fs::file_size(path):0;
         }
         bool probe_completed_first=false;
         const auto check_proposals=[&] {
@@ -5143,6 +5190,31 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             if (matched) {
                 if (scale) {
                     check(original_tasks==8,"scale changed the original task count");
+                    if (breakdown) {
+                        const auto &query=coordinator.query_id();
+                        log_scale_probe_reads(installed?facts->admitted->plan():execution.query,*facts,probe_stage,query,probe_rows);
+                        sample_log << "AQE_STAGE_IDS query=" << query << " result=" << execution.query.result_stage
+                            << " probe=" << probe_stage << " build=" << build_stage;
+                        if (installed) sample_log << " broadcast=" << new_stages.begin()->first;
+                        sample_log << '\n';
+                        // Master stage_state is already in the test log.
+                        size_t durations=0;
+                        for (const auto &[path,offset]:offsets) {
+                            std::ifstream log(path);
+                            log.seekg(offset);
+                            check(bool(log),"missing scale diagnostics");
+                            std::string line;
+                            while (std::getline(log,line)) {
+                                if (line.find(R"("duration_ns":)")==std::string::npos ||
+                                    line.find(R"("query_id":")"+query+"\"")==std::string::npos) continue;
+                                if (line.find(R"("event":"attempt_diagnostic")")==std::string::npos ||
+                                    line.find(R"("state":"succeeded")")==std::string::npos) continue;
+                                ++durations;
+                                sample_log << "AQE_DURATION " << line << '\n';
+                            }
+                        }
+                        check(durations==selected.size(),"incomplete scale Worker timings");
+                    }
                     sample_log << "AQE_SCALE_COST rows=" << probe_rows
                         << " order=" << (descending?"descending":"ascending");
                 } else sample_log << "AQE_MATCH_COST";
