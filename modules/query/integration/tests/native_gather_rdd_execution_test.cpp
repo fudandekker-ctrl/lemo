@@ -1630,13 +1630,28 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
     check(build!=execution.query.native_job->stages.end(),"broadcast lifecycle needs actual build provenance");
     const auto planned=std::find_if(snapshot->plan().stages.begin(),snapshot->plan().stages.end(),
         [&](const auto &stage){return stage.id==build->execution_stage;});
+    check(planned != snapshot->plan().stages.end() && !planned->tasks.empty(), "missing broadcast build tasks");
     std::vector<uint32_t> missing;for(const auto &task:planned->tasks)missing.push_back(task.id);
-    for(bool cancel:{false,true}) {
-        const auto path=directory/(cancel?"cancel":"complete");fs::create_directories(path);
+    enum class Scenario { Complete, Cancel, Shared };
+    for (auto scenario : {Scenario::Complete, Scenario::Cancel, Scenario::Shared}) {
+        const bool cancel = scenario == Scenario::Cancel;
+        const bool shared = scenario == Scenario::Shared;
+        const auto path = directory / (cancel ? "cancel" : shared ? "shared" : "complete");
+        fs::create_directories(path);
+        auto compilation = execution.query.native_job;
+        if (shared) {
+            // Exercise the metadata consumer with two source Jobs over the same
+            // physical build. The actual Join compiler emits only one here.
+            auto copy = std::make_shared<NativeJobCompilation>(*compilation);
+            auto second = *build;
+            second.id = int32_t(copy->stages.size());
+            copy->stages.push_back(second);
+            compilation = std::move(copy);
+        }
         auto outputs=std::make_shared<StageOutputTracker>(snapshot,snapshot->query(),snapshot->sha256(),path);
         constexpr size_t event_tail_bytes = 1U << 20;
         AsyncLogFile log(path/"events.log", event_tail_bytes);
-        NativeJobExecution owner(execution.query.native_job,snapshot,outputs,log);
+        NativeJobExecution owner(compilation, snapshot, outputs, log);
         std::shared_ptr<const scheduler::ActiveJob> final_job;
         try {
             owner.before_begin(snapshot,planned->id,1,missing);
@@ -1650,10 +1665,20 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
                 };
                 for(auto task:missing)select(task,0);
                 outputs->commit(planned->id,1);owner.stage_completed(planned->id,1);
+                rejects([&] { owner.stage_completed(planned->id, 1); }, "duplicate build completion");
+                const auto prior = outputs->materialization_snapshot(planned->id);
                 const auto selected=outputs->find(planned->id,missing[0])->local.identity;
                 check(outputs->invalidate(selected),"broadcast lifecycle did not invalidate the actual selected Attempt");
                 owner.before_begin(snapshot,planned->id,2,{missing[0]});
-                select(missing[0],1);outputs->commit(planned->id,2);owner.stage_completed(planned->id,2);
+                rejects([&] { owner.stage_completed(planned->id, 2); }, "invalidated build");
+                select(missing[0], 1);
+                rejects([&] { owner.stage_completed(planned->id, 2); }, "uncommitted replacement");
+                outputs->commit(planned->id, 2);
+                const auto current = outputs->materialization_snapshot(planned->id);
+                check(current != prior && current->generation > prior->generation,
+                    "broadcast rebuild reused the invalidated generation");
+                rejects([&] { owner.stage_completed(planned->id, 1); }, "stale build round");
+                owner.stage_completed(planned->id, 2);
                 const auto result=std::find_if(snapshot->plan().stages.begin(),snapshot->plan().stages.end(),
                     [&](const auto &stage){return stage.id==snapshot->plan().result_stage;});
                 std::vector<uint32_t> tasks;for(const auto &task:result->tasks)tasks.push_back(task.id);
@@ -1672,10 +1697,19 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
                     result->job_ids.empty() && collection->job_ids.empty(),"broadcast cancellation retained Job/Stage backlinks");
             }
             drain_logging();
-            const auto events=log.tail(event_tail_bytes);const std::string failure="native_broadcast_job_failed";
-            const auto first=events.find(failure);
-            check(cancel?(first!=std::string::npos && events.find(failure,first+failure.size())==std::string::npos):
-                first==std::string::npos,"broadcast collection failure notification was lost or repeated after close");
+            const auto events = log.tail(event_tail_bytes);
+            const auto occurrences = [&](const std::string &event) {
+                size_t count = 0;
+                for (auto pos = events.find(event); pos != std::string::npos; pos = events.find(event, pos + event.size()))
+                    ++count;
+                return count;
+            };
+            const size_t completions = cancel ? 0 : (shared ? 4 : 2);
+            check(occurrences("native_broadcast_job_completed") == completions &&
+                occurrences("native_broadcast_build_selected") == completions * missing.size(),
+                "expected exactly one receipt per build partition, source and completed round");
+            check(occurrences("native_broadcast_job_failed") == (cancel ? 1u : 0u),
+                "broadcast collection failure notification was lost or repeated after close");
             outputs->release();
         } catch (...) {outputs->retire();owner.close(std::current_exception());throw;}
     }

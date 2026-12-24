@@ -324,6 +324,7 @@ void exchange_preparation_handoff() {
     }
 }
 void table_action_handoff() {
+    NativeTablePartitionReceipt retained;
     {
         // A write needs a terminal writer even when it produces no rows.
         rejects([] { Fixture invalid(false, {}, true, true); });
@@ -342,9 +343,14 @@ void table_action_handoff() {
             f.state->table_receipts[1].selected->identity.task_id==5 &&
             f.state->table_receipts[0].definition==f.snapshot && f.state->table_receipts[0].stage_round==1,
             "table handoff lost exact selected Attempts or source round");
+        retained = f.state->table_receipts.front();
         f.owner->close({});
         check(f.state->failures==0 && f.state->observer_created==0,"table action acquired a result observer or failed after handoff");
     }
+    // The consumer can retain a receipt beyond Job close and OutputTracker release.
+    check(retained.selected && retained.selected->identity == TaskIdentity{"native-job", 1, 2, 0} &&
+        retained.selected->outputs.size() == 1 && retained.selected->outputs[0].path == "/metadata/s1t2a0b0",
+        "table receipt lost its selected manifest after tracker release");
     {
         Fixture f(false,{},false,true);f.begin();f.complete();
         auto error=std::make_exception_ptr(Cancelled());f.owner->close(error);

@@ -313,12 +313,13 @@ struct NativeJobExecution::Impl {
     int32_t next_broadcast_job_id = 1;
     std::shared_ptr<const Materialization> prepared;
     std::shared_ptr<const ExecutionPlanSnapshot> prepared_definition;
-    std::vector<std::shared_ptr<const ResultManifest>> prepared_results;
+    MaterializedBlocks::Producers prepared_results;
     std::exception_ptr action_error, incomplete_action_error;
     std::shared_ptr<NativeResultActionObserver> result_observer;
     bool action_notified = false;
     bool closed = false, publication = false;
 
+    MaterializedBlocks::Producers ordered_selection(uint32_t stage, const Materialization &materialization) const;
     const NativeCompiledStage &result_for_preparation(
         const std::shared_ptr<const ExecutionPlanSnapshot> &, NativeJobCompilation::Action) const;
 
@@ -699,6 +700,40 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         catch (...) { impl_->action_failed(std::current_exception()); }
     }
 }
+MaterializedBlocks::Producers NativeJobExecution::Impl::ordered_selection(
+    uint32_t stage, const Materialization &materialization) const {
+    require(materialization.generation && materialization.statistics.query_id == initial->query() &&
+        materialization.statistics.stage_id == stage && materialization.statistics.plan_sha256 == initial->sha256(),
+        "native Job materialization differs from its original Stage");
+    const auto &parts = domains.at(stage)->partitions();
+    const auto &producers = materialization.blocks.producers;
+    const auto &attempts = materialization.statistics.selected;
+    require(parts.size() == producers.size() && parts.size() == attempts.size(),
+        "native Job result selection incomplete");
+    // MaterializationState and its statistics both sort by unique Task ID.
+    // Output IDs follow plan order, which may differ even for a frozen Stage.
+    MaterializedBlocks::Producers ordered;
+    ordered.reserve(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto id = parts[i].task_id;
+        size_t position = i;
+        if (attempts[i].task_id != id) {
+            const auto found = std::lower_bound(attempts.begin(), attempts.end(), id,
+                [](const TaskIdentity &attempt, uint32_t task) { return attempt.task_id < task; });
+            require(found != attempts.end() && found->task_id == id, "native Job missing dense result output");
+            position = size_t(found - attempts.begin());
+        }
+        const auto &selected = producers[position];
+        require(selected && selected->identity.query_id == initial->query() &&
+            selected->identity.stage_id == stage && selected->identity.task_id == id &&
+            !selected->table_output, "native Job invalid selected result");
+        const auto current = outputs->find(stage, id);
+        require(current && current->local.identity == selected->identity && attempts[position] == selected->identity,
+            "native Job selected Attempt is no longer current");
+        ordered.push_back(selected);
+    }
+    return ordered;
+}
 void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
     require(!impl_->closed && round, "native Stage completion outside accepted round");
     const auto group = impl_->index->groups.find(stage);
@@ -715,38 +750,28 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
     // All mapped source identities observe this same accepted execution round.
     for (const auto *source : sources) if (!source->broadcast)
         impl_->stages.at(source->id)->latest_info()->completion_time = now_ms();
-    // This is a receipt of the original DAG's complete selected materialization,
-    // not another readiness flag. No row/hash payload is delivered to Master.
+    // Sources in this completion share the same frozen domain. Recheck the
+    // tracker's snapshot after each listener and never reuse across rounds.
+    std::shared_ptr<const Materialization> validated;
+    MaterializedBlocks::Producers ordered;
     for (const auto *source : sources) if (source->broadcast) {
-        const auto &definition = *source;
-        const auto found=impl_->broadcast_jobs.find(definition.id);
-        require(found!=impl_->broadcast_jobs.end(),"native broadcast completed without its collection Job");
-        const auto job=found->second;
-        const auto materialized=impl_->outputs->materialization_snapshot(stage);
-        require(materialized && materialized->generation && impl_->outputs->missing(stage).empty() &&
-            materialized->statistics.query_id==impl_->initial->query() && materialized->statistics.stage_id==stage &&
-            materialized->statistics.plan_sha256==impl_->initial->sha256() &&
-            materialized->blocks.producers.size()==size_t(job->num_partitions),
+        const auto found = impl_->broadcast_jobs.find(source->id);
+        require(found != impl_->broadcast_jobs.end(), "native broadcast completed without its collection Job");
+        const auto job = found->second;
+        const auto materialized = impl_->outputs->materialization_snapshot(stage);
+        require(materialized && materialized->blocks.producers.size() == size_t(job->num_partitions),
             "native broadcast collection requires a complete accepted materialization");
-        std::map<uint32_t,std::shared_ptr<const ResultManifest>> selected;
-        for(const auto &manifest:materialized->blocks.producers) {
-            require(manifest && manifest->identity.query_id==impl_->initial->query() && manifest->identity.stage_id==stage &&
-                !manifest->table_output && selected.emplace(manifest->identity.task_id,manifest).second,
-                "native broadcast has foreign or duplicate selected output");
-            const auto current=impl_->outputs->find(stage,manifest->identity.task_id);
-            require(current && current->local.identity==manifest->identity,"native broadcast selection is no longer current");
+        if (validated != materialized) {
+            ordered = impl_->ordered_selection(stage, *materialized);
+            validated = materialized;
         }
-        const auto &parts=impl_->domains.at(definition.execution_stage)->partitions();
-        std::vector<BroadcastBuildReceipt> receipts;
-        for(size_t i=0;i<parts.size();++i) {
-            const auto manifest=selected.find(parts[i].task_id);
-            require(manifest!=selected.end(),"native broadcast lost a selected build partition");
-            receipts.push_back({uint32_t(i),manifest->second});
-        }
-        impl_->stages.at(definition.id)->latest_info()->completion_time=now_ms();
-        std::fill(job->finished.begin(),job->finished.end(),true);job->num_finished=job->num_partitions;
-        impl_->unlink(job);impl_->broadcast_jobs.erase(found);
-        for(size_t i=0;i<receipts.size();++i)job->listener->task_succeeded(int32_t(i),receipts[i]);
+        job->final_stage->latest_info()->completion_time = now_ms();
+        std::fill(job->finished.begin(), job->finished.end(), true);
+        job->num_finished = job->num_partitions;
+        impl_->unlink(job);
+        impl_->broadcast_jobs.erase(found);
+        for (size_t i = 0; i < ordered.size(); ++i)
+            job->listener->task_succeeded(count(i), BroadcastBuildReceipt{uint32_t(i), ordered[i]});
         impl_->event("native_broadcast_job_completed");
     }
 }
@@ -788,40 +813,11 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
     std::shared_ptr<const Materialization> materialization) {
     const auto &definition = impl_->result_for_preparation(snapshot, NativeJobCompilation::Action::Result);
     require(materialization && snapshot->plan().result_stage == definition.execution_stage &&
-        snapshot->plan().result_port == definition.output_port && impl_->outputs->materialization_snapshot(definition.execution_stage) == materialization &&
-        materialization->statistics.query_id == impl_->initial->query() &&
-        materialization->statistics.plan_sha256 == impl_->initial->sha256() &&
-        materialization->statistics.stage_id == definition.execution_stage && materialization->generation,
+        snapshot->plan().result_port == definition.output_port &&
+        impl_->outputs->materialization_snapshot(definition.execution_stage) == materialization,
         "native Job result is not the current original materialization");
     if (lemo_query_trace_enabled()) trace_single_hash_output(snapshot->plan(), *impl_->index->job, *impl_->outputs);
-    const auto &tasks = stage_definition(*snapshot, definition.execution_stage).tasks;
-    const auto &producers = materialization->blocks.producers;
-    const auto &attempts = materialization->statistics.selected;
-    require(tasks.size() == producers.size() && tasks.size() == attempts.size(),
-        "native Job result selection incomplete");
-    // MaterializationState and its statistics both sort by unique Task ID.
-    // Output IDs follow plan order, which may differ even for a frozen Stage.
-    std::vector<std::shared_ptr<const ResultManifest>> ordered;
-    ordered.reserve(tasks.size());
-    for (size_t i = 0; i < tasks.size(); ++i) {
-        const auto id = tasks[i].id;
-        size_t position = i;
-        if (attempts[i].task_id != id) {
-            const auto found = std::lower_bound(attempts.begin(), attempts.end(), id,
-                [](const TaskIdentity &attempt, uint32_t task) { return attempt.task_id < task; });
-            require(found != attempts.end() && found->task_id == id, "native Job missing dense result output");
-            position = size_t(found - attempts.begin());
-        }
-        const auto &selected = producers[position];
-        require(selected && selected->identity.query_id == snapshot->query() &&
-            selected->identity.stage_id == definition.execution_stage && selected->identity.task_id == id &&
-            !selected->table_output, "native Job invalid selected result");
-        const auto current = impl_->outputs->find(definition.execution_stage, id);
-        require(current && current->local.identity == selected->identity && attempts[position] == selected->identity,
-            "native Job selected Attempt is no longer current");
-        ordered.push_back(selected);
-    }
-    impl_->prepared_results.swap(ordered);
+    impl_->prepared_results = impl_->ordered_selection(definition.execution_stage, *materialization);
     impl_->prepared = std::move(materialization);
     impl_->prepared_definition = std::move(snapshot);
 }

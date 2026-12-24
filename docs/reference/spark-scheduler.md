@@ -117,6 +117,8 @@ Native Job 的登记由 master 的 NativeJobExecution 统一处理。每个活�
 
 写入输入的 native Job 复用上述 Stage provenance、当前执行定义、选中 Attempt 与退出围栏；表输出绑定后重新验证定义，保持原 Stage/Task 域，不以新建 Job 或重算替代表写入交接。NativeJobCompilation 的 action 明确区分 Result 与 TableWrite，执行器核对 action 与末端输出合同一致。
 
+表输出没有 Exchange 物化快照。`StageOutputTracker::find` 返回借用指针，表写入回执可以由消费者持有到跟踪器释放之后。因此 `prepare_table_result` 复制选中清单，回执持有独立的不可变元数据。这不延长表文件的保留期。
+
 表 action 只在 Coordinator 的完整选中集合交接赢得取消围栏后完成，并传 NativeTablePartitionReceipt（dense outputId、原选中 Manifest、当前执行定义及实际 Stage round）。不接受普通查询结果摘要作为表 action 的成功依据；不安装查询结果 observer。零分区写入由原 Coalesce(1) 提供真实空 writer 分区，不改普通读取域；空输出也沿同一 Job 退出顺序，最后 listener 前解除登记，所有回调仍在原 scheduler detach 后清理。表提交、Unknown 及恢复继续归[Catalog/TM](../design/managed-tables.md#与前端计算的交接)。
 
 <a id="event-loop"></a>
@@ -590,12 +592,14 @@ Native Job B恢复运行记录：17main集中15main及documentation通过，两�
 实际断言入口在[native_aqe_rdd_execution_test](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)：先等待真正final计算输出batch，再用原RPC确认唯一Worker Attempt=running、无公开result及执行slot仍占用；request_cancel后门闩未放开时不得提前释放/发布；放开后核真实Cancelled、源Job只失败一次、监听器前active_job/job_ids已解除、无finished输出或receipt、observer close保持原失败对象、Worker槽位/查询收尾以及最后测试根撤销后的Job释放。这是实际Task输出流在途取消，不能扩大为所有IO中断、超长算子内部暂停或完整Task.run移植；完整application/mapJob、指标采集及规划图/AQE控制仍为原待办。
 
 <a id="native-broadcast-collection-job"></a>
-### Native Broadcast collection Job（源码接入，未编译/未测试）
+### Native Broadcast collection Job
 
 Inner/LeftOuter/LeftSemi/LeftAnti BuildRight BHJ 的广播准备独立于最终 Result Job：`NativeJobBroadcastCapture` 从实际 build RDD、完整 EP Broadcast Exchange 与输出端口建立 collection ResultStage 的不可变 provenance；source Stage 图显式保留该 parent，不伪装为 ShuffleMapStage，也不从相同 Schema 推断依赖。其实现/上游及范围归 [BHJ owner](spark-plan.md#native-broadcast-join-rdd)。原唯一 DAG 仍推进实际 build Task、Attempt 和物化，`NativeJobExecution` 只在原 before_begin 回调登记 collection ActiveJob、观察原 round，在 stage_completed 中核对当前完整选中 Manifest 与原 materialization 后按 dense outputId 标记完成、先解除 Job/Stage backlink 再通知内部 metadata listener。Manifest 是元数据，不是表行；Master 不构建或持有业务哈希表。
 
 build 输出失效时，原 DAG 组织补算，collection Job 按新轮次重新登记；已有 source ResultStage 的 first_job_id 及静态 provenance 保留，不分配另一份 Attempt/ready 状态。失败或取消沿原 post-detach close 清理尚未结束的 collection Job，通知失败后释放引用；最终 Result Job 的 terminal publication 和 action observer 边界保持。与 Spark Driver 收集业务行的必要差异是 collection 只确认 Worker 的完整选中输出，实际数据沿已有 Broadcast 输入合同交给消费 Task。
 
-新增广播网络夹具中的 metadata 子场景定义完整域、提前收尾拒绝、失效后再准备及取消清理，尚未运行。未编译/测试，未声称实际多 Job 生命周期、宽域恢复、广播超时或跨主机性能通过；不改变前述既有 Result Job 的历史证据范围。
+广播收集与查询结果准备共用 `NativeJobExecution::Impl::ordered_selection`。它对照冻结任务域、物化统计和当前选中输出，按计划顺序返回完整清单。每个来源在完成前取得原跟踪器的当前物化快照。只有在同一次 `stage_completed` 调用中且快照相同时，多个广播来源才复用已核对的清单。各来源仍分别完成登记清理和分区通知。输出失效会撤销就绪状态，旧快照的存活不能替代当前选择。
+
+`native_broadcast_join_rdd_execution` 的元数据夹具检查提前完成、失效后重选、未提交替换、过期轮次、重复完成及取消清理。双来源子场景在夹具中为同一物化增加一个来源，只验证 Master 的回执次数。真实 Join 编译与双 Worker 结果校验范围见 [BHJ 合同](spark-plan.md#native-broadcast-join-rdd)。
 
 CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。
