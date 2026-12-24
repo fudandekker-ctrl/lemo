@@ -127,6 +127,35 @@ const char *rebind_consumer_inputs(PlanTask &task, Rebind &&rebind) {
     return nullptr;
 }
 
+struct MapDomain {
+    uint32_t count = 0;
+    uint32_t first_task = 0;
+};
+
+// A complete shared read is anchored at the smallest Task ID, independent
+// of reducer order. Zero mappers use the reserved zero anchor.
+MapDomain map_domain(const PlanStage &stage) {
+    if (stage.tasks.empty()) return {};
+    const auto first = std::min_element(stage.tasks.begin(), stage.tasks.end(),
+        [](const auto &a, const auto &b) { return a.id < b.id; });
+    return {static_cast<uint32_t>(stage.tasks.size()), first->id};
+}
+
+bool accepts_full_map_rebind(const ExecutionPlan &plan, const PlanStage &stage, uint32_t exchange) {
+    if (stage.table_output) return false;
+    if (stage.id == plan.result_stage) {
+        if (!stage.exchanges.empty()) return false;
+    } else if (stage.exchanges.size() != 1 || stage.exchanges.front().kind != ExchangeKind::Hash) return false;
+
+    const auto accepts = [exchange](const std::vector<PhysicalShuffleReadGroup> &reads) {
+        if (reads.size() != 1 || reads.front().revision || reads.front().inputs.size() > 2) return false;
+        const auto &ports = reads.front().inputs;
+        return std::any_of(ports.begin(), ports.end(), [exchange](const auto &port) { return port.exchange == exchange; });
+    };
+    if (!stage.shuffle_reads.empty()) return accepts(stage.shuffle_reads);
+    return accepts(analyze_physical_shuffle_reads(plan, stage).groups);
+}
+
 // Rebind the actual Task domain through a source-selected Narrow DAG. This
 // consumes no statistics and never schedules a replacement producer. Wide
 // descendants retain their existing complete shared mapper-range contract.
@@ -136,7 +165,7 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
     struct Domain {
         std::map<uint32_t,uint32_t> mapping;
         TaskIndex previous;
-        std::vector<uint32_t> maps;
+        MapDomain maps;
     };
     const auto fail=[&](const char *why) { reason=why;return false; };
     std::map<uint32_t,Domain> changed;
@@ -144,8 +173,7 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
         auto &domain = changed[after.id];
         domain.mapping = std::move(mapping);
         domain.previous = std::move(tasks);
-        for (const auto &task : after.tasks) domain.maps.push_back(task.id);
-        std::sort(domain.maps.begin(), domain.maps.end());
+        domain.maps = map_domain(after);
     };
     std::map<uint32_t,uint32_t> initial;
     for(const auto &members:groups)for(auto id:members)initial.emplace(id,members.front());
@@ -202,7 +230,7 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
                     return fail("source-Narrow-parent-is-not-one-complete-output");
                 const auto owner=parent.mapping.find(source->first);
                 if(owner==parent.mapping.end()) {
-                    if(!parent.maps.empty())return fail("source-Narrow-consumer-has-an-unmapped-parent-Task");
+                    if (parent.maps.count != 0) return fail("source-Narrow-consumer-has-an-unmapped-parent-Task");
                     continue; // A genuine zero-partition parent has no child Tasks.
                 }
                 members[owner->second].push_back(&task);
@@ -244,8 +272,8 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
                     if (input.shuffle) {
                         if (input.shuffle->map_begin || input.shuffle->map_end != domain.previous.size())
                             return "source-replay-needs-partial-map-consumer-lowering";
-                        input.shuffle->map_end = uint32_t(domain.maps.size());
-                        ref.task_id = domain.maps.empty() ? 0 : domain.maps.front();
+                        input.shuffle->map_end = domain.maps.count;
+                        ref.task_id = domain.maps.first_task;
                     } else {
                         const auto owner = domain.mapping.find(ref.task_id);
                         if (owner == domain.mapping.end()) return "source-replay-needs-empty-explicit-map-lowering";
@@ -752,29 +780,22 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
                 {read.tasks.begin() + boundaries[i], read.tasks.begin() + boundaries[i+1]}, lookup)) return {};
     }
     if (intermediate) {
-        std::vector<uint32_t> old_maps,new_maps;
-        for (const auto &task : sink->tasks) old_maps.push_back(task.id);
-        for (const auto &task : updated.tasks) new_maps.push_back(task.id);
-        std::sort(old_maps.begin(),old_maps.end());std::sort(new_maps.begin(),new_maps.end());
+        const auto old_maps = map_domain(*sink);
+        const auto new_maps = map_domain(updated);
         // Only the next full-map consumer is adapted. This is input
         // repair for one source decision, not another coalescing selection.
         size_t consumers=0;
         for (auto &downstream : result.plan.stages) {
-            const auto reads = downstream.shuffle_reads.empty() ?
-                analyze_physical_shuffle_reads(result.plan,downstream).groups : downstream.shuffle_reads;
-            bool changed=false;
+            bool changed = false;
             for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
-                if (downstream.table_output ||
-                        (downstream.id==plan.result_stage ? !downstream.exchanges.empty() :
-                            downstream.exchanges.size()!=1 || downstream.exchanges[0].kind!=ExchangeKind::Hash) ||
-                        reads.size() != 1 || reads[0].revision || reads[0].inputs.empty() || reads[0].inputs.size() > 2 ||
-                        std::none_of(reads[0].inputs.begin(),reads[0].inputs.end(),
-                            [&](const auto &port) { return port.exchange == sink->exchanges[0].id; }) ||
-                        !input.shuffle || input.producer->port != sink->exchanges[0].port ||
-                        input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.size() ||
-                        input.producer->task_id != old_maps.front()) return {};
-                input.producer->task_id = new_maps.front();input.shuffle->map_end = uint32_t(new_maps.size());changed=true;
+                if (!changed && !accepts_full_map_rebind(result.plan, downstream, sink->exchanges[0].id)) return {};
+                if (!input.shuffle || input.producer->port != sink->exchanges[0].port ||
+                        input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.count ||
+                        input.producer->task_id != old_maps.first_task) return {};
+                input.producer->task_id = new_maps.first_task;
+                input.shuffle->map_end = new_maps.count;
+                changed = true;
             }
             if (changed) { ++consumers;result.revised_stages.push_back(downstream.id); }
         }

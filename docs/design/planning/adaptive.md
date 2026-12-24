@@ -52,6 +52,8 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。
 
+显式来源边界只在首次遇到依赖修订 Stage 的输入时检查该下游 Stage 的读取组。已有声明时直接引用，缺少声明时按当前候选图推导。每个受影响的输入仍须单独通过完整 Map 范围检查。显式边界和来源重放都按实际任务数与最小 Task ID 重绑完整共享读取，空 Map 域的数量与锚点均为零。
+
 下游重绑只改写候选副本。每个受检输入槽位只属于一个端口，两条路径按端口顺序移动输入并重建槽位，显式块在端口内去重。原生候选核对生产 Exchange 身份，来源重放仅对已改变的生产域合并共享读取区间。两者遇到受影响的部分 Map 范围都放弃候选，保留当前计划。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
 大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。并行度来源、按组分配方式和分区大小策略见 [Master 的 AQE 修订合同](../master.md#aqe-的有效状态与修订边界)。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v25](../../reference/protocols/execution-plan.md#编码格式与兼容)。

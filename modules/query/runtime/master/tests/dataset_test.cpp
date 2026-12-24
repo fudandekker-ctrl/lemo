@@ -465,6 +465,23 @@ TEST(Dataset, CoalesceRejectsTenThousandAndOneInputsWithoutReplacingProof) {
     check_coalesced_input_budget(73, 137, false);
 }
 
+Materialization shuffle_materialization(const ExecutionPlanSnapshot &base) {
+    Materialization source;
+    source.generation = 1;
+    std::vector<ResultManifest> manifests;
+    const auto &stage = base.plan().stages.front();
+    for (const auto &task : stage.tasks) {
+        const auto map = task.id;
+        ResultManifest manifest{{base.query(), stage.id, map, 0}, {}};
+        for (uint32_t bucket = 0; bucket < base.plan().partition_count; ++bucket)
+            manifest.outputs.push_back({bucket, "/block-" + std::to_string(map) + "-" + std::to_string(bucket), 1, 10, 0});
+        source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+        manifests.push_back(std::move(manifest));
+    }
+    source.statistics = summarize_stage(base.plan(), base.query(), base.sha256(), stage.id, manifests);
+    return source;
+}
+
 enum class ConsumerRead { Explicit, Shared, Partial };
 
 void check_coalesced_consumer(ConsumerRead mode) {
@@ -481,7 +498,8 @@ void check_coalesced_consumer(ConsumerRead mode) {
         auto &port = task.input_ports.front();
         port.exchange = 2;
         for (auto &input : task.inputs) input.producer->stage_id = 1;
-        if (mode == ConsumerRead::Shared) {
+        // A later partial input must still reject a candidate after the first full read.
+        if (mode == ConsumerRead::Shared || (mode == ConsumerRead::Partial && task.id == 0)) {
             task.inputs.resize(1);
             port.inputs = {0};
             task.inputs[0].shuffle = SharedShuffleRead{0, 2, task.id + 1};
@@ -497,17 +515,7 @@ void check_coalesced_consumer(ConsumerRead mode) {
     validate_plan_reusing(plan, {}, proof, reuse);
     const auto before = proof;
     const auto base = make_plan_snapshot_from_validation(plan, "rebind", proof);
-    Materialization source;
-    source.generation = 1;
-    std::vector<ResultManifest> manifests;
-    for (uint32_t map = 0; map < 2; ++map) {
-        ResultManifest manifest{{base->query(), 0, map, 0}, {}};
-        for (uint32_t bucket = 0; bucket < 2; ++bucket)
-            manifest.outputs.push_back({bucket, "/block-" + std::to_string(map) + "-" + std::to_string(bucket), 1, 10, 0});
-        source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
-        manifests.push_back(std::move(manifest));
-    }
-    source.statistics = summarize_stage(plan, base->query(), base->sha256(), 0, manifests);
+    const auto source = shuffle_materialization(*base);
     std::string native_reason, replay_reason;
     const auto native = coalesce_shuffle_reads(base->plan(), 1, source, nullptr, 1024, &native_reason);
     const auto replay = replay_source_shuffle_read_boundaries(base, {request}, proof, &replay_reason);
@@ -515,6 +523,8 @@ void check_coalesced_consumer(ConsumerRead mode) {
     if (mode == ConsumerRead::Partial) {
         EXPECT_FALSE(native);
         EXPECT_EQ(native_reason, "unproved-shared-map-subdomain-rebinding");
+        EXPECT_FALSE(coalesce_shuffle_reads_to_boundaries(base, 1, source, {0, 2}));
+        EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
         EXPECT_FALSE(replay);
         EXPECT_EQ(replay_reason, "source-replay-needs-partial-map-consumer-lowering");
         EXPECT_EQ(proof, before);
@@ -555,6 +565,172 @@ TEST(Dataset, CoalesceRebindsCompleteSharedMapRanges) {
 
 TEST(Dataset, CoalesceRefusesPartialMapRangesWithoutChangingTheBase) {
     check_coalesced_consumer(ConsumerRead::Partial);
+}
+
+void check_sparse_map_rebinding(bool declared) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    auto consumer = plan.stages.back();
+    auto &middle = plan.stages.back();
+    middle.exchanges = {{2, 0, ExchangeKind::Hash, 3, 1}};
+    const uint32_t ids[] = {71, 5, 29};
+    for (auto &task : middle.tasks) {
+        task.id = ids[task.id];
+        task.output_ports = {{0, OutputLayout::Hash, 3, 0, 1}};
+    }
+    middle.shuffle_reads = analyze_physical_shuffle_reads(plan, middle).groups;
+    consumer.id = 2;
+    for (auto &task : consumer.tasks) {
+        task.inputs = {{{}, ProducerPartition{1, 5, task.id, 0}}};
+        task.inputs[0].shuffle = SharedShuffleRead{0, 3, task.id + 1};
+        task.input_ports.front().inputs = {0};
+        task.input_ports.front().exchange = 2;
+    }
+    plan.result_stage = consumer.id;
+    plan.stages.push_back(std::move(consumer));
+    if (declared) plan.stages.back().shuffle_reads = analyze_physical_shuffle_reads(plan, plan.stages.back()).groups;
+    ASSERT_EQ(plan.stages.back().shuffle_reads.size(), declared ? 1u : 0u);
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto base = make_plan_snapshot_from_validation(plan, "sparse", proof);
+    const auto lowered = coalesce_shuffle_reads_to_boundaries(base, 1, shuffle_materialization(*base), {0, 2, 3});
+    ASSERT_TRUE(lowered && lowered->snapshot);
+    std::string reason;
+    const auto replay = replay_source_shuffle_read_boundaries(base, {{1, 1, {0, 2, 3}}}, proof, &reason);
+    ASSERT_TRUE(replay) << reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+    for (const auto *candidate : {&lowered->snapshot->plan(), &replay->plan()}) {
+        const auto &maps = candidate->stages.at(1).tasks;
+        ASSERT_EQ(maps.size(), 2u);
+        EXPECT_EQ(maps[0].id, 71u);
+        EXPECT_EQ(maps[1].id, 29u);
+        const auto &tasks = candidate->stages.at(2).tasks;
+        ASSERT_EQ(tasks.size(), 3u);
+        for (uint32_t bucket = 0; bucket < 3; ++bucket) {
+            const auto &input = tasks[bucket].inputs.at(0);
+            ASSERT_TRUE(input.producer && input.shuffle);
+            EXPECT_EQ(input.producer->task_id, 29u);
+            EXPECT_EQ(input.producer->partition, bucket);
+            EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 2, bucket + 1}));
+        }
+    }
+}
+
+TEST(Dataset, CoalesceReanchorsSparseMapsForDeclaredConsumer) {
+    check_sparse_map_rebinding(true);
+}
+
+TEST(Dataset, CoalesceReanchorsSparseMapsForInferredConsumer) {
+    check_sparse_map_rebinding(false);
+}
+
+ExecutionPlan zero_map_probe_with_broadcast() {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 2);
+    plan.stages.front().tasks.clear();
+    // Keep the zero-map producer reachable through the broadcast build.
+    auto &build = plan.stages.back();
+    build.exchanges = {{2, 0, ExchangeKind::Broadcast, 1, 0}};
+    for (auto &task : build.tasks) {
+        task.inputs.resize(1);
+        task.inputs[0].shuffle = SharedShuffleRead{0, 0, task.id + 1};
+        task.input_ports.front().inputs = {0};
+    }
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection owner(db);
+    const std::vector<NativeTaskSource> sources{{1, "probe", raw_schema()}, {2, "build", raw_schema()}};
+    for (const auto &source : sources) register_native_fragment_source(owner, native_source_definition(source));
+    auto statements = owner.ExtractStatements("SELECT a.user_id, a.amount FROM lemo_fragment_input_1() a "
+                                              "JOIN lemo_fragment_input_2() b ON a.user_id=b.user_id");
+    auto graph = test::bind_fragment(owner, std::move(statements.at(0)));
+    const auto native = serialize_native_map_fragment(owner, graph, 1, {2});
+    auto output = native_intermediate_schema(graph.types);
+    for (size_t i = 0; i < output.size(); ++i) output[i].name = native.names[i];
+    PlanStage sink;
+    sink.id = 2;
+    sink.native_fragment = native_task_fragment(native, sources, std::move(output));
+    for (uint32_t bucket = 0; bucket < 2; ++bucket) {
+        PlanTask task;
+        task.id = bucket;
+        task.inputs = {{{}, ProducerPartition{1, 0, 0, 0}}, {{}, ProducerPartition{0, 0, bucket, 0}},
+                       {{}, ProducerPartition{1, 1, 0, 0}}};
+        task.inputs[1].shuffle = SharedShuffleRead{0, 0, bucket + 1};
+        task.input_ports = {{1, {1}, PartitionReadKind::Shuffle, 1}, {2, {0, 2}, PartitionReadKind::Broadcast, 2}};
+        task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        sink.tasks.push_back(std::move(task));
+    }
+    plan.result_stage = sink.id;
+    plan.stages.push_back(std::move(sink));
+    return plan;
+}
+
+TEST(Dataset, EmptyMapDomainReplayResetsSharedBroadcastAnchor) {
+    auto plan = zero_map_probe_with_broadcast();
+    for (auto &task : plan.stages.at(1).tasks) task.id += 7;
+    for (auto &task : plan.stages.at(2).tasks) {
+        task.inputs.resize(2);
+        task.inputs[0].producer->task_id = 7;
+        task.inputs[0].shuffle = SharedShuffleRead{0, 2, 1};
+        task.input_ports[1].inputs = {0};
+    }
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto base = make_plan_snapshot_from_validation(plan, "zero-maps", proof);
+    std::string reason;
+    const auto replay = replay_source_shuffle_read_boundaries(base, {{1, 1, {}}}, proof, &reason);
+    ASSERT_TRUE(replay) << reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+    EXPECT_TRUE(replay->plan().stages.at(1).tasks.empty());
+    const auto &tasks = replay->plan().stages.at(2).tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    for (const auto &task : tasks) {
+        const auto &port = task.input_ports.at(1);
+        ASSERT_EQ(port.kind, PartitionReadKind::Broadcast);
+        ASSERT_EQ(port.inputs.size(), 1u);
+        const auto &input = task.inputs.at(port.inputs.front());
+        ASSERT_TRUE(input.producer && input.shuffle);
+        EXPECT_EQ(input.producer->stage_id, 1u);
+        EXPECT_EQ(input.producer->task_id, 0u);
+        EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 0, 1}));
+    }
+}
+
+TEST(Dataset, EmptyShuffleReplayPreservesBroadcastSlots) {
+    const auto plan = zero_map_probe_with_broadcast();
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto base = make_plan_snapshot_from_validation(plan, "empty", proof);
+    std::string reason;
+    const auto replay = replay_source_shuffle_read_boundaries(base, {{2, 1, {0, 0}}}, proof, &reason);
+    ASSERT_TRUE(replay) << reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+    const auto &tasks = replay->plan().stages.at(2).tasks;
+    ASSERT_EQ(tasks.size(), 1u);
+    const auto &task = tasks.front();
+    ASSERT_EQ(task.inputs.size(), 3u);
+    ASSERT_EQ(task.input_ports.size(), 2u);
+    const auto &probe = task.input_ports[0];
+    EXPECT_EQ(probe.kind, PartitionReadKind::Source);
+    EXPECT_EQ(probe.exchange, 0u);
+    EXPECT_FALSE(probe.read_group);
+    EXPECT_EQ(probe.inputs, std::vector<uint32_t>{0});
+    EXPECT_TRUE(task.inputs[0].empty);
+    EXPECT_FALSE(task.inputs[0].producer || task.inputs[0].shuffle);
+    const auto &retained = task.input_ports[1];
+    EXPECT_EQ(retained.kind, PartitionReadKind::Broadcast);
+    EXPECT_EQ(retained.exchange, 2u);
+    EXPECT_EQ(retained.inputs, (std::vector<uint32_t>{1, 2}));
+    for (uint32_t map = 0; map < 2; ++map) {
+        const auto &input = task.inputs[map + 1];
+        ASSERT_TRUE(input.producer);
+        EXPECT_EQ(input.producer->stage_id, 1u);
+        EXPECT_EQ(input.producer->task_id, map);
+        EXPECT_EQ(input.producer->partition, 0u);
+    }
 }
 
 TEST(Dataset, CoalesceTargetsAndBoundaries) {
