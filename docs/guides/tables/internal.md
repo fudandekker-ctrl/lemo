@@ -19,11 +19,19 @@ Catalog/TM 是独立 C++23 进程 `lemo-metadata`。现有 frontend、master、W
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、TEXT、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME、UUID；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。
+<a id="managed-scalar-types"></a>
 
-SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映射显示为 INTEGER，并使用 32 位整数范围。INSERT SELECT 沿用输出类型与目标精确一致的约束，SMALLINT 输入使用显式 `::integer` 转换后写入规范化的列。TIME 采用微秒精度，值域为零点至 24 点之前，拒绝 24:00:00。UUID 保留标准 16 字节值。
+### 建表、加列与分区选型
 
-受管 SQL 建表可用 `WITH (lemo_partition_by = '列名')` 按上述任意一个列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
+建表和加列前先查[类型对照表](../../development/capabilities.md#public-scalar-types)的“PG 受管表声明”列。查询能返回的类型比 PG 能直接声明的类型多。要与其他 Iceberg 读者共享表时，还应核对[存储类型和字段标记](../../design/managed-tables.md#内表逻辑类型与-parquet-存储类型)。
+
+- `SMALLINT` 在建表或加列后显示为 `INTEGER`，使用 32 位整数范围。`INSERT … SELECT` 要求输出与目标类型精确一致，来源为 `smallint` 时用 `列名::integer` 写入。
+- `TIME` 精确到微秒。新表中不作为分区键的时间列、后来新增的可空时间列以带标记的 Iceberg `long` 保存微秒数，能区分 `24:00:00` 和 `00:00:00`。用作 identity 分区键的时间列和已有的标准 Iceberg `time` 列只接受 `00:00:00` 至 `23:59:59.999999`，写入 `24:00:00` 会失败。
+- `UUID` 保留标准 16 字节值。
+
+当前仅支持新增顶层可空列，其他 Schema 演进、嵌套类型、MERGE、一般条件覆盖和跨表或多语句业务事务尚未开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。
+
+受管 SQL 建表可用 `WITH (lemo_partition_by = '列名')` 对 PG 可声明的任一标量列按原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
 
 按时间戳的日期分区时，使用 `WITH (lemo_partition_by = 'event_ts', lemo_partition_transform = 'day')`。此选项适用于 TIMESTAMP 和 TIMESTAMPTZ，支持追加和查询。TIMESTAMPTZ 的日界线为 UTC 午夜。详见[单列 day 分区设计](../../design/managed-tables.md#受管表单列-day-分区)。
 

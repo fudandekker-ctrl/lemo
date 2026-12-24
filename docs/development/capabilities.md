@@ -81,18 +81,73 @@ SQL 准入范围由该 CLI 的解析器和 adapter 决定。
 
 固定依赖为 DuckDB 2.0.0、PostgreSQL 17.4；Spark 4.0.1 是分布式机制的源码参考。以下为当前名称/描述门禁，参数类型仍由 PG 接入、固定 Binder、公共边界与实际片段共同校验；不是任意重载或组合已验证的承诺。
 
+<a id="public-scalar-types"></a>
+
 ### 公共类型
 
-公共 `TypeKind` 为 19 种，来自 [schema.hpp](../../modules/foundation/common/include/lemo/common/schema.hpp)：
+Catalog 表列与查询结果共用一套[逻辑类型](../../modules/foundation/common/include/lemo/common/table_types.hpp)，当前公开 19 种标量。建表时查“PG 受管表声明”，读取已有数据时查“PG 查询列”或 Spark SQL 显示名。计算使用 DuckDB 的完整类型，落盘格式由表版本决定，详见[类型设计](../design/types.md#当前实现与公共-schema)。
 
-| 类型组 | 当前表示与边界 |
-|---|---|
-| 整数 | BIGINT、INTEGER、SMALLINT、TINYINT、UTINYINT、USMALLINT、UINTEGER、UBIGINT；PG 对窄/无符号来源按已有映射拓宽，不能推断表达式保留原窄域溢出行为 |
-| 数值与布尔 | DECIMAL（precision ≤38）、REAL、DOUBLE、BOOLEAN；公开值域、CAST 与固定数值兼容规则继续校验 |
-| 文本与二进制 | VARCHAR、BLOB；文本要求已准入 collation/字符分类，非通用 locale 或任意数组转文本 |
-| 标识与时间 | UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ；时间精度和公开 PG 表示由现有映射限制，不承诺原始时区名称或偏移保留 |
+- PG 的“受管表声明”适用于建表和加列。“同左”表示可按查询列的类型声明并保留该逻辑类型，`—` 表示没有直接声明。`smallint` 是特例。
+- Spark SQL 列按 `CAST` 目标名 → `DESCRIBE` 显示名列出。`—` 表示当前 CLI 没有对应的目标名和描述名。能否转换还取决于输入类型。
+- Iceberg 列给出受管表的字段类型。`+ 标记` 表示 Lemo 还要读取该字段的逻辑类型标记，其他读者可能只看到前面的标准类型。
 
-原生内存 LogicalType、公共 Schema、文件往返、PG 参数/结果和外部表格式分别准入。公共类型存在不等于全部函数、Hash/排序或外部表读写组合均开放；映射、Spark类型类别对照及无损边界见[类型设计](../design/types.md)；逐操作矩阵和跨模式交接的证据缺口归[类型交接待办](../design/types.md#type-boundary-followups)。
+| 逻辑类型 | 值域或精度 | PG 查询列 | PG 受管表声明 | Spark SQL 目标 → 显示 | 受管 Iceberg |
+|---|---|---|---|---|---|
+| TINYINT | −128 至 127 | smallint | — | TINYINT → tinyint | int + 标记 |
+| SMALLINT | −32768 至 32767 | smallint | smallint 建成 INTEGER | SMALLINT → smallint | int + 标记 |
+| INTEGER | −2³¹ 至 2³¹−1 | integer | 同左 | INT → int | int |
+| BIGINT | −2⁶³ 至 2⁶³−1 | bigint | 同左 | BIGINT → bigint | long |
+| UTINYINT | 0 至 255 | smallint | — | — | int + 标记 |
+| USMALLINT | 0 至 65535 | integer | — | — | int + 标记 |
+| UINTEGER | 0 至 4294967295 | bigint | — | — | long + 标记 |
+| UBIGINT | 0 至 18446744073709551615 | numeric(20,0) | — | — | decimal(20,0) + 标记 |
+| DECIMAL(p,s) | 1 ≤ p ≤ 38，0 ≤ s ≤ p | numeric(p,s) | 同左 | DECIMAL(p,s) → decimal(p,s) | decimal(p,s) |
+| FLOAT | 单精度，32 位 | real | 同左 | FLOAT → float | float |
+| DOUBLE | 双精度，64 位 | double precision | 同左 | DOUBLE → double | double |
+| BOOLEAN | TRUE 或 FALSE | boolean | 同左 | BOOLEAN → boolean | boolean |
+| VARCHAR | 变长文本，PG 按 C 排序规则 | text | 同左 | STRING → string | string |
+| BLOB | 变长字节串，允许零字节 | bytea | 同左 | BINARY → binary | binary |
+| UUID | 16 字节 | uuid | 同左 | — | uuid |
+| DATE | 日，PG 字面量和参数限公元 1 至 9999 年的有限日期 | date | 同左 | DATE → date | date |
+| TIME | 微秒，能否取 24 点取决于列布局 | time | 同左 | — | long + 标记或 time |
+| TIMESTAMP | 微秒，无时区的日期时间 | timestamp | 同左 | TIMESTAMP_NTZ → timestamp_ntz | timestamp |
+| TIMESTAMPTZ | 微秒，UTC 时间点 | timestamptz | 同左 | TIMESTAMP_LTZ → timestamp | timestamptz |
+
+**PG** 对 TINYINT 和四种无符号来源按表中类型拓宽后参与表达式，不能依赖原窄类型的溢出行为。`numeric(20,0)` 能精确容纳整个 UBIGINT 值域，转成 `double precision` 可能丢失低位。受管表 `numeric` 或 `decimal` 必须指定精度。受管表时间列用不带精度的声明，PG 外表时间列允许缺省精度或 6。见 [PG 字段映射](../../modules/frontend/postgres/src/pg/field_contract.h)和[受管表 DDL](../../modules/frontend/postgres/src/pg/ddl.c)。
+
+**Spark SQL** 为其中 13 种类型提供名称。`BYTE`、`SHORT`、`INTEGER`、`LONG`、`REAL` 可分别代替 `TINYINT`、`SMALLINT`、`INT`、`BIGINT`、`FLOAT`。`DEC` 和 `NUMERIC` 是 `DECIMAL` 的别名，省略参数时为 `DECIMAL(10,0)`。单写 `TIMESTAMP` 由 `spark.sql.timestampType` 决定，默认按 `TIMESTAMP_LTZ` 处理。[`DESCRIBE QUERY`](../../modules/frontend/spark_sql/src/cli.cpp) 对未定型的 NULL 显示 `void`，它不属于公共列类型。UTC 时间点不保存原时区名或输入偏移。见 [Spark SQL 类型解析和显示](../../modules/frontend/spark_sql/src/adapter.cpp)。
+
+<a id="type-operations"></a>
+
+#### 读写与转换
+
+| 操作 | 当前范围 | 使用限制 |
+|---|---|---|
+| Parquet 来源 | [19 种类型的文件用例](../../modules/storage/formats/tests/parquet_contract_test.cpp)检查带类型的 NULL 列、字段类型和空值计数 | 这组用例未逐类型覆盖非空极值往返。无符号整数需要相应文件标注。DECIMAL 精度超过 38 拒绝，毫秒可精确扩为微秒，旧 INT96 和纳秒时间不作为公共时间类型接入 |
+| 受管 Iceberg 读写 | [带标记的整数](../../modules/catalog/model/include/lemo/catalog/managed_types.hpp)按表中较宽类型存储，读取恢复逻辑域，提交时检查边界证据 | PG 声明 `smallint` 得到普通 INTEGER 列。新建的非分区键 TIME 列和新增可空 TIME 列可存 24 点，见[受管表时间限制](../guides/tables/internal.md#managed-scalar-types) |
+| PG 参数与结果 | [预备语句](../guides/deployment/frontend.md#外部参数)按 PG 可见类型绑定，NULL 与空串、空字节串分别传递 | 无约束 NUMERIC 参数只接收 DECIMAL(38,0) 整值。bytea 业务参数上限 4096 字节，公共文本表达式单值上限 16384 字节。两者都不表示文件列长度上限 |
+| PG 写入 | `INSERT … SELECT` 要求输出与目标的列顺序和类型一致 | 写入已规范化的 INTEGER 列时应把 SMALLINT 输入显式转为 `integer` |
+| Spark SQL 显式 CAST | 例如有符号整数转 DECIMAL、STRING 按 UTF-8 转 BINARY | DECIMAL 的精度大于 15 且小数位数大于 0 时，拒绝直接转为 TINYINT、SMALLINT 或 INT |
+| Spark SQL 写入 | [赋值策略](../guides/deployment/frontend.md#spark-sql-本地-cli)支持 ANSI（默认）和 STRICT | STRICT 允许 INT 写入 BIGINT，拒绝 DOUBLE 隐式写入 BIGINT |
+
+#### 比较、分组、排序与聚合
+
+下表按来源类型列出 PG 用例中的代表场景。NULL 安全等值指 `IS NOT DISTINCT FROM`。表中列的是用例断言范围，未列的重载或组合仍需单独核实。
+
+| 来源逻辑类型 | 比较与 Join | 分组或排序场景 | 聚合示例 |
+|---|---|---|---|
+| TINYINT、UTINYINT、USMALLINT、UINTEGER、UBIGINT | 拓宽后比较、等值自连接 | 按值分组，升降序指定 NULL 位置 | MIN、MAX、SUM、COUNT DISTINCT |
+| SMALLINT、INTEGER、BIGINT | 整数等值连接，SMALLINT、INTEGER 有 NULL 安全自连接 | 整数键分组、排序 | SUM、COUNT，SMALLINT 另有 AVG |
+| DECIMAL | 金额列和小数列分别做 NULL 安全自连接 | 按金额分组、按金额排序 | SUM |
+| FLOAT、DOUBLE | NULL 安全自连接 | 浮点键排序，REAL 另有分组 | AVG，REAL 另有 MIN、MAX、SUM |
+| BOOLEAN、VARCHAR | NULL 安全自连接 | 布尔与文本组合分组、排序 | COUNT，布尔另有 BOOL_AND、BOOL_OR |
+| DATE | NULL 安全自连接 | 日期与布尔组合分组、日期排序 | MIN |
+| TIME、TIMESTAMP、TIMESTAMPTZ | 等值连接 | 按值分组、排序 | MIN、MAX、COUNT DISTINCT |
+| BLOB、UUID | 等值和 NULL 安全连接 | 按值分组、排序 | COUNT、COUNT DISTINCT，SUM 报 `42883` |
+
+[PG 来源用例](../../scripts/pg_resident_read_cases.py)检查拓宽整数、时间、二进制和 UUID。[多类型 Join 和分组用例](../../scripts/test_pg_resident.py)还对指定的 NULL 安全连接计划检查 Hash Exchange。等值连接成功本身不能证明采用了 Hash 分发，也不能推断不同类型的键可直接共用分区。其他例子见[组合分组](../../scripts/pg_resident_relations.py)、[金额聚合](../../scripts/pg_resident_lifecycle.py)和[窗口排序](../../scripts/pg_resident_windows.py)。
+
+以上场景按源码核对。已有本地 Debug 运行（`d1af79ed8`，`20261224T072245Z-0120dc4e`）中，`storage_parquet_contract`、`metadata_runtime`、`pg_iceberg_sql_ddl_partition_typed`、`pg_native_values_types`、`spark_sql_catalog_metadata` 和 `spark_sql_insert_assignment` 通过。该记录仅覆盖所列用例，逐类型的非空文件往返、完整 CAST 组合及各种分布策略仍见[待核实范围](../design/types.md#type-boundary-followups)。方言间的语义差异见[兼容性说明](../reference/type-semantics-differences.md)。
 
 ### 表达式、聚合与窗口
 

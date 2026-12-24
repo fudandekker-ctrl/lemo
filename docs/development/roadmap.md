@@ -91,7 +91,7 @@ NTZ CAST 和比较中的字符串字面量支持校验并丢弃数字偏移与 `
 固定 `typeCoercion/native/concat.sql` 在同一会话回放 10/14 匹配。混合 BINARY/STRING 与
 旧 `spark.sql.function.concatBinaryAsString` 在当时回放中已覆盖，现已移除；该历史匹配数不代表当前候选的回放结果。第 2 条尚缺 DOUBLE 到 STRING 的转换，
 第 12 条数组 VALUES 解析失败，导致第 13、14 条无法解析其临时视图。
-数组夹具同时含嵌套数组、结构和 map。现有公共 `TypeKind` 只承载标量结果，内部 List/Struct 标记不能提供 Spark 公共嵌套类型及逐层空值属性。
+数组夹具同时含嵌套数组、结构和 map。[公共逻辑类型](capabilities.md#public-scalar-types)目前只开放标量，Task 的内部 List/Struct 存储标记不能提供 Spark 公共嵌套类型及逐层空值属性。
 该缺口需要先确定公共类型和 Arrow 结果合同。DOUBLE 到 STRING 需要对照 Spark 的 JVM 格式，特别是指数表示、负零和极值。
 
 Spark 的 [ToBinary](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/stringExpressions.scala#L3009) 在分析时求值格式参数，再选用严格 HEX、UTF-8 或严格 Base64 解码；[TryToBinary](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/TryEval.scala#L243) 复用同一解码表达式并捕获求值错误。当前 `spark_sql_binary_overlay` 验证 UTF-8 字面量格式、TRY 的 HEX 解码和部分格式诊断。格式列被拒绝，非字面量可折叠格式仍待支持。

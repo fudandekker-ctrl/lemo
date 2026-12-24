@@ -13,6 +13,18 @@ psql -X -W -v ON_ERROR_STOP=1 -h /tmp/lemo-frontend -p 55432 -U ROLE -d postgres
 
 可使用 Simple Query、Extended Query 和 SQL PREPARE/EXECUTE。参数、只读事务、Schema 刷新和升级要求见[frontend 指南](deployment/frontend.md)。没有全局 ORDER BY 时不承诺结果顺序；有并列排序键时也不自动保证唯一顺序。
 
+## 选择列类型与检查结果
+
+先按[类型对照表](../development/capabilities.md#public-scalar-types)区分已有列的查询类型和新表的声明类型，再查[读写与转换限制](../development/capabilities.md#type-operations)。例如，PG 把无符号 64 位整数显示为 `numeric(20,0)`。要在 PG 创建的受管表中保留全部数值，可以声明 `numeric(20,0)`，但新列的逻辑类型是 DECIMAL，允许负数，也不再检查无符号上界。
+
+使用 [Spark SQL 本地 CLI](deployment/frontend.md#spark-sql-本地-cli) 时，可以先用 `DESCRIBE QUERY` 检查表达式的输出类型。例如下面的 `amount` 应显示为 `decimal(20,0)`。
+
+```sql
+DESCRIBE QUERY SELECT CAST(1 AS DECIMAL(20,0)) AS amount;
+```
+
+类型描述只检查查询输出。写入前还要核对目标列、可空性和赋值规则。需要保存一天结束时的 `24:00:00` 时，先检查[受管表的时间列和分区限制](tables/internal.md#managed-scalar-types)。
+
 ## CLI 与解释计划
 
 业务 SQL 通过 PG frontend 提交到常驻 master；用 SQL `EXPLAIN` 取得 master 规划结果。已编译的 NativeQuery 也可通过 `cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。

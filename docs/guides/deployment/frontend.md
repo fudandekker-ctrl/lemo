@@ -77,7 +77,7 @@ PG 17.4 推断 `$1` 等参数类型，原生 Bind 负责文本/二进制解码�
 
 参数可用于已准入的表达式位置，具体类型/函数/查询形状见[能力矩阵](../../development/capabilities.md)。声明类型、转换和 NULL 性仍由同一 converter 推导；不能将早期参数切片的“仅来源列/聚合参数”限制套到后来已支持的表达式、窗口或子查询。
 
-优先显式声明 PREPARE 参数类型；让 PG 推断时，依据所处运算符/函数签名确定。参数的 PG 类型是客户端表示：窄/无符号来源使用其明确拓宽映射；bytea 保留原始字节，业务参数最多 4096 字节；文本仍受公共表达式单值 16384 字节限制。无约束 NUMERIC 参数保留整值 DECIMAL(38,0) 契约，不接收小数或非有限值；不把这个限制误用于有精确 typmod 的来源或全部 DOUBLE 值。时间参数按各自类型边界检查，不能把 DATE 的有限公元范围套到所有时间类型。精确映射、传输与兼容差异见[类型设计](../../design/types.md#3-映射值与计算边界)和[语义差异](../../reference/type-semantics-differences.md)。内部 PARAM_EXEC 只有在已支持的有界转换中消解后才可准入，未处理形状拒绝。
+优先显式声明 PREPARE 参数类型；让 PG 推断时，依据所处运算符/函数签名确定。参数的 PG 类型是客户端表示：窄整数和无符号来源按[类型对照表](../../development/capabilities.md#public-scalar-types)的 PG 查询列绑定；bytea 保留原始字节，业务参数最多 4096 字节；文本仍受公共表达式单值 16384 字节限制。无约束 NUMERIC 参数保留整值 DECIMAL(38,0) 契约，不接收小数或非有限值；不把这个限制误用于有精确 typmod 的来源或全部 DOUBLE 值。时间参数按各自类型边界检查，不能把 DATE 的有限公元范围套到所有时间类型。精确映射、传输与兼容差异见[类型设计](../../design/types.md#3-映射值与计算边界)和[语义差异](../../reference/type-semantics-differences.md)。内部 PARAM_EXEC 只有在已支持的有界转换中消解后才可准入，未处理形状拒绝。
 
 ```sql
 PREPARE ranged(bigint, bigint) AS
@@ -102,6 +102,8 @@ PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核
 
 <a id="spark-sql-本地只读-cli"></a>
 ## Spark SQL 本地 CLI
+
+支持的 `CAST` 类型名和 `DESCRIBE` 显示名见[类型对照表](../../development/capabilities.md#public-scalar-types)，查询输出的检查方法见[SQL 使用指南](../sql.md#选择列类型与检查结果)。
 
 由可信部署进程设置 `LEMO_SPARK_SQL_MASTER`（master 的 HOST:PORT）、
 `LEMO_SPARK_SQL_ROLE`（已配置的 master 前端角色）和

@@ -92,7 +92,7 @@ PG adapter 按派生查询的实际输出位置识别整数 SUM 的公开结果�
 
 ### 与 Spark 类型的对应边界
 
-这里对应类型类别，不承诺 Spark SQL 计算兼容。固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DataType.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/DataType.scala)、[TimestampType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampType.scala) 与 [TimestampNTZType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampNTZType.scala)。本次读取类型定义，未核对 Spark 全部函数、转换、Hash 和对应测试。
+下表对照上游 Spark 的类型类别。Lemo 的 Spark SQL 入口实际接受的类型名与描述名见[公共类型对照表](../development/capabilities.md#public-scalar-types)，对照关系不保证计算语义兼容。固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DataType.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/DataType.scala)、[TimestampType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampType.scala) 与 [TimestampNTZType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampNTZType.scala)。本次读取类型定义，未核对 Spark 全部函数、转换、Hash 和对应测试。
 
 | 当前公共类型（共19种） | Spark 类型类别 | 等价范围限制 |
 |---|---|---|
@@ -237,7 +237,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 | 标识/分类/状态 | 已知依据与反证 | 剩余范围、最小下一步与完成条件 |
 |---|---|---|
-| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | 公共19种标量及内部特殊载体已有实现；现有能力声明不覆盖每种操作。编码拒绝不是引擎不支持的证明 | 对照原承诺核实来源/文件往返、参数/结果、CAST、比较、Hash/Join/分组、排序、聚合及格式的适用范围；共用核实归基础能力，Spark类型/Parquet合同关联TYPE-PUBLIC-EXTENSION，PG专属合同关联DIALECT-PG-TYPES；保留成果和有效证据，确认缺口另列任务，不先建立新注册框架 |
+| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | [公共类型对照表](../development/capabilities.md#public-scalar-types)已列出 19 种标量的方言名称和受管存储映射，[操作范围](../development/capabilities.md#type-operations)区分已有用例和运行证据 | 继续逐类型核实非空极值文件往返、参数与结果、CAST 源和目标组合、比较与 Hash 分发的一致性、Join、分组、排序和聚合。共用核实归基础能力，Spark 类型及 Parquet 合同关联 TYPE-PUBLIC-EXTENSION，PG 专属合同关联 DIALECT-PG-TYPES。确认缺口另列任务，不先建立新注册框架 |
 | TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | 先核对既有常规Writer、原生COPY、原生存储及复用消费者和证据；对照原承诺判断宽整数、受限STRUCT及合格聚合状态的值/身份无损恢复、同合同路由、Range顺序和错配拒绝是否闭合；具体缺口另列关联修补或补证任务，只覆盖适用AQE、Attempt重试及受支持恢复，不扩大能力声明 |
 | TYPE-PUBLIC-EXTENSION / 未实现目标 / 目标与原则明确、具体范围待核 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 原编号保留，按Spark方言目标核实类型映射、Parquet精度和类型身份，保留公共类型扩展选型及INTERVAL候选但不预定首包；具体缺口确认后形成独立实现范围，无损表示/公共Schema/前端边界/操作准入及版本由执行者调查，共用机制关联基础能力 |
 | DIALECT-PG-TYPES / 证据缺口 / 待核实 | 已有PG类型映射和兼容例外，不等于全部PG类型与计算语义兼容；本项未新增产品验证结论 | 归PG方言，核实类型、numeric精度、OID/typmod、参数/CAST、Describe/Portal和实际返回，区分既有DuckDB基准与PG例外，明确保留或迁移范围；保留原成果，确认缺口另列实现或补证任务 |
