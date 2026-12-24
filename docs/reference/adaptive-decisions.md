@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -956,7 +956,24 @@
 
 本地 Release `native_aqe_broadcast_natural` 独立运行 `20261224T021638Z-8106a3b8`、`20261224T021710Z-1b35c346`、`20261224T021715Z-68705046`。沿用 [D10-19](#d10-natural) 的输入和采集方式，72 个不同查询共 108 条图提案、40 次新增广播。`aqe-natural.json` 中 `bound`、`probe_published`、`build_published` 的 -1 表示没有广播样本。共享回归 `20261224T022415Z-43a8da8d` 的 9 个入口均通过，未计入表中。自然顺序无法保证每轮都观察到密集组构建侧先完成。未回填旧样本，未推断线上命中率或性能收益。
 
-**下一项 D10-21** 建议用已有的固定构建侧先完成场景，对相同稀疏输入交替执行广播安装和测试驱动拒绝，核对结果、任务量及动作耗时，判断建议拒绝是否值得进一步验证。继续保持生产选型不变。
+<a id="d10-admission-cost"></a>
+### D10-21 稀疏探测侧的广播准入对照 · 本地小样本通过
+
+**值得扩大测试，暂不改变生产准入。** 构建侧先完成时，拒绝广播后保留原 Shuffle Join，共完成 8 个任务。安装广播时原 8 个任务之外还完成 4 个广播构建任务。两条路径均完成 4 个结果任务。48 对计时中，拒绝广播每对都更快，合并动作耗时中位数下降 12.56%。这是固定时序、极小构建表和完全不匹配的左外连接，不能从这组数据推断常规查询收益。
+
+[双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)新增具名 IT `native_aqe_broadcast_admission_cost`。每轮开启 AQE、广播和 trace，关闭分区合并与本地读取，固定 4 桶、A15 为 0.5。探测侧为 4,096 行，键均为 100，只有 1 桶非空。构建侧文件按 a、b、a 读取，键为 1、2 或 NULL，至少 2 桶非空。两臂复用文件、Worker 和相同配置，每次独立编译和执行。两臂均先通过原校验并得到建议拒绝，仅拒绝臂由测试驱动返回拒绝。核对真实回执、最终 Join、原始任务身份、额外广播阶段和 DuckDB 双向 `EXCEPT ALL`。重复任务或重试会使测试失败。
+
+| 本地 Release 独立运行 | 安装中位数 ms | 拒绝中位数 ms | 中位数降幅 | 拒绝更快 |
+|---|---:|---:|---:|---:|
+| `20261224T022958Z-312d1146` | 44.061 | 39.019 | 11.44% | 16/16 |
+| `20261224T023110Z-8fcb5344` | 43.934 | 38.400 | 12.60% | 16/16 |
+| `20261224T023116Z-02f69fc5` | 43.914 | 38.304 | 12.78% | 16/16 |
+
+每轮单独启动，先安装、拒绝各预热一次（pair 0），再跑 16 对，奇数对先拒绝、偶数对先安装。每轮 34 次查询只计一个 IT。逐次记录来自对应 `LastTest.log` 的 `AQE_ADMISSION_COST`，下次运行前提取至报告目录 `aqe-admission-cost.json`。三轮去预热后每臂 48 次，安装与拒绝中位数为 43.914 和 38.398 ms，按升序第 46 个样本取 P95 为 47.759 和 40.990 ms。百分比按未舍入数据计算。共享回归 `20261224T023121Z-ee84cd8c` 的 10 个入口通过，未混入计时。
+
+计时从调用 `execute_source_action` 到返回，包含调度、执行、原生重规划、诊断采集及夹具回调，排除初始编译、前后日志排空、验数和用例收尾。使用同机两个 Worker，单入口串行测量，未隔离整机负载或清空缓存。动作差值不能单独归因于少 4 个任务，也不能替代 [D10 完整请求验收](#d10-precommit)。
+
+**下一项 D10-22** 建议增加有真实匹配和重复键的稀疏输入，以及密集输入对照，区分稀疏度、连接输出量和小任务开销的影响。仍只在测试驱动切换准入。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状

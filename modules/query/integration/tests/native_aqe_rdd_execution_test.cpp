@@ -4460,7 +4460,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, RejectBuild, CancelBuild, ProbeLoss };
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
@@ -4477,7 +4477,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     constexpr int rule_off = 19, rule_on = 20, probe_first = 21, build_first = 22, reject_build = 23, cancel_build = 24, probe_loss = 25;
     const auto sparse_file=directory.path/"ordered-probe.parquet";
     const bool natural=selection==BroadcastReplanSelection::Natural;
-    const bool tracked=natural || selection==BroadcastReplanSelection::ProbeFirst ||
+    const bool compare_admission=selection==BroadcastReplanSelection::AdmissionCost;
+    const bool tracked=natural || compare_admission || selection==BroadcastReplanSelection::ProbeFirst ||
         selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild ||
         selection==BroadcastReplanSelection::CancelBuild || selection==BroadcastReplanSelection::ProbeLoss;
     if (tracked)
@@ -4485,7 +4486,17 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             sql_string(sparse_file.string())+" (FORMAT PARQUET)");
     std::optional<TableDefinition> sparse_probe;
     if (tracked) sparse_probe=discover_parquet_table({sparse_file});
-    const auto modes=selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
+    // Pair zero warms both paths. Reverse the order on alternate measured
+    // pairs, keeping the same sparse files, trace settings and two workers.
+    std::vector<int> admission_modes;
+    if (compare_admission) {
+        for (int pair=0;pair<=16;++pair) {
+            admission_modes.push_back(pair%2?reject_build:build_first);
+            admission_modes.push_back(pair%2?build_first:reject_build);
+        }
+    }
+    const auto modes=compare_admission ? std::move(admission_modes) :
+        selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
         selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11,rule_off,rule_on} :
         selection==BroadcastReplanSelection::ProbeFirst ? std::vector<int>{probe_first} :
         selection==BroadcastReplanSelection::BuildFirst ? std::vector<int>{build_first} :
@@ -4628,7 +4639,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
             return value;
-        },{p::PlanId(610+mode),0},p::SessionId(620+mode),[] {},block.output_schema);
+        },{p::PlanId(610+(compare_admission?build_first:mode)),0},
+            p::SessionId(620+(compare_admission?build_first:mode)),[] {},block.output_schema);
         size_t hashes=0;
         for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
             hashes+=exchange.kind==ExchangeKind::Hash;
@@ -4869,6 +4881,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     "cancelled broadcast dispatched a downstream task");
             continue;
         }
+        if (compare_admission) drain_logging();
         const auto started=std::chrono::steady_clock::now();
         const auto result=execute_source_action(coordinator,execution.query);
         action_us=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -5039,6 +5052,31 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         if (mode==2 || mode==reject_build) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
+        if (compare_admission) {
+            // Separate the original producers and result from the optional
+            // broadcast stage. Retries would invalidate the paired comparison.
+            std::set<std::pair<uint32_t,uint32_t>> selected;
+            for (const auto &attempt:coordinator.attempts()) {
+                check(attempt.state=="selected" &&
+                    selected.emplace(attempt.identity.stage_id,attempt.identity.task_id).second,
+                    "broadcast cost sample contains retries or duplicate tasks");
+            }
+            size_t original_tasks=0;
+            for (const auto &stage:execution.query.stages) {
+                original_tasks+=stage.tasks.size();
+                for (const auto &task:stage.tasks)
+                    check(selected.count({stage.id,task.id})==1,"broadcast cost sample lost an original task");
+            }
+            const size_t broadcast_tasks=installed?new_stages.begin()->second:0;
+            check(selected.size()==original_tasks+broadcast_tasks &&
+                facts->broadcast_rejections==size_t(!installed) && facts->submitted==1,
+                "unexpected task or admission count in broadcast cost sample");
+            std::cerr << "AQE_ADMISSION_COST pair=" << index/2 << " position=" << index%2
+                << " query=" << coordinator.query_id() << " installed=" << installed
+                << " original_tasks=" << original_tasks << " result_tasks=" << reducers
+                << " broadcast_tasks=" << broadcast_tasks << " tasks=" << selected.size()
+                << " action_us=" << action_us << '\n';
+        }
         if (semi || anti) check(facts->result_has_semi_broadcast==semi && facts->result_has_anti_broadcast==anti,
             "local probe fixture must submit the intended ordinary semi or anti broadcast Join");
         if (cross) check(facts->result_has_cross_broadcast,
@@ -6365,6 +6403,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-admission-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::AdmissionCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-natural") {
