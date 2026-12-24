@@ -26,9 +26,11 @@ struct HashAggregateSupport {
     std::string engine_build;
     int32_t dialect = -1;
     bool supported = false;
+    // The same native types can have different grouping and error semantics.
+    std::string binding_environment;
     bool operator==(const HashAggregateSupport &other) const {
         return supported==other.supported && grouping_types==other.grouping_types && buffer_types==other.buffer_types &&
-            engine_build==other.engine_build && dialect==other.dialect;
+            engine_build==other.engine_build && dialect==other.dialect && binding_environment==other.binding_environment;
     }
 };
 class HashAggregateExec final : public BaseAggregateExec<> {

@@ -289,6 +289,8 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     return visit(generator.start,0) || visit(generator.end,0) || visit(generator.step,0);
 }
 void validate_native_composition(const NativeQuery &p) {
+    require(p.dialect == NativeQueryDialect::Unspecified || p.dialect == NativeQueryDialect::Spark401V1,
+        "unsupported native query dialect");
     require(bool(p.relational),"native composition envelope");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require(p.relational->relations.size()<=128,"native global source dimensions");
@@ -638,7 +640,9 @@ void validate_native_composition(const NativeQuery &p) {
     validate_lateral_scopes(p);
 }
 std::string encode_native_composition(const NativeQuery &p) {
-    validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION\nrelations "<<p.relational->relations.size()<<'\n';
+    validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION\n";
+    if (p.dialect == NativeQueryDialect::Spark401V1) out << "dialect spark_4_0_1_v1\n";
+    out<<"relations "<<p.relational->relations.size()<<'\n';
     for(const auto &r:p.relational->relations){out<<"relation "<<r.id<<' '<<std::quoted(r.table)<<' '<<std::quoted(r.alias)<<"\nsnapshot "<<bool(r.definition.snapshot);if(r.definition.snapshot){const auto &s=*r.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}out<<'\n';schema(out,r.definition.schema);}
     out<<"blocks "<<p.native_blocks.size()<<' '<<p.native_root<<'\n';
     for(const auto &b:p.native_blocks){
@@ -682,7 +686,14 @@ std::string encode_native_composition(const NativeQuery &p) {
 }
 NativeQuery decode_native_composition(const std::string &wire,bool analysis_only) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
-    r.tag("LEMO_NATIVE_COMPOSITION");r.tag("relations");auto count=r.number(128);
+    r.tag("LEMO_NATIVE_COMPOSITION");
+    const auto first = r.token();
+    if (first == "dialect") {
+        require(r.token() == "spark_4_0_1_v1", "unsupported native query dialect");
+        p.dialect = NativeQueryDialect::Spark401V1;
+        r.tag("relations");
+    } else require(first == "relations", "unexpected field");
+    auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(6));b.left=r.number(128);b.right=r.number(128);const auto cte=r.number(2);b.materialized=cte==1;b.ordinary_cte=cte==2;b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);

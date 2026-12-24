@@ -10,6 +10,7 @@
 #include "lemo/native_planning/task.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "query_internal.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -110,6 +111,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
     const auto expected=requested_ids(request.query);
     auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
     d::Connection connection(runtime ? runtime->database() : *private_database);
+    configure_native_query_dialect(connection, request.query.dialect);
     if(private_database) {
         if(!builtin_identities_ready())initialize_builtin_identities(connection);
         native_query_detail::register_public_sum_result(connection);

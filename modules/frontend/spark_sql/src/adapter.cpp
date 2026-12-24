@@ -7237,6 +7237,7 @@ std::vector<std::string> normalize_projection_names(NativeQueryBlock &block) {
 BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings) {
     BoundQuery result;
     auto &query = result.query;
+    query.dialect = NativeQueryDialect::Spark401V1;
     query.relational.emplace();
     std::optional<std::string> query_timestamp;
     // Binding can insert branch projections before the current query term.

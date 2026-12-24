@@ -276,6 +276,9 @@ void values_lp_ingress(d::Connection &connection) {
     check(table->output().size()==2 && !table->output().at(0)->nullable() && table->output().at(1)->nullable(),"VALUES retains selected types and output nullability");
     check(table->rows().at(0).at(0)->fast_equals(*table->rows().at(1).at(0)) &&
         planning_cast<const c::Literal>(table->rows().at(0).at(1))->value().IsNull(),"VALUES preserves duplicates, NULL cells and row positions");
+    auto marked = query;
+    marked.dialect = NativeQueryDialect::Spark401V1;
+    rejects([&] { build_catalyst_query(connection, marked); }, "query dialect does not match");
     const auto second=planning_cast<const c::Project>(build_catalyst_query(connection,query));
     check(second->child()->output().at(0)->expr_id()!=alias->output().at(0)->expr_id(),"separate VALUES occurrences do not share field identity");
     auto nullable=query;nullable.native_blocks[0].inputs[0].rows[0][0]=null_expression({LogicalTypeId::BigInt});

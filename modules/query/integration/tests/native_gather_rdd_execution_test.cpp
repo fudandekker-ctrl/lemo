@@ -262,6 +262,21 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
             rejected_collation=std::string(error.what()).find("collation are not qualified")!=std::string::npos;
         }
         check(rejected_collation,"native Hash must reject collated keys before binary routing");
+        const auto plain = make<c::AttributeReference>("collated_key", d::LogicalType::VARCHAR, false);
+        const auto direct = make<NativeHashShuffleBinding>(
+            make<c::HashPartitioning>(c::LogicalPlan::Expressions{plain}, int32_t(buckets)),
+            e::SparkPlan::Attributes{plain}, collated_schema);
+        direct->validate_comparison_domain(*connection, {});
+        d::Connection nocase(runtime->database());
+        check(!nocase.Query("SET SESSION default_collation='nocase'")->HasError(), "default collation fixture");
+        rejected_collation = false;
+        try {
+            direct->validate_comparison_domain(nocase, {});
+        } catch (const std::invalid_argument &error) {
+            rejected_collation = std::string(error.what()).find("prepared binary key") != std::string::npos;
+        }
+        check(rejected_collation, "default collation must not route raw case-sensitive keys");
+        direct->validate_comparison_domain(*connection, {});
         std::vector<uint32_t> expected_ordinals;
         std::vector<c::ExprId> expected_expr_ids;
         const std::vector<std::string> key_names{"key","value","key"};

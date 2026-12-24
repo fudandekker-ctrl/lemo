@@ -3,6 +3,12 @@
 macro(lemo_register_frontend_tests_part_095)
 # Included in the root source scope; original ordering/conditions are preserved.
 
+  add_executable(spark_sql_dialect_test modules/frontend/spark_sql/tests/dialect_test.cpp)
+  target_include_directories(spark_sql_dialect_test PRIVATE modules/frontend/spark_sql/src)
+  target_link_libraries(spark_sql_dialect_test PRIVATE lemo_frontend_spark_sql lemo_plan)
+  add_test(NAME spark_sql_dialect COMMAND spark_sql_dialect_test)
+  lemo_use_googletest(spark_sql_dialect_test spark_sql_dialect)
+  set_tests_properties(spark_sql_dialect PROPERTIES TIMEOUT 30)
 endmacro()
 
 macro(lemo_register_frontend_tests_part_097)

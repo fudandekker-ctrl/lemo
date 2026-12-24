@@ -14,10 +14,14 @@
 
 ## 查询编码
 
-NativeQuery 使用单一当前描述 `LEMO_NATIVE_QUERY "PAYLOAD"`；PAYLOAD 从
-`LEMO_NATIVE_COMPOSITION` 换行及 `relations N` 开始。描述不携查询或 composition
-版本号，不按功能选择布局，不读取历史布局。所有可选字段的存在标记/数组长度始终
-编码，字段为空仍写零值。frontend/master 必须使用匹配构建；更新后重新生成缓存描述。
+NativeQuery 使用 `LEMO_NATIVE_QUERY "PAYLOAD"`。PAYLOAD 以 `LEMO_NATIVE_COMPOSITION` 开始。
+未指定方言的查询（包括现有 PG 入口）下一行直接写 `relations N`，保留原有字节和连接语义。
+Spark SQL 入口在两者之间写入唯一的 `dialect spark_4_0_1_v1` 行。标记版本标识已准入的兼容要求，
+不改变查询块布局。未知标记、重复标记或未识别版本一律拒绝。分析模板、可执行查询和写入源查询
+共用该编码，缓存键包含完整查询描述。其他可选字段和数组仍显式写存在标记或长度。
+旧读取端无法消费带标记的查询，frontend/master 需要匹配构建。更新后重新生成缓存描述。
+具体设置与执行交接见[查询语义环境](../planning-kernel.md#查询语义环境的固定与执行交接)。
+
 具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退。

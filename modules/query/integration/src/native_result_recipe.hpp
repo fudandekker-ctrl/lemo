@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace lemo {
 namespace execution {
@@ -17,6 +18,9 @@ struct CompiledQuery;
 // Opaque native values. Only the factory with the actual lowering proof may
 // issue an entry. No planning root, transaction or execution callback escapes.
 class NativeResultRecipe;
+std::string result_binding_environment(execution::PlanningOwnerAccess &,
+    execution::PlanningBorrow<const execution::QueryExecutionSession>);
+bool result_recipe_matches_environment(const NativeResultRecipe &, const std::string &);
 class NativeJobShape;
 class NativeSparkContext;
 std::shared_ptr<const NativeJobShape> capture_result_shape(const NativeJobCompilation &);

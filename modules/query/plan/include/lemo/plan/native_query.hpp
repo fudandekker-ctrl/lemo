@@ -125,12 +125,16 @@ struct NativeQueryBlock {
     bool recursive = false; // v26: UNION anchor/term with one symbolic self-reference.
 };
 // Owned query semantics handed to the fixed Binder.
+// Version the frontend's semantic request independently of the query layout.
+// Unspecified preserves the original native session, including PG bindings.
+enum class NativeQueryDialect : uint8_t { Unspecified, Spark401V1 };
 struct NativeQuery {
     std::optional<LogicalPlan> relational;
     // Query blocks are the sole executable query representation.
     bool native_analysis_only = false; // Metadata templates never enter executable readers or submission.
     std::vector<NativeQueryBlock> native_blocks;
     uint32_t native_root = 0;
+    NativeQueryDialect dialect = NativeQueryDialect::Unspecified;
 };
 // Detect row-dependent controls without evaluating them.
 bool native_generator_has_row_arguments(const NativeQueryGenerator &);

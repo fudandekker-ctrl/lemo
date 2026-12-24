@@ -1736,7 +1736,9 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 check_cancelled();
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
-                auto connection=native_cancellation.create_connection(std::make_unique<duckdb::Connection>(runtime_->database()));
+                auto session_connection = std::make_unique<duckdb::Connection>(runtime_->database());
+                configure_native_query_dialect(*session_connection, query.dialect);
+                auto connection=native_cancellation.create_connection(std::move(session_connection));
                 const bool try_restore = recipe && !table_write && !bypass_cache && !planning_heap_ &&
                     !configuration.session.cache_host && !configuration.session.cache_runtime &&
                     !configuration.register_disk_cache && !decorate_source_revision &&

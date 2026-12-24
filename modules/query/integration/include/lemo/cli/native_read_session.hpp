@@ -39,6 +39,7 @@ public:
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
+    std::string binding_environment() const;
     void bind_adaptive_subquery_preparation(
         execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>,
         execution::PlanningBorrow<const catalyst::Rule<execution::SparkPlan>>) const;

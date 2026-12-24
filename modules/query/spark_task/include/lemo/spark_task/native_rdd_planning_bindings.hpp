@@ -126,6 +126,8 @@ class NativeHashShuffleBinding final : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const NativeHashShuffleBinding>;
     NativeHashShuffleBinding(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    // Hash a prepared key once, or prove the raw slot has binary semantics.
+    void validate_comparison_domain(duckdb::Connection &, const execution::SparkPlan::Ptr &child) const;
     const native_physical::NativeHashContract &hash() const { return std::get<5>(fields_.get<0>()).get().get(); }
     const std::vector<uint32_t> &input_ordinals() const { return std::get<3>(fields_.get<0>()); }
     const std::vector<catalyst::ExprId> &key_expr_ids() const { return std::get<4>(fields_.get<0>()); }

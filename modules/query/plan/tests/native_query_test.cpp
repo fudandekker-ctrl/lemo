@@ -25,6 +25,28 @@ void check_rejected(const std::function<void()> &action, int line) {
 #define rejects(...) check_rejected((__VA_ARGS__), __LINE__)
 }
 
+TEST(NativeQueryDialectContract, SharedAnalysisAndExecutionMarkerPreservesUnmarkedQueries) {
+    auto query = test::layered_project_set_query_fixture(false, LogicalType{LogicalTypeId::Integer});
+    const auto legacy = encode_native_query(query);
+    EXPECT_TRUE(current_layout_roundtrips(query));
+    EXPECT_EQ(decode_native_query(legacy).dialect, NativeQueryDialect::Unspecified);
+    query.dialect = NativeQueryDialect::Spark401V1;
+    const auto spark = encode_native_query(query);
+    EXPECT_NE(legacy, spark);
+    EXPECT_EQ(decode_native_query(spark).dialect, NativeQueryDialect::Spark401V1);
+    EXPECT_EQ(encode_native_query(decode_native_query(spark)), spark);
+    query.native_analysis_only = true;
+    EXPECT_EQ(decode_native_analysis(encode_native_analysis({query})).query.dialect, NativeQueryDialect::Spark401V1);
+    auto invalid = encode_native_composition(query);
+    const std::string marker = "dialect spark_4_0_1_v1";
+    const auto at = invalid.find(marker);
+    ASSERT_NE(at, std::string::npos);
+    EXPECT_THROW(decode_native_composition(std::string(invalid).insert(at, marker + "\n"),true), std::invalid_argument);
+    EXPECT_THROW(decode_native_composition(invalid.replace(at, marker.size(), "dialect spark_4_0_1_v2"),true), std::invalid_argument);
+    query.dialect = static_cast<NativeQueryDialect>(255);
+    EXPECT_THROW(encode_native_composition(query), std::invalid_argument);
+}
+
 static int run_contract() {
     try {
         for(bool parallel:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){

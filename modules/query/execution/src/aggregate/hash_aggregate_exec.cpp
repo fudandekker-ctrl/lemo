@@ -76,6 +76,7 @@ bool HashAggregateExec::same_parameters(const SparkPlan &plan) const {
 size_t HashAggregateExec::parameter_hash() const {
     size_t hash = static_cast<size_t>(is_streaming()) + 31 * static_cast<size_t>(initial_input_buffer_offset());
     auto append = [&](size_t value) { hash = hash * 31U + value; };
+    append(std::hash<std::string>{}(native_support().binding_environment));
     append(std::hash<std::string>{}(native_support().engine_build)); append(static_cast<size_t>(native_support().dialect));
     append(required_child_distribution_expressions().has_value()); append(num_shuffle_partitions() ? std::hash<int32_t>{}(*num_shuffle_partitions()) : 0);
     append(grouping_expressions().size()); append(aggregate_expressions().size()); append(aggregate_attributes().size()); append(result_expressions().size());

@@ -1,4 +1,5 @@
 #include <duckdb/main/connection.hpp>
+#include <duckdb/execution/operator/helper/physical_set.hpp>
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/plan/statement.hpp"
@@ -70,6 +71,16 @@
 #include <stdexcept>
 
 namespace lemo {
+void configure_native_query_dialect(duckdb::Connection &connection, NativeQueryDialect dialect) {
+    if (dialect == NativeQueryDialect::Unspecified) return;
+    if (dialect != NativeQueryDialect::Spark401V1)
+        throw std::invalid_argument("unsupported native query dialect");
+    auto &context = *connection.context;
+    context.RunFunctionInTransaction([&] {
+        duckdb::PhysicalSet::SetVariable(context, duckdb::Identifier("dialect_compatibility_mode"),
+            duckdb::SetScope::SESSION, duckdb::Value("SPARK"));
+    });
+}
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}

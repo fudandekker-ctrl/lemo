@@ -5,6 +5,8 @@
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/connection.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/common/enums/dialect_compatibility_mode.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
@@ -128,8 +130,17 @@ execution::PlanningBorrow<const NativeQueryTable> native_scan_source(c::Table::P
     }
     return access.cast<const NativeQueryTable>(table);
 }
+namespace {
+void check_query_dialect(d::Connection &connection, NativeQueryDialect dialect) {
+    if (dialect == NativeQueryDialect::Unspecified) return;
+    require(dialect == NativeQueryDialect::Spark401V1 &&
+        d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context) == d::DialectCompatibilityMode::SPARK,
+        "Catalyst query dialect does not match the binding connection");
+}
+}
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
+    check_query_dialect(connection, query.dialect);
     size_t expanded_entries=0;
     BoundValues values;
     return Builder(connection, std::move(read_builder),expanded_entries,values).build(query);
@@ -137,6 +148,7 @@ c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const Native
 c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     require(bool(connection),"Catalyst bound ingress requires its controlled native Connection");
+    check_query_dialect(*connection.get(), query.dialect);
     auto access=execution::CurrentAccess::get();
     auto values=c::NodeFactory<NativeInlineTableEvaluator>::make(access,connection);
     size_t expanded_entries=0;

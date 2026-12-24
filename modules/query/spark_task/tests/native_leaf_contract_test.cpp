@@ -2,6 +2,8 @@
 #include "lemo/spark_task/empty_relation.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/unary.hpp"
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
@@ -115,6 +117,47 @@ TEST(NativeLeafContract, ScalarEvalViewRefusesArityResultAndMissingNativeDefinit
         auto unbound = eval(absent, {absent->result_attribute()});
         EXPECT_THROW(lemo::native_project_view(unbound), std::invalid_argument);
         EXPECT_NO_THROW(lemo::native_project_view(eval(udf, {udf->result_attribute()})));
+    });
+}
+
+TEST(NativeLeafContract, ScalarUdfRestoresTheSelectedRemainderPolicy) {
+    d::DuckDB database(nullptr);
+    d::Connection strict(database), nullable(database);
+    ASSERT_FALSE(strict.Query("SET SESSION error_on_division_by_zero=true")->HasError());
+    ASSERT_FALSE(nullable.Query("SET SESSION error_on_division_by_zero=false")->HasError());
+    e::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &access) {
+        const auto type = d::LogicalType::BIGINT;
+        const auto left = c::NodeFactory<c::AttributeReference>::make(access, "amount", type, true);
+        const auto right = c::NodeFactory<c::AttributeReference>::make(access, "divisor", type, true);
+        const auto bind = [&](d::Connection &connection) {
+            auto function = lemo::bind_native_scalar_function(connection, "main", "%",
+                {c::AnnotatedType(type), c::AnnotatedType(type)});
+            return c::NodeFactory<c::NativeScalarUDF>::make(access, "remainder", function,
+                function->result_type(), c::Expression::Children{left, right}, function->deterministic());
+        };
+        const auto on_error = bind(strict);
+        const auto on_null = bind(nullable);
+        EXPECT_THROW(lemo::restore_native_scalar_function(strict, *on_null->scalar_function()), std::invalid_argument);
+        EXPECT_THROW(lemo::restore_native_scalar_function(nullable, *on_error->scalar_function()), std::invalid_argument);
+        const auto evaluate = [&](d::Connection &connection, const auto &udf, int64_t divisor) {
+            auto expression = lemo::restore_native_scalar_function(connection, *udf->scalar_function());
+            d::DataChunk input;
+            input.Initialize(d::Allocator::DefaultAllocator(), {type, type});
+            input.SetChildCardinality(1);
+            input.data[0].SetValue(0, d::Value::BIGINT(7));
+            input.data[1].SetValue(0, d::Value::BIGINT(divisor));
+            d::Vector output(type);
+            connection.context->RunFunctionInTransaction([&] {
+                d::ExpressionExecutor executor(*connection.context, *expression);
+                executor.ExecuteExpression(input, output);
+            });
+            return output.GetValue(0);
+        };
+        EXPECT_EQ(evaluate(strict, on_error, 3).GetValue<int64_t>(), 1);
+        EXPECT_EQ(evaluate(nullable, on_null, 3).GetValue<int64_t>(), 1);
+        EXPECT_TRUE(evaluate(nullable, on_null, 0).IsNull());
+        EXPECT_THROW(evaluate(strict, on_error, 0), d::Exception);
     });
 }
 

@@ -237,7 +237,11 @@ public:
     physical::ResultContract contract;
     // Preserve repeated output identities without keeping the old ExprIds.
     std::vector<size_t> first_slots;
+    std::string environment;
 };
+bool result_recipe_matches_environment(const NativeResultRecipe &recipe, const std::string &environment) {
+    return recipe.environment == environment;
+}
 namespace native_result_stage_detail {
 // This owner-local leaf represents the sealed terminal definition, never an
 // input scan. It has no standalone execute path. Its exact identity is checked
@@ -307,30 +311,31 @@ public:
           restored_(access.export_root(result)), session_(access.export_root(session)), request_(std::move(request)),
           controller_(NativeAQEControllerContext::create(access, binding_.validation)) {}
     std::shared_ptr<const NativeResultRecipe> capture(const NativeReadCompilationResult &result,
-            const std::shared_ptr<sql::internal::SQLConf> &conf) const {
+            const std::shared_ptr<sql::internal::SQLConf> &conf, Budget budget) const {
         const auto &plan = result.query;
         if (!source_ || !request_.matches_sql_conf(conf) || plan.native_job != binding_.compilation ||
                 plan.validation != binding_.validation || !execution_plan_matches_validation(plan, binding_.validation))
             return {};
         auto shape = capture_result_shape(*binding_.compilation);
         if (!shape) return {};
-        bool stable = false;
+        std::string environment;
         owner_.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = request_.activate_captured();
             auto session = access.borrow(session_);
             auto active = session->activate_query();
             const auto region = access.borrow(source_)->region();
-            stable = session->sql_conf() == conf && access.matches_identity(binding_.plan, region) &&
-                region->deterministic();
+            if (session->sql_conf() == conf && access.matches_identity(binding_.plan, region) &&
+                    region->deterministic()) environment = result_binding_environment(access, session);
         });
         const auto &ids = result.output_expr_ids;
-        if (!stable || ids.size() != result.public_schema.fields.size()) return {};
+        if (environment.empty() || ids.size() != result.public_schema.fields.size() ||
+                !budget.charge(environment.size())) return {};
         std::vector<size_t> first_slots;
         for (const auto &id : ids)
             first_slots.push_back(std::find(ids.begin(), ids.end(), id) - ids.begin());
         return std::make_shared<const NativeResultRecipe>(NativeResultRecipe{plan, binding_.validation,
             *plan.adaptive->shuffle_read_policy, std::move(shape), result.public_schema, result.result,
-            std::move(first_slots)});
+            std::move(first_slots), std::move(environment)});
     }
     std::unique_ptr<ResultAction> create() const override {
         std::unique_ptr<ResultAction> result;
@@ -373,12 +378,9 @@ bool charge_computation(Budget &budget, const TaskComputationBase &base) {
     return true;
 }
 
-bool within_result_budget(const NativeReadCompilationResult &result) {
+bool within_result_budget(const NativeReadCompilationResult &result, Budget &budget) {
     const auto &plan = result.query;
     const auto &stage = plan.stages.front();
-    // The validation retains a second definition. Limit each copy to
-    // 256 KiB of weighted data before taking ownership of either.
-    Budget budget(256 * 1024);
     if (!budget.charge(plan.strategy_reason.size()) || !budget.array(plan.snapshots) ||
             !budget.array(stage.tasks) || stage.checked_computations.size() > 1) return false;
     for (const auto &snapshot : plan.snapshots)
@@ -436,9 +438,11 @@ std::shared_ptr<const NativeResultRecipe> capture_result_recipe(
             plan.adaptive->shuffle_read_policy->definition != plan.validation ||
             !plan.adaptive->shuffle_read_policy->groups.empty() ||
             !plan.adaptive->shuffle_read_policy->source_groups.empty()) return {};
+    // Charge each expanded definition, including the binding environment.
+    Budget budget(256 * 1024);
     if (stage.native_fragment->payload.size() > 32 * 1024 || result.public_schema.fields.size() > 256 ||
-            !result.partition_pruning.empty() || !within_result_budget(result)) return {};
-    return factory->capture(result, conf);
+            !result.partition_pruning.empty() || !within_result_budget(result, budget)) return {};
+    return factory->capture(result, conf, budget);
 }
 std::optional<NativeReadCompilationResult> bind_result_recipe(const NativeResultRecipe &recipe,
         e::PlanningOwnerAccess &access, e::PlanningBorrow<const e::QueryExecutionSession> session,
@@ -446,6 +450,9 @@ std::optional<NativeReadCompilationResult> bind_result_recipe(const NativeResult
     if (!recipe.shape || !session || !request.matches_sql_conf(session->sql_conf()) ||
             !execution_plan_matches_validation(recipe.plan, recipe.validation)) return {};
     auto active = session->activate_query();
+    // A ReadKey matches the frontend request, not the live DuckDB defaults.
+    // A valid but different environment is a miss. A broken freeze must fail.
+    if (!result_recipe_matches_environment(recipe, result_binding_environment(access, session))) return {};
     CompiledQuery query(recipe.plan);
     query.validation = recipe.validation;
     auto adaptive = std::make_shared<AdaptivePhysicalPlan>();

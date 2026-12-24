@@ -86,11 +86,15 @@ template<class F> void rejects_rpc(F action,const char *expected) {
 StorageSchema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{StorageTypeId::Varchar,0,0},true}};}
 NativeTaskSource source(std::string identity="source@11") {return {1,std::move(identity),columns()};}
 NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,StorageSchema output,
-        const std::string &dialect = "") {
+        const std::string &dialect = "", bool null_on_zero = false) {
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
     if (!dialect.empty()) {
         auto configured=connection.Query("SET SESSION dialect_compatibility_mode="+sql_string(dialect));
         require(configured && !configured->HasError(),"native dialect fixture setup failed");
+    }
+    if (null_on_zero) {
+        auto configured=connection.Query("SET SESSION error_on_division_by_zero=false");
+        require(configured && !configured->HasError(),"native division fixture setup failed");
     }
     for(const auto &item:sources) {
         NativeFragmentSource input{item.port,item.identity,{},{}};
@@ -874,21 +878,34 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     auto default_request=produce;default_request.spec.identity={"semantic-environment",81,0,0};
     default_request.spec.native_fragment=default_code;
     right.submit(second.incarnation,spark_request);right.submit(second.incarnation,default_request);
-    const auto check_lambda=[&](const Worker &worker,NetworkClient &client,const RemoteTask &request,int64_t expected,
+    const auto check_semantic_result=[&](const Worker &worker,NetworkClient &client,const RemoteTask &request,int64_t expected,
             const std::string &name) {
         const auto result=success(worker,request);
         const auto path=root/(name+".parquet");
         client.download(key(result),result.outputs.at(0).bytes,path);
         require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(path.string())+")")==3 &&
             scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(path.string())+") WHERE k IS NULL OR k<>"+
-                std::to_string(expected))==0,"Worker changed the fixed lambda environment");
+                std::to_string(expected))==0,"Worker changed the fixed expression environment");
     };
-    check_lambda(second,right,spark_request,2,"spark-environment");
-    check_lambda(second,right,default_request,3,"default-environment");
+    check_semantic_result(second,right,spark_request,2,"spark-environment");
+    check_semantic_result(second,right,default_request,3,"default-environment");
     // Attempt retry on another physical Worker process retains the same bytes.
     auto retried=spark_request;retried.spec.identity.attempt_id=1;
     left.submit(first.incarnation,retried);
-    check_lambda(first,left,retried,2,"retried-environment");
+    check_semantic_result(first,left,retried,2,"retried-environment");
+
+    // Use a row-dependent divisor so the setting must survive fragment
+    // deserialization on the Worker even when the producer is gone.
+    auto modulo=produce;
+    modulo.spec.identity={"semantic-environment",82,0,0};
+    modulo.spec.native_fragment=compile(
+        "SELECT coalesce(7::BIGINT % (k-2), 41::BIGINT) AS k FROM lemo_fragment_input_1() WHERE k=2",
+        {source()},lambda_schema,"",true);
+    right.submit(second.incarnation,modulo);
+    check_semantic_result(second,right,modulo,41,"nullable-modulo");
+    modulo.spec.identity.attempt_id=1;
+    left.submit(first.incarnation,modulo);
+    check_semantic_result(first,left,modulo,41,"retried-nullable-modulo");
 
     auto cancelled=produce;cancelled.spec.identity.stage_id=5;
     cancelled.spec.native_fragment=compile("SELECT a.k FROM lemo_fragment_input_1() a CROSS JOIN lemo_fragment_input_1() b CROSS JOIN lemo_fragment_input_1() c",

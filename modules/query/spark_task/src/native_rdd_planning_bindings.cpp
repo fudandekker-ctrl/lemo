@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/range.hpp"
@@ -140,6 +141,25 @@ e::SparkPlan::Attributes NativeHashShuffleBinding::input() const {
     auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<1>(fields_.get<0>()));
 }
 void NativeHashShuffleBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeHashShuffleBinding::validate_comparison_domain(d::Connection &connection,
+        const e::SparkPlan::Ptr &child) const {
+    const auto attributes = input();
+    const auto &types = hash().physical_contract().key_types;
+    for (size_t i = 0; i < types.size(); ++i) {
+        const auto &type = types[i];
+        if (type.id() != d::LogicalTypeId::VARCHAR) continue;
+        // A Project may already have materialized the comparison key. Require
+        // its actual expression lineage, even for an intermediate aggregate.
+        if (native_prepared_group_key(connection, attributes.at(input_ordinals().at(i)), child)) continue;
+        // An unannotated VARCHAR can still inherit default_collation.
+        // Use the same DuckDB collation preparation as GROUP BY and equality.
+        auto prepared = prepare_native_grouping_key(connection, d::make_uniq<d::BoundReferenceExpression>(type, 0));
+        const auto *slot = dynamic_cast<const d::BoundReferenceExpression *>(prepared.key.get());
+        require(!prepared.requires_representative && slot && slot->Index() == 0 &&
+            slot->GetReturnType().EqualsIncludingCollation(type),
+            "native Hash requires a prepared binary key for the effective collation");
+    }
+}
 void NativeHashShuffleBinding::validate(const c::HashPartitioning &partitioning,
         const e::SparkPlan::Attributes &current_input, const StorageSchema &current_schema) const {
     const auto original_input = input();

@@ -7,6 +7,7 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/common/native_engine_identity.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -205,6 +206,7 @@ execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Conn
             support.buffer_types.emplace_back(buffer->data_type(),buffer->type_annotations());
         }
     }
+    support.binding_environment = capture_native_binding_environment(connection);
     support.engine_build=native_engine_build_id;support.dialect=native_expression_dialect(connection);support.supported=true;return support;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Connection &connection,

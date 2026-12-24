@@ -133,6 +133,10 @@ const char *binary_name(c::BinaryArithmeticKind kind) {
     }
     throw std::invalid_argument("invalid binary arithmetic kind");
 }
+void require_integral_division_mode(d::Connection &connection) {
+    if (!d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context))
+        throw std::invalid_argument("native IntegralDivide requires error_on_division_by_zero=true");
+}
 d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::BinaryArithmeticKind kind,
     d::vector<d::unique_ptr<d::Expression>> arguments, bool type_only = false) {
     d::unique_ptr<d::Expression> result;
@@ -153,8 +157,7 @@ d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::
             case c::BinaryArithmeticKind::Divide:
                 return d::OperatorFloatDivideFun::GetFunctions();
             case c::BinaryArithmeticKind::IntegralDivide:
-                if (!type_only && !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context))
-                    throw std::invalid_argument("native IntegralDivide requires error_on_division_by_zero=true");
+                if (!type_only) require_integral_division_mode(connection);
                 return d::OperatorIntegerDivideFun::GetFunctions();
             }
             throw std::invalid_argument("invalid binary arithmetic kind");
@@ -266,6 +269,8 @@ public:
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8) ^ (static_cast<size_t>(fields_.get<10>())<<16) ^ (static_cast<size_t>(fields_.get<11>())<<17); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
+        // Reject an unsupported mode before restoring any argument snapshots.
+        if (stored_kind() == c::BinaryArithmeticKind::IntegralDivide) require_integral_division_mode(connection);
         if((stored_kind()==c::BinaryArithmeticKind::Remainder || stored_kind()==c::BinaryArithmeticKind::Divide) &&
                 (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context)!=fields_.get<10>() ||
                  d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)!=fields_.get<11>()))

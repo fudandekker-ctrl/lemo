@@ -1,4 +1,6 @@
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "native_result_recipe.hpp"
 #include "lemo/rdd/thread_context.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -684,6 +686,14 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         access.member(experimental), access.member(diagnostics), policy, std::move(stored_options), access.member(analyzer),
         access.member(optimizer), access.member(planner), access.member(backend), optimizer_services,
         std::move(grouping), std::move(log)};
+}
+std::string result_binding_environment(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const e::QueryExecutionSession> session) {
+    const auto native = access.cast<const NativeReadSession>(session);
+    return native ? native->binding_environment() : std::string{};
+}
+std::string NativeReadSession::binding_environment() const {
+    return capture_native_binding_environment(*connection());
 }
 NativeReadSession::Ptr NativeReadSession::active_session() {
     if (!util::ThreadContext::is_bound() || !active_binding()) return {};

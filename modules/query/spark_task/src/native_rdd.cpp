@@ -437,7 +437,17 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
             }), "native RoundRobin requires a deterministically sortable scalar output");
     }
     NativeHashShuffleBinding::Ptr binding;
-    if (hash) binding = c::NodeFactory<NativeHashShuffleBinding>::make(access, hash, parent->region()->output(), schema);
+    if (hash) {
+        binding = c::NodeFactory<NativeHashShuffleBinding>::make(access, hash, parent->region()->output(), schema);
+        const auto &types = binding->hash().physical_contract().key_types;
+        if (std::any_of(types.begin(), types.end(), [](const auto &type) {
+                return type.id() == duckdb::LogicalTypeId::VARCHAR;
+            })) {
+            auto session = services()->open_compile_session();
+            require(bool(session), "native Hash comparison session unavailable");
+            binding->validate_comparison_domain(session->connection(), parent->region());
+        }
+    }
     NativeBatchShuffleDependency::Options roles;
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};

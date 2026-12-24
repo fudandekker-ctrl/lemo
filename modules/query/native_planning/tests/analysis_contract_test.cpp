@@ -50,7 +50,9 @@ TEST(NativeAnalysisContract, NativeBinderInfersLiteralScaleAndDeduplicatesRepeat
 TEST(NativeAnalysisContract, SharedRuntimeKeepsObserverTypesIsolatedBetweenRequests) {
     const auto runtime = lemo::NativePlanningRuntime::create_native_safe();
     for (const auto &text : std::vector<std::string>{"1.250", "2.5", "1.250"}) {
-        const auto result = lemo::analyze_native_query(numeric_request(text, 9), {}, runtime);
+        auto request = numeric_request(text, 9);
+        if (text == "2.5") request.query.dialect = lemo::NativeQueryDialect::Spark401V1;
+        const auto result = lemo::analyze_native_query(request, {}, runtime);
         ASSERT_EQ(result.fields.size(), 1U); ASSERT_EQ(result.expressions.size(), 1U);
         expect_decimal(result.expressions[0], 9, text == "2.5" ? 2 : 4, text == "2.5" ? 1 : 3);
     }

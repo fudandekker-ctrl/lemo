@@ -198,16 +198,17 @@ TEST_F(EngineContract, ReplayedEnvironmentChecksCanonicalBytesAndLiveSettings) {
     EXPECT_NO_THROW(validate_native_binding_environment(target, bytes));
     EXPECT_EQ(capture_native_binding_environment(connection), bytes);
 }
-TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV1ForEscapedValues) {
+TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV2ForEscapedValues) {
     const std::string text = std::string("quote\" space\\ newline\n") + '\0' + "tail";
     auto &config = d::DBConfig::GetConfig(*connection.context);
     config.AddExtensionOption("integer_division", "Override for wire check", d::LogicalType::VARCHAR, d::Value(text));
     std::ostringstream expected;
-    expected << "LEMO_BINDING_ENVIRONMENT 1 " << std::quoted(d::DuckDB::LibraryVersion())
+    expected << "LEMO_BINDING_ENVIRONMENT 2 " << std::quoted(d::DuckDB::LibraryVersion())
              << ' ' << std::quoted(native_engine_build_id);
     for (const auto *name : {"dialect_compatibility_mode", "default_collation", "default_order",
                              "default_null_order", "integer_division", "ieee_floating_point_ops",
-                             "old_implicit_casting", "TimeZone", "Calendar"}) {
+                             "old_implicit_casting", "error_on_division_by_zero",
+                             "scalar_subquery_error_on_multiple_rows", "TimeZone", "Calendar"}) {
         d::Value value;
         const bool present = connection.context->TryGetCurrentSetting(d::Identifier(name), value);
         auto setting = present ? value.ToString() : std::string{};
@@ -217,6 +218,34 @@ TEST_F(EngineContract, BindingEnvironmentMatchesQuotedV1ForEscapedValues) {
     }
     EXPECT_EQ(capture_native_binding_environment(connection), expected.str());
     EXPECT_NO_THROW(validate_native_binding_environment(connection, expected.str()));
+}
+TEST_F(EngineContract, ExecutionSettingsSurviveIndependentRestoreAndRejectDrift) {
+    const auto defaults = capture_native_binding_environment(connection);
+    sql("SET SESSION error_on_division_by_zero=false");
+    const auto nullable = capture_native_binding_environment(connection);
+    ASSERT_NE(nullable, defaults);
+    sql("SET SESSION scalar_subquery_error_on_multiple_rows=false");
+    const auto relaxed = capture_native_binding_environment(connection);
+    ASSERT_NE(relaxed, nullable);
+    d::DuckDB other(nullptr);
+    d::Connection target(other);
+    auto obsolete = defaults;
+    obsolete.replace(0, std::string("LEMO_BINDING_ENVIRONMENT 2").size(), "LEMO_BINDING_ENVIRONMENT 1");
+    EXPECT_THROW(adopt_native_binding_environment(target, obsolete), std::invalid_argument);
+    adopt_native_binding_environment(target, relaxed);
+    auto result = target.Query("SELECT 7 % 0, current_setting('scalar_subquery_error_on_multiple_rows')");
+    ASSERT_FALSE(result->HasError()) << result->GetError();
+    auto chunk = result->Fetch();
+    ASSERT_TRUE(chunk);
+    EXPECT_TRUE(chunk->GetValue(0, 0).IsNull());
+    EXPECT_FALSE(chunk->GetValue(1, 0).GetValue<bool>());
+    EXPECT_THROW(adopt_native_binding_environment(target, nullable), std::invalid_argument);
+    ASSERT_FALSE(target.Query("SET SESSION error_on_division_by_zero=true")->HasError());
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    ASSERT_FALSE(target.Query("SET SESSION error_on_division_by_zero=false")->HasError());
+    EXPECT_NO_THROW(check_native_binding_environment(target));
+    ASSERT_FALSE(target.Query("SET SESSION scalar_subquery_error_on_multiple_rows=true")->HasError());
+    EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
 }
 TEST_F(EngineContract, BindingEnvironmentPreservesDuckDBSettingTextAcrossSessionChanges) {
     sql("SET SESSION default_order='DESCENDING'");

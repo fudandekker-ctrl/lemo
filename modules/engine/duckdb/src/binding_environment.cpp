@@ -14,10 +14,16 @@
 namespace lemo {
 namespace d = duckdb;
 namespace {
-constexpr const char *state_key = "lemo_binding_environment_v1";
-constexpr std::array<const char *, 9> setting_names{{
+constexpr const char *state_key = "lemo_binding_environment_v2";
+constexpr const char *environment_prefix = "LEMO_BINDING_ENVIRONMENT 2 ";
+constexpr std::array<const char *, 11> setting_names{{
     "dialect_compatibility_mode", "default_collation", "default_order", "default_null_order",
-    "integer_division", "ieee_floating_point_ops", "old_implicit_casting", "TimeZone", "Calendar"}};
+    "integer_division", "ieee_floating_point_ops", "old_implicit_casting",
+    "error_on_division_by_zero", "scalar_subquery_error_on_multiple_rows", "TimeZone", "Calendar"}};
+bool extension_setting(size_t index) {
+    const std::string_view name = setting_names[index];
+    return name == "TimeZone" || name == "Calendar";
+}
 using Settings = std::array<std::optional<std::string>, setting_names.size()>;
 void require(bool condition, std::string_view message, std::string_view name = {}) {
     if (!condition) throw std::invalid_argument(std::string("native binding environment: ").append(message).append(name));
@@ -92,12 +98,12 @@ Settings read_settings(d::ClientContext &context) {
             require(!value.IsNull(), "NULL setting ", setting_names[i]);
             settings[i] = canonical(i, setting_text(value));
             require(settings[i]->size() <= 4096, "setting size limit");
-        } else require(i >= 7, "missing core setting ", setting_names[i]);
+        } else require(extension_setting(i), "missing core setting ", setting_names[i]);
     }
     return settings;
 }
 // Match std::quoted's default delimiter and escape byte, including embedded
-// NULs. Build the canonical v1 record without a formatting stream per field.
+// NULs. Build the canonical record without a formatting stream per field.
 void append_quoted(std::string &out, std::string_view value) {
     out.push_back('"');
     for (char c : value) {
@@ -109,7 +115,7 @@ void append_quoted(std::string &out, std::string_view value) {
 std::string encode(const Settings &settings) {
     std::string out;
     out.reserve(512);
-    out.append("LEMO_BINDING_ENVIRONMENT 1 ");
+    out.append(environment_prefix);
     append_quoted(out, d::DuckDB::LibraryVersion());
     out.push_back(' ');
     append_quoted(out, native_engine_build_id);
@@ -126,7 +132,7 @@ bool consume(std::string_view &input, std::string_view token) {
     input.remove_prefix(token.size());
     return true;
 }
-// Inverse of append_quoted. Only the two escapes emitted by v1 are
+// Inverse of append_quoted. Only the two escapes emitted by append_quoted are
 // canonical. Do not treat whitespace or NUL inside a field as a separator.
 std::string read_quoted(std::string_view &input) {
     require(consume(input, "\""), "invalid setting layout");
@@ -148,7 +154,7 @@ std::string read_quoted(std::string_view &input) {
 Settings decode(const std::string &bytes) {
     require(!bytes.empty() && bytes.size() <= 65536, "size limit");
     std::string_view input(bytes);
-    require(consume(input, "LEMO_BINDING_ENVIRONMENT 1 "), "version mismatch or noncanonical or trailing metadata");
+    require(consume(input, environment_prefix), "version mismatch or noncanonical or trailing metadata");
     require(read_quoted(input) == d::DuckDB::LibraryVersion() && consume(input, " ") &&
         read_quoted(input) == native_engine_build_id, "engine/build mismatch");
     Settings settings;
@@ -159,7 +165,7 @@ Settings decode(const std::string &bytes) {
         require(present || consume(input, "0 "), "invalid setting layout");
         auto value = read_quoted(input);
         require(value.size() <= 4096, "invalid setting layout");
-        require(present || (i >= 7 && value.empty()), "missing core setting");
+        require(present || (extension_setting(i) && value.empty()), "missing core setting");
         if (present) settings[i] = std::move(value);
     }
     require(input.empty(), "noncanonical or trailing metadata");

@@ -947,18 +947,24 @@
         "P4"
       ],
       "title": "函数/UDF 身份、求值与执行一致性合同",
-      "status": "待讨论",
-      "next": "宏观区分内置函数、受控 SQL 内联、通用 UDF 和 UDAF，明确各自的绑定与跨 Worker 一致性条件。",
+      "status": "方案成型",
+      "next": "依据统一绑定合同核对已准入函数的身份、求值次数和错误边界。",
       "acceptance": "约定范围内函数身份/版本、重载类型、NULL、确定性、异常和求值次数一致；UDAF 另有可合并状态、跨 Task 编码和恢复依据。单机可调用不等于分布式可用。",
       "published": false,
       "delivery": "",
       "note": "已有内置绑定和受控内联不算通用 UDF 系统完成；本任务不自动授权加载器、分发系统、其他语言运行时或所有 UDF 家族实施。",
       "owner_documents": [
         "docs/design/types.md",
-        "docs/design/planning/spark-framework.md"
+        "docs/design/planning/spark-framework.md",
+        "docs/design/planning/spark-framework.md#dialect-function-selection"
       ],
       "record_type": "具体任务",
-      "related_task_ids": [],
+      "related_task_ids": [
+        "T50",
+        "DIALECT-BIND",
+        "DIALECT-IMPL",
+        "DIALECT-AGG"
+      ],
       "depends_on": [],
       "source_id": "T32",
       "scope_note": "约定范围内函数身份/版本、重载类型、NULL、确定性、异常和求值次数一致；UDAF 另有可合并状态、跨 Task 编码和恢复依据。单机可调用不等于分布式可用。",
@@ -1599,13 +1605,14 @@
       "risk": "R5",
       "package": "P2",
       "status": "方案成型",
-      "next": "核实已有局部绑定、快照与执行消费者，按Spark和PG真实需求形成共用基础的最小完整交付；具体接口与实现由执行者调查补充。",
+      "next": "按关联事项分别验证环境、绑定、实现选择、比较键与聚合，沿 T33 的分布式等价原则验收。",
       "acceptance": "DuckDB提供计算语义，优化前语义确定；环境/实现身份在Worker及重试一致，保留frontend已绑定/折叠事实；不宣称完整多方言支持。",
       "published": false,
       "delivery": "",
-      "note": "本次同步登记；设计/静态审查与运行验收分别记录，未取得新增产品通过结论。",
+      "note": "六项同层事项沿用方言基础 Epic。各项限定验收，未核定进入目标分支。",
       "owner_documents": [
-        "docs/design/planning/spark-framework.md#dialect-semantic-binding"
+        "docs/design/planning/spark-framework.md#dialect-semantic-binding",
+        "docs/design/planning/spark-framework.md#dialect-function-selection"
       ],
       "detail_path": "docs/design/planning/spark-framework.md#dialect-semantic-binding",
       "external_id": "",
@@ -1615,14 +1622,219 @@
         "T47",
         "T48",
         "T49",
-        "DIALECT-PG-TYPES"
+        "DIALECT-PG-TYPES",
+        "DIALECT-ENV",
+        "DIALECT-BIND",
+        "DIALECT-IMPL",
+        "DIALECT-KEY",
+        "DIALECT-AGG",
+        "DIALECT-CONSISTENCY"
       ],
       "depends_on": [],
       "source_id": "T50",
       "scope_note": "DuckDB提供计算语义，优化前语义确定；环境/实现身份在Worker及重试一致，保留frontend已绑定/折叠事实；不宣称完整多方言支持。",
       "owner_line": "方言",
       "epic": "EPIC-DIALECT-BASE",
-      "goal": "扩展DuckDB方言支撑，使类型、转换和计算语义在优化前确定，并将固定环境及执行定义贯通到Task/Worker。"
+      "goal": "统一多方言函数绑定与物理实现选择，保证优化、跨分区计算、AQE 和重试不改变已绑定语义。"
+    },
+    {
+      "id": "DIALECT-ENV",
+      "title": "冻结方言和查询环境",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "核对新增设置的消费者、缓存及跨版本拒绝。",
+      "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
+      "published": false,
+      "delivery": "",
+      "note": "Spark 入口发送版本化请求，旧查询与 PG 保留基准。环境 v2 增补零除及标量子查询设置，结果计划复用比对本次冻结值。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [],
+      "source_id": "DIALECT-ENV",
+      "scope_note": "让分析、规划、Task 在相同语义环境下工作。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "让分析、规划、Task 在相同语义环境下工作。",
+      "type": "Feature",
+      "component": "类型与方言",
+      "owner": "方言"
+    },
+    {
+      "id": "DIALECT-BIND",
+      "title": "统一逻辑函数绑定依据",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "扩展前按函数核对目标引擎的类型、精度与错误行为。",
+      "acceptance": "ROUND、TRUNC 区分运行参数与影响类型的常量精度，改变语义参数后原绑定失效，错误与 NULL 行为可对照。",
+      "published": false,
+      "delivery": "",
+      "note": "受控标量共用模板绑定和快照校验。保留 ROUND、TRUNC 对运行参数和 DECIMAL 精度的专用检查。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [
+        "DIALECT-ENV"
+      ],
+      "source_id": "DIALECT-BIND",
+      "scope_note": "优化前确定参数与返回类型、求值边界和语义身份。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "优化前确定参数与返回类型、求值边界和语义身份。",
+      "type": "Feature",
+      "component": "类型与方言",
+      "owner": "方言"
+    },
+    {
+      "id": "DIALECT-IMPL",
+      "title": "选择并复核原生函数实现",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "逐项核对新增函数的绑定数据和实现版本证明。",
+      "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
+      "published": false,
+      "delivery": "",
+      "note": "15 类受控调用互斥选择模板，DuckDB 绑定重载和回调。spark_command_exec 对照同一取余 UDF 的错误与 NULL 策略，拒绝跨环境恢复。未开放通用 UDF 部署。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [
+        "DIALECT-BIND"
+      ],
+      "source_id": "DIALECT-IMPL",
+      "scope_note": "由固定语义与类型选择实现，恢复时校验原定义。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "由固定语义与类型选择实现，恢复时校验原定义。",
+      "type": "Feature",
+      "component": "类型与方言",
+      "owner": "方言"
+    },
+    {
+      "id": "DIALECT-KEY",
+      "title": "统一比较与分区键语义",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "核对各已准入组合的跨分区实测证据及合法回退。",
+      "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
+      "published": false,
+      "delivery": "",
+      "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。native_hash_rdd_execution 和 native_aggregate_rdd_distinct_rewrite 覆盖拒绝与合法跨阶段路径。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [
+        "DIALECT-ENV"
+      ],
+      "source_id": "DIALECT-KEY",
+      "scope_note": "使 Join、Hash Shuffle、分组、去重与排序使用相容的比较域。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "使 Join、Hash Shuffle、分组、去重与排序使用相容的比较域。",
+      "type": "Feature",
+      "component": "类型与方言",
+      "owner": "方言"
+    },
+    {
+      "id": "DIALECT-AGG",
+      "title": "固定聚合实现与合并资格",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "按受支持的聚合和分组键核对重建、合并与结果。",
+      "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
+      "published": false,
+      "delivery": "",
+      "note": "HashAggregate 的资格、相等和哈希包含冻结环境，继续校验原生状态与合并合同。未增加通用 UDAF 注册。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [
+        "DIALECT-BIND",
+        "DIALECT-KEY"
+      ],
+      "source_id": "DIALECT-AGG",
+      "scope_note": "把环境、分组语义和原生聚合状态能力共同纳入资格判断。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "把环境、分组语义和原生聚合状态能力共同纳入资格判断。",
+      "type": "Feature",
+      "component": "类型与方言",
+      "owner": "方言"
+    },
+    {
+      "id": "DIALECT-CONSISTENCY",
+      "title": "跨规划和重试验证方言一致性",
+      "risk": "R5",
+      "package": "P2",
+      "status": "方案成型",
+      "next": "核定各范围真实执行路径、目标引擎对照和剩余缺口。",
+      "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
+      "published": false,
+      "delivery": "",
+      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。 当前为工作区范围，未发布、未验收。",
+      "owner_documents": [
+        "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+      ],
+      "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+      "record_type": "具体任务",
+      "related_task_ids": [
+        "T50",
+        "T32"
+      ],
+      "depends_on": [
+        "DIALECT-IMPL",
+        "DIALECT-KEY",
+        "DIALECT-AGG"
+      ],
+      "source_id": "DIALECT-CONSISTENCY",
+      "scope_note": "从前端、优化和 AQE 编译追到实际 Worker 及重试结果。",
+      "owner_line": "方言",
+      "epic": "EPIC-DIALECT-BASE",
+      "goal": "从前端、优化和 AQE 编译追到实际 Worker 及重试结果。",
+      "type": "Task",
+      "component": "类型与方言",
+      "owner": "方言"
     },
     {
       "id": "DIALECT-PG-TYPES",
@@ -5689,18 +5901,24 @@
           "P4"
         ],
         "title": "函数/UDF 身份、求值与执行一致性合同",
-        "status": "待讨论",
-        "next": "宏观区分内置函数、受控 SQL 内联、通用 UDF 和 UDAF，明确各自的绑定与跨 Worker 一致性条件。",
+        "status": "方案成型",
+        "next": "依据统一绑定合同核对已准入函数的身份、求值次数和错误边界。",
         "acceptance": "约定范围内函数身份/版本、重载类型、NULL、确定性、异常和求值次数一致；UDAF 另有可合并状态、跨 Task 编码和恢复依据。单机可调用不等于分布式可用。",
         "published": false,
         "delivery": "",
         "note": "已有内置绑定和受控内联不算通用 UDF 系统完成；本任务不自动授权加载器、分发系统、其他语言运行时或所有 UDF 家族实施。",
         "owner_documents": [
           "docs/design/types.md",
-          "docs/design/planning/spark-framework.md"
+          "docs/design/planning/spark-framework.md",
+          "docs/design/planning/spark-framework.md#dialect-function-selection"
         ],
         "record_type": "具体任务",
-        "related_task_ids": [],
+        "related_task_ids": [
+          "T50",
+          "DIALECT-BIND",
+          "DIALECT-IMPL",
+          "DIALECT-AGG"
+        ],
         "depends_on": [],
         "source_id": "T32",
         "scope_note": "约定范围内函数身份/版本、重载类型、NULL、确定性、异常和求值次数一致；UDAF 另有可合并状态、跨 Task 编码和恢复依据。单机可调用不等于分布式可用。",
@@ -5711,7 +5929,8 @@
         "owner": "方言",
         "documents": [
           "docs/design/types.md",
-          "docs/design/planning/spark-framework.md"
+          "docs/design/planning/spark-framework.md",
+          "docs/design/planning/spark-framework.md#dialect-function-selection"
         ],
         "goal": "形成内置函数及已明确范围UDF/UDAF共用的身份、语义属性与跨Worker一致性合同；不为每个方言复制注册/绑定基础。"
       },
@@ -6422,13 +6641,14 @@
         "risk": "R5",
         "package": "P2",
         "status": "方案成型",
-        "next": "核实已有局部绑定、快照与执行消费者，按Spark和PG真实需求形成共用基础的最小完整交付；具体接口与实现由执行者调查补充。",
+        "next": "按关联事项分别验证环境、绑定、实现选择、比较键与聚合，沿 T33 的分布式等价原则验收。",
         "acceptance": "DuckDB提供计算语义，优化前语义确定；环境/实现身份在Worker及重试一致，保留frontend已绑定/折叠事实；不宣称完整多方言支持。",
         "published": false,
         "delivery": "",
-        "note": "本次同步登记；设计/静态审查与运行验收分别记录，未取得新增产品通过结论。",
+        "note": "六项同层事项沿用方言基础 Epic。各项限定验收，未核定进入目标分支。",
         "owner_documents": [
-          "docs/design/planning/spark-framework.md#dialect-semantic-binding"
+          "docs/design/planning/spark-framework.md#dialect-semantic-binding",
+          "docs/design/planning/spark-framework.md#dialect-function-selection"
         ],
         "detail_path": "docs/design/planning/spark-framework.md#dialect-semantic-binding",
         "external_id": "",
@@ -6438,7 +6658,13 @@
           "T47",
           "T48",
           "T49",
-          "DIALECT-PG-TYPES"
+          "DIALECT-PG-TYPES",
+          "DIALECT-ENV",
+          "DIALECT-BIND",
+          "DIALECT-IMPL",
+          "DIALECT-KEY",
+          "DIALECT-AGG",
+          "DIALECT-CONSISTENCY"
         ],
         "depends_on": [],
         "source_id": "T50",
@@ -6449,9 +6675,233 @@
         "epic": "EPIC-DIALECT-BASE",
         "owner": "方言",
         "documents": [
-          "docs/design/planning/spark-framework.md#dialect-semantic-binding"
+          "docs/design/planning/spark-framework.md#dialect-semantic-binding",
+          "docs/design/planning/spark-framework.md#dialect-function-selection"
         ],
-        "goal": "扩展DuckDB方言支撑，使类型、转换和计算语义在优化前确定，并将固定环境及执行定义贯通到Task/Worker。"
+        "goal": "统一多方言函数绑定与物理实现选择，保证优化、跨分区计算、AQE 和重试不改变已绑定语义。"
+      },
+      {
+        "id": "DIALECT-ENV",
+        "title": "冻结方言和查询环境",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "核对新增设置的消费者、缓存及跨版本拒绝。",
+        "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
+        "published": false,
+        "delivery": "",
+        "note": "Spark 入口发送版本化请求，旧查询与 PG 保留基准。环境 v2 增补零除及标量子查询设置，结果计划复用比对本次冻结值。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [],
+        "source_id": "DIALECT-ENV",
+        "scope_note": "让分析、规划、Task 在相同语义环境下工作。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "让分析、规划、Task 在相同语义环境下工作。",
+        "type": "Feature",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
+      },
+      {
+        "id": "DIALECT-BIND",
+        "title": "统一逻辑函数绑定依据",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "扩展前按函数核对目标引擎的类型、精度与错误行为。",
+        "acceptance": "ROUND、TRUNC 区分运行参数与影响类型的常量精度，改变语义参数后原绑定失效，错误与 NULL 行为可对照。",
+        "published": false,
+        "delivery": "",
+        "note": "受控标量共用模板绑定和快照校验。保留 ROUND、TRUNC 对运行参数和 DECIMAL 精度的专用检查。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [
+          "DIALECT-ENV"
+        ],
+        "source_id": "DIALECT-BIND",
+        "scope_note": "优化前确定参数与返回类型、求值边界和语义身份。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "优化前确定参数与返回类型、求值边界和语义身份。",
+        "type": "Feature",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
+      },
+      {
+        "id": "DIALECT-IMPL",
+        "title": "选择并复核原生函数实现",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "逐项核对新增函数的绑定数据和实现版本证明。",
+        "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
+        "published": false,
+        "delivery": "",
+        "note": "15 类受控调用互斥选择模板，DuckDB 绑定重载和回调。spark_command_exec 对照同一取余 UDF 的错误与 NULL 策略，拒绝跨环境恢复。未开放通用 UDF 部署。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [
+          "DIALECT-BIND"
+        ],
+        "source_id": "DIALECT-IMPL",
+        "scope_note": "由固定语义与类型选择实现，恢复时校验原定义。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "由固定语义与类型选择实现，恢复时校验原定义。",
+        "type": "Feature",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
+      },
+      {
+        "id": "DIALECT-KEY",
+        "title": "统一比较与分区键语义",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "核对各已准入组合的跨分区实测证据及合法回退。",
+        "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
+        "published": false,
+        "delivery": "",
+        "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。native_hash_rdd_execution 和 native_aggregate_rdd_distinct_rewrite 覆盖拒绝与合法跨阶段路径。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [
+          "DIALECT-ENV"
+        ],
+        "source_id": "DIALECT-KEY",
+        "scope_note": "使 Join、Hash Shuffle、分组、去重与排序使用相容的比较域。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "使 Join、Hash Shuffle、分组、去重与排序使用相容的比较域。",
+        "type": "Feature",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
+      },
+      {
+        "id": "DIALECT-AGG",
+        "title": "固定聚合实现与合并资格",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "按受支持的聚合和分组键核对重建、合并与结果。",
+        "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
+        "published": false,
+        "delivery": "",
+        "note": "HashAggregate 的资格、相等和哈希包含冻结环境，继续校验原生状态与合并合同。未增加通用 UDAF 注册。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [
+          "DIALECT-BIND",
+          "DIALECT-KEY"
+        ],
+        "source_id": "DIALECT-AGG",
+        "scope_note": "把环境、分组语义和原生聚合状态能力共同纳入资格判断。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "把环境、分组语义和原生聚合状态能力共同纳入资格判断。",
+        "type": "Feature",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
+      },
+      {
+        "id": "DIALECT-CONSISTENCY",
+        "title": "跨规划和重试验证方言一致性",
+        "risk": "R5",
+        "package": "P2",
+        "status": "方案成型",
+        "next": "核定各范围真实执行路径、目标引擎对照和剩余缺口。",
+        "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
+        "published": false,
+        "delivery": "",
+        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。 当前为工作区范围，未发布、未验收。",
+        "owner_documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ],
+        "detail_path": "docs/design/planning/spark-framework.md#dialect-function-selection",
+        "record_type": "具体任务",
+        "related_task_ids": [
+          "T50",
+          "T32"
+        ],
+        "depends_on": [
+          "DIALECT-IMPL",
+          "DIALECT-KEY",
+          "DIALECT-AGG"
+        ],
+        "source_id": "DIALECT-CONSISTENCY",
+        "scope_note": "从前端、优化和 AQE 编译追到实际 Worker 及重试结果。",
+        "owner_line": "方言",
+        "epic": "EPIC-DIALECT-BASE",
+        "goal": "从前端、优化和 AQE 编译追到实际 Worker 及重试结果。",
+        "type": "Task",
+        "component": "类型与方言",
+        "owner": "方言",
+        "documents": [
+          "docs/design/planning/spark-framework.md#dialect-function-selection",
+          "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
+        ]
       },
       {
         "id": "OP-INVENTORY",

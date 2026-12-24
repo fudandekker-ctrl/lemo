@@ -1,4 +1,5 @@
 #include "query_internal.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/common/floating_point.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -26,6 +27,7 @@ std::vector<std::optional<std::string>> bind_partition_values(
     const auto literals = overwrite_scope_literals(scope);
     const auto target = decode_duckdb_type(type);
     d::Connection connection(runtime.database());
+    configure_native_query_dialect(connection, scope.dialect);
     std::vector<std::optional<std::string>> result;
     connection.context->RunFunctionInTransaction([&] {
         auto node = d::make_uniq<d::SelectNode>();

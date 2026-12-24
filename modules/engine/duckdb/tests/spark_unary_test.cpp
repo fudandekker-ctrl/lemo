@@ -371,6 +371,12 @@ void run(){
     auto stale_support=hash->native_support();stale_support.engine_build+="-changed";
     auto stale_hash=make_hash(resolved_hash_request,stale_support);
     rejects([&]{lemo::compile_native_task_region(con,stale_hash,{hash_input},region_options);},"qualification changed");
+    auto changed_environment = hash->native_support();
+    check(!changed_environment.binding_environment.empty(), "Hash aggregate requires its binding environment");
+    changed_environment.binding_environment.clear();
+    auto stale_environment = make_hash(resolved_hash_request, changed_environment);
+    check(!hash->fast_equals(*stale_environment), "Hash aggregate identity must include the binding environment");
+    rejects([&]{lemo::compile_native_task_region(con,stale_environment,{hash_input},region_options);},"qualification changed");
     auto cast_key=planning_node<c::AttributeReference>("different_type",d::LogicalType::BIGINT);
     rejects([&]{hash->transform_expressions_down([&](const c::Expression::Ptr &expression)->std::optional<c::Expression::Ptr>{
         if(const auto *attribute=dynamic_cast<const c::Attribute *>(&*expression);attribute && attribute->expr_id()==k->expr_id())return cast_key;

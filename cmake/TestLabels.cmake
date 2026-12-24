@@ -8,6 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  spark_sql_dialect
   metadata_read_poll_schedule
   native_analysis_contract
   catalyst_constraint_inference_contract
@@ -801,6 +802,7 @@ lemo_label_tests(worker
   worker_execution  worker_resources worker_memory_budget
 )
 lemo_label_tests(frontend
+  spark_sql_dialect
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   pg_gateway_transport

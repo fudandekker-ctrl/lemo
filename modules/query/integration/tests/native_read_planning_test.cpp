@@ -20,6 +20,7 @@
 #include "lemo/cli/native_read_planning.hpp"
 #include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/catalyst/query_planning_tracker.hpp"
 #include "lemo/cli/native_read_application.hpp"
@@ -156,6 +157,8 @@ void actual_native_owner_provenance() {
     check(configured && !configured->HasError(),"compile environment fixture configuration failed");
     configured = original.Query("SET SESSION default_order='ASC'");
     check(configured && !configured->HasError(), "compile environment fixture order setup failed");
+    configured=original.Query("SET SESSION error_on_division_by_zero=false");
+    check(configured && !configured->HasError(), "compile environment division setup failed");
     const auto expected_environment=capture_native_binding_environment(original);
     const auto bound_services=services.with_environment(original);
     auto inherited=bound_services.get()->open_compile_session();
@@ -249,7 +252,7 @@ void independent_query_planning_owners() {
     auto application = make_native_read_application(runtime);
     LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}};
     TableDefinition fixed({"independent-query-must-not-read.parquet"}, schema);
-    const auto query = test::scan_query_fixture("orders", fixed);
+    auto query = test::scan_query_fixture("orders", fixed);
     auto configuration = [](e::PlanningOwnerAccess &access) {
         return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
             [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
@@ -289,6 +292,32 @@ void independent_query_planning_owners() {
         "native interruption preserves cancellation/error identity and restores the owner scope");
     std::optional<NativeReadCompilationResult> retained{compile(configuration, [] {})};
     check(bool(retained->query.result_action_factory), "default query retains its actual Result factory");
+
+    // Inspect the actual serialized Task, not just the frontend descriptor.
+    // Both compilations share an application and must keep separate settings.
+    const auto check_dialect = [&](const NativeReadCompilationResult &planned, const std::string &expected) {
+        duckdb::Connection target(runtime->database());
+        size_t checked = 0;
+        std::function<void(const NativeTaskFragment &)> inspect = [&](const NativeTaskFragment &fragment) {
+            if (is_native_region(fragment)) {
+                for (const auto &node : decode_native_region(fragment).nodes) inspect(node.fragment);
+                return;
+            }
+            (void)native_fragment_layout(target, fragment.payload);
+            ++checked;
+        };
+        for (const auto &stage : planned.query.stages) {
+            if (stage.native_fragment) inspect(*stage.native_fragment);
+            for (const auto &fragment : stage.native_variants) inspect(fragment);
+        }
+        auto mode = target.Query("SELECT current_setting('dialect_compatibility_mode')");
+        check(checked && !mode->HasError() && mode->Fetch()->GetValue(0, 0).ToString() == expected,
+            "frontend dialect did not survive native Task compilation");
+    };
+    query.dialect = NativeQueryDialect::Spark401V1;
+    check_dialect(compile(configuration, [] {}, true), "SPARK");
+    query.dialect = NativeQueryDialect::Unspecified;
+    check_dialect(compile(configuration, [] {}, true), "NONE");
 
     CancellationSource cancellation;
     std::promise<std::thread::id> entered;
@@ -2007,7 +2036,23 @@ void mapped_required_read_contract() {
                 ++files;
             }
         check(files == wide.files.size() && result.query.stages.size() == 1, "all mapped inputs in one stage");
-        return bool(capture_result_recipe(result, request_conf));
+        const auto recipe = capture_result_recipe(result, request_conf);
+        if (recipe) {
+            duckdb::Connection original(runtime->database());
+            freeze_native_binding_environment(original);
+            const auto initial = capture_native_binding_environment(original);
+            check(result_recipe_matches_environment(*recipe, initial), "same environment should retain result eligibility");
+            duckdb::Connection settings(runtime->database());
+            check(!settings.Query("SET GLOBAL error_on_division_by_zero=false")->HasError(), "change global error policy");
+            duckdb::Connection changed(runtime->database());
+            freeze_native_binding_environment(changed);
+            check(!result_recipe_matches_environment(*recipe, capture_native_binding_environment(changed)),
+                "same query must miss the cached Result after a semantic default changes");
+            check(result_recipe_matches_environment(*recipe, capture_native_binding_environment(original)),
+                "global changes must not invalidate a query already frozen");
+            check(!settings.Query("RESET GLOBAL error_on_division_by_zero")->HasError(), "reset global error policy");
+        }
+        return bool(recipe);
     };
     check(eligible(), "small mapped input should qualify for result reuse");
     for (int i = 1; i < 96; ++i)
