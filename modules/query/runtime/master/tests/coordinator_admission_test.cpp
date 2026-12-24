@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "../src/query/source_proposal_trace.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include <filesystem>
@@ -43,6 +44,81 @@ protected:
 private:
     bool owned_ = false;
 };
+
+TEST_F(CoordinatorJobDiagnostics, DisabledProposalHasNoCapture) {
+    uint64_t sequence = 0;
+    EXPECT_TRUE(lemo::detail::observe_source_proposal(false, sequence,
+        [](auto *trace) { EXPECT_EQ(trace, nullptr); return true; },
+        [](const auto &, const char *) { ADD_FAILURE() << "unexpected emission"; }));
+    EXPECT_EQ(sequence, 0u);
+}
+
+TEST_F(CoordinatorJobDiagnostics, RepeatedProposalAndRejectedLog) {
+    uint64_t sequence = 0, attempts = 0;
+    auto reject = [&](const auto &trace, const char *status) {
+        EXPECT_EQ(trace.sequence, ++attempts);
+        EXPECT_STREQ(status, "completed");
+        lemo::AsyncLogFile unavailable;
+        lemo::LogRecord event("master", "aqe", "DEBUG", "adaptive_source_proposal");
+        event.field("proposal_seq", trace.sequence).field("plan_sha256", "same-digest");
+        EXPECT_FALSE(unavailable.append(std::move(event)));
+    };
+    for (bool outcome : {false, true})
+        EXPECT_EQ(lemo::detail::observe_source_proposal(true, sequence,
+            [=](auto *) { return outcome; }, reject), outcome);
+    EXPECT_EQ(attempts, 2u);
+}
+
+TEST_F(CoordinatorJobDiagnostics, WorkerRejectionSkipsSourceValidation) {
+    lemo::detail::SourceProposalTrace trace{};
+    int calls = 0;
+    EXPECT_FALSE(trace.check_admission([] { return false; }, [&] { ++calls; return true; }));
+    trace.begin_receipt(false, false);
+    EXPECT_EQ(calls, 0);
+    EXPECT_STREQ(trace.reason, "worker-capability-rejected");
+    EXPECT_STREQ(trace.installation, "not_installed");
+}
+
+TEST_F(CoordinatorJobDiagnostics, SourceRejectionOverridesGenericAdmissionReason) {
+    lemo::detail::SourceProposalTrace trace{};
+    EXPECT_FALSE(trace.check_admission([] { return true; }, [] { return false; }));
+    trace.admission.outcome = "worker-capability-rejected";
+    trace.begin_receipt(false, false);
+    EXPECT_STREQ(trace.reason, "source-validation-rejected");
+}
+
+TEST_F(CoordinatorJobDiagnostics, RevisionLimitsAndAbortAreNotWorkerRejections) {
+    for (auto limit : {"revision-count-limit", "revision-byte-limit"}) {
+        lemo::detail::SourceProposalTrace trace{};
+        trace.admission.outcome = limit;
+        trace.begin_receipt(false, false);
+        EXPECT_STREQ(trace.reason, limit);
+    }
+    lemo::detail::SourceProposalTrace aborted{};
+    aborted.begin_receipt(true, false);
+    EXPECT_STREQ(aborted.installation, "not_installed");
+    EXPECT_STREQ(aborted.reason, "aborted-before-write");
+}
+
+TEST_F(CoordinatorJobDiagnostics, ReceiptFailurePreservesInstallationAndError) {
+    uint64_t sequence = 0;
+    int attempts = 0;
+    struct ReceiptFailure {};
+    auto fail = [](auto *trace) -> bool {
+        trace->begin_receipt(true, true);
+        throw ReceiptFailure{};
+    };
+    auto capture = [&](const auto &trace, const char *status) {
+        ++attempts;
+        EXPECT_STREQ(status, "failed");
+        EXPECT_STREQ(trace.installation, "installed");
+        EXPECT_STREQ(trace.step, "receipt");
+        EXPECT_FALSE(trace.receipt);
+        throw std::runtime_error("diagnostic capture failed");
+    };
+    EXPECT_THROW(lemo::detail::observe_source_proposal(true, sequence, fail, capture), ReceiptFailure);
+    EXPECT_EQ(attempts, 1);
+}
 
 TEST_F(CoordinatorJobDiagnostics, PreparationRetainsEventsWithoutJobLink) {
     const auto logs = record(true);

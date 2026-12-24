@@ -50,6 +50,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 输出位置/所有者 | 事件与内容 |
 |---|---|
 | `events.log` / Coordinator | `attempt_state`；请求/session、Query、Task/Attempt、Stage round、固定 Worker 身份、状态与耗时 |
+| `events.log` / source AQE trace | [`adaptive_source_proposal`](#source-proposal) 记录单次图提案的实际安装、回执及异常状态 |
 | `events.log` / source AQE | `adaptive_source_revision`：source 控制器候选已安装且回执完成；`stage_id/tasks_before/tasks_after`，不作为恢复或选中输出依据 |
 | 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
 | `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
@@ -61,6 +62,24 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | transaction / CLI / metadata 进程日志 | 提交计时导出失败、命令失败与服务入口失败；退出码和提交权威保持 |
 
 TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失败事件中，Coordinator 的 `attempt_state` 日志从同一对象投影类别、输入身份和引擎诊断；原消息仍作为展示文本，不能成为第二份分类依据。TaskStatusUpdates 只通知状态，完整结果/失败仍在终态后取得；通知不新增选择或重试权威。
+
+<a id="source-proposal"></a>
+### 读取 source AQE 提案事件
+
+开启[查询 trace](configuration.md)后，[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)对收到的每个 `SourceReplan` 至多尝试写一条 DEBUG 事件 `adaptive_source_proposal`。按 `query_id` 和查询内递增的 `proposal_seq` 识别提案。相同图摘要可以重复出现。规划侧内部回退和仅调整读取方式的提案不在此范围。
+
+| 字段 | 含义 |
+|---|---|
+| `stage_id`、`consumer_stage` | 触发准备的 Stage 和候选消费者 |
+| `base_sha256`、`plan_sha256` | 原图和候选图摘要 |
+| `adds_broadcast` | 原图没有广播且候选图出现广播时为 1。已有广播的图再增加广播也记 0。 |
+| `review` | 当前为 `not_run`，生产未计算策略建议 |
+| `installation` | `not_installed` 表示未安装，`installed` 表示安装完成，`unknown` 表示进入写入后异常退出，无法确定结果 |
+| `receipt_completed` | `finish_source_revision` 正常返回为 1。接受和拒绝都可能完成回执。 |
+| `status`、`step` | 提案处理正常结束为 `completed`，明确的取消异常为 `cancelled`，其他异常为 `failed`。`step` 是最后到达的处理步骤，正常为 `settled`。 |
+| `reason` | 可能是 `worker-capability-rejected`、`source-validation-rejected`、`revision-count-limit`、`revision-byte-limit` 或 `aborted-before-write`。无明确拒绝原因记 `none`，异常需结合状态和步骤判断。 |
+
+例如 `installed`、`receipt_completed=0`、`failed`、`receipt` 表示已安装但回执阶段出错。原有 `adaptive_source_revision` 仍在安装、回执和当前图检查成功后记录。两类事件不能相加计数，日志缺失不能证明拒绝。
 
 ### 身份作用域与显式传递
 

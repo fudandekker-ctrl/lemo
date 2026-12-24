@@ -29,6 +29,7 @@ private:
     friend class NetworkCoordinator;
     void drain_preparation_reads() noexcept;
     std::string query_;
+    uint64_t proposal_sequence_ = 0; // Shared by serial Jobs of this SQL execution.
     std::shared_ptr<StageOutputTracker> outputs_;
     std::shared_ptr<TaskSchedulerQuery> scheduler_;
     std::vector<std::shared_ptr<ExecutionLifecycle>> preparation_reads_;

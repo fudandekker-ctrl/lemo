@@ -1,4 +1,5 @@
 #include "adaptive_installation.hpp"
+#include "source_proposal_trace.hpp"
 #include "disk_cache_fill.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/common/environment.hpp"
@@ -823,6 +824,8 @@ struct NetworkCoordinator::Impl {
         const bool source_controls_replanning = materialization_observer && materialization_observer->source_controls_replanning();
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_state;
+        uint64_t local_proposal_sequence = 0;
+        auto &proposal_sequence = domain ? domain->proposal_sequence_ : local_proposal_sequence;
         const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate, auto &candidate_bases) {
             check_cancelled();
             for (const auto stage_id : candidate.revised_stages) {
@@ -838,7 +841,8 @@ struct NetworkCoordinator::Impl {
         };
         const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared, auto &candidate_bases,
                 const AdaptivePlanState::CurrentMaterialization &current_sources,
-                std::shared_ptr<const NativeJobCompilation> compilation = {}) {
+                std::shared_ptr<const NativeJobCompilation> compilation = {},
+                detail::SourceProposalTrace *trace = nullptr) {
             std::optional<NativeJobExecution::PlanInstallation> job_installation;
             check(!prepared.revision().native_job || bool(native_job), "adaptive candidate has no original native Job owner");
             if (!compilation) compilation=prepared.revision().native_job;
@@ -855,6 +859,10 @@ struct NetworkCoordinator::Impl {
                         const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
                         check_cancelled();
                         if (abort) throw AbortBeforeGraphWrite{};
+                    }
+                    if (trace) {
+                        trace->step = "install";
+                        trace->installation = "unknown";
                     }
                     detail::install_adaptive_objects([&] {
                         if (installation.proof().graph_replacement()) {
@@ -903,29 +911,62 @@ struct NetworkCoordinator::Impl {
                     check(candidate->decision.rule == AdaptiveRule::SourceReplan || candidate->decision.consumer_stage == id,
                         "source read candidate targets a foreign consumer Stage");
                     const auto consumer = candidate->decision.consumer_stage;
-                    if (!adaptive_state) adaptive_state.emplace(base);
-                    const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
-                        return outputs->materialization_snapshot(producer);
-                    };
-                    auto candidate_bases = task_bases;
-                    for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                        if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
-                            it=candidate_bases.erase(it);
-                        else ++it;
-                    }
                     const auto proposed = candidate->decision.snapshot;
-                    const auto candidate_job = candidate->native_job;
                     const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
-                    auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
-                        [&](const AdaptivePlanRevision &revision) {
-                            return admit_adaptive_candidate(revision, candidate_bases) &&
-                                materialization_observer->validate_source_revision(base,revision.snapshot);
+                    const auto candidate_job = candidate->native_job;
+                    size_t tasks_before = 0;
+                    const auto apply = [&](detail::SourceProposalTrace *trace) {
+                        if (!adaptive_state) adaptive_state.emplace(base);
+                        const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
+                            return outputs->materialization_snapshot(producer);
+                        };
+                        auto candidate_bases = task_bases;
+                        for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                            if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
+                                it=candidate_bases.erase(it);
+                            else ++it;
+                        }
+                        auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
+                            [&](const AdaptivePlanRevision &revision) {
+                                auto worker = [&] { return admit_adaptive_candidate(revision, candidate_bases); };
+                                auto source = [&] {
+                                    return materialization_observer->validate_source_revision(base, revision.snapshot);
+                                };
+                                return trace ? trace->check_admission(worker, source) : worker() && source();
+                            }, trace ? &trace->admission : nullptr);
+                        if (trace) trace->step = "before_install";
+                        tasks_before = find_stage(id).tasks.size();
+                        const bool accepted = prepared &&
+                            install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job, trace);
+                        if (trace) trace->begin_receipt(prepared.has_value(), accepted);
+                        materialization_observer->finish_source_revision(base, proposed, accepted);
+                        if (trace) {
+                            trace->receipt = true;
+                            trace->step = "verify";
+                        }
+                        check(active_plan == (accepted ? proposed : base), "source outcome callback changed installed EP");
+                        if (trace) trace->step = "settled";
+                        return accepted;
+                    };
+                    const bool installed = detail::observe_source_proposal(
+                        graph_replacement && lemo_query_trace_enabled(), proposal_sequence, apply,
+                        [&](const detail::SourceProposalTrace &trace, const char *status) {
+                            const auto broadcasts = [](const ExecutionPlanSnapshot &snapshot) {
+                                for (const auto &stage : snapshot.plan().stages)
+                                    for (const auto &exchange : stage.exchanges)
+                                        if (exchange.kind == ExchangeKind::Broadcast) return true;
+                                return false;
+                            };
+                            LogRecord record("master", "aqe", "DEBUG", "adaptive_source_proposal");
+                            record.context(query_context()).field("stage_id", id).field("consumer_stage", consumer)
+                                .field("proposal_seq", trace.sequence).field("base_sha256", base->sha256())
+                                .field("plan_sha256", proposed ? proposed->sha256() : "")
+                                .field("adds_broadcast", proposed && !broadcasts(*base) && broadcasts(*proposed))
+                                .field("review", "not_run").field("installation", trace.installation)
+                                .field("receipt_completed", trace.receipt).field("status", status)
+                                .field("step", trace.step).field("reason", trace.reason ? trace.reason : "none");
+                            diagnostics->events.append(std::move(record));
                         });
-                    const auto tasks_before = find_stage(id).tasks.size();
-                    const bool installed = prepared &&
-                        install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
-                    materialization_observer->finish_source_revision(base, proposed, installed);
-                    check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
                     if (installed) capture_log([&] {
                         LogRecord record("master", "aqe", "INFO", "adaptive_source_revision");
                         record.context(query_context()).field("stage_id", id)

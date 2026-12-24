@@ -2109,6 +2109,7 @@ struct BroadcastInputOrder {
     e::PlanningObjectIdentity candidate;
     std::optional<e::adaptive::BroadcastReview> review;
     std::weak_ptr<const ExecutionPlanSnapshot> reviewed_graph;
+    std::string base_digest, proposed_digest;
     bool closed_pending=false, released=false;
     bool pending=false, checked_prepare=false, checked_stale=false, checked_receipt=false, checked_result=false;
     BroadcastInputOrder(uint32_t left,uint32_t right,bool right_first)
@@ -2521,6 +2522,8 @@ public:
             check(build.bytes_by_partition_id()==published->bytes_by_partition_id() &&
                 build.shuffle_id()==published->shuffle_id(),"review changed the published build domain");
             order->reviewed_graph=proposed;
+            order->base_digest=base->sha256();
+            order->proposed_digest=proposed->sha256();
             order->review=e::adaptive::review_late_probe(evidence_,&probe,&build,
                 controller->context()->session()->sql_conf()->non_empty_partition_ratio_for_broadcast_join());
             check_visibility(false,true);
@@ -4620,7 +4623,46 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             }
             throw std::runtime_error("no selected Broadcast file at Result dispatch");
         };
-        test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers,{},hooks);
+        const auto job=directory.path/("adaptive-broadcast-"+std::to_string(mode));
+        test::RegisteredCoordinator coordinator(job,workers,{},hooks);
+        // Select trace at execution, independently of the compiled query.
+        std::optional<RpcTraceContext> trace;
+        if (ordered || mode==rule_on)
+            trace.emplace(ordered ? "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" : "");
+        const auto check_proposals=[&] {
+            if (!trace) return;
+            drain_logging();
+            std::ifstream events(job/"events.log");
+            check(bool(events),"missing coordinator events");
+            size_t proposals=0, broadcasts=0, revisions=0;
+            std::string line;
+            while (std::getline(events,line)) {
+                const auto has=[&](const std::string &field) { return line.find(field)!=std::string::npos; };
+                if (has(R"("event":"adaptive_source_revision")")) ++revisions;
+                if (!has(R"("event":"adaptive_source_proposal")")) continue;
+                ++proposals;
+                check(ordered && has(R"("review":"not_run")") &&
+                    has("\"query_id\":\""+coordinator.query_id()+"\"") &&
+                    has("\"proposal_seq\":"+std::to_string(proposals)+","),
+                    "unexpected source proposal identity");
+                if (!has(R"("adds_broadcast":1)")) continue;
+                ++broadcasts;
+                const auto &order=*facts->order;
+                check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
+                    has("\"plan_sha256\":\""+order.proposed_digest+"\""),
+                    "source proposal does not match the reviewed graph");
+                check(has(installed ? R"("installation":"installed")" : R"("installation":"not_installed")") &&
+                    has(mode==reject_build ? R"("reason":"source-validation-rejected")" : R"("reason":"none")"),
+                    "incorrect source admission outcome");
+                const bool cancelled=mode==cancel_build;
+                check(has(cancelled ? R"("receipt_completed":0)" : R"("receipt_completed":1)") &&
+                    has(cancelled ? R"("status":"cancelled")" : R"("status":"completed")") &&
+                    has(cancelled ? R"("step":"before_install")" : R"("step":"settled")"),
+                    "incorrect source proposal terminal state");
+            }
+            check(broadcasts==size_t(ordered && mode!=probe_first),"missing or repeated broadcast proposal");
+            if (installed) check(revisions>0,"missing original installed revision event");
+        };
         if (mode==cancel_build) {
             bool requested=false;
             const auto &order=*facts->order;
@@ -4637,6 +4679,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             catch (const Cancelled &) { cancelled=true; }
             try { if (facts->error) std::rethrow_exception(facts->error); }
             catch (const Cancelled &) { closed_cancelled=true; }
+            check_proposals();
             check(requested && cancelled && closed_cancelled && facts->closed==1 && order.closed_pending &&
                 order.released && !order.pending && !order.checked_receipt && !order.checked_result &&
                 !facts->submitted && !facts->installed && !facts->rejected && !facts->final,
@@ -4648,6 +4691,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             continue;
         }
         const auto result=execute_source_action(coordinator,execution.query);
+        check_proposals();
         if (second) {
             const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string((live_broadcast?probe_file:miss_file).string())+
                 ") l JOIN "+source+" r ON l.key=r.key GROUP BY l.value";

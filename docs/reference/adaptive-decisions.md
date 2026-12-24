@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -875,9 +875,9 @@
 本地 Release `20261223T083523Z-f711b5c7` 通过 7 个广播场景。取消和丢块分别独立运行 `20261223T083625Z-172460c7`、`20261223T083629Z-145e0a0c` 通过。未覆盖写图期间并发失效、任意故障时序或生产观测开销。
 
 <a id="d10-observation"></a>
-### D10-15 广播复核的生产观测 · 源码核查完成，尚未接入
+### D10-15 广播复核的生产观测 · 设计边界
 
-**建议先复用查询 trace，只记录已经交给协调器的提案。** [D10-14](#d10-lifecycle) 的建议仍由测试夹具计算。下文的事件、字段和成本预算是设计，当前没有生产复核、自动拒绝或新参数。
+[D10-16](#d10-proposal) 已接入提案结果。广播建议仍由 [D10-14](#d10-lifecycle) 测试夹具计算，尚未接入生产或改变选型。
 
 #### 现有证据能说明什么
 
@@ -885,31 +885,21 @@
 |---|---|---|
 | [规划侧准备](../../modules/query/integration/src/native_adaptive_result_action.cpp) | `prepare_source_revision` 可以在一次调用内结算回执并继续处理排队的完成事件。部分候选在[编译或能力检查](../../modules/query/integration/src/native_coalesced_revision.cpp)时已回退。 | 协调器拿到空值时，无法区分未生成候选和内部已回退。不能用它统计全部规划尝试。 |
 | [协调器](../../modules/query/runtime/master/src/query/coordinator.cpp) | source 分支在安装成功、`finish_source_revision` 返回且当前图核对通过后写 `adaptive_source_revision`。后面的 trace 事件 `adaptive_decision` 属于另一条选型路径。 | 缺少安装日志无法证明拒绝。已安装图也可能只修改读取方式，不能按事件数统计广播。 |
-| [原生准入与提交](../../modules/query/runtime/master/src/recovery/execution_context.cpp) | 先检查修订次数和选中输入，再调用许可回调，之后复验来源和字节预算，提交前再次检查代次和 Attempt。source 调用方当前未传可选诊断对象。 | 回调将 [Worker 能力检查](../../modules/query/runtime/master/src/query/adaptive_installation.hpp)与 source 校验短路串联。即使传入诊断对象，任一返回 false 都会得到 `worker-capability-rejected`。准入通过也可能在写入前取消。 |
+| [原生准入与提交](../../modules/query/runtime/master/src/recovery/execution_context.cpp) | 先检查修订次数和选中输入，再调用许可回调，之后复验来源和字节预算，提交前再次检查代次和 Attempt。开启 trace 的图提案传入可选诊断对象。 | 回调将 [Worker 能力检查](../../modules/query/runtime/master/src/query/adaptive_installation.hpp)与 source 校验短路串联。底层通用诊断将两种拒绝合并，协调器按实际返回的分支区分。准入通过也可能在写入前取消。 |
 | [回执与关闭](../../modules/query/integration/src/native_coalesced_revision.cpp) | 安装成功后 `finish` 会再次调用 `validate_prepared`。失败或取消可直接进入关闭路径。 | 在共用校验函数内发事件可能重复计数。未收到回执的取消不能记为策略拒绝。 |
 
-#### 开关和记录边界
+参考 Spark 4.0.1 [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L357-L407) 的候选比较与计划更新，以及 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L65-L88) 对更新事件的观察。Lemo 另有原生准入、提交和回执，必须分别核对。实际覆盖见下节，未测线上事件覆盖率或开销。
 
-- 沿用 [`query_trace_enabled`](configuration.md) 的默认关闭行为。以执行时的 [`lemo_query_trace_enabled()`](../../modules/foundation/common/src/query_trace.cpp) 为准，规划线程沿用现有 [RPC 上下文](../../modules/foundation/common/src/rpc_trace_context.cpp)。复用编译结果时不沿用上次请求的开关。关闭时不为观测遍历计划、扫描桶、计时或构建日志。A03 和 A15 仍只决定策略资格及阈值。
-- 建议在协调器接到 `SourceReplan` 提案时分配查询内递增序号。以 `query_id + proposal_seq` 关联，附触发 Stage、消费 Stage、原图和候选图摘要。相同摘要可能多次提出，Stage 轮次和已提交版本号均不能替代提案序号。仅在能证明原图无广播且候选新增广播时计入广播样本。
-- 每份提案至多尝试写一条 DEBUG 终态事件，暂名 `adaptive_source_proposal`。正常路径在回执和当前图校验完成后写，异常路径记录最后到达的步骤并原样传播异常。沿用 [capture_log](../../modules/foundation/common/include/lemo/common/log_record.hpp) 和 [events.log 的丢失边界](runtime-observability.md)，保留原有安装事件。两种事件不能相加计数。
+<a id="d10-proposal"></a>
+### D10-16 提案实际结果 · 本地验证通过
 
-| 维度 | 建议取值和判据 |
-|---|---|
-| 复核建议 | `not_run` 表示尚未接入或未到复核点，`skip` 表示已检查但资格或证据不足，`keep` 和 `would_reject` 仅来自有效输入。缺失资料不能填成 `keep`。 |
-| 实际安装 | `not_installed`、`installed`、`unknown`。按安装函数的返回及提交边界判断。写入中断且结果无法确认时保留未知。安装已成功而回执报错时保留安装事实。 |
-| 回执与异常 | 分别记录回执是否完成及终态 `completed`、`cancelled`、`failed`。仅捕获明确的 `Cancelled` 才记取消，记录发生步骤。无可靠来源时不推测是用户请求、超时或断连。 |
-| 原因 | 分开记录次数上限、Worker 检查未通过、source 校验未通过、字节上限和写入前中止。依据原分支返回值与结构化诊断，保持短路顺序。没有类型化原因的输入校验异常只记所在步骤及失败，不解析异常文本。 |
+[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)复用默认关闭的查询 trace，通过[提案诊断](../../modules/query/runtime/master/src/query/source_proposal_trace.hpp)区分 Worker 短路拒绝、source 校验拒绝、预算限制、安装与回执异常。字段和统计口径见[运行观测](runtime-observability.md#source-proposal)。关闭时不分配提案序号、不为事件遍历图。开启时在终态检查原图和候选图的 Stage 与 Exchange，不扫描 Task 或桶，不另发 RPC 或同步刷盘。未修改准入、安装顺序、恢复文件或 observer 接口。
 
-#### 分步交付与成本
+本地 Release `20261224T004011Z-840f3dea` 的 11 个入口均通过。[诊断单测](../../modules/query/runtime/master/tests/coordinator_admission_test.cpp)覆盖关闭、重复摘要、接收器拒收、检查短路、预算和模拟回执异常。[双 Worker 用例](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)读取真实事件，验证探测侧先完成时没有新增广播样本，构建侧先完成时能区分安装与 source 拒绝，写入前取消没有完成回执，探测侧丢块恢复不重复记录。另用关闭 trace 的广播安装保留原成功事件。未注入真实写图中断或日志队列饱和。
 
-1. **下一项 D10-16，先记录实际结果。** 只在协调器内使用已有的 [准入诊断](../../modules/query/compilation/include/lemo/compilation/adaptive_diagnostics.hpp)和原回调的分支结果。此步复核建议一律记为 `not_run`。不改 [observer 接口](../../modules/query/compilation/include/lemo/compilation/adaptive_observer.hpp)、PG、RPC、恢复文件或安装顺序。该步可以独立验证安装、拒绝和取消，无法计算错过的广播复核机会。
-2. **再接入只读建议。** 规划侧在候选生成时绑定两侧统计可见性，按 [D10-13](#d10-input-binding) 证明输入。在提交前原校验通过后，用同一提案已选中的两份统计计算一次。现有 `validate_source_revision` 只返回布尔值，需另行确认如何在同一次 owner 调用中返回可选的定长诊断摘要。摘要只含建议、原因、两侧 Stage/端口/代次、非空桶数与总桶数、A15 和复核耗时。不得传递规划对象、持有快照、另取最新统计或复用准入布尔值承载建议。
-3. **分阶段验收。** 每步关闭 trace 时核对零新增事件和零复核调用。开启时复跑 [固定顺序](#d10-order-test) 和 [故障场景](#d10-lifecycle)，第一步验证探测侧先完成无新增广播样本，右先接受与拒绝的回执不同，写入前取消无伪回执，丢块恢复不重复记录。另测日志拒收、重复摘要和安装后回执失败。第二步再要求右先接受和拒绝都只产生一次 `would_reject`。两步的原结果、选中 Attempt、安装次数及异常类型必须保持一致。
+**下一项 D10-17** 将只读建议与实际回执关联。需要先确认如何在同一次规划线程调用中返回定长诊断摘要。当前 `validate_source_revision` 只返回布尔值，保持该值只控制准入。生成候选时记录统计可见性，按 [D10-13](#d10-input-binding) 证明绑定，仅在提交前原校验通过后读取同一提案的两侧已选中统计。摘要限于建议、原因、Stage、端口、代次、非空桶数、总桶数、A15 和耗时，不传规划对象或保留快照。
 
-观测不新增规划轮次、RPC、文件读取或同步刷盘。第一步只保留当前提案的定长状态，优先在已有修订遍历中识别新增广播，不另扫任务列表。第二步最多读取已绑定的两侧原始桶，日志不携带逐桶向量、SQL 和文件路径。按同一输入、同一 trace 设置比较接入前后制品，分别报告关闭路径、开启路径的端到端耗时和观测耗时、事件量及丢失计数。只在有有效建议且回执完成的样本中统计建议与安装的分布。建议拒绝但实际安装只能说明两者不同，不能据此认定误判或节省量。
-
-参考 Spark 4.0.1 [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L357-L407) 的候选比较与计划更新，以及 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L65-L88) 对更新事件的观察。Lemo 另有原生准入、提交和回执，必须分别核对。此次仅核查源码，未测生产事件覆盖率或开销。
+验收时区分未执行、跳过、保留和建议拒绝。关闭 trace 不触发复核，开启后构建侧先完成的接受和拒绝两例都应只建议拒绝一次。保持原结果、选中 Attempt、安装次数和异常类型。按相同输入和 trace 设置对照接入前后耗时、事件量和丢失计数。建议与安装不同不能单独证明误判或性能收益。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
