@@ -53,7 +53,7 @@
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) · [等块数对照](#d10-block-layout) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
-| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) · [固定规划构建侧](#d11-build-cost) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
+| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) · [固定规划构建侧](#d11-build-cost) · [物理计划重放](#d11-build-profile) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
@@ -1162,7 +1162,7 @@
 
 [双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)在相同输入上通过 `ExplicitJoinFixture` 分别为左侧或右侧添加 `SHUFFLE_HASH`，关闭该场景中强制使用 Shuffle Hash Join 的测试选项。[JoinSelection](../../modules/query/execution/src/join_selection.cpp)优先尝试显式提示，[倾斜修订](../../modules/query/execution/src/joins/shuffled_hash_join_exec.cpp)重建子节点时保留构建侧。夹具核对初始与提交的 `ShuffledHashJoinExec`，不新增用户开关。
 
-**执行边界。** [原生区域编译](../../modules/query/spark_task/src/region.cpp)按原顺序编译两个子节点，[普通等值内连接](../../modules/query/spark_task/src/join.cpp)将左右输入按该顺序交给 DuckDB 的 `LogicalComparisonJoin::CreateJoin`，此处未按 `build_side` 调换。未观测 DuckDB 的物理构建侧。这组结果只能比较两种规划提示，不能归因于 Worker 构建哈希表的方向。
+**执行边界。** [原生区域编译](../../modules/query/spark_task/src/region.cpp)按原顺序编译两个子节点，[普通等值内连接](../../modules/query/spark_task/src/join.cpp)将左右输入按该顺序交给 DuckDB 的 `LogicalComparisonJoin::CreateJoin`，此处未按 `build_side` 调换。D11-04 未观测 DuckDB 的物理构建侧。这组结果只能比较两种规划提示，不能归因于 Worker 构建哈希表的方向。
 
 | 规划构建侧 | 拆分方案 | 总逻辑读取 B | 重复读取 B | 最慢结果任务 ms | 结果阶段 ms | 动作 ms |
 |---|---|---:|---:|---:|---:|---:|
@@ -1177,7 +1177,29 @@
 
 本地 Release 的 `native_aqe_skew_build_cost` 三轮报告为 `20261224T054937Z-40bb4ce6`、`20261224T055052Z-1bee917c`、`20261224T055113Z-ec49d0d6`。每轮预热六次，再测三种拆分的六种排列，每种方案相邻运行两个构建侧，按组轮换先后。去预热后共 18 组、108 次查询。按查询、阶段和任务核对 `AQE_SKEW_BUILD_COST` 与诊断事件，逐次数据见各报告目录的 `aqe-skew-build-cost.json`。共享回归 `20261224T055132Z-b970e441` 的 24 个入口通过，不计入样本。
 
-**下一项 D11-05** 只读追踪普通等值内连接从原生逻辑计划到 DuckDB 物理执行的选边过程，核查现有诊断能否识别实际构建侧，再决定是否继续计时。
+### D11-05 从提交计划到物理构建侧 · 源码核查完成
+
+[Worker](../../modules/cluster/worker/src/fragment_execution.cpp) 用 [restore_native_task](../../modules/query/native_fragment/src/task.cpp) 恢复逻辑树。本例的普通内连接片段（格式 27）没有走固定 Join 的区域路径。[执行器](../../modules/engine/executor/src/native_plan.cpp) 提交 `LogicalPlanStatement`，原有任务耗时和 Shuffle 读取量无法识别最终构建侧。
+
+核对 DuckDB 2.0.0 的 `src/main/client_context.cpp`、`src/planner/planner.cpp`、`src/optimizer/optimizer.cpp`、`src/optimizer/build_probe_side_optimizer.cpp` 和 `test/sql/optimizer/plan/test_disable_build_side_probe_side.test`。逻辑树仍可经过连接顺序优化和构建侧交换。`src/execution/physical_plan/plan_comparison_join.cpp` 与 `src/execution/operator/join/physical_hash_join.cpp` 表明物理哈希连接用优化后的第二个子节点建表。保留 DuckDB 原有优化器，仅在测试中读取物理树。
+
+<a id="d11-build-profile"></a>
+### D11-06 倾斜任务物理计划重放 · 本地小样本通过
+
+**两种提示下的六次重放都用左侧建表。** 沿用 D11-04 固定输入，每种提示先关闭 A04 校准，再开启 A04、只拆左侧。每次查询的双 Worker 输出均为 589,824 行，双向 `EXCEPT ALL` 无差异。
+
+| 提交计划的构建侧 | 重放热点任务数 | 重放构建侧和行数 | 探测侧和行数 | 每任务输出行数 |
+|---|---:|---|---|---:|
+| 右 | 3 | 左 256 | 右 768 | 196,608 |
+| 左 | 3 | 左 256 | 右 768 | 196,608 |
+
+[测试夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)在首次调度结果任务时，按选中的 Map 和桶定位仍由 Worker 持有的文件。每个热点任务在独立 DuckDB 连接上恢复提交片段，以 `QueryProfiler` 读取唯一 `HASH_JOIN` 的两个直接子节点实际输出行数。本例所有键都相同且全部匹配，左侧一个块、右侧三个块，行数可以唯一识别来源。缺失物理树、方向无法判别或输出行数不符均使测试失败。测试允许 DuckDB 自行选边。
+
+重放连接直接读取文件并物化结果，没有采集 Worker 原连接的物理树。不能据此断言 Worker 每次选边相同，不能回填 D11-04 的耗时归因。保留现有 AQE 门槛和选边策略。
+
+本地 Release 的 `native_aqe_skew_build_profile` 最终单项报告为 `20261224T062712Z-b4488c09`，逐任务记录见同目录 `aqe-skew-build-profile.json`。共享回归 `20261224T062103Z-e40c45f2` 共 25 项通过，未将共享运行计入方向样本。
+
+**下一项 D11-07** 在同一重放夹具交换热点输入，使右侧成为单块，核对能否识别反向构建。先补方向对照，不扩大计时范围。
 
 <a id="rebalance-split"></a>
 ## D12 Rebalance 拆分 · 保留现状

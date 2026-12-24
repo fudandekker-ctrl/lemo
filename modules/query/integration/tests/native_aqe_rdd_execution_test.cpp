@@ -10,6 +10,9 @@
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/async_log.hpp"
+#include <duckdb/main/query_profiler.hpp>
+#include <duckdb/main/profiler/profiling_node.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <fcntl.h>
 #include <fstream>
 #include <cstdlib>
@@ -5471,7 +5474,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, SkewDirectionCost, SkewBuildCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
+enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, SkewDirectionCost, SkewBuildCost, SkewBuildProfile, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
 
 // Count logical input bytes on the installed plan, excluding retries and cache effects.
 // Each side has three maps with one nonempty block each, all for the same key.
@@ -5479,8 +5482,67 @@ struct SkewReadCost {
     uint64_t unique_bytes, read_bytes, largest_bytes, left_bytes, right_bytes;
 };
 
+// Replay the admitted fragment while the selected files are still owned by
+// the Workers. The profile belongs to this isolated connection only.
+struct SkewReplay {
+    const Directory &directory;
+    bool planned_left;
+    size_t hot = 0;
+
+    std::string block(const TaskIdentity &identity, uint32_t port, uint32_t partition) const {
+        for (const auto *worker : {"graph-worker-a","graph-worker-b"})
+            for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                const auto path=session.path()/"tasks"/remote_task_key(identity)/"output"/output_file_name(port,partition);
+                if (fs::is_regular_file(path)) return path.string();
+            }
+        throw std::runtime_error("missing skew replay block");
+    }
+
+    void observe(const PlanStage &stage, const PlanTask &task, std::vector<NativeFileInput> &inputs, size_t rows) {
+        check(inputs[0].locations.size()==1 && inputs[1].locations.size()==3 && task.input_ports.size()==2,
+            "skew replay requires one left and three right blocks");
+        std::set<uint32_t> bound;
+        for (const auto &binding : task.input_ports) {
+            check(binding.inputs.size()==1 && bound.insert(binding.inputs.front()).second,"unexpected replay binding");
+            inputs.at(binding.inputs.front()).port=binding.port;
+        }
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        auto root=restore_native_task(connection,plan_native_fragment(stage,task),inputs);
+        auto enabled=connection.Query("SET enable_profiling='no_output'");
+        if (enabled->HasError()) enabled->ThrowError();
+        auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+        if (result->HasError()) result->ThrowError();
+        check(result->RowCount()==3*rows*rows,"unexpected skew replay output");
+        size_t joins=0;
+        const auto visit=[&](auto &self, const d::ProfilingNode &node) -> void {
+            const auto &metrics=node.GetOperatorMetrics();
+            if (metrics.operator_type==d::PhysicalOperatorType::HASH_JOIN) {
+                check(node.children.size()==2 && metrics.elements_returned==3*rows*rows,"unexpected physical hash join");
+                // DuckDB 2.0.0 builds children[1]. All keys match, so the
+                // asymmetric row counts identify the original sides after optimization.
+                const auto probe=node.children[0]->GetOperatorMetrics().elements_returned;
+                const auto build=node.children[1]->GetOperatorMetrics().elements_returned;
+                check((probe==rows && build==3*rows) || (probe==3*rows && build==rows),"ambiguous physical sides");
+                std::cerr << "AQE_SKEW_BUILD_PROFILE task=" << task.id << " planned_left=" << planned_left
+                    << " replay_left=" << (build==rows) << " probe_rows=" << probe << " build_rows=" << build
+                    << " output_rows=" << metrics.elements_returned << '\n';
+                ++joins;
+            }
+            for (const auto &child : node.children) self(self,*child);
+        };
+        d::QueryProfiler::Get(*connection.context).GetRootUnderLock([&](auto node) {
+            check(bool(node),"missing skew replay profile");
+            visit(visit,*node);
+        });
+        check(joins==1,"expected one physical hash join");
+        ++hot;
+    }
+};
+
 SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &terminal,
-        const CoalescedDriverFacts &facts, bool split_left, bool split_right, size_t left_rows, size_t right_rows) {
+        const CoalescedDriverFacts &facts, bool split_left, bool split_right, size_t left_rows, size_t right_rows,
+        SkewReplay *replay=nullptr) {
     const PlanShuffleDomains domains(plan);
     std::set<std::pair<uint32_t, uint32_t>> pairs;
     uint64_t unique_bytes = 0, read_bytes = 0, largest = 0;
@@ -5489,6 +5551,7 @@ SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &te
     std::map<std::pair<size_t, uint32_t>, size_t> uses;
     for (const auto &task : terminal.tasks) {
         check(task.inputs.size() == 2, "skew read requires paired inputs");
+        std::vector<NativeFileInput> inputs(replay?2:0);
         std::vector<uint32_t> maps[2];
         uint64_t bytes = 0;
         for (size_t side = 0; side < 2; ++side) {
@@ -5510,6 +5573,7 @@ SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &te
                             file.partition >= range.bucket_end || !file.rows) continue;
                     const auto expected_rows = side == 0 ? left_rows : right_rows;
                     check(file.rows == expected_rows && file.bytes > 0, "unexpected hot map block");
+                    if (replay) inputs[side].locations.push_back(replay->block(map->identity,file.port,file.partition));
                     maps[side].push_back(id);
                     bytes += file.bytes;
                     if (++uses[{side, id}] == 1) {
@@ -5521,6 +5585,7 @@ SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &te
         }
         for (auto left : maps[0]) for (auto right : maps[1])
             check(pairs.emplace(left, right).second, "repeated skew map pair");
+        if (bytes && replay) replay->observe(terminal,task,inputs,left_rows);
         if (bytes) ++hot_tasks;
         read_bytes += bytes;
         largest = std::max(largest, bytes);
@@ -5545,7 +5610,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
     const bool direction=selection==ShuffleReplanSelection::SkewDirectionCost;
-    const bool pin_build=selection==ShuffleReplanSelection::SkewBuildCost;
+    const bool profile=selection==ShuffleReplanSelection::SkewBuildProfile;
+    const bool pin_build=profile || selection==ShuffleReplanSelection::SkewBuildCost;
     const bool compare_sides=pin_build || direction || selection==ShuffleReplanSelection::SkewSideCost;
     const bool cost=compare_sides || selection==ShuffleReplanSelection::SkewCost;
     constexpr size_t map_rows=256;
@@ -5585,7 +5651,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
             Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft,Scenario::DefaultFloor};
     uint64_t original_left=0,original_right=0,threshold=0;
-    if (compare_sides) {
+    if (profile) scenarios={Scenario::Disabled,Scenario::SingleSide};
+    else if (compare_sides) {
         // Warm up with the unsplit plan first, then measure all six orders.
         scenarios={Scenario::Disabled,Scenario::SingleSide,Scenario::Installed};
         const Scenario modes[]={Scenario::Disabled,Scenario::SingleSide,Scenario::Installed};
@@ -5710,15 +5777,21 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "source Join must not install legacy native Join candidates alongside Shuffle reads");
         const bool lose_block=scenario==Scenario::LostBlock || dynamic_outer || skew_outer || skew_merge;
         std::optional<TaskIdentity> removed;
+        SkewReplay replay{directory,build_left};
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if (!lose_block || removed || consumer.stage_id!=facts->result_stage) return true;
+            const bool observe=profile && single && !replay.hot;
+            if ((!observe && (!lose_block || removed)) || consumer.stage_id!=facts->result_stage) return true;
             check(bool(facts->admitted),"missing installed Skew Join");
             const auto &plan=facts->admitted->plan();
             const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
                 return value.id==consumer.stage_id;
             });
             check(stage!=plan.stages.end(),"missing installed Result");
+            if (observe) {
+                check_skew_read_cost(plan,*stage,*facts,true,false,map_rows,map_rows,&replay);
+                return true;
+            }
             const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &value) {
                 return value.id==consumer.task_id;
             });
@@ -5881,6 +5954,11 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                     "hot input changed after threshold calibration");
                 check(reads.read_bytes==left_bytes*(split_right?3:1)+right_bytes*(split_left?3:1),
                     "unexpected replicated hot input");
+            }
+            if (profile) {
+                check(facts->result_hash_build_left==build_left && (!single || (split_left && replay.hot==3)),
+                    "missing submitted build side or hot task profiles");
+                continue;
             }
             std::ostringstream sample;
             log_worker_timings(sample,offsets,coordinator.query_id(),selected.size());
@@ -6807,6 +6885,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--skew-build-profile") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewBuildProfile);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--skew-build-cost") {
