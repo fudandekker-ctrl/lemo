@@ -53,7 +53,7 @@
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) · [等块数对照](#d10-block-layout) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
-| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) · [固定规划构建侧](#d11-build-cost) · [物理计划重放](#d11-build-profile) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
+| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) · [固定规划构建侧](#d11-build-cost) · [物理计划重放](#d11-build-profile) · [反向重放](#d11-reverse-profile) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
@@ -1199,7 +1199,25 @@
 
 本地 Release 的 `native_aqe_skew_build_profile` 最终单项报告为 `20261224T062712Z-b4488c09`，逐任务记录见同目录 `aqe-skew-build-profile.json`。共享回归 `20261224T062103Z-e40c45f2` 共 25 项通过，未将共享运行计入方向样本。
 
-**下一项 D11-07** 在同一重放夹具交换热点输入，使右侧成为单块，核对能否识别反向构建。先补方向对照，不扩大计时范围。
+<a id="d11-reverse-profile"></a>
+### D11-07 交换输入验证物理构建侧 · 本地小样本通过
+
+**交换输入后，重放时的构建侧从左侧变为右侧。** 两种规划提示下，DuckDB 都在单块的 256 行上建表，用另一侧的 768 行探测。四组各重放三个热点任务，每个输出 196,608 行。
+
+| 输入顺序 | 提交计划的构建侧 | 左侧行数 | 右侧行数 | 重放构建侧 |
+|---|---|---:|---:|---|
+| 原向 | 右 | 256 | 768 | 左，3/3 |
+| 原向 | 左 | 256 | 768 | 左，3/3 |
+| 交换 | 右 | 768 | 256 | 右，3/3 |
+| 交换 | 左 | 768 | 256 | 右，3/3 |
+
+[原重放用例](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)把两种输入顺序与两种提示交叉，在 A04 关闭和只拆一侧时各跑四次。沿用 D11-06 的校准方式，较大字节桶随数据换到右侧。每次都校验初始和提交计划、九组 Map 配对、读取量、任务身份及双 Worker 的 589,824 行结果，双向 `EXCEPT ALL` 无差异。重放时先核对选中的块数和每块行数，再按两侧行数辨认物理构建侧，允许优化器选择任一侧。
+
+单块、行数较少和同一份源数据在本例中始终同时出现。结果只说明方向能随输入交换，无法单独确定哪个因素驱动选边。重放边界同 [D11-06](#d11-build-profile)，不据此调整 AQE 默认值或推断耗时收益。
+
+本地 Release 单项报告 `20261224T063916Z-3aa45406` 同目录的 `aqe-skew-build-profile.json` 保存了 12 条逐任务观测。共享回归 `20261224T064009Z-25f6673d` 的 10 项通过，未计入样本。
+
+**下一项 D11-08** 在同一测试夹具中让单块侧的总行数超过三块侧，再交换输入，观察块数与行数指向不同方向时的物理选边。保留原生优化器和现有生产路径。
 
 <a id="rebalance-split"></a>
 ## D12 Rebalance 拆分 · 保留现状

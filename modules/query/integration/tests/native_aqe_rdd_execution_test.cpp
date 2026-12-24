@@ -5487,6 +5487,7 @@ struct SkewReadCost {
 struct SkewReplay {
     const Directory &directory;
     bool planned_left;
+    bool swapped;
     size_t hot = 0;
 
     std::string block(const TaskIdentity &identity, uint32_t port, uint32_t partition) const {
@@ -5499,8 +5500,10 @@ struct SkewReplay {
     }
 
     void observe(const PlanStage &stage, const PlanTask &task, std::vector<NativeFileInput> &inputs, size_t rows) {
-        check(inputs[0].locations.size()==1 && inputs[1].locations.size()==3 && task.input_ports.size()==2,
-            "skew replay requires one left and three right blocks");
+        check(inputs[0].locations.size()==(swapped?3U:1U) && inputs[1].locations.size()==(swapped?1U:3U) &&
+            task.input_ports.size()==2,"skew replay requires one block on the split side and three on the other");
+        const auto left_rows=rows*inputs[0].locations.size();
+        const auto right_rows=rows*inputs[1].locations.size();
         std::set<uint32_t> bound;
         for (const auto &binding : task.input_ports) {
             check(binding.inputs.size()==1 && bound.insert(binding.inputs.front()).second,"unexpected replay binding");
@@ -5523,9 +5526,11 @@ struct SkewReplay {
                 // asymmetric row counts identify the original sides after optimization.
                 const auto probe=node.children[0]->GetOperatorMetrics().elements_returned;
                 const auto build=node.children[1]->GetOperatorMetrics().elements_returned;
-                check((probe==rows && build==3*rows) || (probe==3*rows && build==rows),"ambiguous physical sides");
+                check((probe==left_rows && build==right_rows) || (probe==right_rows && build==left_rows),
+                    "ambiguous physical sides");
                 std::cerr << "AQE_SKEW_BUILD_PROFILE task=" << task.id << " planned_left=" << planned_left
-                    << " replay_left=" << (build==rows) << " probe_rows=" << probe << " build_rows=" << build
+                    << " swapped=" << swapped << " left_rows=" << left_rows << " right_rows=" << right_rows
+                    << " replay_left=" << (build==left_rows) << " probe_rows=" << probe << " build_rows=" << build
                     << " output_rows=" << metrics.elements_returned << '\n';
                 ++joins;
             }
@@ -5668,12 +5673,13 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     }
     // Pair the same mode on the same Workers. Reverse which orientation
     // runs first every group, independently of the three-mode permutation.
-    const size_t orientations=(direction || pin_build)?2:1;
+    // Profiling crosses both input orders with both hints in each scenario.
+    const size_t orientations=profile?4:(direction || pin_build)?2:1;
     for (size_t trial=0;trial<scenarios.size()*orientations;++trial) {
         const auto ordinal=trial/orientations;
         const auto scenario=scenarios[ordinal];
         const bool alternate=trial%2!=(ordinal/3)%2;
-        const bool swapped=direction && alternate;
+        const bool swapped=profile ? trial%orientations>=2 : direction && alternate;
         const bool build_left=pin_build && alternate;
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
@@ -5777,7 +5783,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "source Join must not install legacy native Join candidates alongside Shuffle reads");
         const bool lose_block=scenario==Scenario::LostBlock || dynamic_outer || skew_outer || skew_merge;
         std::optional<TaskIdentity> removed;
-        SkewReplay replay{directory,build_left};
+        SkewReplay replay{directory,build_left,swapped};
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
             const bool observe=profile && single && !replay.hot;
@@ -5789,7 +5795,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             });
             check(stage!=plan.stages.end(),"missing installed Result");
             if (observe) {
-                check_skew_read_cost(plan,*stage,*facts,true,false,map_rows,map_rows,&replay);
+                check_skew_read_cost(plan,*stage,*facts,!swapped,swapped,map_rows,map_rows,&replay);
                 return true;
             }
             const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &value) {
@@ -5956,7 +5962,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                     "unexpected replicated hot input");
             }
             if (profile) {
-                check(facts->result_hash_build_left==build_left && (!single || (split_left && replay.hot==3)),
+                check(facts->result_hash_build_left==build_left &&
+                    (!single || (split_left==!swapped && split_right==swapped && replay.hot==3)),
                     "missing submitted build side or hot task profiles");
                 continue;
             }
