@@ -50,7 +50,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 输出位置/所有者 | 事件与内容 |
 |---|---|
 | `events.log` / Coordinator | `attempt_state`；请求/session、Query、Task/Attempt、Stage round、固定 Worker 身份、状态与耗时 |
-| `events.log` / source AQE trace | [`adaptive_source_proposal`](#source-proposal) 记录单次图提案的实际安装、回执及异常状态 |
+| `events.log` / source AQE trace | [`adaptive_source_proposal`](#source-proposal) 关联单次图提案的广播建议、实际安装、回执及异常状态 |
 | `events.log` / source AQE | `adaptive_source_revision`：source 控制器候选已安装且回执完成；`stage_id/tasks_before/tasks_after`，不作为恢复或选中输出依据 |
 | 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
 | `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
@@ -73,7 +73,10 @@ TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失
 | `stage_id`、`consumer_stage` | 触发准备的 Stage 和候选消费者 |
 | `base_sha256`、`plan_sha256` | 原图和候选图摘要 |
 | `adds_broadcast` | 原图没有广播且候选图出现广播时为 1。已有广播的图再增加广播也记 0。 |
-| `review` | 当前为 `not_run`，生产未计算策略建议 |
+| `review` | `not_run` 未进入复核，`skip` 已尝试但条件不符或观测失败，`keep` 建议保留，`would_reject` 建议拒绝。只读建议不参与准入。 |
+| `review_reason` | 未执行时区分 `no_new_broadcast` 和 `validation_not_completed`。跳过时区分 `unbound_inputs`、`not_late_probe`、`statistics_mismatch`、`ineligible_policy` 和 `observation_error`。保留时为 `sparsity_condition_unmet`，建议拒绝时为 `sparse_probe`。 |
+| `review_us` | 规划线程复核耗时（微秒），不含准入校验和异步日志。未运行或不足一微秒均可为 0。 |
+| `a15`、`probe_*`、`build_*` | 两侧统计齐备时记录查询阈值字符串和每侧的 `stage`、`port`、`generation`、`nonempty`（字节数大于零的桶数）、`buckets`（原始桶总数）。解释前先看建议和原因，跳过的统计不能当作有效样本。 |
 | `installation` | `not_installed` 表示未安装，`installed` 表示安装完成，`unknown` 表示进入写入后异常退出，无法确定结果 |
 | `receipt_completed` | `finish_source_revision` 正常返回为 1。接受和拒绝都可能完成回执。 |
 | `status`、`step` | 提案处理正常结束为 `completed`，明确的取消异常为 `cancelled`，其他异常为 `failed`。`step` 是最后到达的处理步骤，正常为 `settled`。 |

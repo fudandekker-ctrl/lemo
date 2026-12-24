@@ -1412,10 +1412,11 @@ public:
         return envelope_->decision->source_revision_pending(stage);
     }
     bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-            std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+            SourceProposalReview *summary) override {
         Turn turn(envelope_->in_callback);
         require(!envelope_->runtime.closed,"source observer is closed");
-        return envelope_->decision->validate_source_revision(std::move(base),std::move(proposed));
+        return envelope_->decision->validate_source_revision(std::move(base),std::move(proposed),summary);
     }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         Turn turn(envelope_->in_callback); bool changed = false;

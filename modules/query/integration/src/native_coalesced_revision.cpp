@@ -16,6 +16,8 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/execution/adaptive/dynamic_join_selection.hpp"
+#include <chrono>
 #include <algorithm>
 #include <iostream>
 #include <map>
@@ -138,6 +140,80 @@ std::optional<AdaptiveResultPlan> terminal_rectangular_read(
     result.rule = AdaptiveRule::LocalRead;
     result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id,base);
     return result;
+}
+
+// While this proposal awaits admission the owner cannot publish queued stage
+// completions. Read visibility here, independently of selected native outputs.
+void review_broadcast(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+        const SourceAdaptiveRevision &revision, SourceProposalReview &out) {
+    const auto installed = controller->executed_plan();
+    const auto candidate = controller->provisional_replan_plan();
+    e::PlanningBorrow<const a::ShuffleQueryStageExec> probe, build;
+    size_t count = 0;
+    installed->foreach([&](const auto &node) {
+        if (auto stage = access.cast<const a::ShuffleQueryStageExec>(node)) {
+            if (++count == 1) probe = stage;
+            else if (count == 2) build = stage;
+        }
+    });
+    out.decision = "skip";
+    out.reason = "unbound_inputs";
+    if (count != 2 || revision.sources.size() != 2 ||
+        !a::late_probe_inputs_match(installed, candidate, probe, build)) return;
+    const auto conf = controller->context()->session()->sql_conf();
+    auto evidence = a::late_probe_policy(*controller->input_plan(), *candidate, *conf);
+    evidence.probe_published = probe->is_materialized();
+    evidence.build_published = build->is_materialized();
+    if (evidence.probe_published || !evidence.build_published) {
+        out.reason = "not_late_probe";
+        return;
+    }
+    out.threshold = conf->non_empty_partition_ratio_for_broadcast_join();
+    const auto stats = [&](const auto &stage, SourceProposalReview::Side &side)
+            -> std::optional<MapOutputStatistics> {
+        const auto binding = controller->registry()->binding_for(stage->shuffle());
+        for (const auto &snapshot : revision.sources) {
+            if (!snapshot || snapshot->statistics.stage_id != binding.producer_stage) continue;
+            const auto &source = snapshot->statistics;
+            if (!snapshot->generation || source.selected.empty() || !binding.buckets ||
+                source.query_id != revision.base->query() || source.plan_sha256 != revision.base->sha256()) return {};
+            std::vector<uint64_t> bytes;
+            bytes.reserve(binding.buckets);
+            for (uint32_t bucket = 0; bucket < binding.buckets; ++bucket) {
+                auto found = source.port_partitions.find({binding.output_port, bucket});
+                if (found == source.port_partitions.end()) return {};
+                bytes.push_back(found->second.stored_bytes);
+                if (bytes.back()) ++side.nonempty;
+            }
+            side.stage = binding.producer_stage;
+            side.port = binding.output_port;
+            side.generation = snapshot->generation;
+            side.buckets = binding.buckets;
+            return MapOutputStatistics(binding.shuffle_id, std::move(bytes));
+        }
+        return {};
+    };
+    const auto left = stats(probe, out.probe);
+    const auto right = stats(build, out.build);
+    const auto published = build->map_stats();
+    if (!left || !right || !published || out.probe.stage == out.build.stage ||
+        right->shuffle_id() != published->shuffle_id() ||
+        right->bytes_by_partition_id() != published->bytes_by_partition_id()) {
+        out.reason = "statistics_mismatch";
+        return;
+    }
+    evidence.inputs_bound = true;
+    switch (a::review_late_probe(evidence, &*left, &*right, out.threshold)) {
+    case a::BroadcastReview::Skip: out.reason = "ineligible_policy"; break;
+    case a::BroadcastReview::Keep:
+        out.decision = "keep";
+        out.reason = "sparsity_condition_unmet";
+        break;
+    case a::BroadcastReview::WouldReject:
+        out.decision = "would_reject";
+        out.reason = "sparse_probe";
+        break;
+    }
 }
 
 struct LoweredReplan {
@@ -574,7 +650,8 @@ public:
     }
 
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
-            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+            SourceProposalReview *summary = nullptr) override {
         require(!closed_ && !result_submitted_ && pending_ && base==admitted_ && proposed==pending_ && !receipt_,
             "source validation does not identify its exact pending candidate");
         if (!replan_) return true;
@@ -586,6 +663,18 @@ public:
             replan_->compilation->validate_prefix(access,*replan_->prefix);
         }
         catch (const e::UnsupportedQueryExecutionPath &) { return false; }
+        if (summary) {
+            const auto start = std::chrono::steady_clock::now();
+            summary->decision = "skip";
+            summary->reason = "observation_error";
+            capture_log([&] {
+                SourceProposalReview result;
+                review_broadcast(access, controller, replan_->revision, result);
+                *summary = result;
+            });
+            summary->elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count();
+        }
         return true;
     }
     void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,

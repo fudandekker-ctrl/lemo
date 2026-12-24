@@ -916,6 +916,16 @@ struct NetworkCoordinator::Impl {
                     const auto candidate_job = candidate->native_job;
                     size_t tasks_before = 0;
                     const auto apply = [&](detail::SourceProposalTrace *trace) {
+                        if (trace) {
+                            const auto broadcasts = [](const ExecutionPlanSnapshot &snapshot) {
+                                for (const auto &stage : snapshot.plan().stages)
+                                    for (const auto &exchange : stage.exchanges)
+                                        if (exchange.kind == ExchangeKind::Broadcast) return true;
+                                return false;
+                            };
+                            trace->adds_broadcast = proposed && !broadcasts(*base) && broadcasts(*proposed);
+                            if (!trace->adds_broadcast) trace->review.reason = "no_new_broadcast";
+                        }
                         if (!adaptive_state) adaptive_state.emplace(base);
                         const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
                             return outputs->materialization_snapshot(producer);
@@ -930,7 +940,8 @@ struct NetworkCoordinator::Impl {
                             [&](const AdaptivePlanRevision &revision) {
                                 auto worker = [&] { return admit_adaptive_candidate(revision, candidate_bases); };
                                 auto source = [&] {
-                                    return materialization_observer->validate_source_revision(base, revision.snapshot);
+                                    return materialization_observer->validate_source_revision(base, revision.snapshot,
+                                        trace && trace->adds_broadcast ? &trace->review : nullptr);
                                 };
                                 return trace ? trace->check_admission(worker, source) : worker() && source();
                             }, trace ? &trace->admission : nullptr);
@@ -951,20 +962,31 @@ struct NetworkCoordinator::Impl {
                     const bool installed = detail::observe_source_proposal(
                         graph_replacement && lemo_query_trace_enabled(), proposal_sequence, apply,
                         [&](const detail::SourceProposalTrace &trace, const char *status) {
-                            const auto broadcasts = [](const ExecutionPlanSnapshot &snapshot) {
-                                for (const auto &stage : snapshot.plan().stages)
-                                    for (const auto &exchange : stage.exchanges)
-                                        if (exchange.kind == ExchangeKind::Broadcast) return true;
-                                return false;
-                            };
                             LogRecord record("master", "aqe", "DEBUG", "adaptive_source_proposal");
                             record.context(query_context()).field("stage_id", id).field("consumer_stage", consumer)
                                 .field("proposal_seq", trace.sequence).field("base_sha256", base->sha256())
                                 .field("plan_sha256", proposed ? proposed->sha256() : "")
-                                .field("adds_broadcast", proposed && !broadcasts(*base) && broadcasts(*proposed))
-                                .field("review", "not_run").field("installation", trace.installation)
+                                .field("adds_broadcast", trace.adds_broadcast)
+                                .field("review", trace.review.decision).field("review_reason", trace.review.reason)
+                                .field("review_us", trace.review.elapsed_us).field("installation", trace.installation)
                                 .field("receipt_completed", trace.receipt).field("status", status)
                                 .field("step", trace.step).field("reason", trace.reason ? trace.reason : "none");
+                            if (trace.review.probe.buckets && trace.review.build.buckets) {
+                                std::ostringstream threshold;
+                                threshold << std::setprecision(std::numeric_limits<double>::max_digits10)
+                                          << trace.review.threshold;
+                                record.field("a15", threshold.str());
+                                record.field("probe_stage", trace.review.probe.stage);
+                                record.field("probe_port", trace.review.probe.port);
+                                record.field("probe_generation", trace.review.probe.generation);
+                                record.field("probe_nonempty", trace.review.probe.nonempty);
+                                record.field("probe_buckets", trace.review.probe.buckets);
+                                record.field("build_stage", trace.review.build.stage);
+                                record.field("build_port", trace.review.build.port);
+                                record.field("build_generation", trace.review.build.generation);
+                                record.field("build_nonempty", trace.review.build.nonempty);
+                                record.field("build_buckets", trace.review.build.buckets);
+                            }
                             diagnostics->events.append(std::move(record));
                         });
                     if (installed) capture_log([&] {

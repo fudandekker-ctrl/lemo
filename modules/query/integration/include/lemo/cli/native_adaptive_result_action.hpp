@@ -30,7 +30,8 @@ public:
     // Called again after Worker admission, before the original native commit.
     // This observes provisional inputs; it does not publish a source/native plan.
     virtual bool validate_prepared(execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
-        std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<const ExecutionPlanSnapshot>) { return true; }
+        std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<const ExecutionPlanSnapshot>,
+        SourceProposalReview * = nullptr) { return true; }
     virtual void finish(execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
         std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) = 0;

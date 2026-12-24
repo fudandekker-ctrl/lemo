@@ -9,6 +9,8 @@ namespace lemo::detail {
 struct SourceProposalTrace {
     uint64_t sequence;
     AdaptiveDecisionDiagnostic admission;
+    SourceProposalReview review;
+    bool adds_broadcast = false;
     const char *step = "prepare";
     const char *reason = nullptr;
     const char *installation = "not_installed";

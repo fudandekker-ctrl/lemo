@@ -10,6 +10,17 @@
 #include <iomanip>
 
 namespace lemo {
+struct SourceProposalReview {
+    struct Side {
+        uint64_t stage = 0, port = 0, generation = 0, nonempty = 0, buckets = 0;
+    };
+    const char *decision = "not_run";
+    const char *reason = "validation_not_completed";
+    uint64_t elapsed_us = 0;
+    double threshold = 0;
+    Side probe, build;
+};
+
 enum class AdaptiveRule { None, Coalesce, Broadcast, Skew, NonEquiSplit, SourceReplan, LocalRead };
 enum class AdaptiveCandidateResult { Disabled, NoCandidate, Selected, NotReached };
 struct AdaptiveDecisionDiagnostic {

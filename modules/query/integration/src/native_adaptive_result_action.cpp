@@ -309,10 +309,11 @@ public:
         return pending;
     }
     bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-            std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+            SourceProposalReview *summary) override {
         auto state=get(); bool valid=false;
         state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            if (!state->detached) valid=state->revisions->validate_prepared(access,access.borrow(state->controller),base,proposed);
+            if (!state->detached) valid=state->revisions->validate_prepared(access,access.borrow(state->controller),base,proposed,summary);
         });
         return valid;
     }

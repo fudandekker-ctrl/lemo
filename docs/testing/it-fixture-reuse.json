@@ -18164,9 +18164,9 @@
       ],
       "admission_sha256": "0aa14d996d2679ae1f602bb386ef4ee9add87c00b34104f02aa4df68ca7be22c",
       "source_sha256": {
-        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
         "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f",
         "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
       },
       "review_state": "reviewed",
@@ -18176,29 +18176,29 @@
         "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed",
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
       ],
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "0a88666daceaaa69d7f35e9a3240a1b47e33fd05",
-        "method": "独立只读源码快照 0a88666d，运行证据另列",
+        "baseline": "af08a1997567e603f1a52e94d4252028946a4210",
+        "method": "独立只读源码快照 af08a199，运行证据另列",
         "source_sha256": {
-          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
           "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f"
         },
         "scenarios": [
           {
             "id": "native_aqe_broadcast_build_first/ordered_inputs",
             "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
-            "conclusion": "右先生成广播候选，左侧统计排队，核对原候选安装与最终广播。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。右先仅建议拒绝一次，实际安装广播。按原始 Join、候选和查询配置判断。提案副本的输入过期或取消异常阻止准入回调。核对已安装与候选 Join 的左右 Stage 身份、局部排序及广播下全列投影。核对关闭时无待审图。新增广播事件对应原提案且已安装。",
+            "conclusion": "右先生成广播候选，左侧统计排队，核对原候选安装与最终广播。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。右先仅建议拒绝一次，实际安装广播。按原始 Join、候选和查询配置判断。提案副本的输入过期或取消异常阻止准入回调。核对已安装与候选 Join 的左右 Stage 身份、局部排序及广播下全列投影。核对关闭时无待审图。新增广播事件对应原提案且已安装。核对生产摘要与提案两侧选中统计、A15 和单次建议拒绝事件，保留实际回执断言。",
             "review": {
-              "method": "独立只读源码快照 0a88666d，运行证据另列",
+              "method": "独立只读源码快照 af08a199，运行证据另列",
               "independent_review": "completed",
-              "reviewer": "/root/review16resume"
+              "reviewer": "/root/d1017_review"
             }
           }
         ],
@@ -18206,7 +18206,7 @@
           "仅覆盖固定完成顺序和选中输入校验时的取消异常。"
         ],
         "static_findings": [],
-        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed"
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144823Z-446d7bdf passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed"
       }
     },
     {
@@ -18220,9 +18220,9 @@
       ],
       "admission_sha256": "0aa14d996d2679ae1f602bb386ef4ee9add87c00b34104f02aa4df68ca7be22c",
       "source_sha256": {
-        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
         "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f",
         "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
       },
       "review_state": "reviewed",
@@ -18232,29 +18232,29 @@
         "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed",
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
       ],
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "0a88666daceaaa69d7f35e9a3240a1b47e33fd05",
-        "method": "独立只读源码快照 0a88666d，运行证据另列",
+        "baseline": "af08a1997567e603f1a52e94d4252028946a4210",
+        "method": "独立只读源码快照 af08a199，运行证据另列",
         "source_sha256": {
-          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
           "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f"
         },
         "scenarios": [
           {
             "id": "native_aqe_broadcast_probe_first/ordered_inputs",
             "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
-            "conclusion": "左先发布稀疏探测侧，验证无广播候选且最终保留 Shuffle。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。左先无新增广播，不执行复核。核对关闭时无待审图。未出现新增广播事件。",
+            "conclusion": "左先发布稀疏探测侧，验证无广播候选且最终保留 Shuffle。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。左先无新增广播，不执行复核。核对关闭时无待审图。未出现新增广播事件。探测侧先完成时无新增广播样本，非新增广播事件不复核。",
             "review": {
-              "method": "独立只读源码快照 0a88666d，运行证据另列",
+              "method": "独立只读源码快照 af08a199，运行证据另列",
               "independent_review": "completed",
-              "reviewer": "/root/review16resume"
+              "reviewer": "/root/d1017_review"
             }
           }
         ],
@@ -18262,7 +18262,7 @@
           "仅覆盖固定完成顺序。"
         ],
         "static_findings": [],
-        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed"
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144819Z-282c4ead passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed"
       }
     },
     {
@@ -18276,9 +18276,9 @@
       ],
       "admission_sha256": "0aa14d996d2679ae1f602bb386ef4ee9add87c00b34104f02aa4df68ca7be22c",
       "source_sha256": {
-        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
         "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f",
         "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
       },
       "review_state": "reviewed",
@@ -18288,29 +18288,29 @@
         "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed",
+      "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed",
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
       ],
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "0a88666daceaaa69d7f35e9a3240a1b47e33fd05",
-        "method": "独立只读源码快照 0a88666d，运行证据另列",
+        "baseline": "af08a1997567e603f1a52e94d4252028946a4210",
+        "method": "独立只读源码快照 af08a199，运行证据另列",
         "source_sha256": {
-          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
           "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f"
         },
         "scenarios": [
           {
             "id": "native_aqe_broadcast_reject_build/ordered_inputs",
             "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
-            "conclusion": "右先生成广播候选，拒绝回执后保留 Shuffle 并发布排队统计。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。右先仅建议拒绝一次，注入拒绝后保留 Shuffle。按原始 Join、候选和查询配置判断。提案副本的输入过期或取消异常阻止准入回调。核对已安装与候选 Join 的左右 Stage 身份、局部排序及广播下全列投影。核对关闭时无待审图。事件区分原生校验拒绝与 Worker 拒绝。",
+            "conclusion": "右先生成广播候选，拒绝回执后保留 Shuffle 并发布排队统计。双 Worker 结果与 DuckDB 双向 EXCEPT ALL 对照。右先仅建议拒绝一次，注入拒绝后保留 Shuffle。按原始 Join、候选和查询配置判断。提案副本的输入过期或取消异常阻止准入回调。核对已安装与候选 Join 的左右 Stage 身份、局部排序及广播下全列投影。核对关闭时无待审图。事件区分原生校验拒绝与 Worker 拒绝。核对生产摘要与提案两侧选中统计、A15 和单次建议拒绝事件，保留实际回执断言。",
             "review": {
-              "method": "独立只读源码快照 0a88666d，运行证据另列",
+              "method": "独立只读源码快照 af08a199，运行证据另列",
               "independent_review": "completed",
-              "reviewer": "/root/review16resume"
+              "reviewer": "/root/d1017_review"
             }
           }
         ],
@@ -18318,7 +18318,7 @@
           "仅覆盖固定完成顺序和选中输入校验时的取消异常。"
         ],
         "static_findings": [],
-        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed"
+        "validation": "Release 20261222T144658Z-9807c6bc / 20261222T144826Z-ab411467 passed / Release 20261223T075606Z-135da02b passed / Release 20261223T080919Z-a1f13c38 passed / Release 20261223T082224Z-2a6614a8 passed / Release 20261223T083523Z-f711b5c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed"
       }
     },
     {
@@ -18332,9 +18332,9 @@
       ],
       "admission_sha256": "0aa14d996d2679ae1f602bb386ef4ee9add87c00b34104f02aa4df68ca7be22c",
       "source_sha256": {
-        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
         "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f",
         "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
       },
       "review_state": "reviewed",
@@ -18344,29 +18344,29 @@
         "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083625Z-172460c7 passed / Release 20261224T004011Z-840f3dea passed",
+      "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083625Z-172460c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed",
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
       ],
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "0a88666daceaaa69d7f35e9a3240a1b47e33fd05",
-        "method": "独立只读源码快照 0a88666d，运行证据另列",
+        "baseline": "af08a1997567e603f1a52e94d4252028946a4210",
+        "method": "独立只读源码快照 af08a199，运行证据另列",
         "source_sha256": {
-          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
           "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f"
         },
         "scenarios": [
           {
             "id": "native_aqe_broadcast_cancel_build/lifecycle",
             "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
-            "conclusion": "写图前请求真实取消，核对原提案、取消异常、无回执和无下游任务。查询所有者退出后受审快照已释放。记录写入前取消，无完成回执。",
+            "conclusion": "写图前请求真实取消，核对原提案、取消异常、无回执和无下游任务。查询所有者退出后受审快照已释放。记录写入前取消，无完成回执。核对生产摘要与提案两侧选中统计、A15 和单次建议拒绝事件，保留实际回执断言。",
             "review": {
-              "method": "独立只读源码快照 0a88666d，运行证据另列",
+              "method": "独立只读源码快照 af08a199，运行证据另列",
               "independent_review": "completed",
-              "reviewer": "/root/review16resume"
+              "reviewer": "/root/d1017_review"
             }
           }
         ],
@@ -18374,7 +18374,7 @@
           "仅覆盖单次固定时机的故障注入。"
         ],
         "static_findings": [],
-        "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083625Z-172460c7 passed / Release 20261224T004011Z-840f3dea passed"
+        "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083625Z-172460c7 passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed"
       }
     },
     {
@@ -18388,9 +18388,9 @@
       ],
       "admission_sha256": "0aa14d996d2679ae1f602bb386ef4ee9add87c00b34104f02aa4df68ca7be22c",
       "source_sha256": {
-        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+        "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
         "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613",
+        "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f",
         "tests/support/shared_worker_fixture.hpp": "23d449f76fc2abd3436a606bca1c2d8d892aa4b8ae115de5aa8e176b0602980a"
       },
       "review_state": "reviewed",
@@ -18400,29 +18400,29 @@
         "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::run_shared_aqe_private_cases / source_broadcast_join_replan"
       ],
       "implementation_state": "implemented_static_reviewed",
-      "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083629Z-145e0a0c passed / Release 20261224T004011Z-840f3dea passed",
+      "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083629Z-145e0a0c passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed",
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
       ],
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "0a88666daceaaa69d7f35e9a3240a1b47e33fd05",
-        "method": "独立只读源码快照 0a88666d，运行证据另列",
+        "baseline": "af08a1997567e603f1a52e94d4252028946a4210",
+        "method": "独立只读源码快照 af08a199，运行证据另列",
         "source_sha256": {
-          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "e506e406aed0600d39a8ad9c93b47db6dd4660746f63ed2741f562ea2079d1f3",
+          "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp": "08832cb21348d8ec231d56d049ba4878aed573dbbe4b016a955f16854f91ed43",
           "modules/query/integration/tests/native_job_running_cancel_fragment.cpp": "12c283c60513f27287a33a61a196924251eb529719104f63286d80b8f1acd8c9",
-          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "8d4cfda422ba4a29a86ceb703f11d82d319c68cf2ebb97255d0b8ef4b88f2613"
+          "modules/query/integration/tests/pg_aqe_recovery_master.cpp": "1cd7b6bff9fd126692228c6ca31edfb17d6dcde3c551545bff9965229c351a0f"
         },
         "scenarios": [
           {
             "id": "native_aqe_broadcast_probe_loss/lifecycle",
             "location": "modules/query/integration/tests/native_aqe_rdd_execution_test.cpp::source_broadcast_join_replan / RecordedCoalescedRevision",
-            "conclusion": "结果派发前删除已选中的探测侧块，核对 FetchFailed、精确替换、只提交一次和 DuckDB 双向 EXCEPT ALL。查询所有者退出后受审快照已释放。丢块恢复不重复记录新增广播。",
+            "conclusion": "结果派发前删除已选中的探测侧块，核对 FetchFailed、精确替换、只提交一次和 DuckDB 双向 EXCEPT ALL。查询所有者退出后受审快照已释放。丢块恢复不重复记录新增广播。核对生产摘要与提案两侧选中统计、A15 和单次建议拒绝事件，保留实际回执断言。",
             "review": {
-              "method": "独立只读源码快照 0a88666d，运行证据另列",
+              "method": "独立只读源码快照 af08a199，运行证据另列",
               "independent_review": "completed",
-              "reviewer": "/root/review16resume"
+              "reviewer": "/root/d1017_review"
             }
           }
         ],
@@ -18430,7 +18430,7 @@
           "仅覆盖单次固定时机的故障注入。"
         ],
         "static_findings": [],
-        "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083629Z-145e0a0c passed / Release 20261224T004011Z-840f3dea passed"
+        "validation": "Release 20261223T083523Z-f711b5c7 / 20261223T083629Z-145e0a0c passed / Release 20261224T004011Z-840f3dea passed / Release 20261224T013031Z-02ac1840 passed"
       }
     },
     {

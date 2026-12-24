@@ -301,8 +301,9 @@ public:
         return candidate;
     }
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
-            std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
-        if (!next_->validate_prepared(access, controller, base, proposed)) return false;
+            std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+            SourceProposalReview *summary) override {
+        if (!next_->validate_prepared(access, controller, base, proposed,summary)) return false;
         if (recovery_->scenario != PgAqeScenario::AdmissionRejection || recovery_->rejected) return true;
         std::set<uint32_t> original;
         for (const auto &stage : base->plan().stages) original.insert(stage.id);

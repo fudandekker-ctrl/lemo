@@ -32,7 +32,8 @@ public:
     // output selection is inferred by this owner-local observation.
     virtual bool source_revision_pending(uint32_t) { return false; }
     virtual bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot>,
-        std::shared_ptr<const ExecutionPlanSnapshot>) { return true; }
+        std::shared_ptr<const ExecutionPlanSnapshot>,
+        SourceProposalReview * = nullptr) { return true; }
     virtual std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(
         std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t, uint32_t) {
         throw std::logic_error("source adaptive revision provider unavailable");

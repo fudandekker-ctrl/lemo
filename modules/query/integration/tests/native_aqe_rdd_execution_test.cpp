@@ -2119,6 +2119,7 @@ struct BroadcastInputOrder {
     }
 };
 struct CoalescedDriverFacts {
+    bool check_trace_disabled=false;
     std::shared_ptr<BroadcastInputOrder> order;
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
@@ -2486,25 +2487,27 @@ public:
         }
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
-            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+            SourceProposalReview *summary) override {
         const auto has_broadcast=[](const auto &snapshot) {
             for (const auto &stage:snapshot->plan().stages)
                 for (const auto &exchange:stage.exchanges)
                     if (exchange.kind==ExchangeKind::Broadcast) return true;
             return false;
         };
+        if (facts_->check_trace_disabled) check(!summary,"trace disabled but requested a source review");
         const bool review=facts_->order && facts_->order->build_first &&
             pending_graph_==proposed && !has_broadcast(base) && has_broadcast(proposed);
         if (review) {
             const auto &order=facts_->order;
-            if (!next_->validate_prepared(access,controller,base,proposed)) return false;
+            if (!next_->validate_prepared(access,controller,base,proposed,summary)) return false;
             // Observe only after the production admission checks and before the
             // fixture injects rejection. Never use the observation as a receipt.
             check(!order->review && order->checked_stale &&
                 access.matches_identity(order->candidate,controller->provisional_replan_plan()),
                 "late probe review must run once on the original proposal");
             check_visibility(false,true);
-            const auto stats=[&](const auto &root,const auto &snapshot) {
+            const auto stats=[&](const auto &root,const auto &snapshot,const auto &side) {
                 const auto binding=controller->registry()->binding_for(access.borrow(root)->shuffle());
                 const auto &source=snapshot->statistics;
                 check(source.query_id==base->query() && source.plan_sha256==base->sha256() &&
@@ -2513,11 +2516,16 @@ public:
                 std::vector<uint64_t> bytes;
                 for (uint32_t bucket=0;bucket<binding.buckets;++bucket)
                     bytes.push_back(source.port_partitions.at({binding.output_port,bucket}).stored_bytes);
+                const auto nonempty=std::count_if(bytes.begin(),bytes.end(),[](auto n) { return n!=0; });
+                check(side.stage==binding.producer_stage && side.port==binding.output_port &&
+                    side.generation==snapshot->generation && side.buckets==bytes.size() &&
+                    side.nonempty==uint64_t(nonempty),"review disagrees with exact selected input");
                 return MapOutputStatistics(binding.shuffle_id,std::move(bytes));
             };
             // prepare() verified both snapshots against the exact proposal.
-            const auto probe=stats(probe_,facts_->generations.back());
-            const auto build=stats(build_,facts_->generations.front());
+            check(summary && summary->threshold==0.5,"missing production review or incorrect A15");
+            const auto probe=stats(probe_,facts_->generations.back(),summary->probe);
+            const auto build=stats(build_,facts_->generations.front(),summary->build);
             const auto published=access.borrow(build_)->map_stats();
             check(build.bytes_by_partition_id()==published->bytes_by_partition_id() &&
                 build.shuffle_id()==published->shuffle_id(),"review changed the published build domain");
@@ -2556,7 +2564,7 @@ public:
             return false;
         }
         if (review) return true; // Already validated before the observation.
-        return next_->validate_prepared(access,controller,std::move(base),std::move(proposed));
+        return next_->validate_prepared(access,controller,std::move(base),std::move(proposed),summary);
     }
     void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
         ++facts_->results; next_->validate_result_plan(access,plan);
@@ -4443,6 +4451,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const bool lose_probe = mode==9 || build_left || (outer && !rule_case && !ordered) || semi || anti || cross;
         const auto &input=ordered?*sparse_probe:local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
+        facts->check_trace_disabled=mode==rule_on;
         facts->reject_broadcast=mode==2 || mode==reject_build;
         facts->reject_second_graph=mode==5;
         facts->reject_live_broadcast_graph=mode==7;
@@ -4641,11 +4650,19 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 if (has(R"("event":"adaptive_source_revision")")) ++revisions;
                 if (!has(R"("event":"adaptive_source_proposal")")) continue;
                 ++proposals;
-                check(ordered && has(R"("review":"not_run")") &&
+                check(ordered &&
                     has("\"query_id\":\""+coordinator.query_id()+"\"") &&
                     has("\"proposal_seq\":"+std::to_string(proposals)+","),
                     "unexpected source proposal identity");
-                if (!has(R"("adds_broadcast":1)")) continue;
+                if (!has(R"("adds_broadcast":1)")) {
+                    check(has(R"("review":"not_run")") && has(R"("review_reason":"no_new_broadcast")"),
+                        "unexpected review without a new broadcast");
+                    continue;
+                }
+                check(has(R"("review":"would_reject")") && has(R"("review_reason":"sparse_probe")") &&
+                    has(R"("probe_nonempty":1,)") && has(R"("probe_buckets":4,)") &&
+                    has(R"("build_buckets":4)") && has(R"("review_us":)") && has(R"("a15":"0.5")"),
+                    "missing sparse probe review");
                 ++broadcasts;
                 const auto &order=*facts->order;
                 check(has("\"base_sha256\":\""+order.base_digest+"\"") &&
