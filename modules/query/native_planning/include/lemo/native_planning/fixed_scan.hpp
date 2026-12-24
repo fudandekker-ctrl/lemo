@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/fixed_split_provider.hpp"
 
@@ -7,11 +8,19 @@ namespace lemo {
 // is minted here; no caller shared owner/deleter can become a hidden graph edge.
 class NativeFixedCatalogValue final {
 public:
-    explicit NativeFixedCatalogValue(TableCatalog catalog)
-        : catalog_(std::make_shared<const TableCatalog>(std::move(catalog))) {}
-    const TableCatalog &get() const { return *catalog_; }
+    explicit NativeFixedCatalogValue(TableCatalog catalog, FixedCostCatalog costs = {})
+        : data_(std::make_shared<const Data>(Data{std::move(catalog), std::move(costs)})) {}
+    const TableCatalog &get() const { return data_->catalog; }
+    const FixedColumnCosts *costs(const std::string &name) const {
+        const auto it = data_->costs.find(name);
+        return it == data_->costs.end() ? nullptr : &it->second;
+    }
 private:
-    std::shared_ptr<const TableCatalog> catalog_;
+    struct Data {
+        TableCatalog catalog;
+        FixedCostCatalog costs;
+    };
+    std::shared_ptr<const Data> data_;
 };
 }
 namespace lemo::catalyst {
@@ -73,7 +82,7 @@ execution::PlanningBorrow<const NativeFixedInput> native_fixed_read_input(
 // Complete domain validation precedes publication of any partition; successful
 // lazy partition caching remains owned by BatchScanExec.
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog,
-    NativeFixedSplitProvider, bool share_fixed_scans = false, NativeFixedPartitionCatalog = {});
+    NativeFixedSplitProvider, bool share_fixed_scans = false, NativeFixedPartitionCatalog = {}, FixedCostCatalog = {});
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog);
 
 // Bind a group write to the actual native scan constructed for its operation.

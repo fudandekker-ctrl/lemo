@@ -19,6 +19,13 @@
 #include <cmath>
 namespace lemo::catalyst {
 namespace {
+// The managed BIGINT cache reports counts without collecting either endpoint.
+// A positive NDV permits matches but cannot prove an overlap or supply bounds.
+class CountOnlyInterval final : public ValueInterval {
+public:
+    bool contains(const Literal &literal) const override { return !literal.value().IsNull(); }
+};
+
 // Scala Double.compareTo differs from raw <= for NaN and signed zero.
 int compare_double(double left, double right) {
     if (left < right) return -1;
@@ -42,9 +49,16 @@ ValueInterval::Ptr ValueInterval::create(const std::optional<duckdb::Value> &min
     const double high = EstimationUtils::to_double(*max, type);
     return std::make_shared<NumericValueInterval>(low, high);
 }
+ValueInterval::Ptr ValueInterval::for_estimation(const ColumnStat &column, const duckdb::LogicalType &type) {
+    if (type.id() == duckdb::LogicalTypeId::BIGINT && !column.min && !column.max &&
+        column.has_count_stats() && *column.distinct_count > 0)
+        return std::make_shared<CountOnlyInterval>();
+    return create(column.min, column.max, type);
+}
 bool ValueInterval::is_intersected(const ValueInterval &left, const ValueInterval &right) {
     if (dynamic_cast<const DefaultValueInterval *>(&left) || dynamic_cast<const DefaultValueInterval *>(&right)) return true;
     if (dynamic_cast<const NullValueInterval *>(&left) || dynamic_cast<const NullValueInterval *>(&right)) return false;
+    if (dynamic_cast<const CountOnlyInterval *>(&left) || dynamic_cast<const CountOnlyInterval *>(&right)) return true;
     const auto *a = dynamic_cast<const NumericValueInterval *>(&left);
     const auto *b = dynamic_cast<const NumericValueInterval *>(&right);
     if (a && b) return compare_double(a->min(), b->max()) <= 0 && compare_double(a->max(), b->min()) >= 0;
@@ -53,6 +67,7 @@ bool ValueInterval::is_intersected(const ValueInterval &left, const ValueInterva
 ValueInterval::Bounds ValueInterval::intersect(const ValueInterval &left, const ValueInterval &right,
         const duckdb::LogicalType &type) {
     if (dynamic_cast<const DefaultValueInterval *>(&left) || dynamic_cast<const DefaultValueInterval *>(&right)) return {};
+    if (dynamic_cast<const CountOnlyInterval *>(&left) || dynamic_cast<const CountOnlyInterval *>(&right)) return {};
     const auto *a = dynamic_cast<const NumericValueInterval *>(&left);
     const auto *b = dynamic_cast<const NumericValueInterval *>(&right);
     if (a && b) {

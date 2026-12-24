@@ -445,7 +445,12 @@ TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
     EXPECT_EQ(demands[1].field, 2u);
     EXPECT_NE(demands[0].snapshot.table_id, demands[1].snapshot.table_id);
     EXPECT_TRUE(demands[0].key && demands[1].key);
+    EXPECT_TRUE(demands[0].join_key && demands[1].join_key);
     EXPECT_FALSE(demands[2].key);
+    EXPECT_FALSE(demands[2].join_key);
+    const auto null_safe = test::join_query_fixture(fixed, "a", "b", NativeJoinKind::Inner, true);
+    const auto ordinary = ndv_demands(null_safe, fixed, tables);
+    EXPECT_TRUE(std::none_of(ordinary.begin(), ordinary.end(), [](const auto &d) { return d.join_key; }));
     EXPECT_EQ(demands[2].field, 1u);
     EXPECT_TRUE(ndv_demands(query, fixed, {}).empty());
     auto grouped = test::scan_query_fixture("a", fixed.at("a"));
@@ -457,6 +462,7 @@ TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
     const auto group = ndv_demands(grouped, fixed, tables);
     ASSERT_EQ(group.size(), 1u);
     EXPECT_TRUE(group[0].key);
+    EXPECT_FALSE(group[0].join_key);
     EXPECT_EQ(group[0].field, 2u);
     fixed.at("a").snapshot.reset();
     EXPECT_TRUE(ndv_demands(grouped, fixed, tables).empty());
@@ -673,7 +679,7 @@ TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates
     EXPECT_EQ(zero->at(1).estimate, 0u);
     const TableCatalog fixed{{"data", fixed_metadata_source(read)}};
     const auto query = test::scan_query_fixture("data", fixed.at("data"));
-    observe_ndv(fixture.server.endpoint(), query, fixed, {{"data", read}}, {"data"}, {});
+    lookup_planning_ndv(fixture.server.endpoint(), query, fixed, {{"data", read}}, {"data"}, {}, true, nullptr);
     EXPECT_TRUE(eventually([&] { return fixture.cancelled.load(); }));
     directory.success = !testing::Test::HasFailure();
 }
@@ -780,6 +786,84 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     EXPECT_EQ(oracle.query(actual).rows, rows);
     EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
     EXPECT_EQ(oracle.query("(" + expected + ") EXCEPT ALL (" + actual + ")").rows, 0u);
+}
+
+TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_table(client, table, oracle);
+    const auto read = client.begin_read_transaction(table, "cbo-sample", 0, head.table_id);
+    ASSERT_EQ(read.files.size(), 2u);
+    const auto from = "read_parquet([" + sql_string(read.files.at(0)) + "," + sql_string(read.files.at(1)) + "])";
+    ASSERT_EQ(oracle.query("SELECT count(*) FROM " + from +
+        " HAVING count(*) = 16 AND count(k) = 12 AND count(DISTINCT k) = 9").rows, 1u);
+    const auto expected = "SELECT a.k FROM " + from + " a JOIN " + from + " b ON a.k=b.k JOIN " +
+        from + " c ON b.k=c.k";
+    ServiceProcess master;
+    const auto log = directory.path / "master.log";
+    const auto address = master.launch(log, "coordinator=", {
+        master_binary, "master", "127.0.0.1:0", (directory.path / "master").string(),
+        "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+        "--master-auto-rewrite-enabled", "off", "--query-cbo-enabled", "on",
+        "--query-cbo-join-reorder-enabled", "on"});
+    ClusterClient frontend(address, 5000);
+    RegisteredPair workers(directory.path, address);
+    ASSERT_TRUE(workers.ready(frontend));
+    const auto binding = frontend.read_context("postgres", {"data"}).at(0);
+    TableDefinition source({}, binding.source_schema);
+    source.snapshot = binding.snapshot;
+    auto query = test::join_query_fixture({{"data", source}}, "data", "data");
+    auto &block = query.native_blocks.front();
+    query.relational->relations.push_back({3, "data", "t", source});
+    block.inputs.push_back({3, 0, "t", source.schema});
+    block.joins.push_back({3, 0, 0, NativeJoinKind::Inner, {}});
+    block.joins.push_back({0, 3, 4, NativeJoinKind::Inner,
+        test::join_key_fixture(test::query_column(query, 2, "k"), test::query_column(query, 3, "k"), false)});
+    block.join_root = 5;
+    test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
+    validate_native_query(query);
+
+    // Six keys have one occurrence and three have two. All NULLs are excluded.
+    for (const std::string name : {"cold", "warm"}) {
+        if (name == "warm") client.publish_ndv(read, ndv_engine_version(), 2, {16, 12, 9});
+        const auto trace_id = std::string(32, name == "cold" ? 'a' : 'b');
+        RpcTraceContext trace("00-" + trace_id + "-abababababababab-01");
+        std::string plan, id;
+        ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, name, directory.path / (name + ".parquet"),
+            oracle, expected, 30, plan, id));
+    }
+    // With observation also enabled, aliases still share one column result.
+    const TableCatalog fixed{{"data", fixed_metadata_source(read)}};
+    FixedCostCatalog costs;
+    const auto groups = lookup_planning_ndv(endpoint, query, fixed, {{"data", read}}, {"data"}, {}, true, &costs);
+    EXPECT_TRUE(groups.empty());
+    ASSERT_EQ(costs.size(), 1u);
+    const auto &columns = costs.at("data").columns;
+    ASSERT_EQ(columns.size(), 1u);
+    EXPECT_EQ(columns.at(2).ndv.value, 9u);
+    EXPECT_EQ(columns.at(2).nulls, 4u);
+
+    workers.stop_heartbeats();
+    ASSERT_TRUE(master.stop());
+    std::ifstream logs(log);
+    std::vector<std::string> regions;
+    for (std::string line; std::getline(logs, line);) {
+        EXPECT_EQ(line.find("\"event\":\"ndv_observation\""), line.npos);
+        if (line.find("\"event\":\"cbo_join_reorder\"") != line.npos) regions.push_back(line);
+    }
+    ASSERT_EQ(regions.size(), 2u);
+    for (size_t i = 0; i < regions.size(); ++i) {
+        EXPECT_NE(regions[i].find(std::string(32, i ? 'b' : 'a')), std::string::npos);
+        EXPECT_NE(regions[i].find("\"dp_search\":\"performed\""), std::string::npos);
+        EXPECT_NE(regions[i].find("\"join_keys\":2"), std::string::npos);
+        EXPECT_NE(regions[i].find("\"join_keys_with_stats\":" + std::to_string(i * 2)), std::string::npos);
+    }
+    client.commit_read_transaction(table, read.transaction_id);
+    directory.success = !testing::Test::HasFailure();
 }
 
 TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {

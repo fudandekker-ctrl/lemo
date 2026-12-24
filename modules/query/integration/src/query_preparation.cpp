@@ -320,7 +320,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             source_exchange_reuse = options.source_exchange_reuse,
             reuse_hash_partitioning = options.reuse_hash_partitioning, exchange_reuse = options.exchange_reuse,
             state_aggregates = options.state_aggregates,
-            observe = std::move(options.observe), observe_stats = std::move(options.observe_stats),
+            observe = std::move(options.observe), lookup_stats = std::move(options.lookup_stats),
             dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
@@ -334,7 +334,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 try {
                 PartitionFileSelectors selectors;
                 std::map<std::string, MetadataRead> reads;
-                const bool sample_stats = observe_stats && !table_write && jobs && !plan.native_analysis_only;
+                const bool sample_stats = lookup_stats && !table_write && jobs && !plan.native_analysis_only;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
                     if (!import_files.empty()) {
                         require(table_write && !delete_equality && rewrite_files.empty() &&
@@ -364,10 +364,16 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     import_files.empty() && rewrite_files.empty() && !delete_equality)
                     collect_managed_row_groups(fixed, source_options.partition_bytes, check_cancelled);
                 std::map<std::string, FileGroupObservation> file_groups;
+                FixedCostCatalog costs;
                 if (sample_stats) {
                     check_cancelled();
-                    try { file_groups = observe_stats(plan, fixed, reads, check_cancelled); }
-                    catch (...) { check_cancelled(); }
+                    try {
+                        file_groups = lookup_stats(plan, fixed, reads, check_cancelled,
+                            native_optimizer.cbo_enabled ? &costs : nullptr);
+                    } catch (...) {
+                        check_cancelled();
+                        costs.clear();
+                    }
                     reads.clear();
                     check_cancelled();
                 }
@@ -422,7 +428,18 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     std::optional<ReadKey> key;
                     std::shared_ptr<const NativeResultRecipe> recipe;
                     const auto conf = preparation.conf;
-                    if (read_plans && !table_write && !master_scan && !delete_equality &&
+                    // An earlier cold-cache recipe has no column estimates in its
+                    // key. Never reuse or publish a recipe for a cost-bearing read.
+                    const bool use_costs = !costs.empty() && conf->cbo_enabled();
+                    if (use_costs) {
+                        preparation.configure = [configure = std::move(preparation.configure),
+                                costs = std::move(costs)](execution::PlanningOwnerAccess &access) mutable {
+                            auto configuration = configure(access);
+                            configuration.fixed_costs = std::move(costs);
+                            return configuration;
+                        };
+                    }
+                    if (read_plans && !use_costs && !table_write && !master_scan && !delete_equality &&
                             rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
                             !fallback_sources && fixed_jobs && scope && selectors.empty()) {
                         key = ReadKey::capture(plan, fixed, principal, partitions, *conf);

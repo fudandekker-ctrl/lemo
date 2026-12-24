@@ -27,6 +27,7 @@ public:
     virtual bool contains(const Literal &) const = 0;
     static Ptr create(const std::optional<duckdb::Value> &min, const std::optional<duckdb::Value> &max,
         const duckdb::LogicalType &);
+    static Ptr for_estimation(const ColumnStat &column, const duckdb::LogicalType &type);
     static bool is_intersected(const ValueInterval &, const ValueInterval &);
     static Bounds intersect(const ValueInterval &, const ValueInterval &, const duckdb::LogicalType &);
 };

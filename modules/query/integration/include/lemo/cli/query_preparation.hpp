@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/native_query.hpp"
@@ -66,7 +67,7 @@ struct ScopedQueryCompilerOptions {
     using Observe = std::function<std::function<void()>(const NativeQuery &, const TableCatalog &, const std::string &)>;
     Observe observe = {};
     std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
-        const std::map<std::string, MetadataRead> &, const PlanningCheck &)> observe_stats = {};
+        const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
 };
 class ScopedQueryCompiler final {
 public:

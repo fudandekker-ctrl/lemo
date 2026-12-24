@@ -556,12 +556,12 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
             };
         }
-        decltype(lemo::ScopedQueryCompilerOptions::observe_stats) observe_stats;
-        if (observe_ndv) {
-            require(iceberg_metadata, "NDV observation requires managed metadata");
-            observe_stats = [endpoint = *catalog_endpoint, internal_tables](const auto &plan, const auto &fixed,
-                    const auto &reads, const auto &check) {
-                return lemo::observe_ndv(endpoint, plan, fixed, reads, internal_tables, check);
+        decltype(lemo::ScopedQueryCompilerOptions::lookup_stats) lookup_stats;
+        if (observe_ndv) require(iceberg_metadata, "NDV observation requires managed metadata");
+        if (iceberg_metadata && (observe_ndv || native_optimizer.cbo_enabled)) {
+            lookup_stats = [endpoint = *catalog_endpoint, internal_tables, observe_ndv](const auto &plan,
+                    const auto &fixed, const auto &reads, const auto &check, lemo::FixedCostCatalog *costs) {
+                return lemo::lookup_planning_ndv(endpoint, plan, fixed, reads, internal_tables, check, observe_ndv, costs);
             };
         }
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
@@ -569,7 +569,7 @@ bool run_cluster_cli(int argc,char **argv) {
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, exchange_reuse,
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
-             execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options, std::move(observe), std::move(observe_stats)});
+             execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options, std::move(observe), std::move(lookup_stats)});
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);

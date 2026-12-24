@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/plan/native_query.hpp"
@@ -20,6 +21,7 @@ struct NdvDemand {
     uint32_t field;
     bool key;
     bool collect_files = false;
+    bool join_key = false;
 };
 
 // Only resolved, authorized managed bindings may be supplied. No plan or
@@ -58,8 +60,8 @@ private:
 };
 NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &, std::shared_ptr<NativeReadPlanningApplication>);
 std::string ndv_engine_version();
-std::map<std::string, FileGroupObservation> observe_ndv(
+std::map<std::string, FileGroupObservation> lookup_planning_ndv(
                  const Endpoint &, const NativeQuery &, const TableCatalog &,
                  const std::map<std::string, MetadataRead> &, const std::set<std::string> &internal_tables,
-                 const CancellationContext &);
+                 const CancellationContext &, bool observe, FixedCostCatalog *costs);
 } // namespace lemo

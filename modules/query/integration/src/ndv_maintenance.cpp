@@ -58,7 +58,7 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
     const auto &relations = query.relational->relations;
     for (const auto &block : query.native_blocks) {
         const auto visit = [&](const auto &self, const Expression &expr, bool key,
-                               const NativeQueryBlock &owner) -> void {
+                               const NativeQueryBlock &owner, bool join_key = false) -> void {
             if (!expr) return;
             if (expr->kind == ExpressionKind::Scalar && expr->name == "__lemo_native_outer_ref") {
                 if (expr->children.size() != 1 || expr->integer <= 0 || expr->integer > 64) return;
@@ -91,8 +91,11 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
             })) return;
             const auto [it, inserted] = positions.emplace(
                 Key{bound->second.catalog, snapshot.table_id, snapshot.metadata_uri, expr->column_id}, result.size());
-            if (inserted) result.push_back({bound->second, snapshot, expr->column_id, key});
-            else result[it->second].key |= key;
+            if (inserted) result.push_back({bound->second, snapshot, expr->column_id, key, false, join_key});
+            else {
+                result[it->second].key |= key;
+                result[it->second].join_key |= join_key;
+            }
         };
         // Residual predicates and expressions over keys are ordinary references.
         const auto predicate = [&](const auto &self, const Expression &expr) -> void {
@@ -105,7 +108,11 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
             const bool key = expr->kind == ExpressionKind::Compare && expr->name == "=" && args.size() == 2 &&
                 args[0]->kind == ExpressionKind::Column && args[1]->kind == ExpressionKind::Column &&
                 args[0]->relation_id != args[1]->relation_id;
-            if (key) visit(visit, expr, true, block);
+            if (key) {
+                const bool bigint_pair = args[0]->type == LogicalType{LogicalTypeId::BigInt} &&
+                    args[1]->type == LogicalType{LogicalTypeId::BigInt};
+                for (const auto &arg : args) visit(visit, arg, true, block, bigint_pair);
+            }
         };
         for (const auto &group : block.groups)
             if (group && group->kind == ExpressionKind::Column) visit(visit, group, true, block);
@@ -400,10 +407,10 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
 
-std::map<std::string, FileGroupObservation> observe_ndv(
+std::map<std::string, FileGroupObservation> lookup_planning_ndv(
                  const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
                  const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
-                 const CancellationContext &cancel) {
+                 const CancellationContext &cancel, bool observe, FixedCostCatalog *costs) {
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono;
     const auto start = Clock::now();
@@ -413,6 +420,8 @@ std::map<std::string, FileGroupObservation> observe_ndv(
     struct Batch {
         const MetadataRead *read = nullptr;
         std::vector<uint32_t> fields;
+        std::vector<uint32_t> join_keys;
+        std::vector<std::string> names;
         bool ambiguous = false;
     };
     std::map<Key, Batch> batches;
@@ -422,18 +431,27 @@ std::map<std::string, FileGroupObservation> observe_ndv(
         auto &batch = batches[{read.table.catalog, read.table_id, read.metadata}];
         if (batch.read && batch.read->files != read.files) batch.ambiguous = true;
         batch.read = &read;
+        batch.names.push_back(name);
     }
     const auto demands = ndv_demands(query, fixed, bindings);
     if (demands.empty()) return {};
     std::map<std::string, FileGroupObservation> observations;
-    const auto group_key = observed_group_key(query, fixed, demands);
+    const auto group_key = observe ? observed_group_key(query, fixed, demands) : std::nullopt;
     size_t selected = 0;
-    for (const auto &demand : demands) {
-        if (selected == 64) break;
-        auto &batch = batches.at({demand.table.catalog, demand.snapshot.table_id, demand.snapshot.metadata_uri});
-        batch.fields.push_back(demand.field);
-        ++selected;
-    }
+    // Observation can add fields to a batch but must not displace a cost key.
+    const auto select = [&](bool for_cost) {
+        for (const auto &demand : demands) {
+            if (selected == 64) break;
+            if (bool(costs && demand.join_key) != for_cost) continue;
+            auto &batch = batches.at({demand.table.catalog, demand.snapshot.table_id, demand.snapshot.metadata_uri});
+            batch.fields.push_back(demand.field);
+            if (for_cost) batch.join_keys.push_back(demand.field);
+            ++selected;
+        }
+    };
+    if (costs) select(true);
+    if (observe) select(false);
+    if (!selected) return {};
 
     const auto context = CompilationDiagnosticScope::capture_context();
     const auto version = ndv_engine_version();
@@ -465,6 +483,26 @@ std::map<std::string, FileGroupObservation> observe_ndv(
                 failed_at_budget = Clock::now() >= deadline;
             }
         }
+        if (costs && values && !values->empty() && !batch.join_keys.empty()) {
+            FixedColumnCosts input{{read.table_id, read.revision, read.metadata, read.snapshot},
+                                   *read.selected_file_rows, {}, {}};
+            for (auto field : batch.join_keys) {
+                const auto hit = values->find(field);
+                if (hit == values->end() || !hit->second.estimate) continue;
+                const auto &sample = hit->second;
+                NdvIdentity id{read.table_id, read.metadata, "whole-table", field, {LogicalTypeId::BigInt},
+                               "approx_count_distinct", version};
+                input.columns.emplace(field, FixedColumnCosts::Counts{
+                    {std::move(id), sample.estimate}, sample.rows - sample.non_null});
+            }
+            if (!input.columns.empty()) {
+                input.files = read.files;
+                for (const auto &name : batch.names) {
+                    if (!fixed.at(name).statistics) costs->emplace(name, input);
+                }
+            }
+        }
+        if (!observe) continue;
         if (values && !files.files.empty() && lemo_query_trace_enabled()) {
             // Key by the full location, never by task order or basename.
             for (size_t index = 0; index < files.files.size(); ++index) {
@@ -515,6 +553,7 @@ std::map<std::string, FileGroupObservation> observe_ndv(
             });
         }
     }
+    if (!observe) return observations;
     const auto elapsed = duration_cast<nanoseconds>(Clock::now() - start).count();
     capture_log([&] {
         LogRecord record("master", "planning", "INFO", "ndv_lookup");

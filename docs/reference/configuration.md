@@ -176,7 +176,7 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 
 | 参数 | 默认值 | 范围和行为 |
 |---|---|---|
-| `--master-ndv-observation-enabled` | off | on/off。规划时按本次读取查询已有近似统计并记录日志，不触发采集、不改变计划 |
+| `--master-ndv-observation-enabled` | off | on/off。规划时按本次读取查询已有近似统计并记录日志，不触发采集。独立的 [CBO 连接键估计](optimizer-statistics.md#cbo-join-key-counts) 不依赖此开关 |
 | `--master-auto-ndv-enabled` | off | on/off。关闭时不安装观察回调，不创建采集线程 |
 | `--master-auto-ndv-max-rows` | 1000000 | 1..UINT64_MAX，每个窗口允许扫描的总行数 |
 | `--master-auto-ndv-max-files` | 128 | 1..UINT64_MAX，按文件出现次数累计 |

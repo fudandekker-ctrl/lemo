@@ -40,7 +40,7 @@
 <a id="ndv"></a>
 ## 列不同值数（NDV）专项
 
-**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，N05 已验证受管目录内的持久化。N06 提供默认关闭的后台采集。规划可以只读观测近似统计，尚未参与决策。
+**N01 结论。** 优先验证 DuckDB 原生聚合状态，先覆盖固定输入的单整数列。现有页脚快路径不变。N02 已统一统计校验，N03 已验证本地状态往返，N04 已验证双 Worker 合并，N05 已验证受管目录内的持久化。N06 提供默认关闭的后台采集。规划观测与 [CBO 连接键估计](#cbo-join-key-counts)分别控制。
 
 ### 先确定统计范围
 
@@ -55,7 +55,7 @@
 
 - **精确值**来自当前固定输入。按字段 ID、完整类型和来源证据读取，检查已知行数、可信 NULL 数及精确整数或日期范围。非空行存在时 0 无效，两个端点不同时 1 无效。对已进入 `TableStatistics` 的数据，矛盾的 NDV 退回未知，独立有效的 NULL 数仍可用。若 Parquet 解码时已因页脚矛盾丢弃整列统计（如已知有非空行但 NDV 为 0），此处无法恢复 NULL 数。合并后推导单值需要可信的非空计数和精确端点。
 - **近似值**单独存放在内存中。来源方提供不可变版本和完整输入范围标识，包含切片及重复次数。读取时逐项比对来源、版本、范围、字段 ID、类型、算法和算法版本。缺项、过期或不匹配时返回未知。沿用 Spark 的非空行数约束，接收端拒绝越界值，避免掩盖来源错误。
-- **使用边界**由 `exact()` 和 `for_cost()` 区分。固定扫描和来源日志的列事实只接收通过校验的精确 NDV。[单文件](#ndv-task)与[装箱任务](#ndv-packed)观测单独使用近似值。近似值仅供成本估计，不能证明结果、排除数据或生成硬上界。[合同测试](../../modules/foundation/common/tests/statistics_test.cpp)覆盖身份与失效，N03 用真实估计验证成本接口。N06 已接入后台采集，N07 只在规划阶段观测，尚未用于计划选择。
+- **使用边界**由 `exact()` 和 `for_cost()` 区分。固定扫描和来源日志的列事实只接收通过校验的精确 NDV。[单文件](#ndv-task)与[装箱任务](#ndv-packed)观测单独使用近似值。近似值仅供成本估计，不能证明结果、排除数据或生成硬上界。[合同测试](../../modules/foundation/common/tests/statistics_test.cpp)覆盖身份与失效，N03 用真实估计验证成本接口。N06 已接入后台采集。N07 的分组观测不参与决策，受管连接键的成本估计见[适用条件](#cbo-join-key-counts)。
 
 ### 源码依据与取舍
 
@@ -74,7 +74,7 @@
 | N04 分布式合并 | 已完成（双 Worker） | 双 Worker 验证重叠、重复文件、装箱、切片与重试。只合并范围完整且兼容的已选状态，核对同输入直接估计。范围不明时回退 |
 | N05 持久化与失效 | 已完成（受管目录内部） | SQLite 派生缓存随表头变化失效。覆盖删除、字段演进、冲突、回滚、重启和旧库升级 |
 | N06 自动维护 | [已完成（本地，默认关闭）](#ndv-maintenance) | 明确手动关闭、列优先级、更新触发、资源限额与取消。验证关闭无额外扫描，失败不发布部分结果，不阻塞普通查询 |
-| N07 规划消费 | [单键分组观测已完成，决策待验证](#ndv-single-group) | 已对照六列的统计覆盖率、读取成本、估计与实测分组数。尚未用于计划选择 |
+| N07 规划消费 | [单键分组观测](#ndv-single-group)、[CBO 连接键](#cbo-join-key-counts) | 分组估计仍仅供观测。连接键可用整表缓存，未验证性能收益 |
 | N08 文件级统计 | [采集与复用已完成（本地）](#ndv-files) | 同版本、完整单文件的单键分组观测。任务映射见 [N09](#ndv-task) |
 | N09 单文件任务 | [D06 估计对照已完成（本地）](#ndv-task) | 完整单文件按路径绑定，切片另见 N11，未启用自动选型 |
 | N10 装箱任务 | [D06 多文件并集观测已完成（本地）](#ndv-packed) | 完整文件合并 DuckDB HLL，单独验证小文件合并开关 |
@@ -177,12 +177,25 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 本地 Release `20261222T023856Z-97d481cc` 的 14 个 NDV 用例包含规划期间取消，检查回调退出后由维护方继续持有读取。诊断能观察内部任务，客户端等待、查询状态、读取结果、取消和释放均拒绝内部 ID。[常驻进程用例](../../modules/query/integration/tests/native_distributed_ndv_test.cpp)启动独立 Master 和 Metadata，注册两个本机 Worker。比较默认关闭、开启但零额度、开启且有额度和再次读取。四次前台输出均与 DuckDB 的 16 行结果一致，只有有额度的首次采集发布，后续命中缓存。Master 退出后检查关闭模式的完整日志。测试只读核对 SQLite 中唯一记录的字段 ID、16 行、4 个 NULL 及 DuckDB 直接估计值。直接调度夹具只在各 Map 的首次成功预留时交替使用两个 Worker。Worker 拒绝接纳后，同一 Attempt 可重新选址。重试和常驻 Master 的放置保持原样。单次前台耗时仅供排查，未评估稳定开销、HDFS 归档、多机负载或收益。规划观测见下节。
 
+<a id="cbo-join-key-counts"></a>
+### 受管表 Join 键的成本估计
+
+[Master 的 CBO 开关](../guides/deployment/cluster.md#cbo-controls)允许读取已有的[整表缓存](metadata-service.md#managed-ndv)。仅对已授权、由 Metadata 枚举文件的受管前台读取生效。直接 BIGINT 列间的普通等号连接可使用已缓存的非空 NDV 估计和 NULL 行数。表达式键、NULL 安全等号、单独的分组键和其他类型不产生这类需求。CBO 不触发采集，采集关闭或刚导入的表可能没有缓存。
+
+[批量读取](../../modules/query/integration/src/ndv_maintenance.cpp)与 N07 共用活动读取和预算，同一版本的列合并请求，优先保留连接键。只有观测开启时才输出观测日志或请求分组文件样本。未命中、输入范围不明、服务错误和超时保留原估算，查询取消继续传播。[查询准备](../../modules/query/integration/src/query_preparation.cpp)向本次规划传递缓存命中值，不为带估计的查询复用或保存旧计划模板。
+
+[固定扫描](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)优先采用已有表统计。只有缺少表统计、清单行数可用且表 ID、修订、元数据路径、快照、文件顺序及重数一致时，才按字段 ID、类型、覆盖范围、算法和引擎版本复核计数。NDV 必须为正且不超过非空行数。全 NULL 列不提供这组估计，避免两个零 NDV 进入比值计算。运行时裁剪后不继承整表估计。近似值只进入 Catalyst 的规划统计，不写回 `TableStatistics`，不决定扫描范围、结果或任务输出上界。
+
+Spark 4.0.1 的 [ValueInterval](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/ValueInterval.scala#L47-L67) 把缺少端点的数值区间当作空区间。Lemo 的整表计数不采集端点。[估算时](../../modules/query/catalyst/src/plans/logical/stats_estimation/value_interval.cpp)若 BIGINT 列有正 NDV 和 NULL 计数，两个端点均未知，则等值连接按两侧行数乘积除以较大 NDV 向上取整，连接键不推断端点。等值和 IN 过滤按候选非空值去重后的数量与 NDV 之比估计，最多为 1。全 NULL、单端点缺失和已知区间不相交仍按原规则处理。
+
+依据 Spark 4.0.1 的 [CommandUtils](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/command/CommandUtils.scala#L360-L365)、[V2 列统计映射](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Relation.scala#L235-L272)、[JoinEstimation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/JoinEstimation.scala#L214-L227) 和 [FilterEstimation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/FilterEstimation.scala#L291-L394)，核对了 StatisticsCollectionSuite、JoinEstimationSuite 和 FilterEstimationSuite。沿用本项目的 DuckDB 估计及版本检查，不引入 Spark 的 HLL++ 状态。未运行上游测试。
+
 <a id="ndv-observation"></a>
 ### N07 规划观测
 
-`--master-ndv-observation-enabled` 默认关闭，独立于 N06。关闭时不保留观测读取、不调用统计查询 RPC。开启后，[查询准备](../../modules/query/integration/src/query_preparation.cpp)只在已授权的前台读固定来源后、选择计划之前，借用本次 Metadata 枚举的文件与活动事务。排除写入、仅分析、内部任务、外部表和 Master 自行枚举的清单。无合格字段时不发请求。观察结束后释放临时读取描述，不改变 pin 的所有权。
+`--master-ndv-observation-enabled` 默认关闭，独立于 N06。观测与 CBO 均关闭时不保留观测读取、不调用统计查询 RPC。开启后，[查询准备](../../modules/query/integration/src/query_preparation.cpp)只在已授权的前台读固定来源后、选择计划之前，借用本次 Metadata 枚举的文件与活动事务。排除写入、仅分析、内部任务、外部表和 Master 自行枚举的清单。无合格字段时不发请求。观察结束后释放临时读取描述，不改变 pin 的所有权。
 
-参考 Spark 4.0.1 [CatalogStatistics.toPlanStats](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/interface.scala#L766) 的按需列映射与缺失回退，以及 [StatisticsCollectionSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/StatisticsCollectionSuite.scala#L732) 的分区裁剪和写入后失效用例。Lemo 沿用字段 ID 和固定版本，只有整表输入证据适用。近似值只供观测，不写入精确统计，不外推到 Filter、局部聚合、Shuffle 或 Join。未运行上游测试。
+参考 Spark 4.0.1 [CatalogStatistics.toPlanStats](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/interface.scala#L766) 的按需列映射与缺失回退，以及 [StatisticsCollectionSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/StatisticsCollectionSuite.scala#L732) 的分区裁剪和写入后失效用例。Lemo 沿用字段 ID 和固定版本，只有整表输入证据适用。单独开启观测不影响计划选择。[CBO 读取](#cbo-join-key-counts)独立于该开关。未运行上游测试。
 
 [观测器](../../modules/query/integration/src/ndv_maintenance.cpp)沿用 N06 的直接 BIGINT 列需求和优先级。每次查询最多选择 64 列，同一版本一次[批量查询](metadata-service.md#managed-ndv)。不同别名文件范围冲突时跳过。所有批次共用 100 ms 的 RPC 预算，发送前按剩余时间设置超时。它不限制本地编码和日志开销。失败或超时沿原计划继续，前台取消仍生效。
 

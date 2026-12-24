@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include <duckdb/main/database.hpp>
 #include <unistd.h>
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
@@ -16,6 +17,8 @@
 #include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -361,15 +364,122 @@ void real_catalog_and_lifetimes() {
     observer_root.reset();host.collect();host.close();
     temporary.success = true;
 }
-c::PlanningBorrow<const c::DataSourceScanRelation> statistics_scan(TableDefinition actual,Count splits={}) {
+c::PlanningBorrow<const c::DataSourceScanRelation> statistics_scan(TableDefinition actual, Count splits = {}, FixedCostCatalog costs = {}) {
     auto access=c::CurrentAccess::get();if(!splits)splits=make<Counter>();
     auto relation=descriptor(actual);
-    auto provider=make_native_fixed_read_builder(access,{{"orders",actual}},fixed_split(access,splits));
+    auto provider = make_native_fixed_read_builder(access, {{"orders", actual}}, fixed_split(access, splits),
+        false, {}, std::move(costs));
     auto table=make<NativeQueryTable>(relation,provider);
     auto scan=table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
     auto logical=c::DataSourceRelation::create(access,table);
     return make<c::DataSourceScanRelation>(logical,scan,logical->output());
 }
+FixedColumnCosts key_costs(const TableDefinition &source) {
+    FixedColumnCosts costs{*source.snapshot, *source.selected_file_rows, {}, {}};
+    for (const auto &path : source.files) costs.files.push_back(path.string());
+    const auto &key = source.schema.front();
+    NdvIdentity id{costs.snapshot.table_id, costs.snapshot.metadata_uri, "whole-table",
+                   key.id, {LogicalTypeId::BigInt}, "approx_count_distinct", duckdb::DuckDB::LibraryVersion()};
+    costs.columns.emplace(key.id, FixedColumnCosts::Counts{{id, 9}, 4});
+    return costs;
+}
+
+TEST(FixedScan, BindWholeTableCostsOnlyToMatchingInputs) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.schema.front().nullable = true;
+        table.selected_file_rows = 16;
+        const auto costs = key_costs(table);
+        c::StatisticsOptions options;
+        options.cbo_enabled = true;
+        const auto scan = statistics_scan(table, {}, {{"orders", costs}});
+        const auto stats = scan->stats(options);
+        const auto attr = scan->output().front();
+        const auto counts = stats.attribute_stats.get(*attr);
+        ASSERT_TRUE(counts);
+        EXPECT_EQ(counts->distinct_count, c::BigInt(9));
+        EXPECT_EQ(counts->null_count, c::BigInt(4));
+        EXPECT_FALSE(counts->min);
+        EXPECT_FALSE(counts->max);
+        const auto unknown = [&](FixedColumnCosts changed) {
+            const auto result = statistics_scan(table, {}, {{"orders", changed}})->stats(options);
+            EXPECT_EQ(result.row_count, c::BigInt(16));
+            EXPECT_EQ(result.attribute_stats.size(), 0u);
+        };
+        auto other = costs;
+        ++other.snapshot.catalog_revision;
+        unknown(other);
+        other = costs;
+        other.files.push_back(other.files.front());
+        unknown(other);
+        other = costs;
+        other.columns.at(23).ndv.identity.version += "-stale";
+        unknown(other);
+        other = costs;
+        other.columns.at(23).ndv.value = 13;
+        unknown(other);
+        other.columns.at(23).ndv.value = 0;
+        other.columns.at(23).nulls = 16;
+        unknown(other);
+        table.statistics = TableStatistics{16, 0};
+        auto &column = table.statistics->columns[23];
+        column.type = {LogicalTypeId::BigInt};
+        column.distinct_count = 5;
+        column.null_count = 3;
+        column.ndv_evidence = column.null_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+        const auto exact = statistics_scan(table, {}, {{"orders", costs}});
+        const auto exact_stats = exact->stats(options);
+        const auto facts = exact_stats.attribute_stats.get(*exact->output().front());
+        ASSERT_TRUE(facts);
+        EXPECT_EQ(facts->distinct_count, c::BigInt(5));
+        EXPECT_EQ(facts->null_count, c::BigInt(3));
+    });
+}
+
+TEST(FixedScan, EstimateJoinAndFiltersWithCountsButNoRange) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.schema.front().nullable = true;
+        table.selected_file_rows = 16;
+        FixedCostCatalog costs{{"orders", key_costs(table)}};
+        const auto left = statistics_scan(table, {}, costs);
+        const auto right = statistics_scan(table, {}, costs);
+        const auto key = left->output().front();
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+        c::StatisticsOptions options;
+        options.cbo_enabled = true;
+        const auto estimate_join = [&](const c::LogicalPlan::Ptr &other) {
+            auto condition = compiler.bind_equality(make<c::EqualTo>(key, other->output().front()));
+            return make<c::Join>(left, other, make<c::Inner>(), condition, c::JoinHint::NONE)->stats(options);
+        };
+        const auto joined = estimate_join(right);
+        EXPECT_EQ(joined.row_count, c::BigInt(29)); // ceil(16 * 16 / 9)
+        const auto counts = joined.attribute_stats.get(*key);
+        ASSERT_TRUE(counts);
+        EXPECT_EQ(counts->distinct_count, c::BigInt(9));
+        EXPECT_EQ(counts->null_count, c::BigInt(0));
+        EXPECT_FALSE(counts->min);
+        EXPECT_FALSE(counts->max);
+
+        const auto one = make<c::Literal>(duckdb::Value::BIGINT(1));
+        const auto two = make<c::Literal>(duckdb::Value::BIGINT(2));
+        const auto equal = compiler.bind_equality(make<c::EqualTo>(key, one));
+        EXPECT_EQ(make<c::Filter>(equal, left)->stats(options).row_count, c::BigInt(2));
+        const auto in = compiler.bind_in(make<c::In>(key, c::Expression::Children{one, two, one}));
+        EXPECT_EQ(make<c::Filter>(in, left)->stats(options).row_count, c::BigInt(4));
+        const auto other_key = right->output().front();
+        const auto match = compiler.bind_equality(make<c::EqualTo>(other_key, two));
+        EXPECT_EQ(estimate_join(make<c::Filter>(match, right)).row_count, c::BigInt(4));
+        EXPECT_EQ(estimate_join(make<c::Filter>(make<c::IsNull>(other_key), right)).row_count, c::BigInt(0));
+    });
+}
+
 void fixed_statistics_and_cbo() {
     auto access=c::CurrentAccess::get();
     auto actual = synthetic_table();
@@ -575,7 +685,8 @@ void fixed_runtime_pruning(LogicalTypeId key_kind) {
     NativeFixedPartitionCatalog values{{"orders", {field->id, *actual.snapshot,
         {{"file:///fixed/one.parquet", 1}, {"file:///fixed/two.parquet", 2}}}}};
     auto split = fixed_split(access, make<Counter>());
-    auto build = make_native_fixed_read_builder(access, {{"orders", actual}}, split, true, values);
+    auto build = make_native_fixed_read_builder(access, {{"orders", actual}}, split, true, values,
+        {{"orders", key_costs(actual)}});
     auto scan = cast<const c::SupportsRuntimeV2Filtering>(build(relation, c::CaseInsensitiveStringMap())->build());
     auto other = cast<const c::SupportsRuntimeV2Filtering>(build(relation, c::CaseInsensitiveStringMap())->build());
     check(scan && other, "fixed scans must expose runtime filtering");
@@ -592,7 +703,8 @@ void fixed_runtime_pruning(LogicalTypeId key_kind) {
     auto predicate = make<c::connector::filter::PredicateValue>("IN", c::connector::Expression::Children{refs[0], key});
     scan->filter({predicate});
     const auto *report = dynamic_cast<const c::SupportsReportStatistics *>(&*scan);
-    check(report && !report->estimate_statistics().num_rows && !report->estimate_statistics().size_in_bytes,
+    check(report && !report->estimate_statistics().num_rows && !report->estimate_statistics().size_in_bytes &&
+        report->estimate_statistics().column_stats.empty(),
         "runtime filtering cannot retain statistics for excluded files");
     const auto locations = [](const auto &partitions) {
         std::vector<std::string> result;

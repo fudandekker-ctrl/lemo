@@ -120,11 +120,12 @@ private:
         for (size_t index = 0; index < keys.size() && card != 0; ++index) {
             const auto &left = keys[index].first; const auto &right = keys[index].second;
             const auto ls = left_.attribute_stats.get(*left).value(), rs = right_.attribute_stats.get(*right).value();
-            const auto li = ValueInterval::create(ls.min, ls.max, left->data_type());
-            const auto ri = ValueInterval::create(rs.min, rs.max, right->data_type());
+            const auto li = ValueInterval::for_estimation(ls, left->data_type());
+            const auto ri = ValueInterval::for_estimation(rs, right->data_type());
             if (!ValueInterval::is_intersected(*li, *ri)) { card = 0; continue; }
             const auto bounds = ValueInterval::intersect(*li, *ri, left->data_type());
-            auto estimate = ls.histogram && rs.histogram ? by_histogram(left, right, bounds) : by_ndv(left, right, bounds);
+            auto estimate = ls.histogram && rs.histogram && bounds.first && bounds.second ?
+                by_histogram(left, right, bounds) : by_ndv(left, right, bounds);
             auto left_stat = estimate.second, right_stat = estimate.second;
             left_stat.histogram = ls.histogram; right_stat.histogram = rs.histogram;
             updated.insert_or_assign(left, std::move(left_stat));

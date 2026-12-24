@@ -1759,7 +1759,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 }
                 auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
                     configuration.split && configuration.session.preparations.exchange_reuse,
-                    std::move(configuration.fixed_partition_values));
+                    std::move(configuration.fixed_partition_values), std::move(configuration.fixed_costs));
                 c::LogicalPlan::Ptr logical;
                 if (!try_restore) logical = build_catalyst_query(connection, planning_query, std::move(builder));
                 check_cancelled();

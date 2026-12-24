@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/cli/native_read_contracts.hpp"
 #include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/execution/planning_heap.hpp"
@@ -79,6 +80,7 @@ struct NativeReadPlanningConfiguration {
     // read. The optional value is its cache display name, which may be empty.
     std::optional<std::string> register_disk_cache;
     NativeFixedPartitionCatalog fixed_partition_values;
+    FixedCostCatalog fixed_costs = {};
 };
 class NativeReadPlanningApplication final {
 public:

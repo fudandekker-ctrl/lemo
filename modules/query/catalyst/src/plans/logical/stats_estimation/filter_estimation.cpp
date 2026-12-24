@@ -167,7 +167,7 @@ private:
     Probability equal(const AttributePtr &attribute, const Literal &literal, bool update) {
         if (!columns_.contains(*attribute)) return {};
         const auto column = columns_.at(*attribute);
-        const auto interval = ValueInterval::create(column.min, column.max, attribute->data_type());
+        const auto interval = ValueInterval::for_estimation(column, attribute->data_type());
         if (!interval->contains(literal)) return 0.0;
         if (update) {
             auto next = column;
@@ -175,7 +175,8 @@ private:
             if (!string_type(attribute->data_type())) next.min = next.max = literal.value();
             columns_.update(attribute, std::move(next));
         }
-        if (!column.histogram) return column.distinct_count ? Probability(1.0 / column.distinct_count->convert_to<double>()) : Probability{};
+        if (!column.histogram || !column.has_min_max_stats())
+            return column.distinct_count ? Probability(1.0 / column.distinct_count->convert_to<double>()) : Probability{};
         return histogram_equality(literal, column);
     }
     Probability in_set(const AttributePtr &attribute, const LiteralValueSet &values, bool update) {
@@ -184,8 +185,8 @@ private:
         const auto ndv = *column.distinct_count;
         BigInt next_ndv = ndv;
         if (numeric_type(attribute->data_type())) {
-            if (ndv.convert_to<double>() == 0 || !column.min || !column.max) return 0.0;
-            const auto interval = ValueInterval::create(column.min, column.max, attribute->data_type());
+            if (ndv == 0) return 0.0;
+            const auto interval = ValueInterval::for_estimation(column, attribute->data_type());
             std::vector<const duckdb::Value *> valid;
             for (const auto &value : values) {
                 if (value.IsNull()) continue;

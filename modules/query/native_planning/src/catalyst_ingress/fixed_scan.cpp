@@ -6,6 +6,7 @@
 #include "../shared/fixed_source.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <duckdb/common/types/date.hpp>
+#include <duckdb/main/database.hpp>
 #include <duckdb/common/types/row/tuple_data_layout.hpp>
 #include <algorithm>
 #include <cmath>
@@ -71,6 +72,40 @@ private:
     Fields fields_;
 };
 namespace {
+// Match the complete enumerated input. A subset with the same row count
+// (e.g. after dropping an empty file) must not inherit whole-table costs.
+static bool matches_cost_input(const TableDefinition &source, const FixedColumnCosts &costs) {
+    const auto &s = *source.snapshot;
+    const auto &p = costs.snapshot;
+    if (s.table_id != p.table_id || s.catalog_revision != p.catalog_revision ||
+        s.snapshot_id != p.snapshot_id || s.metadata_uri != p.metadata_uri ||
+        source.selected_file_rows != costs.rows || costs.files.empty()) return false;
+    if (source.files.empty()) return source.object_uris == costs.files;
+    return source.object_uris.empty() && source.files.size() == costs.files.size() &&
+        std::equal(source.files.begin(), source.files.end(), costs.files.begin(),
+            [](const auto &path, const auto &location) { return path.native() == location; });
+}
+
+static void add_column_costs(c::ScanStatistics &result, const NativeFixedInput &input) {
+    const auto *costs = input.catalog_value().costs(input.table_name());
+    const auto &source = input.definition();
+    if (!costs || !matches_cost_input(source, *costs)) return;
+    for (const auto &field : source.schema) {
+        const auto it = costs->columns.find(field.id);
+        if (it == costs->columns.end() || field.type != LogicalType{LogicalTypeId::BigInt}) continue;
+        const auto &sample = it->second;
+        const NdvIdentity expected{source.snapshot->table_id, source.snapshot->metadata_uri, "whole-table",
+            field.id, field.type, "approx_count_distinct", duckdb::DuckDB::LibraryVersion()};
+        const auto ndv = Ndv::estimate(sample.ndv, expected, costs->rows, sample.nulls).for_cost();
+        // Two zero NDVs cannot supply the denominator for join estimation.
+        if (!ndv || !*ndv) continue;
+        c::ScanColumnStatistics report;
+        report.distinct_count = static_cast<int64_t>(*ndv);
+        report.null_count = static_cast<int64_t>(sample.nulls);
+        result.column_stats.emplace(std::vector<std::string>{field.name}, std::move(report));
+    }
+}
+
 class NativeFixedScan final : public c::SupportsRuntimeV2Filtering, public c::SupportsReportStatistics {
     using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, cppgc::Member<const c::Batch>, SplitStored,
         c::QualifiedNative<NativeFixedPartitionCatalog>>;
@@ -176,6 +211,7 @@ public:
             }
             if (rows <= uint64_t(INT64_MAX) / width)
                 result.size_in_bytes = static_cast<int64_t>(rows * width);
+            add_column_costs(result, *input());
             return result;
         }
         result.num_rows = runtime_filter_cost_row_count();
@@ -399,14 +435,15 @@ Input validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relat
     return input;
 }
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed,
-        NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partition_values) {
+        NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partition_values,
+        FixedCostCatalog costs) {
     if (!split) throw std::invalid_argument("native fixed source requires a split provider");
     using Cache = execution::PlanningBorrow<const FixedScanBuilders>;
     using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider, Cache, c::QualifiedNative<NativeFixedPartitionCatalog>>;
     const auto cache = share_fixed_scans && partition_values.empty() ?
         Cache(c::NodeFactory<FixedScanBuilders>::make(access)) : Cache{};
     return NativeQueryTable::ReadBuilder::make(access,
-        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed))), std::move(split), cache,
+        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed), std::move(costs))), std::move(split), cache,
             c::qualify_native(std::move(partition_values))),
         +[](Access &access, const Captures &captures, const BoundRelation &relation,
                 const c::CaseInsensitiveStringMap &) -> execution::PlanningBorrow<const c::ScanBuilder> {
