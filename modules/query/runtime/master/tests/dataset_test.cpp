@@ -742,7 +742,8 @@ ExecutionPlan zero_map_probe_with_broadcast() {
     }
     duckdb::DuckDB db(nullptr);
     duckdb::Connection owner(db);
-    const std::vector<NativeTaskSource> sources{{1, "probe", raw_schema()}, {2, "build", raw_schema()}};
+    const auto storage_schema = scalar_storage_schema(raw_schema());
+    const std::vector<NativeTaskSource> sources{{1, "probe", storage_schema}, {2, "build", storage_schema}};
     for (const auto &source : sources) register_native_fragment_source(owner, native_source_definition(source));
     auto statements = owner.ExtractStatements("SELECT a.user_id, a.amount FROM lemo_fragment_input_1() a "
                                               "JOIN lemo_fragment_input_2() b ON a.user_id=b.user_id");

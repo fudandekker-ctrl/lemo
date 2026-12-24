@@ -179,7 +179,8 @@ struct Fixture {
             std::swap(tasks.at(0).id, tasks.at(1).id);
         }
         if(zero_result) {plan.stages.erase(plan.stages.begin());plan.stages.front().tasks.clear();}
-        if(table_write)plan.stages.back().table_output=TableOutput{plan.result_port,stage_output_schema(plan.stages.back(),plan.result_port)};
+        if (table_write) plan.stages.back().table_output = TableOutput{plan.result_port,
+            logical_scalar_schema(stage_output_schema(plan.stages.back(), plan.result_port))};
         snapshot = make_plan_snapshot(plan, "native-job");
         outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), directory.path);
         auto context = std::make_shared<Context>();
@@ -825,7 +826,8 @@ void partitioned_saved_plan_contract(bool counted, bool stored = false) {
     auto plan = counted ? test::native_join_tasks({"a", "b"}, {"c"}) :
         test::native_shuffle_tasks({"a", "b"}, 2);
     auto &stage = plan.stages.back();
-    stage.table_output = TableOutput{plan.result_port, stage_output_schema(stage, plan.result_port),
+    const auto storage_schema = stage_output_schema(stage, plan.result_port);
+    stage.table_output = TableOutput{plan.result_port, logical_scalar_schema(storage_schema),
         "/warehouse/table/data/partition-plan"};
     auto &output = *stage.table_output;
     const auto &first = output.schema.at(0);
@@ -838,7 +840,7 @@ void partitioned_saved_plan_contract(bool counted, bool stored = false) {
         output.partition_spec->additional_fields.push_back({third.id, 1002, third.name, "identity"});
     }
 
-    if (stored) output.storage_schema=output.schema;
+    if (stored) output.storage_schema = storage_schema;
     const auto wire = encode_plan(plan, "partition-plan");
     const auto restored = make_plan_snapshot(decode_plan(wire, "partition-plan"), "partition-plan");
     const auto &saved_stage = restored->plan().stages.back();
