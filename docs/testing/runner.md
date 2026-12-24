@@ -543,6 +543,10 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`，默认 `off`。观测报告分别记录 `cbo` 和 `cbo_join_reorder`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
 
+比较列统计预热时，设置 `LEMO_TPCDS_NDV_WARMUP=control` 或 `collect`。默认 `off` 保持原流程。两组在导入后分别对每张表发起一次仅投影 BIGINT 列的单行读取，检查首次统计查询均未命中。`collect` 使用真实后台任务，按表 ID 和字段 ID 等待整表 NDV 全部发布，未完成则失败。准备期关闭文件整理，两个单槽 Worker 预留 50% 维护额度，使用 1 秒计费窗口和 100 毫秒重试间隔，行数和文件数上限不变。两组保留 Metadata 和 PG，重新启动关闭采集的 Master 与双 Worker。测量前通过 `cluster-members` 核实两个新 Worker 的端点均匹配、状态为 `alive`、各有一个槽位且无预留或占用。就绪等待记在 `measurement_ready`，不计入 SQL 请求。若未在 60 秒内就绪，夹具报错并停止测量。
+
+在同一份数据、同一构建上固定 AQE、CBO 和连接重排为 `on`，设置 `LEMO_TPCDS_REQUIRE_MATCH=1`。准备证据在 `observation/report.json` 的 `ndv_warmup` 与 `coordinator-warmup.log`。追踪轮用 `request_id` 关联实际执行的 `cbo_join_reorder`，单独核对 EXPLAIN。另用关闭追踪的平衡顺序比较 `request_seconds`。它从 PG 客户端发出 SQL 计至读完响应，不含投影预热、参考查询、单独编译、EXPLAIN 和结果比对。该对照包含统计读取及计划复用策略变化，不隔离系统页缓存。
+
 默认模式仅检查观测是否完成。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，全部所选 SQL 完成观测后逐条要求编译、执行和 DuckDB 参考查询成功，先核对返回列数（包括空结果）及每行宽度。有顶层 ORDER BY 时按序比较，其余按保留重复次数的行袋比较。任一失败、缺失或不一致均使测试失败，仍保留逐条报告。例如用 `LEMO_TPCDS_QUERY_IDS=24,70` 分别配合 `LEMO_TPCDS_AQE=on` 和 `off` 检查 Range 采样后的 Stage 复用及广播边界下的嵌套 Join。
 
 本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。

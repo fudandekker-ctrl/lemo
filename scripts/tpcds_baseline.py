@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -151,6 +152,72 @@ def prepare(directory, scale, queries_directory=None):
     (directory / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
+def wait_for_measurement_workers(run, binary, endpoint, workers):
+    # Worker startup prints its address before the Master can dispatch to it.
+    start = time.monotonic()
+    deadline = start + DEFAULT_TIMEOUT_SECONDS
+    members = []
+    while time.monotonic() < deadline:
+        lines = run([binary, 'cluster-members', endpoint]).splitlines()
+        members = [shlex.split(line) for line in lines[1:]]
+        if (time.monotonic() < deadline and len(members) == len(workers)
+                and {m[3] for m in members} == set(workers)
+                and all(m[4:6] == ['alive', '1'] and m[8:10] == ['0', '0'] for m in members)):
+            return {'seconds': time.monotonic() - start, 'ready_unix_ns': time.time_ns(),
+                    'workers': [{'endpoint': m[3], 'registration': m[2], 'slots': int(m[5]),
+                                 'threads': int(m[6]), 'memory_bytes': int(m[7])} for m in members]}
+        time.sleep(.1)
+    raise TimeoutError(f'Measurement workers did not become idle: {workers}, last members={members}')
+
+
+def prepare_ndv(tables, query, log, collect, timeout, progress):
+    """Drive production column demand and check publication before measuring."""
+    seen = set()
+    with log.open() as events:
+        for table in tables:
+            fields = {i: field['name'] for i, field in enumerate(table['fields'], 1)
+                      if field['type'] == 'BIGINT'}
+            if not fields:
+                continue
+            # initialize_parquet_table assigns field IDs in manifest order.
+            name = table['name']
+            projection = ', '.join(map(identifier, fields.values()))
+            rows = query(f'SELECT {projection} FROM business.{identifier(name)} LIMIT 1')
+            if len(rows) != 1 or len(rows[0]) != len(fields):
+                raise RuntimeError(f'NDV warmup projection failed for {name}')
+            missing, published = set(), set()
+            table_id = None
+            deadline = time.monotonic() + timeout
+            while missing != fields.keys() or (collect and published != fields.keys()):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'NDV warmup {name}: missing={missing}, published={published}')
+                offset = events.tell()
+                line = events.readline()
+                if not line.endswith('\n'):
+                    events.seek(offset)
+                    time.sleep(.05)
+                    continue
+                if '"ndv_observation"' not in line and '"ndv_decision"' not in line:
+                    continue
+                entry = json.loads(line)
+                field = int(entry['field_id'])
+                table_id = table_id or entry['table_id']
+                if table_id != entry['table_id'] or table_id in seen or field not in fields:
+                    raise RuntimeError(f'Unexpected NDV identity for {name}: {entry}')
+                if entry['event'] == 'ndv_observation' and entry['reason'] == 'missing':
+                    missing.add(field)
+                elif collect and entry['event'] == 'ndv_decision' and entry['scope'] == 'table':
+                    if entry['message'] == 'published':
+                        published.add(field)
+                    elif entry['message'] not in ('window_exhausted', 'no_maintenance_slot'):
+                        raise RuntimeError(f'NDV collection failed for {name}: {entry}')
+                else:
+                    raise RuntimeError(f'Unexpected NDV warmup event for {name}: {entry}')
+            seen.add(table_id)
+            progress.append({'table': name, 'table_id': table_id, 'missing': sorted(missing),
+                             'published': sorted(published)})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
@@ -166,6 +233,8 @@ def main():
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--cbo', choices=('on', 'off'), default='off')
     parser.add_argument('--cbo-join-reorder', choices=('on', 'off'), default='off')
+    parser.add_argument('--ndv-warmup', choices=('off', 'control', 'collect'), default='off',
+                        help='read all BIGINT fields before measurement, with or without automatic NDV')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
     parser.add_argument('--telemetry', action='store_true', help='enable RPC boundary tracing in process logs and retain Worker transport counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, default=DEFAULT_TIMEOUT_SECONDS * 1000,
@@ -213,6 +282,9 @@ def main():
     report['aqe'] = args.aqe
     report['cbo'] = args.cbo
     report['cbo_join_reorder'] = args.cbo_join_reorder
+    warmup = args.ndv_warmup != 'off'
+    if warmup:
+        report['ndv_warmup'] = {'mode': args.ndv_warmup, 'tables': []}
     report['telemetry'] = args.telemetry
     report['native_optimizer_rules'] = args.native_optimizer_rule
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
@@ -254,20 +326,41 @@ def main():
             raise RuntimeError(str(errors))
         return rows
 
-    save()
-    try:
-        warehouse=output/'metastore';warehouse.mkdir()
-        catalog=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
-        command = [binary, 'master', '127.0.0.1:0', output / 'master',
+    def stop(processes):
+        for process in reversed(processes):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill(); process.wait(timeout=5)
+
+    def start_cluster(preparing):
+        suffix = '-warmup' if preparing else ''
+        command = [binary, 'master', '127.0.0.1:0', output / ('master' + suffix),
                    '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe,
                    '--query-cbo-enabled', args.cbo, '--query-cbo-join-reorder-enabled', args.cbo_join_reorder,
                    '--master-metadata-endpoint',catalog,'--master-managed-namespace','business=local.baseline']
         for rule in args.native_optimizer_rule:
             command += ['--query-optimizer-rule', rule]
         command += ['--task-execution-timeout-ms', str(args.coordinator_timeout_ms), '--task-admission-timeout-ms', str(args.coordinator_timeout_ms)]
-        endpoint = start(command, 'coordinator')
-        workers = [start([binary, 'worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
-                         f'worker-{i}') for i in range(2)]
+        if preparing:
+            # Two single-slot workers need one maintenance slot during setup.
+            command += ['--master-auto-rewrite-enabled', 'off', '--master-auto-rewrite-resource-percent', '50',
+                        '--master-ndv-observation-enabled', 'on', '--master-auto-ndv-window-ms', '1000',
+                        '--master-auto-ndv-retry-delay-ms', '100',
+                        '--master-auto-ndv-enabled', 'on' if args.ndv_warmup == 'collect' else 'off']
+        endpoint = start(command, 'coordinator' + suffix)
+        workers = [start([binary, 'worker', endpoint, '127.0.0.1:0', output / f'worker-{i}{suffix}'],
+                         f'worker-{i}{suffix}') for i in range(2)]
+        return endpoint, workers
+
+    save()
+    try:
+        warehouse=output/'metastore';warehouse.mkdir()
+        catalog=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
+        cluster_begin = len(children)
+        endpoint, workers = start_cluster(warmup)
         from managed_table_fixture import initialize_parquet_table
         run([binary,'metadata-namespace',catalog,'create','local','baseline','baseline-namespace'])
         for table in manifest['tables']:
@@ -299,6 +392,18 @@ def main():
                 ddl = mapping[0][0]
             query(ddl); ddls.append(ddl + ';')
         (output / 'mapping.sql').write_text('\n'.join(ddls) + '\n')
+        if warmup:
+            begin = time.monotonic()
+            prepare_ndv(manifest['tables'], query, output / 'coordinator-warmup.log',
+                        args.ndv_warmup == 'collect', args.timeout, report['ndv_warmup']['tables'])
+            report['ndv_warmup']['seconds'] = time.monotonic() - begin
+            # Keep only Metadata and PG. No competing maintenance, plan reuse
+            # or worker-side state from the projection queries in either arm.
+            stop(children[cluster_begin:])
+            endpoint, workers = start_cluster(False)
+            query('SET lemo.frontend_pg_master_endpoint = ' + literal(endpoint))
+            report['measurement_ready'] = wait_for_measurement_workers(run, binary, endpoint, workers)
+            save()
         if args.telemetry:
             query('SET trace = on')
         for number in (args.query or range(1, 100)):
@@ -335,6 +440,8 @@ def main():
                 if args.telemetry:
                     row['request_begin_unix_ns'] = request_epoch_ns
                     row['request_end_unix_ns'] = request_epoch_ns + round(row['request_seconds'] * 1e9)
+                    if warmup and not errors:
+                        row['request_id'] = query('SHOW lemo.session_last_query_id')[0][0]
                 if args.telemetry:
                     row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
                 row['execution'] = 'failed' if errors else 'succeeded'; row['errors'] = errors
@@ -401,13 +508,7 @@ def main():
                 pass
         if started:
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
-        for process in reversed(children):
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill(); process.wait(timeout=5)
+        stop(children)
         for log in logs:
             log.close()
         sockets.rmdir()

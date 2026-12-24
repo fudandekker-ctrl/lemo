@@ -329,7 +329,8 @@ def main():
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
                         '--scale', '0.01', '--aqe', tpcds_aqe]
         for setting, option in (('LEMO_TPCDS_CBO', '--cbo'),
-                                ('LEMO_TPCDS_CBO_JOIN_REORDER', '--cbo-join-reorder')):
+                                ('LEMO_TPCDS_CBO_JOIN_REORDER', '--cbo-join-reorder'),
+                                ('LEMO_TPCDS_NDV_WARMUP', '--ndv-warmup')):
             if setting in os.environ:
                 command += [option, os.environ[setting]]
         if os.environ.get('LEMO_TPCDS_QUERIES'):
