@@ -1,20 +1,17 @@
 #pragma once
 #include "lemo/plan/plan.hpp"
-#include <set>
+#include <map>
 
 namespace lemo::detail {
-using StageTaskBases = std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<const StageTaskBase>>;
-
 // The candidate snapshot has already checked exact fragment and table-action
 // reuse. Every Task still needs its own binding and Worker capability check.
 template <class Lookup, class Supports>
-bool admit_adaptive_stage(const PlanStage &stage, const std::string &query, StageTaskBases &bases,
+bool admit_adaptive_stage(const PlanStage &stage, const std::string &query,
                           Lookup &&lookup, Supports &&supports) {
-    std::set<uint32_t> admitted_variants;
+    std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
     for (const auto &task : stage.tasks) {
-        auto &base = bases[{stage.id, task.native_variant}];
-        if (admitted_variants.insert(task.native_variant).second)
-            base = lookup(stage.id, task.native_variant);
+        auto &base = bases[task.native_variant];
+        if (!base) base = lookup(stage.id, task.native_variant);
         const auto spec = base->bind(task, {query, stage.id, task.id, 0}, "/network/output");
         if (!supports(spec)) return false;
     }

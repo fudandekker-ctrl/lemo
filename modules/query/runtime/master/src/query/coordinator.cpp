@@ -501,7 +501,6 @@ struct NetworkCoordinator::Impl {
         };
         std::set<uint32_t> versioned_scan_producers;
         auto broadcast_budget=std::make_shared<master_detail::BroadcastDescriptionBudget>();
-        detail::StageTaskBases task_bases;
         const auto compatible_partition_revision=[&](uint32_t stage_id,const PartitionScanInput &scan)->bool {
             if(active_plan==preparation_plan)return true;
             if(!scan.domain || scan.domain->blocks.empty())return false;
@@ -549,14 +548,6 @@ struct NetworkCoordinator::Impl {
             });
         };
         auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
-            std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
-            std::map<uint32_t, const PlanTask *> tasks;
-            for (const auto &task : planned.tasks) {
-                auto &base = task_bases[{planned.id, task.native_variant}];
-                if (!base) base = active_plan->task_base(planned.id,task.native_variant);
-                bases.emplace(task.native_variant, base);
-                tasks.emplace(task.id, &task);
-            }
             auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
             std::vector<std::pair<uint32_t,std::set<std::string>>> partition_files;
             if (preparation) {
@@ -574,10 +565,16 @@ struct NetworkCoordinator::Impl {
             auto selected_inputs = std::make_shared<const OutputTracker::InputSnapshot>(outputs->inputs(planned.id));
             shuffle_metadata.track(*selected_inputs);
             std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
-            PlanShuffleDomains domains(active_plan->plan());
-            for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle && input.shuffle->map_begin != input.shuffle->map_end) {
+            std::optional<PlanShuffleDomains> domains;
+            bool has_shuffle = false;
+            for (const auto &task : planned.tasks) for (const auto &input : task.inputs) {
+                if (!input.shuffle) continue;
+                // Empty reads still exclude broadcast reuse, but need no metadata view.
+                has_shuffle = true;
+                if (input.shuffle->map_begin == input.shuffle->map_end) continue;
                 check(options.shuffle_metadata_endpoint.port,"shared Shuffle metadata endpoint unavailable");
-                const auto &domain = domains.check(input);
+                if (!domains) domains.emplace(active_plan->plan(), true);
+                const auto &domain = domains->check(input);
                 const auto key = std::make_pair(domain.stage,domain.port);
                 if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,*selected_inputs));
             }
@@ -587,20 +584,26 @@ struct NetworkCoordinator::Impl {
             if (!selected_inputs->empty())
                 read_hold = std::make_shared<const std::pair<decltype(selected_inputs),decltype(shared_views)>>(
                     selected_inputs,shared_views);
-            return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), read_hold,
+            // Deferred dispatch must resolve both the binding and its computation
+            // from the same revision, even after a later graph installation.
+            return [snapshot = active_plan, stage_id = planned.id, shared_views = std::move(shared_views), read_hold,
                     tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     cache_generations = cache_read_generations,
-                    partition_files = std::move(partition_files), tasks = std::move(tasks), master_session = scheduling.master_session,
+                    partition_files = std::move(partition_files), master_session = scheduling.master_session,
                     common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,selected_inputs),
                     cancellation=result_cancellation.token(),
-                    reuse=!std::any_of(planned.tasks.begin(),planned.tasks.end(),[](const auto &task) { return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); }); }) && options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
+                    reuse = !has_shuffle && options.broadcast_metadata_reuse && options.task_definition_reuse]
+                    (const TaskIdentity &identity) {
                 const auto check_active=[&] { if(cancellation.cancelled()) throw Cancelled(); };
                 check_active();
                 check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
-
-                const auto &task = *tasks.at(identity.task_id);
+                check(identity.stage_id == stage_id, "factory stage mismatch");
+                const auto *binding = snapshot->find_task(stage_id, identity.task_id);
+                check(binding, "factory task missing");
+                const auto &task = *binding;
                 RemoteTask request;
-                request.spec = bases.at(task.native_variant)->bind_without_inputs(task, identity, "/network/output");
+                request.spec = snapshot->task_base(stage_id, task.native_variant)->bind_without_inputs(
+                    task, identity, "/network/output");
                 request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
@@ -826,20 +829,20 @@ struct NetworkCoordinator::Impl {
         std::optional<AdaptivePlanState> adaptive_state;
         uint64_t local_proposal_sequence = 0;
         auto &proposal_sequence = domain ? domain->proposal_sequence_ : local_proposal_sequence;
-        const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate, auto &candidate_bases) {
+        const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate) {
             check_cancelled();
             for (const auto stage_id : candidate.revised_stages) {
                 const auto revised = std::find_if(candidate.plan().stages.begin(), candidate.plan().stages.end(),
                     [&](const auto &stage) { return stage.id == stage_id; });
                 check(revised != candidate.plan().stages.end(), "adaptive revised stage missing");
-                if (!detail::admit_adaptive_stage(*revised, query, candidate_bases,
+                if (!detail::admit_adaptive_stage(*revised, query,
                         [&](uint32_t id, uint32_t variant) { return candidate.snapshot->task_base(id, variant); },
                         [&](const TaskSpec &spec) { return task_scheduler->supports_task(spec); }))
                     return false;
             }
             return true;
         };
-        const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared, auto &candidate_bases,
+        const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared,
                 const AdaptivePlanState::CurrentMaterialization &current_sources,
                 std::shared_ptr<const NativeJobCompilation> compilation = {},
                 detail::SourceProposalTrace *trace = nullptr) {
@@ -874,17 +877,11 @@ struct NetworkCoordinator::Impl {
                         if (installation.proof().graph_replacement()) {
                             dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
                             checked_stages.clear();
-                            for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                                if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
-                                    it=candidate_bases.erase(it);
-                                else ++it;
-                            }
                         } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
                     }, [&] {
                         for (auto stage : decision.revised_stages) checked_stages.erase(stage);
                         for (auto stage : decision.retired_stages) checked_stages.erase(stage);
                         active_plan.swap(next_plan);
-                        task_bases.swap(candidate_bases);
                     });
                 }, current_sources);
             } catch (const AbortBeforeGraphWrite &) {
@@ -930,15 +927,9 @@ struct NetworkCoordinator::Impl {
                         const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
                             return outputs->materialization_snapshot(producer);
                         };
-                        auto candidate_bases = task_bases;
-                        for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                            if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
-                                it=candidate_bases.erase(it);
-                            else ++it;
-                        }
                         auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
                             [&](const AdaptivePlanRevision &revision) {
-                                auto worker = [&] { return admit_adaptive_candidate(revision, candidate_bases); };
+                                auto worker = [&] { return admit_adaptive_candidate(revision); };
                                 auto source = [&] {
                                     return materialization_observer->validate_source_revision(base, revision.snapshot,
                                         trace && trace->adds_broadcast ? &trace->review : nullptr);
@@ -948,7 +939,7 @@ struct NetworkCoordinator::Impl {
                         if (trace) trace->step = "before_install";
                         tasks_before = find_stage(id).tasks.size();
                         const bool accepted = prepared &&
-                            install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job, trace);
+                            install_adaptive_candidate(std::move(*prepared), selected, candidate_job, trace);
                         if (trace) trace->begin_receipt(prepared.has_value(), accepted);
                         materialization_observer->finish_source_revision(base, proposed, accepted);
                         if (trace) {
@@ -1158,11 +1149,8 @@ struct NetworkCoordinator::Impl {
                 });
             };
             check_cancelled();
-            auto candidate_bases=task_bases;
             auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
-                physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
-                    return admit_adaptive_candidate(candidate, candidate_bases);
-                }, observed_statistics ? &*observed_statistics : nullptr);
+                physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {
                 log_decision(choice.outcome,tasks_before,0);
@@ -1173,7 +1161,7 @@ struct NetworkCoordinator::Impl {
             const auto revised_stages = prepared->revision().revised_stages.size();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
-            install_adaptive_candidate(std::move(*prepared), candidate_bases, {});
+            install_adaptive_candidate(std::move(*prepared), {});
 
             if (rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
                 LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");
