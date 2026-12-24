@@ -8,6 +8,7 @@
 每个开关只交给实际选择该优化的组件。关系规则不得同时改写 DuckDB 的禁用集合，物理候选关闭仍须满足分布、顺序和求值域要求。无对应实现的旧名称在解析时拒绝。用法、默认值和迁移见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。
 
 - [查询准备](../../modules/query/integration/src/native_read_planning.cpp)在新 SQLConf 的 `spark.sql.optimizer.excludedRules` 追加全限定规则名。[Optimizer::batches](../../modules/query/catalyst/src/optimizer/optimizer.cpp) 跨批次排除并保护必要规则。其他合法改写仍可产生相似计划。AQE 的独立排除配置不变。
+- [CBO 开关](../guides/deployment/cluster.md#cbo-controls)分别映射到 `spark.sql.cbo.enabled` 和 `spark.sql.cbo.joinReorder.enabled`。沿用 [CostBasedJoinReorder 的选取条件](catalyst-rules.md#cost-based-join-reorder)，查询跟踪只对已访问的输入统计和搜索结果进行观测，见[字段定义](query-parameters.md#optimizer-controls)。
 - [SpecialLimits::plan_take_ordered](../../modules/query/execution/src/spark_strategies.cpp) 只接受小于阈值的候选。关闭时将查询的物理 Planner 阈值设为零，沿已有 Sort 和 Limit 路径规划。保留逻辑 Window 的独立规则和必要物理准备。
 - [Master 规划实例](../../modules/query/native_fragment/src/runtime.cpp)使用固定 DuckDB 禁用集合，查询策略不随 Task 下发。原 distributed-grouping-sets 只覆盖内核配置，closed-input-pushdown 无生产消费者。InjectRuntimeFilter 在缺失 [Session 后端](../../modules/query/execution/include/lemo/execution/query_execution.hpp) 时[保留原计划](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)。独立的 [runtime-filter](query-parameters.md#group-filter-check) 控制广播键域行过滤。
 

@@ -1417,13 +1417,13 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
 
 def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_native, literal, money, observed_native_plan, optimizer_tables, query, root, typed):
     if args.subcase is not None and args.subcase not in (
-        'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume', 'non-equi-join-cost',
+        'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume', 'four_way_cbo', 'non-equi-join-cost',
         'non-equi-join-equality-candidate', 'exported-group-state', 'range', 'empty',
         'date', 'outer', 'full', 'null-safe',
     ):
         raise ValueError(f'unknown optimizer-next subcase: {args.subcase}')
     query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
-    if args.subcase in (None, 'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume'):
+    if args.subcase in (None, 'four_way_join_explain_and_pg_rows', 'four_way_shuffle', 'four_way_auto_and_retired_resume', 'four_way_cbo'):
         sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
         bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         command=['--native-query',bound,'--query_partitions','3']
@@ -1439,6 +1439,23 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             forced=explain_native(command+['--join-strategy','shuffle'])
             assert 'CBO left-deep DP' not in forced,forced
             assert query(sql)==[[None if value is None else str(value) for value in row] for row in expected]
+        if args.subcase in (None, 'four_way_cbo'):
+            from unittest.mock import patch
+            options = command + ['--query-cbo-enabled', 'on', '--query-cbo-join-reorder-enabled', 'on']
+            with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
+                output = execute_native(root / 'join-order-cbo', options)
+            result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                          if line.startswith('result='))
+            assert db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall() == expected, output
+            policy = planning_events(root, output, 'cbo_policy')
+            assert all(event['cbo_enabled'] == event['cbo_join_reorder_enabled'] == event['join_order'] == 'on'
+                       and event['dp_threshold'] == 12 for event in policy), policy
+            regions = planning_events(root, output, 'cbo_join_reorder')
+            assert any(event['dp_search'] == 'performed' and event['input_relations'] == 4
+                       and event['checked_row_counts'] == event['known_row_counts'] == 4
+                       and event['join_keys'] == 3 and event['join_keys_with_stats'] == 0
+                       and event['join_order_changed'] in (0, 1) and event['search_ns'] >= 0
+                       for event in regions), regions
         for case_id, strategy in (('four_way_shuffle', 'shuffle'), ('four_way_auto_and_retired_resume', 'auto')):
             if args.subcase not in (None, case_id):
                 continue
@@ -1460,6 +1477,8 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                                 '--non-equi-broadcast-max-rows','18446744073709551615'])
             with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
                 output=execute_native(job,options)
+            cbo = planning_events(root, output, 'cbo_policy')
+            assert all(event['cbo_enabled'] == event['cbo_join_reorder_enabled'] == 'off' for event in cbo), cbo
             policies = planning_events(root, output, 'physical_policy')
             expected_policy=('off','4096','-1',2**64-1) if strategy=='shuffle' else ('on','10485760','10485760',10000)
             assert policies and all(event['query_join_strategy']==strategy and

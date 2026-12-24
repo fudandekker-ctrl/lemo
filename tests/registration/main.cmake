@@ -1382,7 +1382,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case optimizer)
     set_tests_properties(pg_optimizer_aqe PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_optimizer_next --subcases
-      four_way_join_explain_and_pg_rows four_way_shuffle four_way_auto_and_retired_resume
+      four_way_join_explain_and_pg_rows four_way_shuffle four_way_auto_and_retired_resume four_way_cbo
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case optimizer-next)
     set_tests_properties(pg_optimizer_next PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_optimizer_next_alternatives --subcases

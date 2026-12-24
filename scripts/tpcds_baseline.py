@@ -164,6 +164,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
+    parser.add_argument('--cbo', choices=('on', 'off'), default='off')
+    parser.add_argument('--cbo-join-reorder', choices=('on', 'off'), default='off')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
     parser.add_argument('--telemetry', action='store_true', help='enable RPC boundary tracing in process logs and retain Worker transport counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, default=DEFAULT_TIMEOUT_SECONDS * 1000,
@@ -209,6 +211,8 @@ def main():
     report['baseline_statement_timeout_seconds'] = DEFAULT_TIMEOUT_SECONDS
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
+    report['cbo'] = args.cbo
+    report['cbo_join_reorder'] = args.cbo_join_reorder
     report['telemetry'] = args.telemetry
     report['native_optimizer_rules'] = args.native_optimizer_rule
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
@@ -256,6 +260,7 @@ def main():
         catalog=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         command = [binary, 'master', '127.0.0.1:0', output / 'master',
                    '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe,
+                   '--query-cbo-enabled', args.cbo, '--query-cbo-join-reorder-enabled', args.cbo_join_reorder,
                    '--master-metadata-endpoint',catalog,'--master-managed-namespace','business=local.baseline']
         for rule in args.native_optimizer_rule:
             command += ['--query-optimizer-rule', rule]

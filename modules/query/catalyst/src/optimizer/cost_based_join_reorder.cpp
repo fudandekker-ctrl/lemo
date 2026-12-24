@@ -16,7 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <algorithm>
+#include <unordered_set>
 #include <cmath>
 #include <chrono>
 #include <list>
@@ -57,6 +60,60 @@ bool attributes_only(const Project &project) {
     return [&] { const auto planning_range_0 = project.project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
         [](const auto &field) { return dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = field; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); }); }();
 }
+// DP retains the original item pointers. Compare ordered binary trees, ignoring
+// the attribute projections inserted to prune columns or restore output order.
+bool same_join_order(LogicalPlan::Ptr before, LogicalPlan::Ptr after) {
+    if (before == after) return true;
+    auto access = CurrentAccess::get();
+    if (const auto p = access.cast<const Project>(before); p && attributes_only(*p) && joinable(p->child()))
+        before = p->child();
+    if (const auto p = access.cast<const Project>(after); p && attributes_only(*p) && joinable(p->child()))
+        after = p->child();
+    const auto *left = joinable(before);
+    const auto *right = joinable(after);
+    return left && right && same_join_order(left->left(), right->left()) &&
+        same_join_order(left->right(), right->right());
+}
+
+struct RegionTrace {
+    JoinReorderTrace::Observer observer = JoinReorderTrace::observer();
+    JoinReorderTrace record;
+    std::unordered_set<ExprId, ExprIdHash> counted_columns;
+    bool complete = true;
+
+    ~RegionTrace() { if (observer) observer(record); }
+
+    void observe_columns(const Statistics &stats) noexcept {
+        if (!complete) return;
+        try {
+            for (const auto &[column, facts] : stats.attribute_stats.iterator())
+                if (facts.has_count_stats()) counted_columns.insert(column->expr_id());
+        } catch (...) { complete = false; }
+    }
+
+    void observe_result(const ExpressionSet &conditions, const LogicalPlan::Ptr &before,
+            const LogicalPlan::Ptr &after) noexcept {
+        try {
+            record.join_order_changed = !same_join_order(before, after);
+            if (!complete) return;
+            auto access = CurrentAccess::get();
+            for (const auto &condition : conditions.iterator()) {
+                const auto eq = access.cast<const EqualTo>(condition);
+                if (!eq) continue;
+                const auto left = access.cast<const AttributeReference>(eq->left());
+                const auto right = access.cast<const AttributeReference>(eq->right());
+                if (!left || !right) continue;
+                ++record.join_keys;
+                if (counted_columns.count(left->expr_id()) && counted_columns.count(right->expr_id()))
+                    ++record.join_keys_with_stats;
+            }
+            record.key_counts_available = true;
+        } catch (...) {
+            // Optional diagnostics cannot reject an otherwise legal plan.
+        }
+    }
+};
+
 std::optional<Expression::Ptr> conjunction(const ExpressionSet &conditions) {
     if (conditions.empty()) return {};
     auto result = conditions.iterator().front();
@@ -246,7 +303,10 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
             std::to_string(items.size()) + ", number of plans in memo: " + std::to_string(count));
     }
     if (found.size() != items.size() || found.back().size() != 1) throw std::logic_error("JoinReorderDP final level must contain exactly one plan");
-    const auto result = found.back().values().front().plan;
+    const auto &winner = found.back().values().front();
+    if (!(winner.join_conditions == conditions))
+        throw std::logic_error("JoinReorderDP final plan has unconsumed conditions");
+    const auto result = winner.plan;
     const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = result; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (project && dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !same_sequence(project->project_list().to_vector(), output)) {
         if (!(top_output == project->output_set())) throw std::logic_error("JoinReorderDP final Project output set differs");
@@ -281,11 +341,43 @@ LogicalPlan::Ptr CostBasedJoinReorder::replace_with_ordered_join(const Ptr &plan
 }
 LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPlan::Attributes &output) const {
     auto extracted = extract_inner_joins(plan);
-    bool eligible = extracted.first.size() > 2 && extracted.first.size() <= static_cast<size_t>(options_value().dp_threshold) && !extracted.second.empty();
-    if (eligible) {
-        for (const auto &item : extracted.first) if (!item->stats(options_value().star_schema.statistics).row_count) { eligible = false; break; }
+    const auto options = options_value();
+    RegionTrace trace;
+    auto &record = trace.record;
+    record.input_relations = extracted.first.size();
+    const auto skip = [&](const char *reason) {
+        auto result = replace_with_ordered_join(plan);
+        record.outcome = reason;
+        return result;
+    };
+    if (extracted.first.size() <= 2) return skip("too_few_inputs");
+    if (extracted.first.size() > static_cast<size_t>(options.dp_threshold)) return skip("above_threshold");
+    if (extracted.second.empty()) return skip("no_conditions");
+    for (const auto &item : extracted.first) {
+        const auto stats = item->stats(options.star_schema.statistics);
+        ++record.checked_row_counts;
+        if (!stats.row_count) return skip("missing_row_count");
+        ++record.known_row_counts;
+        if (trace.observer) trace.observe_columns(stats);
     }
-    return replace_with_ordered_join(eligible ? JoinReorderDP::search(options_value(), extracted.first, extracted.second, output) : plan);
+    // build_join only consumes predicates that span both children. A local
+    // ON conjunct (including a constant) has no such edge. Preserve its
+    // original evaluation site, even if the output includes all its columns.
+    for (const auto &condition : extracted.second.iterator()) {
+        const auto references = condition->references();
+        for (const auto &item : extracted.first)
+            if (references.subset_of(item->output_set())) return skip("single_input_condition");
+    }
+    using Clock = std::chrono::steady_clock;
+    const auto start = trace.observer ? Clock::now() : Clock::time_point{};
+    const auto selected = JoinReorderDP::search(options, extracted.first, extracted.second, output);
+    if (trace.observer) {
+        record.search_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+        trace.observe_result(extracted.second, plan, selected);
+    }
+    auto result = replace_with_ordered_join(selected);
+    record.outcome = "performed";
+    return result;
 }
 LogicalPlan::Ptr CostBasedJoinReorder::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CostBasedJoinReorder plan");

@@ -9,6 +9,8 @@ enum class NativeOptimizerRule {
 };
 struct NativeOptimizerOptions {
     std::map<NativeOptimizerRule, bool> rules;
+    bool cbo_enabled = false;
+    bool cbo_join_reorder_enabled = false;
 
     bool disabled(NativeOptimizerRule rule) const {
         const auto entry = rules.find(rule);

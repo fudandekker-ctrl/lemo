@@ -3,6 +3,7 @@
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -374,10 +375,115 @@ TEST(CatalystCostBasedJoinReorder, ConnectedSubsetBudget) {
     }
 }
 
+TEST(CatalystCostBasedJoinReorder, TraceSearchAndStableOrder) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        static thread_local c::JoinReorderTrace last;
+        static thread_local unsigned calls;
+        calls = 0;
+        const auto rule = planning_node<c::CostBasedJoinReorder>(enabled());
+        const auto plan = f.three();
+        const auto baseline = rule->apply(plan);
+        {
+            c::JoinReorderTrace::Scope trace([](const auto &value) noexcept { ++calls; last = value; });
+            const auto result = rule->apply(plan);
+            check(calls == 1 && result->fast_equals(*baseline) && std::string(last.outcome) == "performed" &&
+                last.input_relations == 3 && last.checked_row_counts == 3 && last.known_row_counts == 3 &&
+                last.join_order_changed == true && last.search_ns && last.key_counts_available &&
+                last.join_keys == 2 && last.join_keys_with_stats == 2, "trace must describe the selected three-way join");
+            const auto stable = rule->apply(result);
+            check(calls == 2 && last.join_order_changed == false && stable->fast_equals(*baseline),
+                "restoring output projection must not count as a changed join order");
+        }
+        check(!c::JoinReorderTrace::observer(), "trace observer leaked beyond its scope");
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, TraceShortCircuitAndFailure) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        static thread_local c::JoinReorderTrace last;
+        static thread_local unsigned calls;
+        calls = 0;
+        c::JoinReorderTrace::Scope trace([](const auto &value) noexcept { ++calls; last = value; });
+        auto options = enabled();
+        auto plan = f.three();
+        f.t2->fail() = true;
+        options.dp_threshold = 2;
+        planning_node<c::CostBasedJoinReorder>(options)->apply(plan);
+        check(calls == 1 && std::string(last.outcome) == "above_threshold" && !last.checked_row_counts &&
+            !last.search_ns, "trace must not trigger statistics for an oversized region");
+        f.t1->set_rows({});
+        auto rule = planning_node<c::CostBasedJoinReorder>(enabled());
+        check(rule->apply(plan)->fast_equals(*plan) && calls == 2 && std::string(last.outcome) == "missing_row_count" &&
+            last.checked_row_counts == 1 && !last.known_row_counts && !last.join_order_changed.has_value(),
+            "missing count must stop before the failing second input");
+        f.t1->set_rows(c::BigInt(1000));
+        rejects([&] { rule->apply(plan); }, "stats failed");
+        check(calls == 3 && std::string(last.outcome) == "failed" && !last.search_ns,
+            "statistics errors must propagate without reporting a skipped or successful search");
+    });
+}
+
 TEST(CatalystCostBasedJoinReorder, SourceShapes) {
     lemo::test::physical::owner_run([] {
         Fixture f;
         source_shapes(f);
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, PreserveSingleInputConjuncts) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto ab = f.eq(f.a, f.cc);
+        const auto be = f.eq(f.b, f.e);
+        const auto local = f.eq(f.a, f.b);
+        const auto input = join(join(f.t1, f.t2, ab), f.t3, planning_node<c::And>(be, local));
+        // With wide output, dropping the predicate does not change the output set.
+        const auto result = planning_node<c::CostBasedJoinReorder>(enabled())->apply(input);
+        assert_closed(result, {ab, be, local}, input->output());
+        check(result->fast_equals(*input), "retain the original evaluation site of the local predicate");
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, PreserveProjectedSingleInputConjunct) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto rule = planning_node<c::CostBasedJoinReorder>(enabled());
+        const auto ab = f.eq(f.a, f.cc);
+        const auto be = f.eq(f.b, f.e);
+        const auto local = f.eq(f.a, f.b);
+        const auto input = join(join(f.t1, f.t2, ab), f.t3, planning_node<c::And>(be, local));
+        const auto narrow = project({f.e}, input);
+        static thread_local c::JoinReorderTrace last;
+        static thread_local unsigned calls;
+        calls = 0;
+        c::JoinReorderTrace::Scope trace([](const auto &value) noexcept { ++calls; last = value; });
+        const auto result = rule->apply(narrow);
+        assert_closed(result, {ab, be, local}, narrow->output());
+        check(result->fast_equals(*narrow) && calls == 1 &&
+            std::string(last.outcome) == "single_input_condition" && !last.search_ns &&
+            !last.join_order_changed.has_value(), "skip the whole region without rewriting the local predicate");
+        const auto eligible = f.three();
+        const auto reordered = rule->apply(eligible);
+        assert_closed(reordered, {ab, be}, eligible->output());
+        check(calls == 2 && std::string(last.outcome) == "performed" && last.join_order_changed == true,
+            "cross-input conditions still allow cost-based reordering");
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, RejectUnconsumedDirectSearchCondition) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto never = planning_node<c::Literal>(d::Value::BOOLEAN(false));
+        const auto ab = f.eq(f.a, f.cc);
+        const auto be = f.eq(f.b, f.e);
+        const auto input = join(join(f.t1, f.t2, ab), f.t3, planning_node<c::And>(be, never));
+        const auto result = planning_node<c::CostBasedJoinReorder>(enabled())->apply(input);
+        assert_closed(result, {ab, be, never}, input->output());
+        rejects([&] {
+            c::JoinReorderDP::search(enabled(), {f.t1, f.t2, f.t3}, c::ExpressionSet({ab, be, never}), input->output());
+        }, "unconsumed");
     });
 }
 

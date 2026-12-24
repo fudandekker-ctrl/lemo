@@ -328,6 +328,10 @@ def main():
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
                         '--scale', '0.01', '--aqe', tpcds_aqe]
+        for setting, option in (('LEMO_TPCDS_CBO', '--cbo'),
+                                ('LEMO_TPCDS_CBO_JOIN_REORDER', '--cbo-join-reorder')):
+            if setting in os.environ:
+                command += [option, os.environ[setting]]
         if os.environ.get('LEMO_TPCDS_QUERIES'):
             command += ['--queries-dir', os.environ['LEMO_TPCDS_QUERIES']]
         for rule in filter(None, os.environ.get('LEMO_TPCDS_NATIVE_OPTIMIZER_RULES', '').split(',')):
@@ -1012,7 +1016,7 @@ def main():
         policy_masters={}
         policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning',
                      '--state-aggregates','--auto-broadcast','--auto-broadcast-threshold-bytes','--non-equi-broadcast-max-rows',
-                     '--query-source-partition-bytes'}
+                     '--query-source-partition-bytes','--query-cbo-enabled','--query-cbo-join-reorder-enabled'}
         def native_request(options):
             assert len(options)%2==0,options
             saved=None;partitions=2;policy=[]

@@ -128,6 +128,8 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--auto-broadcast-threshold-bytes` | `query_broadcast_threshold_bytes` | 10485760；有符号 64 位整数，负值关闭候选 | 初始自动广播允许非负估算值等于阈值，AQE 独立设置 |
 | `--non-equi-broadcast-max-rows` | `query_non_equi_broadcast_max_rows` | 10000；0 至 18446744073709551615 | 非等值 Inner/Cross 自动广播要求行数已知且不超过上限，0 只允许已知零行 |
 | `--native-optimizer-rule` | `query_optimizer_rule` | NAME=on/off，可重复；未指定沿当前规则默认策略 | 逐规则覆盖，当前七项默认开启 |
+| 无旧名 | `query_cbo_enabled` | on/off，默认 off | 允许 Catalyst 基于成本估算计划统计，见[开关组合与跟踪](../guides/deployment/cluster.md#cbo-controls) |
+| 无旧名 | `query_cbo_join_reorder_enabled` | on/off，默认 off | 允许成本 Join 重排，依赖 CBO 和 `join-order` |
 | `--aqe` | `query_aqe_enabled` | on/off；默认 on | AQE 总开关 |
 | `--aqe-rule` | `query_aqe_rule` | NAME=on/off，可重复；三项均默认 on | AQE 子规则 |
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | Master 扫描总开关，关闭会跳过静态值域和动态文件选择器 |

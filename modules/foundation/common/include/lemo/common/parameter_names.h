@@ -89,6 +89,8 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--auto-broadcast-threshold-bytes", "--query-broadcast-threshold-bytes"},
     {"master", "--non-equi-broadcast-max-rows", "--query-non-equi-broadcast-max-rows"},
     {"master", "--native-optimizer-rule", "--query-optimizer-rule"},
+    {"master", "--query-cbo-enabled", "--query-cbo-enabled"},
+    {"master", "--query-cbo-join-reorder-enabled", "--query-cbo-join-reorder-enabled"},
     {"master", "--aqe", "--query-aqe-enabled"},
     {"master", "--aqe-rule", "--query-aqe-rule"},
     {"master", "--iceberg-partition-pruning", "--query-iceberg-partition-pruning-enabled"},

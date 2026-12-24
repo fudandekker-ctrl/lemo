@@ -58,13 +58,15 @@ class ApplicationParameters(unittest.TestCase):
         config = {'master_listen_endpoint': '127.0.0.1:1', 'master_advertise_host': 'master', 'master_state_directory': '/state dir',
                   'master_frontend_roles': ['reader', 'writer'], 'master_metadata_endpoint': 'meta:2',
                   'master_managed_namespaces': {'business':'local.default'},
-                  'options': {'--query-aqe-enabled': True}, 'environment': {'LEMO_TEST_SETTING': False}}
+                  'options': {'--query-aqe-enabled': True, '--query-cbo-enabled': True,
+                              '--query-cbo-join-reorder-enabled': False}, 'environment': {'LEMO_TEST_SETTING': False}}
         original = copy.deepcopy(config)
         args, env = launch_spec('master', config, Path('/release dir'))
         self.assertEqual(args[:4], ['/release dir/bin/lemo', 'master', '127.0.0.1:1', '/state dir'])
         self.assertEqual(args[4:12], ['--master-advertise-host', 'master', '--master-frontend-role', 'reader',
                          '--master-frontend-role', 'writer', '--master-metadata-endpoint', 'meta:2'])
-        self.assertEqual(args[-4:], ['--master-managed-namespace','business=local.default','--query-aqe-enabled','true'])
+        self.assertEqual(args[-8:], ['--master-managed-namespace', 'business=local.default', '--query-aqe-enabled', 'true',
+                                    '--query-cbo-enabled', 'true', '--query-cbo-join-reorder-enabled', 'false'])
         self.assertEqual(env, {'LEMO_TEST_SETTING': 'false'})
         self.assertEqual(config, original)
         for field in ('shared_tables','master_shared_tables'):

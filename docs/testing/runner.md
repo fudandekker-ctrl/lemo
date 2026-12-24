@@ -541,6 +541,8 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
 
+本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`，默认 `off`。观测报告分别记录 `cbo` 和 `cbo_join_reorder`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
+
 默认模式仅检查观测是否完成。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，全部所选 SQL 完成观测后逐条要求编译、执行和 DuckDB 参考查询成功，先核对返回列数（包括空结果）及每行宽度。有顶层 ORDER BY 时按序比较，其余按保留重复次数的行袋比较。任一失败、缺失或不一致均使测试失败，仍保留逐条报告。例如用 `LEMO_TPCDS_QUERY_IDS=24,70` 分别配合 `LEMO_TPCDS_AQE=on` 和 `off` 检查 Range 采样后的 Stage 复用及广播边界下的嵌套 Join。
 
 本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。

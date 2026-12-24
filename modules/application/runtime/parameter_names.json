@@ -22,6 +22,8 @@
       "--auto-broadcast-threshold-bytes": "--query-broadcast-threshold-bytes",
       "--non-equi-broadcast-max-rows": "--query-non-equi-broadcast-max-rows",
       "--native-optimizer-rule": "--query-optimizer-rule",
+      "--query-cbo-enabled": "--query-cbo-enabled",
+      "--query-cbo-join-reorder-enabled": "--query-cbo-join-reorder-enabled",
       "--aqe": "--query-aqe-enabled",
       "--aqe-rule": "--query-aqe-rule",
       "--iceberg-partition-pruning": "--query-iceberg-partition-pruning-enabled",

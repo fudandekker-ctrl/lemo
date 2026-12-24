@@ -530,8 +530,18 @@ void optimizer_rule_configuration() {
         {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
         {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
         {"window-group-limit", "InferWindowGroupLimit"}, {"merge-count-branches", "lemo.native.MergeCountBranches"}};
+    for (bool cbo : {false, true}) for (bool reorder : {false, true}) {
+        NativePlanningOptions options;
+        options.optimizer.cbo_enabled = cbo;
+        options.optimizer.cbo_join_reorder_enabled = reorder;
+        const auto conf = prepare_native_read_query(query, 4, options, false, false, false).conf;
+        check(conf->cbo_enabled() == cbo && conf->join_reorder_enabled() == reorder,
+            "Master CBO settings must reach the query independently");
+    }
     for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "merge-count-branches", "all", "none"}) {
         NativePlanningOptions options;
+        options.optimizer.cbo_enabled = true;
+        options.optimizer.cbo_join_reorder_enabled = true;
         for (const auto &[name, rule] : rules)
             set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
         const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);

@@ -89,7 +89,17 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 **O12 控制范围**　[降级到执行图时](../../modules/query/integration/src/rdd_graph/attachments.cpp)只为带选择性过滤的广播 Inner Hash Join 寻找行过滤候选。构建侧仅允许固定扫描及确定、不会抛错的过滤和投影，避免重试选出不同键集。探测侧须经一个独占的 Hash Exchange 回溯至扫描，键为同类型的直接 INT 或 BIGINT 列。允许穿过[分组阶段](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)已证明同一键的 LocalKeys 与 GlobalKeys，只追踪直接引用和别名，拒绝聚合函数、共享读取和 LIMIT。复用已有广播，保留分组和最终 Join。[查询准备](../../modules/query/integration/src/query_preparation.cpp)先绑定 DPP，再按开关在剩余预算内绑定行过滤，共最多 16 个。规划日志 `broadcast_scan_preparation` 分别记录开关、候选数、行过滤及分区裁剪绑定数。[键域未及时就绪或超过预算](../../modules/query/runtime_filter/src/program.cpp)时继续原扫描。同阶段扫描不附加行过滤。独立的 [Catalyst Bloom 规则](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)见 O18。
 
 <a id="optimizer-controls"></a>
-**内部优化器控制**　以下配置保留 SQLConf 范围，不增加 PG 或命令行入口。`20261220T165227Z-e03b0963` 的 catalyst_rules、catalyst_optimizer_framework、spark_aqe_optimizer、native_optimizer_read、catalyst_cost_based_join_reorder 与 native_shuffled_join_rdd_execution 均通过。同一[成本重排测试](../../modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp)的 cost_contracts 覆盖行数与字节冲突、权重端点、零成本和大整数，graph_filters_and_star_search 覆盖混合、全星型和非星型图。双 Worker 测试制品 `1184f5281da6`。初始子查询保护复用 `20261220T164105Z-264f7808` 的 native_read_planning。
+**优化器控制**　O14 和 O15 通过 [Master 参数](../guides/deployment/cluster.md#cbo-controls)传入每次查询的 SQLConf，其他内部配置保持原有入口。没有新增 PG 会话参数。
+
+**成本重排跟踪**　[查询准备](../../modules/query/integration/src/native_read_planning.cpp)记录 `cbo_policy`。成本规则关闭、被排除或没有匹配区域时可以没有区域事件。每次[评估区域](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)的 `cbo_join_reorder` 记录下列字段。
+
+- `input_relations` 是提取的输入数，`checked_row_counts` 和 `known_row_counts` 分别是已检查和已知行数的输入数。遇到首个未知行数即停止，不读取后续统计。
+- `dp_search` 取 `too_few_inputs`（不足三个输入）、`above_threshold`（超过上限）、`no_conditions`、`missing_row_count`、`single_input_condition`（[单个输入已覆盖某个条件的全部引用](catalyst-rules.md#cost-based-join-reorder)）、`performed` 或 `failed`。错误继续向调用方传播。完成搜索时 `search_ns` 只计动态规划搜索时间，`join_order_changed` 比较有序 Join 树及输入身份，忽略为列裁剪或输出顺序恢复插入的属性投影。
+- 完成搜索时，`join_keys` 统计两端均为直接列引用的普通等号条件数，`join_keys_with_stats` 统计其中两端均有 NDV 和 NULL 计数的条件数。计算表达式和 NULL 安全等号不计入。可选诊断缺失时不按零解释。搜索完成、顺序变化和性能收益须分别验证。
+
+**O14、O15 验收**　Release `20261224T111109Z-9f033e41` 覆盖参数解析、四种配置组合、规则排除、重排前后树形、超阈值与缺行数短路、统计异常传播及双 Worker 结果。Release `20261224T111429Z-fb59bdbc` 的 [pg_optimizer_next](../../scripts/pg_resident_special_read_cases.py) 验证默认双关和显式双开。主程序 `3c69d181aac5` 的 `four_way_cbo` 观察到 4 个已知行数、3 对直接等值键中 0 对具有完整计数统计，搜索完成且 Join 顺序改变，结果与 DuckDB 对照一致。此例不证明其他查询的触发率或性能收益。
+
+**原有验证**　`20261220T165227Z-e03b0963` 的 catalyst_rules、catalyst_optimizer_framework、spark_aqe_optimizer、native_optimizer_read、catalyst_cost_based_join_reorder 与 native_shuffled_join_rdd_execution 均通过。同一[成本重排测试](../../modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp)的 cost_contracts 覆盖行数与字节冲突、权重端点、零成本和大整数，graph_filters_and_star_search 覆盖混合、全星型和非星型图。双 Worker 测试制品 `1184f5281da6`。初始子查询保护复用 `20261220T164105Z-264f7808` 的 native_read_planning。
 
 - [Catalyst 固定点](../../modules/query/catalyst/include/lemo/catalyst/optimizer/optimizer.hpp)按配置迭代。[执行器测试](../../modules/query/catalyst/tests/rules_test.cpp)区分正常收敛、测试模式超限报错和生产模式发出警告后把末次结果交给下一批。单次规则不受此值控制。
 - [原生设置](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_settings.cpp)冻结统计与搜索配置。[四种开关组合](../../modules/query/native_planning/tests/optimizer_read_test.cpp)检查搜索次数和输出列身份，[搜索边界](../../modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp)区分三表阈值 2 和 3、零阈值错误、行数未知及提示边界。[双 Worker](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)对照已知行数、关闭和未知行数下的实际 Join 次序和多重集。未比较耗时或评估所有表格式的统计质量。
@@ -102,12 +112,12 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 - 关闭初始广播后，等值 Join 两侧分别为 800、80 字节。应用下限 800 和构建上限 80 时请求绑定，分别改为 801 或 79、关闭 O18 或 O19 设为 0 时均不请求。预算为 1 的两个 Join 都能尝试不支持的键对，未消耗预算。无后端时，同样合格的输入仍返回原计划。
 - 测试替身只用 BIGINT 键传递类型，到聚合绑定即抛出携带请求参数的异常。无行数时不传估计，开启成本估算后的等值过滤传 1，四个设置按 7、11、64、128 原样到达。没有生成谓词、执行哈希或分配状态。对照 Spark 4.0.1 [注入规则](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InjectRuntimeFilter.scala#L55)、[计数测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/InjectRuntimeFilterSuite.scala#L376)和[聚合构造](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/BloomFilterAggregate.scala#L54)。未来安装真实后端时需重验成功注入、数量耗尽、截断、NULL 语义与执行结果。
 
-以下为内部 `spark.sql.` 后缀。见[SQLConf 声明](../../modules/query/sql_configuration/src/internal/sql_conf_module.cpp)、[规则排除](../../modules/query/catalyst/src/optimizer/optimizer.cpp)、[成本重排](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)与[Bloom Filter 注入](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)。未确认这些键可由 PG 直接设置。
+以下列出 `spark.sql.` 配置后缀。见[SQLConf 声明](../../modules/query/sql_configuration/src/internal/sql_conf_module.cpp)、[规则排除](../../modules/query/catalyst/src/optimizer/optimizer.cpp)、[成本重排](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)与[Bloom Filter 注入](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)。未确认这些键可由 PG 直接设置。
 
 | 编号 | 参数或规则 | 当前依据 | 评价 | 判断与验收要点 |
 |---|---|---|---|---|
 | O13 | `optimizer.maxIterations` | 100 | 已完成 | [终止保护](#optimizer-controls) 普通固定点批次读取会话值，AQE 构造时捕获。保留内部上限。 |
-| O14 | `cbo.enabled` | 关 | 已完成 | [统计估算](#optimizer-controls) 保留默认关的内部配置。只在已知统计下验证成本搜索，不全局启用。 |
+| O14 | `cbo.enabled` | 关 | 已完成 | [统计估算](#optimizer-controls) 可独立启用统计估算，默认不启用。 |
 | O15 | `cbo.joinReorder.enabled` | 关，依赖 O14 | 已完成 | [成本重排](#optimizer-controls) 两项同时开启才搜索，缺行数保留原顺序。普通 ReorderJoin 独立。 |
 | O16 | `cbo.joinReorder.dp.threshold` | 12 | 已完成 | [搜索上限](#optimizer-controls) 必须为正，按提取的 Join 输入数计，等于阈值仍可搜索。 |
 | O17 | `optimizer.excludedRules` | 未指定 | 已完成 | [初始优化器排除](#optimizer-controls) 仅供内部使用。保留不可排除清单，O11 复用此入口。 |

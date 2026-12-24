@@ -1584,6 +1584,7 @@ SHARED_RESIDENT_READ_CASES = {
         'four_way_join_explain_and_pg_rows',
         'full',
         'four_way_shuffle',
+        'four_way_cbo',
         'four_way_auto_and_retired_resume',
         'non-equi-join-cost',
         'non-equi-join-equality-candidate',

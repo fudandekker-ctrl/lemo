@@ -1,6 +1,7 @@
 #include "lemo/common/query_partitions.h"
 #include "lemo/spark_task/native_rdd_compilation_reuse.hpp"
 #include "lemo/catalyst/rules/rule_executor_trace.hpp"
+#include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
@@ -171,8 +172,22 @@ void emit_optimizer_assembly_trace(const catalyst::OptimizerAssemblyTrace::Recor
             .field("values_expression_failed", value.values_expression.failed);
     });
 }
+void emit_join_reorder_trace(const catalyst::JoinReorderTrace &value) noexcept {
+    log_planning_decision("catalyst", "cbo_join_reorder", [&](LogRecord &record) {
+        record.field("input_relations", value.input_relations)
+            .field("checked_row_counts", value.checked_row_counts)
+            .field("known_row_counts", value.known_row_counts)
+            .field("dp_search", value.outcome);
+        if (value.key_counts_available)
+            record.field("join_keys", value.join_keys).field("join_keys_with_stats", value.join_keys_with_stats);
+        if (value.join_order_changed)
+            record.field("join_order_changed", uint64_t(*value.join_order_changed));
+        if (value.search_ns) record.field("search_ns", *value.search_ns);
+    });
+}
 struct NativeRuleTraceScope {
     const bool enabled=lemo_query_trace_enabled();
+    catalyst::JoinReorderTrace::Scope join_reorder{enabled ? &emit_join_reorder_trace : nullptr};
     catalyst::RuleExecutorTrace::Scope rules{enabled ? &emit_rule_executor_trace : nullptr};
     catalyst::OptimizerAssemblyTrace::Scope assembly{enabled ? &emit_optimizer_assembly_trace : nullptr};
 };
@@ -1553,6 +1568,8 @@ NativeReadQueryPreparation prepare_native_read_query(
     if (!valid_query_partitions(partitions))
         throw std::invalid_argument(query_partitions_error);
     auto conf = sql::internal::SQLConf::create_native_safe();
+    if (options.optimizer.cbo_enabled) conf->set_conf_string("spark.sql.cbo.enabled", "true");
+    if (options.optimizer.cbo_join_reorder_enabled) conf->set_conf_string("spark.sql.cbo.joinReorder.enabled", "true");
     // Exclude optional rules across every batch of this query only.
     using Rule = NativeOptimizerRule;
     auto excluded = conf->optimizer_excluded_rules().value_or("");
@@ -1572,6 +1589,13 @@ NativeReadQueryPreparation prepare_native_read_query(
         excluded += MergeCountBranches::name;
     }
     if (!excluded.empty()) conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+    log_planning_decision("planning", "cbo_policy", [&](LogRecord &record) {
+        const bool reorder_allowed = !options.optimizer.disabled(Rule::JoinOrder);
+        record.field("cbo_enabled", conf->cbo_enabled() ? "on" : "off")
+            .field("cbo_join_reorder_enabled", conf->join_reorder_enabled() ? "on" : "off")
+            .field("join_order", reorder_allowed ? "on" : "off")
+            .field("dp_threshold", uint64_t(conf->join_reorder_dp_threshold()));
+    });
     log_planning_decision("planning", "limit_candidates", [&](LogRecord &record) {
         record.field("window_group_limit", !options.optimizer.disabled(Rule::WindowGroupLimit) ? "on" : "off")
             .field("distributed_topn", !options.optimizer.disabled(Rule::DistributedTopN) ? "on" : "off");
