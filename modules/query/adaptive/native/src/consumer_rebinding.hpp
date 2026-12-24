@@ -61,7 +61,10 @@ inline void bind_full_map_read(PlanInput &input, const MapDomain &maps) {
 
 using TaskReplacements = std::map<uint32_t, std::vector<uint32_t>>;
 
-// Join candidates can split an old Task across several new Tasks.
+// Only split candidates with explicit block consumers need per-Task targets.
+// Broadcast and propagated Narrow stages use the revised Stage's own Task list.
+bool needs_split_mapping(const ExecutionPlan &plan, const PlanStage &producer);
+
 // On refusal the caller discards the partially rebound candidate.
-bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &candidate, TaskReplacements mapping);
+bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &candidate, const TaskReplacements &splits);
 } // namespace lemo::adaptive_detail

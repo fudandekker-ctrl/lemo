@@ -66,15 +66,29 @@ physical::OutputProperties adaptive_broadcast_read_properties(
 } // namespace
 
 namespace adaptive_detail {
+bool needs_split_mapping(const ExecutionPlan &plan, const PlanStage &producer) {
+    if (producer.exchanges.empty()) return false;
+    for (const auto &child : plan.stages) {
+        if (child.id == producer.id) continue;
+        for (const auto &task : child.tasks) for (const auto &input : task.inputs) {
+            if (input.producer && input.producer->stage_id == producer.id && !input.shuffle) return true;
+        }
+    }
+    return false;
+}
+
 // All output layouts remain unchanged. Wide consumers get the new map domain;
 // no narrow consumer is silently allowed to inherit an obsolete partition proof.
-bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &r, TaskReplacements mapping) {
+bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &r, const TaskReplacements &splits) {
     size_t rebound_inputs = 0;
-    std::map<uint32_t, TaskReplacements> pending;
-    pending.emplace(r.consumer_stage, std::move(mapping));
+    std::set<uint32_t> pending{r.consumer_stage};
     while (!pending.empty()) {
-        auto entry = pending.extract(pending.begin());
-        const auto id = entry.key();
+        const auto id = *pending.begin();
+        pending.erase(pending.begin());
+        // Only the root split has per-Task targets. Narrow descendants have
+        // always expanded each old block over the whole revised domain.
+        const bool all_tasks = id != r.consumer_stage || r.rule == AdaptiveRule::Broadcast;
+        std::set<uint32_t> original_ids;
         const auto &producer = stage(original, id);
         const auto &revised = stage(r.plan, id);
         std::optional<MapDomain> maps;
@@ -96,19 +110,17 @@ bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &r, Task
                        !seen.insert(task.inputs[0].producer->task_id).second)return false;
                 }
                 if(seen.size()!=producer.tasks.size())return false;
-                std::vector<PlanTask> old;
-                old.swap(child.tasks);
+                const auto prototype = std::move(child.tasks.front());
+                child.tasks.clear();
                 child.tasks.reserve(revised.tasks.size());
-                const auto &prototype = old.front();
-                TaskReplacements next;
                 for(const auto &parent:revised.tasks) {
                     if(parent.output_ports.size()!=1 || parent.output_ports.front().layout!=OutputLayout::Single)return false;
                     auto task=prototype;task.id=parent.id;task.partition_id.reset();
                     task.inputs[0].producer=ProducerPartition{id,parent.id,0,parent.output_ports.front().port};
                     child.tasks.push_back(std::move(task));
-                    for(const auto &previous:old)next[previous.id].push_back(parent.id);
                 }
-                child.shuffle_reads.clear();pending.emplace(child.id,std::move(next));
+                child.shuffle_reads.clear();
+                pending.insert(child.id);
             } else {
                 for (auto &task : child.tasks) {
                     const auto append = [&](PlanInputPort &port, PlanInput &&input) -> const char * {
@@ -133,12 +145,26 @@ bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &r, Task
                                 bind_full_map_read(input, *maps);
                                 return append(port, std::move(input));
                             }
-                            const auto &targets = entry.mapped().at(input.producer->task_id);
-                            for (size_t i = 0; i < targets.size(); ++i) {
-                                input.producer->task_id = targets[i];
-                                if (!seen.insert(identity(*input.producer)).second) continue;
+                            const auto old_id = input.producer->task_id;
+                            const std::vector<uint32_t> *targets = nullptr;
+                            if (all_tasks) {
+                                if (original_ids.empty())
+                                    for (const auto &old : producer.tasks) original_ids.insert(old.id);
+                                if (!original_ids.count(old_id) || revised.tasks.empty())
+                                    throw std::out_of_range("missing physical Task replacement");
+                                // Every old map for this output bucket expands to the same
+                                // ordered sequence. Deduplicate it once per consumer port.
+                                input.producer->task_id = revised.tasks.front().id;
+                                if (!seen.insert(identity(*input.producer)).second) return nullptr;
+                            } else {
+                                targets = &splits.at(old_id);
+                            }
+                            const auto count = targets ? targets->size() : revised.tasks.size();
+                            for (size_t i = 0; i < count; ++i) {
+                                input.producer->task_id = targets ? (*targets)[i] : revised.tasks[i].id;
+                                if (targets && !seen.insert(identity(*input.producer)).second) continue;
                                 // Only fan-out requires a copy. The last target takes the original slot.
-                                if (const auto *failure = append(port, i + 1 == targets.size() ? std::move(input) : input))
+                                if (const auto *failure = append(port, i + 1 == count ? std::move(input) : input))
                                     return failure;
                             }
                             return nullptr;
@@ -317,7 +343,8 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
     auto &updated = stage(result.plan,sink.id);
     updated.tasks.clear();
     updated.shuffle_reads.clear();
-    std::map<uint32_t,std::vector<uint32_t>> mapping;
+    const bool map_blocks = adaptive_detail::needs_split_mapping(plan, sink);
+    adaptive_detail::TaskReplacements mapping;
     for (size_t i = 0; i < pairs.size(); ++i) {
         const auto &pair = pairs[i];
         const auto &[left_groups,right_groups] = best->groups[i];
@@ -336,12 +363,12 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
                     task.inputs.push_back(blocks[j].input);
                 }
             }
-            mapping[pair.task->id].push_back(task.id);
+            if (map_blocks) mapping[pair.task->id].push_back(task.id);
             updated.tasks.push_back(std::move(task));
         }
     }
     result.rule = AdaptiveRule::NonEquiSplit;
-    if (!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)) || !candidate_fits(result,validated)) return {};
+    if (!adaptive_detail::rebind_consumers(plan, result, mapping) || !candidate_fits(result,validated)) return {};
     return result;
 }
 
@@ -408,7 +435,6 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
         secondary.source_binding()};
     auto &updated = stage(result.plan, sink.id);
     updated.shuffle_reads.clear();
-    std::map<uint32_t, std::vector<uint32_t>> mapping;
     trace.join_input_bytes = std::array<uint64_t, 2>{*inputs[0].estimate.bytes, *inputs[1].estimate.bytes};
     trace.join_input_stages = {inputs[0].domain.stage, inputs[1].domain.stage};
     trace.join_output_ports = {inputs[0].domain.port, inputs[1].domain.port};
@@ -469,7 +495,6 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
                     if(task.inputs.size()>10000)return {};
                     updated.tasks.push_back(std::move(task));
                 }
-                for(const auto &old:sink.tasks)for(const auto &task:updated.tasks)mapping[old.id].push_back(task.id);
                 physical::ChildProperties children;
                 for(const auto &port:replacement.selected_node->inputs()) {
                     const auto binding = std::find_if(encoded.ports.begin(), encoded.ports.end(),
@@ -482,7 +507,7 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
                 (void)physical::derive_prepared_output_properties(*replacement.selected_node, children);
                 result.rule=AdaptiveRule::Broadcast;
                 trace.broadcast_reason="consumer-rebind-rejected";
-                if(!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)))return {};
+                if (!adaptive_detail::rebind_consumers(plan, result, {})) return {};
                 trace.broadcast_reason="candidate-capacity-limit";
                 if(!candidate_fits(result,validated))return {};
                 trace.broadcast_reason="candidate";
@@ -512,6 +537,8 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
         thresholds[side]=std::max(options.target_bytes,scaled);
     }
     trace.skew_thresholds=std::array<uint64_t,2>{thresholds[0],thresholds[1]};
+    const bool map_blocks = adaptive_detail::needs_split_mapping(plan, sink);
+    adaptive_detail::TaskReplacements mapping;
     updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;size_t input_count=0;
     for(const auto &old:sink.tasks) {
         trace.skew_reason="incompatible-shuffle-input";
@@ -561,7 +588,8 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
                 PlanInputPort port{inputs[side].native_port, {}, PartitionReadKind::PartitionPairs, inputs[side].domain.exchange};
                 for(const auto &in:side?b:a)append_shared_plan_input(task,port,in);task.input_ports.push_back(std::move(port));
             }
-            mapping[old.id].push_back(task.id);updated.tasks.push_back(std::move(task));
+            if (map_blocks) mapping[old.id].push_back(task.id);
+            updated.tasks.push_back(std::move(task));
             if(updated.tasks.size()>4096)return {};
         }
     }
@@ -571,7 +599,7 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
     updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};result.rule=AdaptiveRule::Skew;
     trace.skew_reason="consumer-rebind-rejected";
-    if(!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)))return {};
+    if(!adaptive_detail::rebind_consumers(plan, result, mapping))return {};
     trace.skew_reason="candidate-capacity-limit";
     if(!candidate_fits(result,validated))return {};
     trace.skew_reason="candidate";

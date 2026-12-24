@@ -2,6 +2,7 @@
 #include "../src/consumer_rebinding.hpp"
 #include "../src/replication_cost.hpp"
 #include "lemo/adaptive/native_planning.hpp"
+#include <stdexcept>
 #include <type_traits>
 namespace lemo { class OutputTracker; class MaterializationState; class AdaptivePlanState; }
 template<class T, class = void> struct Complete : std::false_type {};
@@ -71,6 +72,7 @@ TEST(ReplicationBudget, OverflowDeclinesWithoutThrowingOrReportingWrappedCost) {
 // Exercise the private Task/port transformation before candidate validation.
 // The execution tests supply complete native computations and materializations.
 using namespace lemo;
+using adaptive_detail::needs_split_mapping;
 using adaptive_detail::rebind_consumers;
 
 struct PhysicalConsumerRebind : testing::Test {
@@ -87,6 +89,7 @@ struct PhysicalConsumerRebind : testing::Test {
         original.stages[1].id = original.result_stage = 1;
         candidate.plan = original;
         candidate.revised_stages = {0};
+        candidate.rule = AdaptiveRule::Skew;
         auto &tasks = candidate.plan.stages[0].tasks;
         tasks.resize(3);
         tasks[0].id = 71;
@@ -116,11 +119,60 @@ struct PhysicalConsumerRebind : testing::Test {
         if (higher_map_first) std::swap(task.input_ports[0].inputs[0], task.input_ports[0].inputs[1]);
         candidate.plan.stages[1] = original.stages[1];
     }
+
+    void narrow_consumer() {
+        original.stages[0].exchanges.clear();
+        candidate.plan.stages[0].exchanges.clear();
+        for (auto &task : candidate.plan.stages[0].tasks) task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        auto &child = original.stages[1];
+        child.native_fragment.emplace();
+        child.native_fragment->partitioning.scope = NativePartitionScope::RowLocal;
+        child.native_fragment->sources.resize(1);
+        for (uint32_t parent : {7u, 9u}) {
+            PlanTask task;
+            task.id = parent + 10;
+            task.inputs = {{{}, ProducerPartition{0, parent, 0, 0}}};
+            task.input_ports = {{1, {0}, PartitionReadKind::Narrow, 0}};
+            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+            child.tasks.push_back(std::move(task));
+        }
+        candidate.plan.stages[1] = child;
+    }
+
+    void check_split_targets(AdaptiveRule rule) {
+        shared_consumer();
+        // The second consumer reads old Task 9 first. Its targets must
+        // precede the independent split of Task 7, regardless of Stage order.
+        PlanStage another;
+        another.id = 2;
+        PlanTask task;
+        task.inputs = {{{}, ProducerPartition{0, 9, 0, 0}}, {{}, ProducerPartition{0, 7, 0, 0}}};
+        task.input_ports = {{1, {0, 1}, PartitionReadKind::Shuffle, 8}};
+        another.tasks.push_back(std::move(task));
+        original.stages.push_back(another);
+        candidate.plan.stages.push_back(std::move(another));
+        candidate.rule = rule;
+        ASSERT_TRUE(needs_split_mapping(original, original.stages[0]));
+        ASSERT_TRUE(rebind_consumers(original, candidate, {{7, {71, 5}}, {9, {29}}}));
+        EXPECT_EQ(candidate.revised_stages, (std::vector<uint32_t>{0, 1, 2}));
+        const auto &shared = candidate.plan.stages[1].tasks.at(0).inputs.at(0);
+        ASSERT_TRUE(shared.producer && shared.shuffle);
+        EXPECT_EQ(shared.producer->task_id, 5u);
+        EXPECT_EQ(*shared.shuffle, (SharedShuffleRead{0, 3, 1}));
+        const auto &blocks = candidate.plan.stages[2].tasks.at(0).inputs;
+        ASSERT_EQ(blocks.size(), 3u);
+        const uint32_t expected[] = {29, 71, 5};
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            ASSERT_TRUE(blocks[i].producer && !blocks[i].shuffle);
+            EXPECT_EQ(blocks[i].producer->task_id, expected[i]);
+        }
+    }
 };
 
 TEST_F(PhysicalConsumerRebind, FullReadsUseSmallestSurvivorAcrossBuckets) {
     shared_consumer();
-    ASSERT_TRUE(rebind_consumers(original, candidate, {{7, {71, 5}}, {9, {29}}}));
+    EXPECT_FALSE(needs_split_mapping(original, original.stages[0]));
+    ASSERT_TRUE(rebind_consumers(original, candidate, {}));
     EXPECT_EQ(candidate.revised_stages, (std::vector<uint32_t>{0, 1}));
     for (uint32_t bucket = 0; bucket < 2; ++bucket) {
         const auto &task = candidate.plan.stages[1].tasks.at(bucket);
@@ -169,7 +221,8 @@ TEST_F(PhysicalConsumerRebind, ExplicitBlocksExpandAndDeduplicateWithinEachPort)
     original.stages[1].tasks = {task};
     candidate.plan.stages[1] = original.stages[1];
     candidate.plan.stages[0].tasks.resize(2);
-    ASSERT_TRUE(rebind_consumers(original, candidate, {{7, {71, 5}}, {9, {71, 5}}}));
+    candidate.rule = AdaptiveRule::Broadcast;
+    ASSERT_TRUE(rebind_consumers(original, candidate, {}));
     const auto &updated = candidate.plan.stages[1].tasks.at(0);
     ASSERT_EQ(updated.inputs.size(), 5u);
     EXPECT_EQ(updated.input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1}));
@@ -184,23 +237,9 @@ TEST_F(PhysicalConsumerRebind, ExplicitBlocksExpandAndDeduplicateWithinEachPort)
 }
 
 TEST_F(PhysicalConsumerRebind, NarrowChainInheritsEachRevisedTaskOnce) {
-    original.stages[0].exchanges.clear();
-    candidate.plan.stages[0].exchanges.clear();
-    for (auto &task : candidate.plan.stages[0].tasks) task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
-    auto &child = original.stages[1];
-    child.native_fragment.emplace();
-    child.native_fragment->partitioning.scope = NativePartitionScope::RowLocal;
-    child.native_fragment->sources.resize(1);
-    for (uint32_t parent : {7u, 9u}) {
-        PlanTask task;
-        task.id = parent + 10;
-        task.inputs = {{{}, ProducerPartition{0, parent, 0, 0}}};
-        task.input_ports = {{1, {0}, PartitionReadKind::Narrow, 0}};
-        task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
-        child.tasks.push_back(std::move(task));
-    }
-    candidate.plan.stages[1] = child;
-    ASSERT_TRUE(rebind_consumers(original, candidate, {{7, {71, 5}}, {9, {29}}}));
+    narrow_consumer();
+    EXPECT_FALSE(needs_split_mapping(original, original.stages[0]));
+    ASSERT_TRUE(rebind_consumers(original, candidate, {}));
     const auto &tasks = candidate.plan.stages[1].tasks;
     ASSERT_EQ(tasks.size(), 3u);
     const uint32_t expected[] = {71, 5, 29};
@@ -210,20 +249,96 @@ TEST_F(PhysicalConsumerRebind, NarrowChainInheritsEachRevisedTaskOnce) {
         ASSERT_TRUE(tasks[i].inputs[0].producer);
         EXPECT_EQ(tasks[i].inputs[0].producer->task_id, expected[i]);
     }
-    EXPECT_EQ(child.tasks.size(), 2u);
+    EXPECT_EQ(original.stages[1].tasks.size(), 2u);
+}
+
+TEST_F(PhysicalConsumerRebind, SkewKeepsPerTaskTargetsAfterSharedConsumer) {
+    check_split_targets(AdaptiveRule::Skew);
+}
+
+TEST_F(PhysicalConsumerRebind, CartesianKeepsPerTaskTargetsAfterSharedConsumer) {
+    check_split_targets(AdaptiveRule::NonEquiSplit);
+}
+
+TEST_F(PhysicalConsumerRebind, BroadcastExpandsOncePerBucketForEachConsumer) {
+    candidate.rule = AdaptiveRule::Broadcast;
+    original.stages.resize(3);
+    candidate.plan.stages.resize(3);
+    for (uint32_t id : {1u, 2u}) {
+        auto &reader = original.stages[id];
+        reader.id = id;
+        PlanTask task;
+        task.input_ports = {{1, {0, 1, 2, 3}, PartitionReadKind::Shuffle, 8}};
+        for (uint32_t bucket : {id - 1, 2 - id}) for (uint32_t map : {9u, 7u})
+            task.inputs.push_back({{}, ProducerPartition{0, map, bucket, 0}});
+        reader.tasks.push_back(std::move(task));
+        candidate.plan.stages[id] = reader;
+    }
+    ASSERT_TRUE(rebind_consumers(original, candidate, {}));
+    EXPECT_EQ(candidate.revised_stages, (std::vector<uint32_t>{0, 1, 2}));
+    for (uint32_t id : {1u, 2u}) {
+        const auto &task = candidate.plan.stages[id].tasks.at(0);
+        EXPECT_EQ(task.input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1, 2, 3, 4, 5}));
+        ASSERT_EQ(task.inputs.size(), 6u);
+        const uint32_t expected[] = {71, 5, 29};
+        for (size_t i = 0; i < task.inputs.size(); ++i) {
+            ASSERT_TRUE(task.inputs[i].producer);
+            EXPECT_EQ(task.inputs[i].producer->task_id, expected[i % 3]);
+            EXPECT_EQ(task.inputs[i].producer->partition, i < 3 ? id - 1 : 2 - id);
+        }
+        EXPECT_EQ(original.stages[id].tasks[0].inputs.size(), 4u);
+    }
+}
+
+TEST_F(PhysicalConsumerRebind, BroadcastChecksOldTaskEvenForRepeatedBucket) {
+    candidate.rule = AdaptiveRule::Broadcast;
+    PlanTask task;
+    task.inputs = {{{}, ProducerPartition{0, 7, 0, 0}}, {{}, ProducerPartition{0, 99, 0, 0}}};
+    task.input_ports = {{1, {0, 1}, PartitionReadKind::Shuffle, 8}};
+    original.stages[1].tasks = {task};
+    candidate.plan.stages[1] = original.stages[1];
+    EXPECT_THROW(rebind_consumers(original, candidate, {}), std::out_of_range);
+    EXPECT_EQ(original.stages[1].tasks[0].inputs[1].producer->task_id, 99u);
+}
+
+TEST_F(PhysicalConsumerRebind, NarrowWriterExpandsItsOwnTaskDomainForWideChild) {
+    narrow_consumer();
+    auto &writer = original.stages[1];
+    writer.exchanges = {{9, 0, ExchangeKind::Hash, 2, 1}};
+    for (auto &task : writer.tasks) task.output_ports = {{0, OutputLayout::Hash, 2, 0, 1}};
+    candidate.plan.stages[1] = writer;
+    PlanStage reader;
+    reader.id = 2;
+    PlanTask task;
+    task.inputs = {{{}, ProducerPartition{1, 19, 0, 0}}, {{}, ProducerPartition{1, 17, 0, 0}}};
+    task.input_ports = {{1, {0, 1}, PartitionReadKind::Shuffle, 9}};
+    reader.tasks.push_back(std::move(task));
+    original.stages.push_back(reader);
+    candidate.plan.stages.push_back(std::move(reader));
+    EXPECT_FALSE(needs_split_mapping(original, original.stages[0]));
+    ASSERT_TRUE(rebind_consumers(original, candidate, {}));
+    const auto &inputs = candidate.plan.stages[2].tasks.at(0).inputs;
+    ASSERT_EQ(inputs.size(), 3u);
+    const uint32_t expected[] = {71, 5, 29};
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        ASSERT_TRUE(inputs[i].producer);
+        EXPECT_EQ(inputs[i].producer->stage_id, 1u);
+        EXPECT_EQ(inputs[i].producer->task_id, expected[i]);
+    }
 }
 
 // Each bucket expands to 1,000 distinct blocks. Overflow the per-Task
 // budget with a retained source, or the total with one more shared read.
 enum class Overflow { None, Task, Candidate };
 
-void check_rebind_budget(Overflow overflow) {
+void check_rebind_budget(Overflow overflow, AdaptiveRule rule = AdaptiveRule::Skew) {
     const uint32_t tasks = overflow == Overflow::Task ? 1 : 10;
     ExecutionPlan original;
     original.stages.resize(overflow == Overflow::Candidate ? 3 : 2);
     auto &writer = original.stages[0];
     writer.exchanges = {{8, 0, ExchangeKind::Hash, tasks * 10, 1}};
-    writer.tasks.resize(1);
+    writer.tasks.resize(rule == AdaptiveRule::Broadcast ? 2 : 1);
+    if (writer.tasks.size() == 2) writer.tasks[1].id = 1;
     auto &reader = original.stages[1];
     reader.id = original.result_stage = 1;
     for (uint32_t i = 0; i < tasks; ++i) {
@@ -231,34 +346,37 @@ void check_rebind_budget(Overflow overflow) {
         task.id = i;
         task.input_ports = {{1, {}, PartitionReadKind::Shuffle, 8}};
         for (uint32_t j = 0; j < 10; ++j) {
-            task.input_ports[0].inputs.push_back(j);
-            task.inputs.push_back({{}, ProducerPartition{0, 0, i * 10 + j, 0}});
+            for (const auto &old : writer.tasks) {
+                task.input_ports[0].inputs.push_back(task.inputs.size());
+                task.inputs.push_back({{}, ProducerPartition{0, old.id, i * 10 + j, 0}});
+            }
         }
         reader.tasks.push_back(std::move(task));
     }
     if (overflow == Overflow::Task) {
         reader.tasks.back().inputs.push_back({{}, {}, true});
-        reader.tasks.back().input_ports.push_back({2, {10}, PartitionReadKind::Source, 0});
+        reader.tasks.back().input_ports.push_back({2, {uint32_t(reader.tasks.back().inputs.size() - 1)}, PartitionReadKind::Source, 0});
     } else if (overflow == Overflow::Candidate) {
         PlanTask last;
         last.inputs = {{{}, ProducerPartition{0, 0, 0, 0}}};
-        last.inputs[0].shuffle = SharedShuffleRead{0, 1, tasks * 10};
+        last.inputs[0].shuffle = SharedShuffleRead{0, uint32_t(writer.tasks.size()), tasks * 10};
         last.input_ports = {{1, {0}, PartitionReadKind::Broadcast, 8}};
         original.stages[2].id = 2;
         original.stages[2].tasks.push_back(std::move(last));
     }
     AdaptiveResultPlan candidate;
     candidate.plan = original;
+    candidate.rule = rule;
     adaptive_detail::TaskReplacements mapping;
     auto &maps = candidate.plan.stages[0].tasks;
     maps.resize(1000);
     for (uint32_t id = 0; id < maps.size(); ++id) {
         maps[id].id = id;
-        mapping[0].push_back(id);
+        if (rule != AdaptiveRule::Broadcast) mapping[0].push_back(id);
     }
     const bool accepted = overflow == Overflow::None;
-    ASSERT_EQ(rebind_consumers(original, candidate, std::move(mapping)), accepted);
-    EXPECT_EQ(reader.tasks.front().inputs.size(), overflow == Overflow::Task ? 11u : 10u);
+    ASSERT_EQ(rebind_consumers(original, candidate, mapping), accepted);
+    EXPECT_EQ(reader.tasks.front().inputs.size(), 10 * writer.tasks.size() + (overflow == Overflow::Task));
     if (!accepted) return;
     for (const auto &task : candidate.plan.stages[1].tasks) {
         ASSERT_EQ(task.inputs.size(), 10000u);
@@ -280,6 +398,14 @@ TEST(PhysicalConsumerBudget, RejectsTenThousandAndOneInOneTask) {
 
 TEST(PhysicalConsumerBudget, RejectsOneHundredThousandAndOneAcrossTasks) {
     check_rebind_budget(Overflow::Candidate);
+}
+
+TEST(PhysicalConsumerBudget, BroadcastChargesRepeatedOldMapsOncePerBucket) {
+    check_rebind_budget(Overflow::None, AdaptiveRule::Broadcast);
+}
+
+TEST(PhysicalConsumerBudget, BroadcastRejectsOneExtraSharedReadAcrossConsumers) {
+    check_rebind_budget(Overflow::Candidate, AdaptiveRule::Broadcast);
 }
 
 } // namespace
