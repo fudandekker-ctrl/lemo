@@ -465,11 +465,11 @@ TEST(Dataset, CoalesceRejectsTenThousandAndOneInputsWithoutReplacingProof) {
     check_coalesced_input_budget(73, 137, false);
 }
 
-Materialization shuffle_materialization(const ExecutionPlanSnapshot &base) {
+Materialization shuffle_materialization(const ExecutionPlanSnapshot &base, size_t stage_index = 0) {
     Materialization source;
     source.generation = 1;
     std::vector<ResultManifest> manifests;
-    const auto &stage = base.plan().stages.front();
+    const auto &stage = base.plan().stages.at(stage_index);
     for (const auto &task : stage.tasks) {
         const auto map = task.id;
         ResultManifest manifest{{base.query(), stage.id, map, 0}, {}};
@@ -480,6 +480,42 @@ Materialization shuffle_materialization(const ExecutionPlanSnapshot &base) {
     }
     source.statistics = summarize_stage(base.plan(), base.query(), base.sha256(), stage.id, manifests);
     return source;
+}
+
+TEST(Dataset, CoalesceBoundariesCoverBothSparseJoinProducersPerBucket) {
+    auto plan = test::native_join_tasks({"left-a", "left-b"}, {"right"}, 3);
+    plan.stages[0].tasks[0].id = 71;
+    plan.stages[0].tasks[1].id = 5;
+    plan.stages[1].tasks[0].id = 29;
+    auto &join = plan.stages.back();
+    for (auto &task : join.tasks) for (auto &input : task.inputs) {
+        auto &ref = *input.producer;
+        ref.task_id = plan.stages.at(ref.stage_id).tasks.at(ref.task_id).id;
+    }
+    join.shuffle_reads = analyze_physical_shuffle_reads(plan, join).groups;
+    ASSERT_EQ(join.shuffle_reads.size(), 1u);
+    const auto base = make_plan_snapshot(plan, "sparse-join");
+    const auto left = shuffle_materialization(*base);
+    const auto right = shuffle_materialization(*base, 1);
+    const auto result = coalesce_shuffle_reads_to_boundaries(base, 2, left, {0, 2, 3}, {}, &right);
+    ASSERT_TRUE(result && result->snapshot);
+    const auto &tasks = result->snapshot->plan().stages.back().tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+    const std::vector<std::vector<Block>> expected{
+        {{0, 5, 0}, {0, 5, 1}, {0, 71, 0}, {0, 71, 1}, {1, 29, 0}, {1, 29, 1}},
+        {{0, 5, 2}, {0, 71, 2}, {1, 29, 2}}};
+    for (size_t i = 0; i < tasks.size(); ++i) {
+        std::vector<Block> blocks;
+        for (const auto &input : tasks[i].inputs) {
+            ASSERT_TRUE(input.producer && !input.shuffle);
+            const auto &ref = *input.producer;
+            blocks.emplace_back(ref.stage_id, ref.task_id, ref.partition);
+        }
+        std::sort(blocks.begin(), blocks.end());
+        EXPECT_EQ(blocks, expected[i]);
+    }
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
 }
 
 enum class ConsumerRead { Explicit, Shared, Partial };
@@ -567,7 +603,7 @@ TEST(Dataset, CoalesceRefusesPartialMapRangesWithoutChangingTheBase) {
     check_coalesced_consumer(ConsumerRead::Partial);
 }
 
-void check_sparse_map_rebinding(bool declared) {
+ExecutionPlan sparse_map_plan(bool declared) {
     auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
     auto consumer = plan.stages.back();
     auto &middle = plan.stages.back();
@@ -588,6 +624,29 @@ void check_sparse_map_rebinding(bool declared) {
     plan.result_stage = consumer.id;
     plan.stages.push_back(std::move(consumer));
     if (declared) plan.stages.back().shuffle_reads = analyze_physical_shuffle_reads(plan, plan.stages.back()).groups;
+    return plan;
+}
+
+void expect_sparse_shared_reads(const ExecutionPlan &candidate) {
+    const auto &maps = candidate.stages.at(1).tasks;
+    ASSERT_EQ(maps.size(), 2u);
+    EXPECT_EQ(maps[0].id, 71u);
+    EXPECT_EQ(maps[1].id, 29u);
+    const auto &tasks = candidate.stages.at(2).tasks;
+    ASSERT_EQ(tasks.size(), 3u);
+    for (uint32_t bucket = 0; bucket < 3; ++bucket) {
+        ASSERT_EQ(tasks[bucket].inputs.size(), 1u);
+        const auto &input = tasks[bucket].inputs.front();
+        ASSERT_TRUE(input.producer && input.shuffle);
+        EXPECT_EQ(input.producer->stage_id, 1u);
+        EXPECT_EQ(input.producer->task_id, 29u);
+        EXPECT_EQ(input.producer->partition, bucket);
+        EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 2, bucket + 1}));
+    }
+}
+
+void check_sparse_map_rebinding(bool declared) {
+    const auto plan = sparse_map_plan(declared);
     ASSERT_EQ(plan.stages.back().shuffle_reads.size(), declared ? 1u : 0u);
     std::shared_ptr<const ExecutionPlanValidation> proof;
     PlanValidationReuse reuse;
@@ -600,21 +659,8 @@ void check_sparse_map_rebinding(bool declared) {
     ASSERT_TRUE(replay) << reason;
     EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
     EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
-    for (const auto *candidate : {&lowered->snapshot->plan(), &replay->plan()}) {
-        const auto &maps = candidate->stages.at(1).tasks;
-        ASSERT_EQ(maps.size(), 2u);
-        EXPECT_EQ(maps[0].id, 71u);
-        EXPECT_EQ(maps[1].id, 29u);
-        const auto &tasks = candidate->stages.at(2).tasks;
-        ASSERT_EQ(tasks.size(), 3u);
-        for (uint32_t bucket = 0; bucket < 3; ++bucket) {
-            const auto &input = tasks[bucket].inputs.at(0);
-            ASSERT_TRUE(input.producer && input.shuffle);
-            EXPECT_EQ(input.producer->task_id, 29u);
-            EXPECT_EQ(input.producer->partition, bucket);
-            EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 2, bucket + 1}));
-        }
-    }
+    expect_sparse_shared_reads(lowered->snapshot->plan());
+    expect_sparse_shared_reads(replay->plan());
 }
 
 TEST(Dataset, CoalesceReanchorsSparseMapsForDeclaredConsumer) {
@@ -623,6 +669,64 @@ TEST(Dataset, CoalesceReanchorsSparseMapsForDeclaredConsumer) {
 
 TEST(Dataset, CoalesceReanchorsSparseMapsForInferredConsumer) {
     check_sparse_map_rebinding(false);
+}
+
+// Two 10-byte blocks per bucket. Merging buckets 0 and 1 removes Task 5.
+// Its explicit blocks move to 71, but the first surviving Map ID is 29.
+AdaptiveOptimizationOptions sparse_map_options() {
+    AdaptiveOptimizationOptions options;
+    options.target_bytes = 40;
+    options.coalesce_min_bytes = 1;
+    return options;
+}
+
+TEST(Dataset, ByteCoalesceReanchorsSparseMapsInValuePlan) {
+    const auto plan = sparse_map_plan(false);
+    const auto base = make_plan_snapshot(plan, "sparse");
+    const auto result = select_adaptive_plan(plan, 1, shuffle_materialization(*base), nullptr, sparse_map_options());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->task_groups, (std::vector<std::vector<uint32_t>>{{71, 5}, {29}}));
+    expect_sparse_shared_reads(result->plan);
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+}
+
+TEST(Dataset, ByteCoalesceReanchorsSparseMapsInValidatedSnapshot) {
+    const auto plan = sparse_map_plan(true);
+    AdaptivePlanState state(plan, "sparse");
+    const auto proof = state.validated_plan();
+    const auto &base = *proof.snapshot();
+    const auto result = select_adaptive_plan(base.plan(), 1, shuffle_materialization(base), nullptr,
+                                             sparse_map_options(), nullptr, &proof);
+    ASSERT_TRUE(result && result->snapshot);
+    EXPECT_EQ(result->task_groups, (std::vector<std::vector<uint32_t>>{{71, 5}, {29}}));
+    expect_sparse_shared_reads(result->snapshot->plan());
+    EXPECT_TRUE(same_adaptive_plan(base.plan(), plan));
+    EXPECT_EQ(state.validated_plan().snapshot(), proof.snapshot());
+}
+
+TEST(Dataset, ByteCoalesceMapsExplicitBlocksToTheirOwnSurvivors) {
+    auto plan = sparse_map_plan(false);
+    for (auto &task : plan.stages.back().tasks) {
+        task.inputs.clear();
+        for (uint32_t map : {5u, 29u, 71u}) task.inputs.push_back({{}, ProducerPartition{1, map, task.id, 0}});
+        task.input_ports.front().inputs = {0, 1, 2};
+    }
+    const auto base = make_plan_snapshot(plan, "sparse");
+    const auto result = select_adaptive_plan(plan, 1, shuffle_materialization(*base), nullptr, sparse_map_options());
+    ASSERT_TRUE(result);
+    const auto &tasks = result->plan.stages.at(2).tasks;
+    ASSERT_EQ(tasks.size(), 3u);
+    for (const auto &task : tasks) {
+        ASSERT_EQ(task.inputs.size(), 2u);
+        EXPECT_EQ(task.input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1}));
+        for (const auto &input : task.inputs) {
+            ASSERT_TRUE(input.producer);
+            EXPECT_FALSE(input.shuffle);
+            EXPECT_EQ(input.producer->partition, task.id);
+        }
+        EXPECT_EQ(task.inputs[0].producer->task_id, 71u);
+        EXPECT_EQ(task.inputs[1].producer->task_id, 29u);
+    }
 }
 
 ExecutionPlan zero_map_probe_with_broadcast() {

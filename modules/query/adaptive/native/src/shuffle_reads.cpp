@@ -141,6 +141,21 @@ MapDomain map_domain(const PlanStage &stage) {
     return {static_cast<uint32_t>(stage.tasks.size()), first->id};
 }
 
+bool rebind_full_map_read(PlanInput &input, size_t previous_count, const MapDomain &maps) {
+    if (!input.shuffle || input.shuffle->map_begin || input.shuffle->map_end != previous_count) return false;
+    input.shuffle->map_end = maps.count;
+    input.producer->task_id = maps.first_task;
+    return true;
+}
+
+// A concrete block follows its own group's surviving Task, which need not
+// be the anchor of a shared read over all groups.
+std::map<uint32_t, uint32_t> task_group_owners(const std::vector<std::vector<uint32_t>> &groups) {
+    std::map<uint32_t, uint32_t> owners;
+    for (const auto &members : groups) for (auto id : members) owners.emplace(id, members.front());
+    return owners;
+}
+
 bool accepts_full_map_rebind(const ExecutionPlan &plan, const PlanStage &stage, uint32_t exchange) {
     if (stage.table_output) return false;
     if (stage.id == plan.result_stage) {
@@ -175,9 +190,7 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
         domain.previous = std::move(tasks);
         domain.maps = map_domain(after);
     };
-    std::map<uint32_t,uint32_t> initial;
-    for(const auto &members:groups)for(auto id:members)initial.emplace(id,members.front());
-    retain(root, std::move(previous), std::move(initial));
+    retain(root, std::move(previous), task_group_owners(groups));
     // Copies own the pre-revision Task coordinates until all descendant
     // domains have been rebound. No pointer refers to a mutated Task vector.
     std::map<uint32_t,PlanStage> previous_stages;
@@ -268,13 +281,11 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
                         return nullptr;
                     }
                     const auto &domain = parent->second;
-                    auto &ref = *input.producer;
                     if (input.shuffle) {
-                        if (input.shuffle->map_begin || input.shuffle->map_end != domain.previous.size())
+                        if (!rebind_full_map_read(input, domain.previous.size(), domain.maps))
                             return "source-replay-needs-partial-map-consumer-lowering";
-                        input.shuffle->map_end = domain.maps.count;
-                        ref.task_id = domain.maps.first_task;
                     } else {
+                        auto &ref = *input.producer;
                         const auto owner = domain.mapping.find(ref.task_id);
                         if (owner == domain.mapping.end()) return "source-replay-needs-empty-explicit-map-lowering";
                         ref.task_id = owner->second;
@@ -292,8 +303,7 @@ bool remap_consumer_chain(const ExecutionPlan &plan, AdaptiveResultPlan &result)
     // Preserve the operator acceptance boundary. Downstream one-to-one
     // row-wise consumers get matching task groups and read each merged output
     // once, instead of duplicating the merged parent's entire result.
-    std::map<uint32_t, uint32_t> task_map;
-    for (const auto &ids : result.task_groups) for (auto id : ids) task_map.emplace(id, ids.front());
+    auto task_map = task_group_owners(result.task_groups);
     auto current = result.consumer_stage;
     while (current != plan.result_stage) {
         const PlanStage *child = nullptr;
@@ -620,8 +630,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     } else {
         // The writer keeps its immutable Hash modulus/layout. Consumers read
         // each surviving map task's bucket once, even if several old tasks merged.
-        std::map<uint32_t,uint32_t> mapping;
-        for (const auto &ids : result.task_groups) for (auto id : ids) mapping.emplace(id,ids.front());
+        std::optional<MapDomain> shared_maps;
+        std::map<uint32_t, uint32_t> owners;
         for (auto &child : result.plan.stages) if (child.id != stage_id) {
             bool revised = false;
             for (auto &task : child.tasks) {
@@ -633,11 +643,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                                 [&](const auto &e) { return e.id == port.exchange && e.port == input.producer->port; });
                             if (exchange == sink->exchanges.end()) return "consumer-exchange-identity-mismatch";
                             if (input.shuffle) {
-                                if (input.shuffle->map_begin || input.shuffle->map_end != sink->tasks.size())
+                                if (!shared_maps) shared_maps = map_domain(updated);
+                                if (!rebind_full_map_read(input, sink->tasks.size(), *shared_maps))
                                     return "unproved-shared-map-subdomain-rebinding";
-                                input.shuffle->map_end = updated.tasks.size();
+                            } else {
+                                if (owners.empty()) owners = task_group_owners(result.task_groups);
+                                input.producer->task_id = owners.at(input.producer->task_id);
                             }
-                            input.producer->task_id = mapping.at(input.producer->task_id);
                             revised = true;
                         }
                         if (input.producer && !input.shuffle) {
@@ -724,6 +736,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     // the storage order in the Stage. Use this same order for assembly below.
     const auto lookup = [&](uint32_t id) -> const PlanTask & { return snapshot_task(*base, stage_id, id); };
     const PlanShuffleDomains domains(plan);
+    std::set<uint32_t> expected_stages{producer.statistics.stage_id};
+    if (secondary) expected_stages.insert(secondary->statistics.stage_id);
     for (uint32_t bucket = 0; bucket < read.tasks.size(); ++bucket) {
         const auto &task = lookup(read.tasks[bucket]);
         if (task.input_ports.size() != read.inputs.size()) return {};
@@ -757,11 +771,9 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
             if (!domain || (shared && explicit_read)) return {};
             stages.insert(task.inputs.at(port.inputs.front()).producer->stage_id);
             if (shared) { if (!coverage.complete(bucket,bucket+1,true)) return {}; }
-            else if (explicit_maps != std::set<uint32_t>(domain->maps->begin(),domain->maps->end())) return {};
+            else if (!std::equal(explicit_maps.begin(), explicit_maps.end(), domain->maps->begin(), domain->maps->end())) return {};
         }
-        std::set<uint32_t> expected{producer.statistics.stage_id};
-        if (secondary) expected.insert(secondary->statistics.stage_id);
-        if (stages != expected) return {};
+        if (stages != expected_stages) return {};
     }
     if (boundaries.size() == read.boundaries.size()) return {};
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
@@ -790,11 +802,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
             for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
                 if (!changed && !accepts_full_map_rebind(result.plan, downstream, sink->exchanges[0].id)) return {};
-                if (!input.shuffle || input.producer->port != sink->exchanges[0].port ||
-                        input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.count ||
-                        input.producer->task_id != old_maps.first_task) return {};
-                input.producer->task_id = new_maps.first_task;
-                input.shuffle->map_end = new_maps.count;
+                if (input.producer->port != sink->exchanges[0].port || input.producer->task_id != old_maps.first_task ||
+                        !rebind_full_map_read(input, old_maps.count, new_maps)) return {};
                 changed = true;
             }
             if (changed) { ++consumers;result.revised_stages.push_back(downstream.id); }
