@@ -15,41 +15,69 @@ namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
-bool assemble_coalesced_tasks(const PlanStage &sink, PlanStage &updated,
-        const std::map<uint32_t,std::vector<uint32_t>> &merges, const std::set<uint32_t> &removed,
-        std::vector<std::vector<uint32_t>> &task_groups) {
-    using Block = std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
-    std::map<uint32_t,const PlanTask *> originals;
-    for (const auto &task : sink.tasks) originals.emplace(task.id,&task);
-    updated.tasks.clear();
-    for (const auto &original : sink.tasks) {
-        if (removed.count(original.id)) continue;
-        auto member = merges.find(original.id);
-        const auto ids = member == merges.end() ? std::vector<uint32_t>{original.id} : member->second;
-        if (ids.size()==1) {
-            updated.tasks.push_back(original); task_groups.push_back(ids); continue;
-        }
-        PlanTask task = original; task.inputs.clear();
-        for (auto &port : task.input_ports) {
-            port.inputs.clear(); std::set<Block> unique;
+using TaskIndex = std::map<uint32_t, const PlanTask *>;
+
+TaskIndex index_tasks(const std::vector<PlanTask> &tasks) {
+    TaskIndex result;
+    for (const auto &task : tasks) result.emplace(task.id, &task);
+    return result;
+}
+
+const PlanTask &snapshot_task(const ExecutionPlanSnapshot &snapshot, uint32_t stage, uint32_t id) {
+    const auto *task = snapshot.find_task(stage, id);
+    require(task, "coalescing lost original Task identity");
+    return *task;
+}
+
+template <class Lookup>
+bool append_coalesced_task(PlanStage &updated, std::vector<std::vector<uint32_t>> &groups,
+        const PlanTask &original, std::vector<uint32_t> ids, const Lookup &lookup) {
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>;
+    if (ids.size() == 1) {
+        updated.tasks.push_back(original);
+    } else {
+        PlanTask task{original.id, {}, {}, original.output_ports, original.native_variant, original.partition_id};
+        task.input_ports.reserve(original.input_ports.size());
+        for (const auto &source : original.input_ports) {
+            task.input_ports.push_back({source.port, {}, source.kind, source.exchange, source.read_group});
+            auto &port = task.input_ports.back();
+            std::set<Block> unique;
             for (auto id : ids) {
-                const auto &other = *originals.at(id);
-                require(other.native_variant == task.native_variant,"merged different computations");
-                const auto input = std::find_if(other.input_ports.begin(),other.input_ports.end(),[&](const auto &p){return p.port == port.port;});
-                require(input != other.input_ports.end(),"incompatible merged input ports");
+                const auto &other = id == original.id ? original : lookup(id);
+                require(other.native_variant == task.native_variant, "merged different computations");
+                const auto input = std::find_if(other.input_ports.begin(), other.input_ports.end(),
+                    [&](const auto &p) { return p.port == port.port; });
+                require(input != other.input_ports.end(), "incompatible merged input ports");
                 for (auto index : input->inputs) {
-                    const auto &value = other.inputs.at(index); require(value.producer.has_value(),"coalesce requires immutable producer blocks");
+                    const auto &value = other.inputs.at(index);
+                    require(value.producer.has_value(), "coalesce requires immutable producer blocks");
                     const auto &ref = *value.producer;
-                    if (!value.shuffle && !unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
-                    append_shared_plan_input(task,port,value);
+                    if (!value.shuffle && !unique.emplace(ref.stage_id, ref.task_id, ref.port, ref.partition).second) continue;
+                    append_shared_plan_input(task, port, value);
                 }
             }
         }
         if (task.inputs.size() > 10000) return false;
-        updated.tasks.push_back(std::move(task)); task_groups.push_back(ids);
+        updated.tasks.push_back(std::move(task));
+    }
+    groups.push_back(std::move(ids));
+    return true;
+}
+
+template <class Lookup>
+bool assemble_coalesced_tasks(const std::vector<PlanTask> &originals, PlanStage &updated,
+        std::map<uint32_t, std::vector<uint32_t>> &merges, const std::set<uint32_t> &removed,
+        std::vector<std::vector<uint32_t>> &groups, const Lookup &lookup) {
+    updated.tasks.clear();
+    for (const auto &original : originals) {
+        if (removed.count(original.id)) continue;
+        auto member = merges.find(original.id);
+        auto ids = member == merges.end() ? std::vector<uint32_t>{original.id} : std::move(member->second);
+        if (!append_coalesced_task(updated, groups, original, std::move(ids), lookup)) return false;
     }
     return true;
 }
+
 // The Region envelope deliberately carries no leaf partition contract. Inspect
 // its checked computation instead of treating that envelope as a global Task.
 // Only one external iterator feeding RowLocal computations inherits the
@@ -76,32 +104,30 @@ bool source_row_local_computation(const PlanStage &stage, uint32_t variant) {
 // consumes no statistics and never schedules a replacement producer. Wide
 // descendants retain their existing complete shared mapper-range contract.
 bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> &topology,
-        const PlanStage &original, const std::vector<std::vector<uint32_t>> &groups,
+        const PlanStage &root, TaskIndex previous, const std::vector<std::vector<uint32_t>> &groups,
         std::set<uint32_t> &altered, std::string &reason) {
     struct Domain {
         std::map<uint32_t,uint32_t> mapping;
-        std::map<uint32_t,const PlanTask *> previous;
+        TaskIndex previous;
         std::vector<uint32_t> maps;
     };
     const auto fail=[&](const char *why) { reason=why;return false; };
     std::map<uint32_t,Domain> changed;
-    const auto retain=[&](const PlanStage &before, const PlanStage &after,
-            const std::map<uint32_t,uint32_t> &mapping) {
-        auto &domain=changed[before.id];domain.mapping=mapping;
-        for(const auto &task:before.tasks)domain.previous.emplace(task.id,&task);
-        for(const auto &task:after.tasks)domain.maps.push_back(task.id);
-        std::sort(domain.maps.begin(),domain.maps.end());
+    const auto retain = [&](const PlanStage &after, TaskIndex tasks, std::map<uint32_t, uint32_t> mapping) {
+        auto &domain = changed[after.id];
+        domain.mapping = std::move(mapping);
+        domain.previous = std::move(tasks);
+        for (const auto &task : after.tasks) domain.maps.push_back(task.id);
+        std::sort(domain.maps.begin(), domain.maps.end());
     };
-    const auto root=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==original.id;});
-    require(root!=plan.stages.end(),"source Task-domain root disappeared");
     std::map<uint32_t,uint32_t> initial;
     for(const auto &members:groups)for(auto id:members)initial.emplace(id,members.front());
-    retain(original,*root,initial);
+    retain(root, std::move(previous), std::move(initial));
     // Copies own the pre-revision Task coordinates until all descendant
     // domains have been rebound. No pointer refers to a mutated Task vector.
     std::map<uint32_t,PlanStage> previous_stages;
     for(auto id:topology) {
-        if(id==original.id)continue;
+        if (id == root.id) continue;
         auto found=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==id;});
         require(found!=plan.stages.end(),"source Task-domain descendant disappeared");
         auto &child=*found;
@@ -175,7 +201,7 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
             child.tasks.clear();
             for(const auto &task:before->second.tasks)if(auto selected=replacements.find(task.id);selected!=replacements.end())
                 child.tasks.push_back(std::move(selected->second));
-            retain(before->second,child,mapping);
+            retain(child, index_tasks(before->second.tasks), std::move(mapping));
             continue;
         }
         for(auto &task:child.tasks) {
@@ -275,8 +301,7 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
         if (requested == selected.end()) continue;
         auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage) { return stage.id == stage_id; });
         require(sink != plan.stages.end(),"source replay Stage missing");
-        const auto original = *sink;
-        const auto analysis = analyze_physical_shuffle_reads(plan,original);
+        const auto analysis = analyze_physical_shuffle_reads(plan, *sink);
         std::map<uint32_t,const PhysicalShuffleReadGroup *> groups;
         for (const auto &group : analysis.groups) groups.emplace(group.id,&group);
         std::map<uint32_t,std::vector<uint32_t>> merges;
@@ -294,10 +319,10 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
             const bool empty_read = boundaries == std::vector<uint32_t>{0,0};
             if (empty_domain || empty_read) {
                 if (group.tasks.empty()) return skip("empty-source-group-has-no-template");
-                const auto task = std::find_if(original.tasks.begin(),original.tasks.end(),[&](const auto &value) {
+                const auto task = std::find_if(sink->tasks.begin(),sink->tasks.end(),[&](const auto &value) {
                     return value.id == group.tasks.front();
                 });
-                require(task != original.tasks.end(),"source replay group lost its Task");
+                require(task != sink->tasks.end(),"source replay group lost its Task");
                 for (const auto &read : group.inputs) {
                     const auto port = std::find_if(task->input_ports.begin(),task->input_ports.end(),[&](const auto &value) {
                         return value.port == read.port;
@@ -338,11 +363,19 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
         if (!revised) continue;
         altered.insert(stage_id);
         std::vector<std::vector<uint32_t>> task_groups;
-        if (!assemble_coalesced_tasks(original,*sink,merges,removed,task_groups)) return skip("source-read-input-budget");
+        // Earlier replay steps may have rebound this Stage. Keep its actual
+        // pre-merge Tasks alive for both assembly and descendant rebinding.
+        const auto original = std::move(sink->tasks);
+        auto originals = index_tasks(original);
+        const auto lookup = [&](uint32_t id) -> const PlanTask & { return *originals.at(id); };
+        if (!assemble_coalesced_tasks(original, *sink, merges, removed, task_groups, lookup))
+            return skip("source-read-input-budget");
         for (auto &task : sink->tasks) if (const auto empty=empty_tasks.find(task.id);empty!=empty_tasks.end()) {
-            const auto inputs = task.inputs; task.inputs.clear();
+            std::vector<PlanInput> inputs;
+            inputs.swap(task.inputs);
             for (auto &port : task.input_ports) {
-                const auto slots = port.inputs; port.inputs.clear();
+                std::vector<uint32_t> slots;
+                slots.swap(port.inputs);
                 const bool zero = std::any_of(empty->second.begin(),empty->second.end(),[&](const auto &read) { return read.port==port.port; });
                 if (zero) {
                     PlanInput input; input.empty = true;
@@ -354,7 +387,7 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
             }
         }
         std::string refusal;
-        if(!rebind_source_task_domain(plan,base->topological_order(),original,task_groups,altered,refusal)) {
+        if (!rebind_source_task_domain(plan, base->topological_order(), *sink, std::move(originals), task_groups, altered, refusal)) {
             if(reason)*reason=std::move(refusal);
             return {};
         }
@@ -469,8 +502,10 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
     auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
     auto &reads = updated.shuffle_reads;
-    std::map<uint32_t,const PlanTask *> originals;
-    for (const auto &task : sink->tasks) originals.emplace(task.id,&task);
+    const auto originals = validated ? TaskIndex{} : index_tasks(sink->tasks);
+    const auto lookup = [&](uint32_t id) -> const PlanTask & {
+        return validated ? snapshot_task(*validated->snapshot(), stage_id, id) : *originals.at(id);
+    };
     std::map<uint32_t,std::vector<uint32_t>> merges;
     std::set<uint32_t> removed;
     bool changed = false;
@@ -483,7 +518,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         bool applicable = true, uses_primary = false;
         std::vector<uint64_t> bytes;
         for (auto id : read.tasks) {
-            const auto &task = *originals.at(id); uint64_t size = 0;
+            const auto &task = lookup(id); uint64_t size = 0;
             for (const auto &input : read.inputs) {
                 const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port == input.port;});
                 require(port != task.input_ports.end(),"declared Shuffle input missing");
@@ -512,19 +547,20 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         auto &read = reads[groups[index].index];
         const auto splits = coalesce_shuffle_boundaries(groups[index].bytes,targets[index],minimum_bytes);
         if (splits.size() == read.tasks.size()+1) continue;
-        const auto old_tasks = read.tasks, old_boundaries = read.boundaries;
+        const auto &original = sink->shuffle_reads.at(groups[index].index);
         read.tasks.clear(); read.boundaries.clear(); read.boundaries.push_back(0); read.revision = 1;
         for (size_t i = 0; i+1 < splits.size(); ++i) {
-            const auto first = old_tasks.at(splits[i]); auto &members = merges[first];
+            const auto first = original.tasks.at(splits[i]); auto &members = merges[first];
             for (uint32_t j = splits[i]; j < splits[i+1]; ++j) {
-                members.push_back(old_tasks[j]); if (j != splits[i]) removed.insert(old_tasks[j]);
+                members.push_back(original.tasks[j]); if (j != splits[i]) removed.insert(original.tasks[j]);
             }
-            read.tasks.push_back(first); read.boundaries.push_back(old_boundaries.at(splits[i+1]));
+            read.tasks.push_back(first); read.boundaries.push_back(original.boundaries.at(splits[i+1]));
         }
         changed = true;
     }
     if (!changed) return skip("no-reduction-or-missing-compatible-source");
-    if (!assemble_coalesced_tasks(*sink,updated,merges,removed,result.task_groups)) return skip("input-binding-budget");
+    if (!assemble_coalesced_tasks(sink->tasks, updated, merges, removed, result.task_groups, lookup))
+        return skip("input-binding-budget");
     if (sink->exchanges.empty()) {
         if (!remap_consumer_chain(plan,result)) return skip("unproved-narrow-consumer-domain");
     } else {
@@ -632,13 +668,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         "source coalescing must cover the complete original reducer domain");
     for (size_t i = 1; i < boundaries.size(); ++i)
         require(boundaries[i-1] < boundaries[i], "source coalescing boundaries must be strictly increasing");
-    // Prove the declared input really belongs to the supplied immutable source.
+    // The certified read lists every Task in reducer order, independently of
+    // the storage order in the Stage. Use this same order for assembly below.
+    const auto lookup = [&](uint32_t id) -> const PlanTask & { return snapshot_task(*base, stage_id, id); };
     const PlanShuffleDomains domains(plan);
-    for (const auto &task : sink->tasks) {
+    for (uint32_t bucket = 0; bucket < read.tasks.size(); ++bucket) {
+        const auto &task = lookup(read.tasks[bucket]);
         if (task.input_ports.size() != read.inputs.size()) return {};
-        auto position = std::find(read.tasks.begin(),read.tasks.end(),task.id);
-        require(position != read.tasks.end(),"source coalescing task outside declared reducer domain");
-        const auto bucket = uint32_t(position-read.tasks.begin());
         std::set<uint32_t> stages;
         for (const auto &port : task.input_ports) {
             const auto expected = std::find_if(read.inputs.begin(),read.inputs.end(),[&](const auto &input) {
@@ -684,28 +720,12 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     auto &revised = updated.shuffle_reads.front();
     revised.tasks.clear(); revised.boundaries = boundaries; revised.revision = 1;
-    std::map<uint32_t,std::vector<uint32_t>> merges;
-    std::set<uint32_t> removed;
-    for (size_t i = 0; i+1 < boundaries.size(); ++i) {
+    updated.tasks.clear();
+    for (size_t i = 0; i + 1 < boundaries.size(); ++i) {
         const auto first = read.tasks.at(boundaries[i]);
         revised.tasks.push_back(first);
-        auto &members = merges[first];
-        for (uint32_t bucket = boundaries[i]; bucket < boundaries[i+1]; ++bucket) {
-            const auto task = read.tasks.at(bucket); members.push_back(task);
-            if (task != first) removed.insert(task);
-        }
-    }
-    if (!assemble_coalesced_tasks(*sink,updated,merges,removed,result.task_groups)) return {};
-    // RDD partition order is source-spec order, independent of TaskId or the
-    // original EP vector's iteration order.
-    auto tasks = std::move(updated.tasks);
-    auto groups = std::move(result.task_groups);
-    updated.tasks.clear(); result.task_groups.clear();
-    for (auto task : revised.tasks) {
-        auto found = std::find_if(tasks.begin(),tasks.end(),[&](const auto &t) { return t.id == task; });
-        require(found != tasks.end(),"source coalescing lost surviving Task identity");
-        const auto index = size_t(found-tasks.begin());
-        updated.tasks.push_back(std::move(*found)); result.task_groups.push_back(std::move(groups[index]));
+        if (!append_coalesced_task(updated, result.task_groups, lookup(first),
+                {read.tasks.begin() + boundaries[i], read.tasks.begin() + boundaries[i+1]}, lookup)) return {};
     }
     if (intermediate) {
         std::vector<uint32_t> old_maps,new_maps;

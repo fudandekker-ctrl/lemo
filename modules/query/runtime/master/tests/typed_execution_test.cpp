@@ -742,6 +742,37 @@ void shuffle_read_contract(const fs::path &root) {
             require(ordered && ordered->task_groups==std::vector<std::vector<uint32_t>>{{11,23},{37,41,73}} &&
                 ordered->snapshot->plan().stages.back().tasks[0].id==11 && ordered->snapshot->plan().stages.back().tasks[1].id==37,
                 "source partition order must preserve actual sparse TaskIds rather than EP storage order");
+
+            const std::vector<uint32_t> boundaries{0, 1, 4, 5};
+            const auto mixed = coalesce_shuffle_reads_to_boundaries(sparse_base, 3, materialization(sparse), boundaries);
+            require(mixed && mixed->snapshot &&
+                mixed->task_groups == std::vector<std::vector<uint32_t>>{{11}, {23, 37, 41}, {73}},
+                "source assembly lost a singleton or changed reducer order");
+            const auto &tasks = mixed->snapshot->plan().stages.back().tasks;
+            require(tasks.size() == 3 && tasks[0].id == 11 && tasks[1].id == 23 && tasks[2].id == 73 &&
+                tasks[1].inputs.size() == (shared ? 1u : 9u) &&
+                tasks[1].inputs.front().producer && tasks[1].inputs.front().producer->partition == 1 &&
+                (!shared || (tasks[1].inputs.front().shuffle && tasks[1].inputs.front().shuffle->bucket_end == 4)),
+                "mixed source intervals changed Task identity or input coverage");
+
+            std::shared_ptr<const ExecutionPlanValidation> definition;
+            PlanValidationReuse reuse;
+            validate_plan_reusing(sparse, {}, definition, reuse);
+            const auto before = definition;
+            const SourceShuffleReadBoundaries request{3, sparse.stages.back().shuffle_reads.front().id, boundaries};
+            std::string reason;
+            require(!replay_source_shuffle_read_boundaries(sparse_base, {request, {99, 1, boundaries}}, definition, &reason) &&
+                reason == "source-replay-has-a-foreign-Stage" && definition == before &&
+                same_adaptive_plan(sparse, sparse_base->plan()), "failed replay changed its input snapshot or validation");
+            const auto replayed = replay_source_shuffle_read_boundaries(sparse_base, {request}, definition, &reason);
+            require(replayed && execution_plan_matches_validation(replayed->plan(), definition) &&
+                same_adaptive_plan(sparse, sparse_base->plan()), "replay lost its proof or mutated its base");
+            const auto &retained = replayed->plan().stages.back().tasks;
+            require(retained.size() == 3 && retained[0].id == 73 && retained[1].id == 23 && retained[2].id == 11,
+                "replay must retain surviving Tasks in plan order");
+            for (size_t i = 0; i < tasks.size(); ++i)
+                require(plan_comparison_detail::Comparison::same(tasks[i], retained[2-i]),
+                    "replay and source lowering disagree on a surviving Task binding");
         }
         // Source supplies the decision; admission must not re-run native selection.
         {
