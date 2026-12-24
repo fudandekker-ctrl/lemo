@@ -63,6 +63,7 @@ LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-pr
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_admission_cost, "--broadcast-admission-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_matched_cost, "--broadcast-matched-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_multiplicity_cost, "--broadcast-multiplicity-cost")
+LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_concentration_cost, "--broadcast-concentration-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_scale_cost, "--broadcast-scale-cost")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_reject_build, "--broadcast-reject-build")
 LEMO_IT_SHARED_CASE(aqe_private, native_aqe_rdd_execution_test, "--shared-aqe-private-cases", native_aqe_broadcast_cancel_build, "--broadcast-cancel-build")

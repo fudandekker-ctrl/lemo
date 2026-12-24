@@ -4485,14 +4485,18 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, MultiplicityCost, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, MultiplicityCost, ConcentrationCost, RejectBuild, CancelBuild, ProbeLoss };
 
-// Only key 1 matches the build. Keep frequencies and projected values
-// identical. The three nonmatching keys share the matching bucket or fill the other three.
+// One representative per bucket, including key 1. The concentration
+// comparison uses the same four keys for its fully matching build.
+const std::string dense_probe_keys =
+    "SELECT min(range) AS k FROM range(1,512) WHERE range<>2 GROUP BY hash(range)%4";
+
+// Keep frequencies and projected values identical across probe layouts.
 void write_matched_probe(DuckDBExecutor &oracle,const fs::path &file,bool dense,size_t rows) {
     check(rows>0 && rows%4==0,"matched probe needs four equal groups");
     const std::string keys=dense
-        ? "SELECT min(k) AS k FROM candidates GROUP BY hash(k)%4"
+        ? dense_probe_keys
         : "SELECT k FROM candidates WHERE hash(k)%4=hash(1::BIGINT)%4 ORDER BY k LIMIT 4";
     oracle.query("COPY (WITH candidates AS (SELECT range AS k FROM range(1,512) WHERE range<>2),"
         " keys AS ("+keys+"), slots AS (SELECT k,row_number() OVER (ORDER BY k)-1 AS slot FROM keys)"
@@ -4551,7 +4555,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
     const bool multiplicity=selection==BroadcastReplanSelection::MultiplicityCost;
-    const bool scale=multiplicity || selection==BroadcastReplanSelection::ScaleCost;
+    const bool concentration=selection==BroadcastReplanSelection::ConcentrationCost;
+    const bool scale=concentration || multiplicity || selection==BroadcastReplanSelection::ScaleCost;
     const bool matched=scale || selection==BroadcastReplanSelection::MatchedCost;
     if (matched) write_matched_probe(oracle,probe_file,true,probe_rows);
     else oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
@@ -4569,16 +4574,16 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     const bool tracked=natural || compare_admission || selection==BroadcastReplanSelection::ProbeFirst ||
         selection==BroadcastReplanSelection::BuildFirst || selection==BroadcastReplanSelection::RejectBuild ||
         selection==BroadcastReplanSelection::CancelBuild || selection==BroadcastReplanSelection::ProbeLoss;
-    if (matched) write_matched_probe(oracle,sparse_file,false,probe_rows);
-    else if (tracked)
+    if (matched && !concentration) write_matched_probe(oracle,sparse_file,false,probe_rows);
+    else if (tracked && !concentration)
         oracle.query("COPY (SELECT 100::BIGINT AS key,range AS value FROM range(4096)) TO "+
             sql_string(sparse_file.string())+" (FORMAT PARQUET)");
     std::optional<TableDefinition> sparse_probe;
-    if (tracked) sparse_probe=discover_parquet_table({sparse_file});
+    if (tracked && !concentration) sparse_probe=discover_parquet_table({sparse_file});
     // Pair zero warms both paths. Reverse the order on alternate measured
-    // pairs. In matched runs also reverse density order every two pairs,
+    // pairs. For two densities reverse their order every two pairs,
     // balancing density order independently of the admission order.
-    const size_t trials_per_pair=matched?4:2;
+    const size_t trials_per_pair=matched && !concentration?4:2;
     std::vector<int> admission_modes;
     if (compare_admission) {
         const size_t measured_pairs=scale?4:16;
@@ -4623,7 +4628,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const Sample sample=samples.empty()?Sample{ProbeCase::Sparse,false}:samples[index];
         const auto pair=index/trials_per_pair;
         const bool dense_first=(pair/2)%2==1;
-        const bool dense=matched ? ((index%4<2)==dense_first) : sample.input==ProbeCase::Dense;
+        const bool dense=concentration || (matched ? ((index%4<2)==dense_first) : sample.input==ProbeCase::Dense);
         const bool excluded=sample.input==ProbeCase::Excluded;
         const bool reject_twice=matched && dense && mode==reject_build;
         const auto &tracked_file=dense?probe_file:sparse_file;
@@ -4631,8 +4636,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0;
         bool installed=tracked ? (mode==build_first || mode==probe_loss) : !demote && mode!=rule_off && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
-        // Both fixture inputs fit the production adaptive threshold. A left
-        // outer join makes the right side the sole legal broadcast build.
+        // A left outer join makes the right side the sole legal broadcast build.
         const bool rule_case = mode == rule_off || mode == rule_on;
         const bool outer = mode==13 || mode==14 || rule_case || tracked;
         const bool semi=mode==15, anti=mode==16;
@@ -4659,7 +4663,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
-        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
+        // The balanced concentration build has twelve nonempty blocks.
+        // Keep both distributions eligible under the same fixture limit.
+        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold",concentration?"8192":"4096");
         conf->set_conf_string("spark.sql.adaptive.enabled",adaptive?"true":"false");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
@@ -5088,11 +5094,15 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
         const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
             (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
-        if (matched) {
+        if (concentration) {
+            check(oracle.query(actual).rows==3*probe_rows &&
+                oracle.query("SELECT 1 FROM "+scan+" l ANTI JOIN "+source+" r ON l.key=r.key").rows==0,
+                "concentration requires full matches and threefold output");
+        } else if (matched) {
             check(oracle.query("SELECT l.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key").rows==copies*(probe_rows/4) &&
                 oracle.query(actual).rows==(copies+3)*(probe_rows/4),"matched probe lost duplicates or unmatched rows");
         }
-        if (outer)
+        if (outer && !concentration)
             check(oracle.query("SELECT l.value FROM "+scan+" l WHERE NOT EXISTS "
                 "(SELECT 1 FROM "+source+" r WHERE l.key=r.key)").rows > 0,
                 "outer local probe fixture requires genuine unmatched rows");
@@ -5216,7 +5226,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         }
                         check(durations==selected.size(),"incomplete scale Worker timings");
                     }
-                    if (multiplicity) sample_log << "AQE_MULTIPLICITY_COST copies=" << copies;
+                    if (concentration) sample_log << "AQE_CONCENTRATION_COST copies=" << copies;
+                    else if (multiplicity) sample_log << "AQE_MULTIPLICITY_COST copies=" << copies;
                     else sample_log << "AQE_SCALE_COST";
                     sample_log << " rows=" << probe_rows
                         << " order=" << (descending?"descending":"ascending");
@@ -5836,6 +5847,33 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         }
         if (shuffle_selection!=ShuffleReplanSelection::All) {
             source_shuffle_join_replan(directory, workers, shuffle_selection);
+            return;
+        }
+        if (broadcast_selection==BroadcastReplanSelection::ConcentrationCost) {
+            // Three four-row scans. Each key matches once in the middle
+            // scan. Distribute the remaining eight matches or give all to 1.
+            for (bool descending:{false,true}) {
+                for (size_t level:{3U,9U}) {
+                    const auto copies=descending?12-level:level;
+                    Directory sample(directory.path/((descending?"down-":"up-")+std::to_string(copies)));
+                    fs::create_directory(sample.path);
+                    const auto base=sample.path/"base.parquet",extra=sample.path/"extra.parquet";
+                    for (const auto &file:{base,extra}) {
+                        const std::string key=file==extra && copies==9?"1::BIGINT":"k";
+                        oracle.query("COPY (SELECT "+key+" AS key,10::BIGINT AS value FROM ("+
+                            dense_probe_keys+") t ORDER BY k) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                    }
+                    const auto build=discover_parquet_table({extra,base,extra});
+                    const auto scan="read_parquet(["+sql_string(extra.string())+","+sql_string(base.string())+","+
+                        sql_string(extra.string())+"])";
+                    check(oracle.query("SELECT 1 FROM "+scan).rows==12 &&
+                        oracle.query("SELECT key FROM "+scan+" GROUP BY key HAVING count(*)=CASE WHEN key=1 THEN "+
+                        std::to_string(copies)+" ELSE "+std::to_string((12-copies)/3)+" END").rows==4 &&
+                        oracle.query("SELECT 1 FROM "+scan+" WHERE key=1").rows==copies,
+                        "unexpected build concentration");
+                    source_broadcast_join_replan(sample,build,scan,workers,broadcast_selection,262144,descending,copies);
+                }
+            }
             return;
         }
         if (broadcast_selection==BroadcastReplanSelection::MultiplicityCost) {
@@ -6594,6 +6632,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-concentration-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::ConcentrationCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-multiplicity-cost") {
