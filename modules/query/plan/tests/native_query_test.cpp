@@ -706,8 +706,11 @@ TEST(SourceBindingContract, DescriptorValidationRejectsInvalidIdentityAndSnapsho
         StorageSchema internal{{1, "value", type, true}};
         EXPECT_NO_THROW(validate_storage_schema(internal));
         EXPECT_THROW(logical_scalar_schema(internal), std::invalid_argument);
+    }
+    // The legacy logical wire reserves 19 and 20 for Task-only types.
+    for (const auto reserved : {19, 20}) {
         auto invalid = valid;
-        invalid.source_schema[0].type.kind = static_cast<LogicalTypeId>(type.kind);
+        invalid.source_schema[0].type.kind = static_cast<LogicalTypeId>(reserved);
         EXPECT_THROW(validate_source_binding(invalid), std::invalid_argument);
         EXPECT_THROW(encode_source_binding(invalid), std::invalid_argument);
     }

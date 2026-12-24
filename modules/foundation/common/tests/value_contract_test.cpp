@@ -51,6 +51,32 @@ TEST(FoundationSchema, DecimalIdentifierBindingAndCastKeepExactMetadata) {
     EXPECT_EQ(cast->children[0], value);
     EXPECT_THROW(cast_expression({}, {}), std::invalid_argument);
 }
+TEST(FoundationSchema, ScalarMappingUsesEachDomainKeyAndRejectsAmbiguity) {
+    using L = LogicalTypeId;
+    using S = StorageTypeId;
+    using namespace table_type_detail;
+    // Synthetic keys: the two columns are sparse, reordered and deliberately
+    // disagree even where the same number occurs in both domains.
+    constexpr ScalarTypeMapping pairs[] = {{L::UBigInt, S::Integer}, {L::Integer, S::Date}};
+    static_assert(valid_mappings(pairs));
+    const auto *forward = find_mapping(pairs, &ScalarTypeMapping::logical, L::Integer);
+    const auto *reverse = find_mapping(pairs, &ScalarTypeMapping::storage, S::Integer);
+    ASSERT_NE(forward, nullptr);
+    ASSERT_NE(reverse, nullptr);
+    EXPECT_EQ(forward->storage, S::Date);
+    EXPECT_EQ(reverse->logical, L::UBigInt);
+    EXPECT_EQ(find_mapping(pairs, &ScalarTypeMapping::logical, L::Date), nullptr);
+    EXPECT_EQ(find_mapping(pairs, &ScalarTypeMapping::storage, S::UBigInt), nullptr);
+    constexpr ScalarTypeMapping repeated_logical[] = {{L::Date, S::Date}, {L::Date, S::Integer}};
+    constexpr ScalarTypeMapping repeated_storage[] = {{L::Date, S::Date}, {L::Integer, S::Date}};
+    static_assert(!valid_mappings(repeated_logical));
+    static_assert(!valid_mappings(repeated_storage));
+    for (const int id : {-1, 19, 20, 999}) {
+        SCOPED_TRACE(id);
+        EXPECT_THROW(scalar_storage_type({static_cast<L>(id)}), std::invalid_argument);
+        EXPECT_THROW(logical_scalar_type({static_cast<S>(id)}), std::invalid_argument);
+    }
+}
 TEST(FoundationSchema, InternalTreeRoundTripAndPublicRejection) {
     StorageType structure{StorageTypeId::InternalStruct}; structure.child_names = {"A\"B", "items"};
     StorageType list{StorageTypeId::InternalList}; list.children = {{StorageTypeId::BigInt}}; structure.children = {{StorageTypeId::Decimal, 5, 2}, list};

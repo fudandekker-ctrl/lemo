@@ -204,9 +204,9 @@ void native_type_boundaries() {
         "physical values must retain native types");
     static_assert(std::is_same<decltype(p::HashContract::key_types), std::vector<duckdb::LogicalType>>::value,
         "Hash proofs must retain native types");
-    for (unsigned kind = 0; kind <= unsigned(LogicalTypeId::Last); ++kind) {
-        if (kind == unsigned(LogicalTypeId::Decimal)) continue;
-        const LogicalType encoded{static_cast<LogicalTypeId>(kind)};
+    for (const auto &mapping : scalar_type_mappings) {
+        if (mapping.logical == LogicalTypeId::Decimal) continue;
+        const LogicalType encoded{mapping.logical};
         check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "scalar type encoding changed");
     }
     for (uint32_t width = 1; width <= 38; ++width) {

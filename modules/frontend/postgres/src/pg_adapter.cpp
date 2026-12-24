@@ -15,7 +15,12 @@ namespace lemo {
 namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
-LogicalType type(uint32_t kind){require(kind<=unsigned(LogicalTypeId::Last),"unsupported PG adapter type");return kind==1?LogicalType{LogicalTypeId::Decimal,38,0}:LogicalType{static_cast<LogicalTypeId>(kind)};}
+LogicalType type(uint32_t kind) {
+    require(kind <= unsigned(LogicalTypeId::Last), "unsupported PG adapter type");
+    const auto id = static_cast<LogicalTypeId>(kind);
+    require(scalar_mapping(id) != nullptr, "unsupported PG adapter type");
+    return id == LogicalTypeId::Decimal ? LogicalType{id, 38, 0} : LogicalType{id};
+}
 struct Adapter {
     const LemoPgQuery &q;
     std::vector<SourceBinding> seeds;

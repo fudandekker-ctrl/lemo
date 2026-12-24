@@ -175,7 +175,7 @@ StorageSchema schema(std::istream &in, const char *name, bool allow_empty = fals
         field(in, "column");
         const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
         const auto column_name = quoted(in);
-        const auto kind = static_cast<StorageTypeId>(number(in, static_cast<uint32_t>(StorageTypeId::InternalList)));
+        const auto kind = static_cast<StorageTypeId>(number(in, max_storage_type_id));
         const auto precision = static_cast<uint32_t>(number(in, 38));
         const auto scale = static_cast<uint32_t>(number(in, 38));
         StorageType type{kind, precision, scale};

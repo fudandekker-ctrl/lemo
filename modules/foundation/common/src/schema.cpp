@@ -74,7 +74,7 @@ void read_children(std::istream &in, StorageType &type, unsigned depth, size_t &
     if (depth > 32 || ++nodes > 10000) throw std::invalid_argument("storage type tree limit");
     if (type.kind == StorageTypeId::InternalList) {
         StorageType child;
-        child.kind = static_cast<StorageTypeId>(storage_number(in, unsigned(StorageTypeId::InternalList)));
+        child.kind = static_cast<StorageTypeId>(storage_number(in, max_storage_type_id));
         child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
         read_children(in, child, depth + 1, nodes);
         type.children.push_back(std::move(child));
@@ -88,7 +88,7 @@ void read_children(std::istream &in, StorageType &type, unsigned depth, size_t &
         in >> std::ws;
         if (in.peek() != '"' || !(in >> std::quoted(name))) throw std::invalid_argument("invalid storage field name");
         StorageType child;
-        child.kind = static_cast<StorageTypeId>(storage_number(in, unsigned(StorageTypeId::InternalList)));
+        child.kind = static_cast<StorageTypeId>(storage_number(in, max_storage_type_id));
         child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
         read_children(in, child, depth + 1, nodes);
         type.child_names.push_back(std::move(name)); type.children.push_back(std::move(child));

@@ -283,7 +283,7 @@ inline std::shared_ptr<ice::PrimitiveType> ice_storage_type(StorageType t) {
     }
 }
 inline std::shared_ptr<ice::PrimitiveType> ice_type(const LogicalType &logical) {
-    if (static_cast<unsigned>(logical.kind) > static_cast<unsigned>(LogicalTypeId::Last))
+    if (!scalar_mapping(logical.kind))
         throw MetadataError(MetadataErrorCode::Unsupported, "type not supported by the Iceberg SQL bridge");
     return ice_storage_type(managed_storage_type(logical));
 }

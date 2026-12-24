@@ -67,41 +67,41 @@ TEST(MetadataModel, TableScalarsKeepWireNumbersAndManagedCarriers) {
     using L = LogicalTypeId;
     using S = StorageTypeId;
     struct Case {
-        LogicalTypeId wire;
+        unsigned logical_wire;
+        unsigned storage_wire;
         LogicalType logical;
         StorageType identity;
         StorageType managed;
         const char *annotation;
     };
     const Case cases[] = {
-        {LogicalTypeId::BigInt, {L::BigInt}, {S::BigInt}, {S::BigInt}, ""},
-        {LogicalTypeId::Decimal, {L::Decimal, 18, 3}, {S::Decimal, 18, 3}, {S::Decimal, 18, 3}, ""},
-        {LogicalTypeId::Boolean, {L::Boolean}, {S::Boolean}, {S::Boolean}, ""},
-        {LogicalTypeId::Varchar, {L::Varchar}, {S::Varchar}, {S::Varchar}, ""},
-        {LogicalTypeId::Date, {L::Date}, {S::Date}, {S::Date}, ""},
-        {LogicalTypeId::Integer, {L::Integer}, {S::Integer}, {S::Integer}, ""},
-        {LogicalTypeId::Double, {L::Double}, {S::Double}, {S::Double}, ""},
-        {LogicalTypeId::SmallInt, {L::SmallInt}, {S::SmallInt}, {S::Integer}, "lemo.logical-type.v1:SMALLINT"},
-        {LogicalTypeId::Float, {L::Float}, {S::Float}, {S::Float}, ""},
-        {LogicalTypeId::Uuid, {L::Uuid}, {S::Uuid}, {S::Uuid}, ""},
-        {LogicalTypeId::Blob, {L::Blob}, {S::Blob}, {S::Blob}, ""},
-        {LogicalTypeId::Timestamp, {L::Timestamp}, {S::Timestamp}, {S::Timestamp}, ""},
-        {LogicalTypeId::Time, {L::Time}, {S::Time}, {S::Time}, ""},
-        {LogicalTypeId::TimestampTz, {L::TimestampTz}, {S::TimestampTz}, {S::TimestampTz}, ""},
-        {LogicalTypeId::TinyInt, {L::TinyInt}, {S::TinyInt}, {S::Integer}, "lemo.logical-type.v1:TINYINT"},
-        {LogicalTypeId::UTinyInt, {L::UTinyInt}, {S::UTinyInt}, {S::Integer}, "lemo.logical-type.v1:UTINYINT"},
-        {LogicalTypeId::USmallInt, {L::USmallInt}, {S::USmallInt}, {S::Integer}, "lemo.logical-type.v1:USMALLINT"},
-        {LogicalTypeId::UInteger, {L::UInteger}, {S::UInteger}, {S::BigInt}, "lemo.logical-type.v1:UINTEGER"},
-        {LogicalTypeId::UBigInt, {L::UBigInt}, {S::UBigInt}, {S::Decimal, 20, 0}, "lemo.logical-type.v1:UBIGINT"},
+        {0, 0, {L::BigInt}, {S::BigInt}, {S::BigInt}, ""},
+        {1, 1, {L::Decimal, 18, 3}, {S::Decimal, 18, 3}, {S::Decimal, 18, 3}, ""},
+        {2, 2, {L::Boolean}, {S::Boolean}, {S::Boolean}, ""},
+        {3, 3, {L::Varchar}, {S::Varchar}, {S::Varchar}, ""},
+        {4, 4, {L::Date}, {S::Date}, {S::Date}, ""},
+        {5, 5, {L::Integer}, {S::Integer}, {S::Integer}, ""},
+        {6, 6, {L::Double}, {S::Double}, {S::Double}, ""},
+        {7, 7, {L::SmallInt}, {S::SmallInt}, {S::Integer}, "lemo.logical-type.v1:SMALLINT"},
+        {8, 8, {L::Float}, {S::Float}, {S::Float}, ""},
+        {9, 9, {L::Uuid}, {S::Uuid}, {S::Uuid}, ""},
+        {10, 10, {L::Blob}, {S::Blob}, {S::Blob}, ""},
+        {11, 11, {L::Timestamp}, {S::Timestamp}, {S::Timestamp}, ""},
+        {12, 12, {L::Time}, {S::Time}, {S::Time}, ""},
+        {13, 13, {L::TimestampTz}, {S::TimestampTz}, {S::TimestampTz}, ""},
+        {14, 14, {L::TinyInt}, {S::TinyInt}, {S::Integer}, "lemo.logical-type.v1:TINYINT"},
+        {15, 15, {L::UTinyInt}, {S::UTinyInt}, {S::Integer}, "lemo.logical-type.v1:UTINYINT"},
+        {16, 16, {L::USmallInt}, {S::USmallInt}, {S::Integer}, "lemo.logical-type.v1:USMALLINT"},
+        {17, 17, {L::UInteger}, {S::UInteger}, {S::BigInt}, "lemo.logical-type.v1:UINTEGER"},
+        {18, 18, {L::UBigInt}, {S::UBigInt}, {S::Decimal, 20, 0}, "lemo.logical-type.v1:UBIGINT"},
     };
-    static_assert(sizeof(cases) / sizeof(Case) == static_cast<unsigned>(LogicalTypeId::Last) + 1);
-    unsigned number = 0;
+    static_assert(std::size(cases) == std::size(scalar_type_mappings));
     for (const auto &item : cases) {
-        SCOPED_TRACE(number);
-        EXPECT_EQ(static_cast<unsigned>(item.wire), number++);
+        SCOPED_TRACE(item.logical_wire);
+        EXPECT_EQ(static_cast<unsigned>(item.logical.kind), item.logical_wire);
+        EXPECT_EQ(static_cast<unsigned>(item.identity.kind), item.storage_wire);
         EXPECT_EQ(scalar_storage_type(item.logical), item.identity);
         EXPECT_EQ(logical_scalar_type(item.identity), item.logical);
-        EXPECT_EQ(static_cast<unsigned>(item.identity.kind), static_cast<unsigned>(item.wire));
         EXPECT_EQ(managed_storage_type(item.logical), item.managed);
         EXPECT_EQ(managed_type_annotation(item.logical), item.annotation);
         EXPECT_EQ(managed_logical_type(item.managed, item.annotation), item.logical);

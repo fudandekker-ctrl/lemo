@@ -40,6 +40,8 @@ Catalog 的[表描述与固定读取](metadata.md#catalog-column-types)已分别
 
 [逻辑类型与存储类型](../../modules/foundation/common/include/lemo/common/table_types.hpp)有各自的枚举和字段类，不能隐式互换。建表和加列请求、`TableDefinition.schema`、`NativeQueryInput.schema`、`NativeQueryBlock.output_schema`、表达式声明和统计信息使用逻辑类型。文件的 `parquet_read_schema`、Task 输入与输出、广播与缓存布局使用 `StorageSchema`。`TableOutput` 同时保留目标表的逻辑定义与固定版本的写入布局，逐字段核对身份、可空性和允许的映射。
 
+默认标量映射由 `scalar_type_mappings` 显式列出逻辑类型与存储类型的配对。两个方向各按自己的枚举键查找，保留精度和小数位数。编译期检查重复键和保留编号，运行时拒绝未登记的类型、非法参数和带子字段的表标量。DuckDB 反向编码只遍历登记的逻辑类型，逐个核对完整计算类型。编号上限只限制解析范围，编号连续或两侧编号相同都不是映射条件。
+
 [校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。标量按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时要按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[旧协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
 
 公共标量使用稳定的 `kind/precision/scale` 编码，非 Decimal 类型的两个参数必须为 0。内部 Task 存储还可递归描述 `InternalStruct` 的具名字段和 `InternalList` 的单个无名子类型，两者均未作为公共 SQL 类型开放。`LogicalField` 与 `StorageField` 分别保存字段 ID、名称和 nullable。字段的 nullable 表示是否允许 NULL，表达式的 nullable 表示结果是否可能为 NULL，实际值是否为 NULL 由有效位或协议标记表达。
@@ -194,7 +196,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 兼容路径按依赖推进：先确定无损表示及PG边界，再定公共参数/子结构和稳定编码，随后接原生绑定与操作，最后验证分布/持久重放。INTERVAL可作为未来无损存储切片的候选；纳秒、大整数、嵌套/枚举各需独立合同。此处只记录前提，不排期、不继续实现，也不预选新的文件格式或建立旁路执行链路。
 
-新增公共 kind 只能追加稳定 ID，并在相应查询、Task 和结果协议中声明能力要求；具体版本由协议参考维护。解码、表达式、派发及持久输出均须核对类型身份、精度、Hash 和函数实现版本，接收端明确拒绝未知能力，不由本节承诺混版本运行。
+新增公共 kind 只能追加稳定 ID。现有共享线协议的 0–18 保持原义，19 和 20 分别保留给 Task 内部 STRUCT 和 LIST。新类型须跳过已占用编号，分别核对逻辑与存储端的编号、默认配对及格式专属规则。多种逻辑类型共用一种文件表示时，由格式适配器结合字段标记恢复，不能向默认配对表加入歧义反向映射。查询、Task 和结果协议须声明相应能力要求，具体版本由协议参考维护。解码、表达式、派发及持久输出均须核对类型身份、精度、Hash 和函数实现版本，接收端明确拒绝未知能力，不由本节承诺混版本运行。
 
 <a id="type-system-goals"></a>
 ### 类型体系重构与统一

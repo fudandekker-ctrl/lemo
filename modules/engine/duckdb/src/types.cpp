@@ -35,9 +35,9 @@ LogicalType encode_duckdb_type(const duckdb::LogicalType &type) {
             LogicalType encoded{LogicalTypeId::Decimal, duckdb::DecimalType::GetWidth(type), duckdb::DecimalType::GetScale(type)};
             if (decode_duckdb_type(encoded).EqualsIncludingCollation(type)) return encoded;
         } else {
-            for (unsigned kind = 0; kind <= unsigned(LogicalTypeId::Last); ++kind) {
-                if (kind == unsigned(LogicalTypeId::Decimal)) continue;
-                LogicalType encoded{static_cast<LogicalTypeId>(kind)};
+            for (const auto &mapping : scalar_type_mappings) {
+                if (mapping.logical == LogicalTypeId::Decimal) continue;
+                LogicalType encoded{mapping.logical};
                 if (decode_duckdb_type(encoded).EqualsIncludingCollation(type)) return encoded;
             }
         }
