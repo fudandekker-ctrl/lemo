@@ -4586,6 +4586,36 @@ void log_scale_probe_reads(const ExecutionPlan &plan,const CoalescedDriverFacts 
     check(total==rows,"scale Result did not cover the probe rows");
 }
 
+std::map<fs::path,uintmax_t> worker_log_offsets(const fs::path &root) {
+    std::map<fs::path,uintmax_t> offsets;
+    for (const auto *worker:{"graph-worker-a","graph-worker-b"}) {
+        const auto path=root/worker/"logs"/"worker.log";
+        offsets[path]=fs::exists(path)?fs::file_size(path):0;
+    }
+    return offsets;
+}
+
+void log_worker_timings(std::ostringstream &sample_log,const std::map<fs::path,uintmax_t> &offsets,
+        const std::string &query,size_t expected) {
+    // Master stage_state is already in the test log.
+    size_t durations=0;
+    for (const auto &[path,offset]:offsets) {
+        std::ifstream log(path);
+        log.seekg(offset);
+        check(bool(log),"missing Worker diagnostics");
+        std::string line;
+        while (std::getline(log,line)) {
+            if (line.find(R"("duration_ns":)")==std::string::npos ||
+                line.find(R"("query_id":")"+query+"\"")==std::string::npos) continue;
+            if (line.find(R"("event":"attempt_diagnostic")")==std::string::npos ||
+                line.find(R"("state":"succeeded")")==std::string::npos) continue;
+            ++durations;
+            sample_log << "AQE_DURATION " << line << '\n';
+        }
+    }
+    check(durations==expected,"incomplete Worker timings");
+}
+
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All,
         size_t probe_rows=4096,bool descending=false,size_t copies=5) {
@@ -4892,10 +4922,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         const bool breakdown=scale && probe_rows>=65536;
         std::map<fs::path,uintmax_t> offsets;
-        if (breakdown) for (const auto *worker:{"graph-worker-a","graph-worker-b"}) {
-            const auto path=directory.path.parent_path()/worker/"logs"/"worker.log";
-            offsets[path]=fs::exists(path)?fs::file_size(path):0;
-        }
+        if (breakdown) offsets=worker_log_offsets(directory.path.parent_path());
         bool probe_completed_first=false;
         const auto check_proposals=[&] {
             if (!trace) return;
@@ -5247,23 +5274,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                             << " probe=" << probe_stage << " build=" << build_stage;
                         if (installed) sample_log << " broadcast=" << new_stages.begin()->first;
                         sample_log << '\n';
-                        // Master stage_state is already in the test log.
-                        size_t durations=0;
-                        for (const auto &[path,offset]:offsets) {
-                            std::ifstream log(path);
-                            log.seekg(offset);
-                            check(bool(log),"missing scale diagnostics");
-                            std::string line;
-                            while (std::getline(log,line)) {
-                                if (line.find(R"("duration_ns":)")==std::string::npos ||
-                                    line.find(R"("query_id":")"+query+"\"")==std::string::npos) continue;
-                                if (line.find(R"("event":"attempt_diagnostic")")==std::string::npos ||
-                                    line.find(R"("state":"succeeded")")==std::string::npos) continue;
-                                ++durations;
-                                sample_log << "AQE_DURATION " << line << '\n';
-                            }
-                        }
-                        check(durations==selected.size(),"incomplete scale Worker timings");
+                        log_worker_timings(sample_log,offsets,query,selected.size());
                     }
                     if (block_layout) sample_log << "AQE_BLOCK_LAYOUT_COST copies=" << copies;
                     else if (concentration) sample_log << "AQE_CONCENTRATION_COST copies=" << copies;
@@ -5448,12 +5459,16 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
+enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
 
 // Count logical input bytes on the installed plan, excluding retries and cache effects.
 // Each side has three maps with one nonempty block each, all for the same key.
-void check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &terminal,
-        const CoalescedDriverFacts &facts, bool split_left, bool split_right) {
+struct SkewReadCost {
+    uint64_t unique_bytes, read_bytes, largest_bytes;
+};
+
+SkewReadCost check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &terminal,
+        const CoalescedDriverFacts &facts, bool split_left, bool split_right, size_t map_rows=3) {
     const PlanShuffleDomains domains(plan);
     std::set<std::pair<uint32_t, uint32_t>> pairs;
     uint64_t unique_bytes = 0, read_bytes = 0, largest = 0;
@@ -5482,7 +5497,7 @@ void check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &terminal,
                             file.partition >= range.bucket_end || !file.rows) continue;
                     // Only the right outer join can filter the NULL left value before Shuffle
                     // using the additional l.value > r.value condition.
-                    const auto expected_rows = side == 0 && !split_left ? 2U : 3U;
+                    const auto expected_rows = side == 0 && !split_left && split_right ? 2U : map_rows;
                     check(file.rows == expected_rows && file.bytes > 0, "unexpected hot map block");
                     maps[side].push_back(id);
                     bytes += file.bytes;
@@ -5496,26 +5511,39 @@ void check_skew_read_cost(const ExecutionPlan &plan, const PlanStage &terminal,
         read_bytes += bytes;
         largest = std::max(largest, bytes);
     }
-    check(uses.size() == 6 && pairs.size() == 9 && hot_tasks == (split_left && split_right ? 9U : 3U),
+    check(uses.size() == 6 && pairs.size() == 9 && hot_tasks == (split_left ? 3U : 1U)*(split_right ? 3U : 1U),
         "incomplete hot reducer coverage");
     for (const auto &[key, count] : uses) {
         const bool opposite_split = key.first == 0 ? split_right : split_left;
         check(count == (opposite_split ? 3U : 1U), "unexpected hot block replication");
     }
-    check(largest < unique_bytes && read_bytes > unique_bytes, "unexpected skew read cost");
+    if (split_left || split_right)
+        check(largest < unique_bytes && read_bytes > unique_bytes, "unexpected skew read cost");
+    else check(largest==unique_bytes && read_bytes==unique_bytes,"unsplit reducer replicated input");
     std::cout << "SKEW_READ split_left=" << split_left << " split_right=" << split_right
               << " hot_tasks=" << hot_tasks << " unique_bytes=" << unique_bytes
               << " read_bytes=" << read_bytes << " largest_bytes=" << largest << '\n';
+    return {unique_bytes,read_bytes,largest};
 }
 
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers,
         ShuffleReplanSelection selection=ShuffleReplanSelection::All) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
-    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
-        sql_string(lhs.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(1,40)) t(key,value)) TO "+
-        sql_string(rhs.string())+" (FORMAT PARQUET)");
+    const bool cost=selection==ShuffleReplanSelection::SkewCost;
+    constexpr size_t map_rows=256;
+    if (cost) {
+        for (const auto &path:{lhs,rhs}) {
+            const std::string value=path==lhs?"i":"i+1000";
+            oracle.query("COPY (SELECT 1::BIGINT AS key,CASE WHEN i%17<>0 THEN "+value+
+                " END AS value FROM range("+std::to_string(map_rows)+") r(i)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        }
+    } else {
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
+            sql_string(lhs.string())+" (FORMAT PARQUET)");
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(1,40)) t(key,value)) TO "+
+            sql_string(rhs.string())+" (FORMAT PARQUET)");
+    }
     const auto left=discover_parquet_table({lhs,lhs,lhs}),right=discover_parquet_table({rhs,rhs,rhs});
     const auto repeated_scan=[](const fs::path &path) {
         const auto file=sql_string(path.string());
@@ -5530,7 +5558,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
     enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge, DynamicLeft, DefaultFloor };
-    const auto scenarios = selection==ShuffleReplanSelection::ProjectedSkew ?
+    auto scenarios = cost ? std::vector<Scenario>{} : selection==ShuffleReplanSelection::ProjectedSkew ?
         std::vector<Scenario>{Scenario::Disabled,Scenario::DefaultFloor,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,Scenario::Cross} :
         selection==ShuffleReplanSelection::DynamicInner ? std::vector<Scenario>{Scenario::DynamicOff,Scenario::DynamicHash} :
         selection==ShuffleReplanSelection::DynamicRight ? std::vector<Scenario>{Scenario::DynamicRight} :
@@ -5539,6 +5567,12 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
             Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft,Scenario::DefaultFloor};
+    // Warm both paths, then alternate their order across eight pairs.
+    if (cost) for (size_t pair=0;pair<=8;++pair) {
+        scenarios.push_back(pair%2?Scenario::Installed:Scenario::Disabled);
+        scenarios.push_back(pair%2?Scenario::Disabled:Scenario::Installed);
+    }
+    size_t trial=0;
     for (const auto scenario : scenarios) {
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
@@ -5560,7 +5594,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l "+
                 (skew_left_outer?"LEFT JOIN ":skew_right_outer?"RIGHT JOIN ":"JOIN ")+repeated_scan(rhs)+
                 " r ON l.key=r.key"+(skew_outer?" AND l.value>r.value":"");
-        const auto name="source-skew-join-"+std::to_string(int(scenario));
+        const auto name="source-skew-join-"+std::to_string(int(scenario))+(cost?"-"+std::to_string(trial):"");
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_skew_join=scenario==Scenario::Rejected;
         auto runtime=NativePlanningRuntime::create_native_safe();
@@ -5603,6 +5637,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         if (scenario != Scenario::DefaultFloor)
             conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
         conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+        if (cost) conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         auto execution=application->compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
@@ -5677,7 +5712,16 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             return true; // Cold reducer Tasks may precede the hot reducer.
         };
         test::RegisteredCoordinator coordinator(directory.path/name,workers,{},hooks);
+        std::map<fs::path,uintmax_t> offsets;
+        if (cost) {
+            drain_logging();
+            offsets=worker_log_offsets(directory.path);
+        }
+        const auto started=std::chrono::steady_clock::now();
         const auto result=execute_source_action(coordinator,execution.query);
+        const auto action_us=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count();
+        if (cost) drain_logging();
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
@@ -5759,6 +5803,36 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "source Skew Join rejection must reject the actual paired-read proposal");
         if (cross) check(facts->result_has_skew_cross,
             "CROSS fixture must submit the explicit Cross SHJ with skew reads");
+        if (cost) {
+            check_shuffle_producers();
+            check(oracle.query(actual).rows==9*map_rows*map_rows,"skew cost changed the output count");
+            // Even without skew reads AQE may revise Result projections.
+            check(!installed || facts->admitted,"missing installed skew plan");
+            const auto &plan=facts->admitted?facts->admitted->plan():execution.query;
+            const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &candidate) {
+                return candidate.id==plan.result_stage;
+            });
+            check(stage!=plan.stages.end() && stage->native_fragment &&
+                bool(stage->native_fragment->partition_pairs)==installed && stage->tasks.size()==(installed?12U:4U),
+                "unexpected skew comparison task count");
+            std::set<std::pair<uint32_t,uint32_t>> selected;
+            for (const auto &attempt:coordinator.attempts())
+                check(attempt.state=="selected" && selected.emplace(attempt.identity.stage_id,attempt.identity.task_id).second,
+                    "skew comparison retried or duplicated a task");
+            for (const auto &part:plan.stages) for (const auto &task:part.tasks)
+                check(selected.count({part.id,task.id})==1,"missing skew comparison task");
+            check(selected.size()==6+stage->tasks.size(),"unexpected skew comparison attempts");
+            const auto reads=check_skew_read_cost(plan,*stage,*facts,installed,installed,map_rows);
+            std::ostringstream sample;
+            log_worker_timings(sample,offsets,coordinator.query_id(),selected.size());
+            sample << "AQE_SKEW_COST query=" << coordinator.query_id() << " result=" << stage->id
+                << " pair=" << trial/2 << " position=" << trial%2 << " split=" << installed
+                << " unique_bytes=" << reads.unique_bytes << " read_bytes=" << reads.read_bytes
+                << " largest_bytes=" << reads.largest_bytes << " action_us=" << action_us;
+            std::cerr << sample.str() << '\n';
+            ++trial;
+            continue;
+        }
         if (!installed) {
             check_shuffle_producers();
             continue;
@@ -6660,6 +6734,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--skew-join-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--projected-skew-join") {

@@ -53,7 +53,7 @@
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) · [等块数对照](#d10-block-layout) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
-| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
+| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
@@ -1103,6 +1103,24 @@
 **验证索引。** 基于 `33cc5c01d` 的本地 Debug，报告目录为 `runs/test-runner`。首轮 `20261221T090031Z-9feb3ec6` 的 `spark_query_stage` 和 `native_read_planning` 通过，测试程序 SHA-256 前缀分别为 `5e57df30974e`、`0c802401a1e9`。共享夹具因新增断言误把右外连接左侧也计作每 Map 3 行而失败。修正该测试断言后，`20261221T090250Z-8db8d593` 的 `native_aqe_source_graph`、`native_aqe_projected_skew_join`、`native_aqe_skew_outer_join`、`native_aqe_skew_merge_join` 通过，程序前缀 `fb5080067a57`。上表可从该报告的 `shared-environments/test-shared-4_hpxp0b/worker.log` 搜索 `SKEW_READ` 复核。
 
 **结论与重开条件。** 保留 A04、A12、A13、A20 现状。内连接最大输入降至三分之一，但总读取升至三倍。外连接总读取约翻倍。小数据只证明拆分粒度与复制代价，未测 PG、跨机、生产规模长尾或耗时收益。后续若在默认门槛下观测到持续的热点任务长尾，且存在可拆的 Map 边界，再按单侧与双侧热点分别测量复制量、峰值资源和端到端耗时，评估是否限制拆分。
+
+<a id="d11-both-sides"></a>
+### D11-01 双侧热点内连接 · 本地小样本通过
+
+**保留生产门槛和开关。** 24 对中，开启拆分有 23 对缩短最慢结果任务，但有 23 对增加整个动作耗时。逐对计算开启减关闭的中位数，最慢任务减少 10.460 ms，结果阶段增加 1.517 ms，整个动作增加 10.167 ms。三轮动作差分别为 +14.531、+10.295、+9.005 ms。
+
+| 拆分 | 热点任务 / 结果任务 | 单任务最大输入 B | 总读取 B | 重复读取 B | 最慢结果任务 ms | 结果阶段 ms | 动作 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 关闭 | 1 / 4 | 9,114 | 9,114 | 0 | 16.122 | 19.807 | 63.108 |
+| 开启 | 9 / 12 | 3,038 | 27,342 | 18,228 | 5.499 | 21.375 | 74.488 |
+
+表中时间为各组中位数。固定四桶、双 Worker、两侧各三个 Map，每个 Map 256 行，同一非空键，投影值含 NULL。使用 Shuffle Hash Join，关闭广播、合并和本地 Shuffle 读取，夹具将 A12 和 A07 均设为 1 字节，仅切换 A04。按最终计划区间与首次发布清单核对九个 Map 组合各一次，开启后每个块读三次。逻辑读取量不等于网络流量。结果均与 DuckDB 双向 `EXCEPT ALL` 一致，热点任务由一个输出 589,824 行变为九个各输出 65,536 行。
+
+按查询、阶段和任务关联 `AQE_SKEW_COST`、`stage_state` 和 Worker 成功事件。动作计时只覆盖 `execute_source_action`，包含调度、执行和自适应修订，排除初始编译、日志排空和验数。任务、阶段和动作计时重叠。结果文件总字节中位数由 55,558 增至 74,586。任务数、读取量与输出编码均有变化，未隔离本机负载，无法把差值全部归因于重复读取，也未验证默认门槛下的收益。
+
+首次运行 `20261224T050828Z-95fe79e6` 误将关闭拆分等同禁止全部图修订，已改为核对实际准入计划及读取范围。本地 Release 的 `native_aqe_skew_join_cost` 三轮报告为 `20261224T050930Z-20a1435e`、`20261224T051033Z-1d48e093`、`20261224T051045Z-fa33261d`。每轮预热 1 对再交替测 8 对，逐次数据在报告目录的 `aqe-skew-cost.json`。共享回归 `20261224T051054Z-8940a177` 的 21 个入口通过，不计入样本。
+
+**下一项 D11-02** 在相同输入和输出下，利用两侧物化大小差异设置夹具门槛，仅拆一侧。核对三个热点任务各自的读取量和输出，比较不拆、单侧拆分和双侧拆分的动作耗时。
 
 <a id="rebalance-split"></a>
 ## D12 Rebalance 拆分 · 保留现状
