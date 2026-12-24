@@ -4485,12 +4485,49 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
-enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, MultiplicityCost, ConcentrationCost, RejectBuild, CancelBuild, ProbeLoss };
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion, ProbeFirst, BuildFirst, Natural, AdmissionCost, MatchedCost, ScaleCost, MultiplicityCost, ConcentrationCost, BlockLayoutCost, RejectBuild, CancelBuild, ProbeLoss };
 
 // One representative per bucket, including key 1. The concentration
 // comparison uses the same four keys for its fully matching build.
 const std::string dense_probe_keys =
     "SELECT min(range) AS k FROM range(1,512) WHERE range<>2 GROUP BY hash(range)%4";
+
+// Each map emits two nonempty buckets. Rotate the three-row bucket
+// for the balanced case and the singleton for the concentrated case.
+std::vector<fs::path> write_split_build(DuckDBExecutor &oracle,const fs::path &root,bool concentrated) {
+    std::vector<fs::path> files;
+    for (size_t map=0;map<3;++map) {
+        const auto triple=concentrated?1:map+1;
+        const auto single=concentrated?map+2:4;
+        files.push_back(root/("map-"+std::to_string(map)+".parquet"));
+        oracle.query("COPY (WITH keys AS (SELECT k,row_number() OVER (ORDER BY k) AS pos FROM ("+
+            dense_probe_keys+") t) SELECT k AS key,10::BIGINT AS value FROM keys JOIN range(4) r(i)"
+            " ON pos=CASE WHEN i<3 THEN "+std::to_string(triple)+" ELSE "+std::to_string(single)+
+            " END ORDER BY i) TO "+sql_string(files.back().string())+" (FORMAT PARQUET)");
+    }
+    return files;
+}
+
+void check_split_build(const CoalescedDriverFacts &facts,uint32_t build) {
+    std::set<uint32_t> maps;
+    for (const auto &source:facts.generations) {
+        if (source->statistics.stage_id!=build) continue;
+        for (const auto &manifest:source->blocks.producers) {
+            check(maps.insert(manifest->identity.task_id).second,"duplicate build map");
+            std::set<uint32_t> buckets;
+            std::vector<uint64_t> rows;
+            for (const auto &file:manifest->outputs) {
+                if (!file.rows && !file.bytes) continue;
+                check(file.rows && file.bytes && file.partition<4 && buckets.insert(file.partition).second,
+                    "invalid nonempty build block");
+                rows.push_back(file.rows);
+            }
+            std::sort(rows.begin(),rows.end());
+            check(rows==std::vector<uint64_t>{1,3},"expected one singleton and one three-row build block per map");
+        }
+    }
+    check(maps.size()==3,"expected three selected build maps");
+}
 
 // Keep frequencies and projected values identical across probe layouts.
 void write_matched_probe(DuckDBExecutor &oracle,const fs::path &file,bool dense,size_t rows) {
@@ -4555,7 +4592,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
     const bool multiplicity=selection==BroadcastReplanSelection::MultiplicityCost;
-    const bool concentration=selection==BroadcastReplanSelection::ConcentrationCost;
+    const bool block_layout=selection==BroadcastReplanSelection::BlockLayoutCost;
+    const bool concentration=block_layout || selection==BroadcastReplanSelection::ConcentrationCost;
     const bool scale=concentration || multiplicity || selection==BroadcastReplanSelection::ScaleCost;
     const bool matched=scale || selection==BroadcastReplanSelection::MatchedCost;
     if (matched) write_matched_probe(oracle,probe_file,true,probe_rows);
@@ -5203,6 +5241,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     check(original_tasks==8,"scale changed the original task count");
                     if (breakdown) {
                         const auto &query=coordinator.query_id();
+                        if (block_layout) check_split_build(*facts,build_stage);
                         log_scale_probe_reads(installed?facts->admitted->plan():execution.query,*facts,probe_stage,query,probe_rows);
                         sample_log << "AQE_STAGE_IDS query=" << query << " result=" << execution.query.result_stage
                             << " probe=" << probe_stage << " build=" << build_stage;
@@ -5226,7 +5265,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                         }
                         check(durations==selected.size(),"incomplete scale Worker timings");
                     }
-                    if (concentration) sample_log << "AQE_CONCENTRATION_COST copies=" << copies;
+                    if (block_layout) sample_log << "AQE_BLOCK_LAYOUT_COST copies=" << copies;
+                    else if (concentration) sample_log << "AQE_CONCENTRATION_COST copies=" << copies;
                     else if (multiplicity) sample_log << "AQE_MULTIPLICITY_COST copies=" << copies;
                     else sample_log << "AQE_SCALE_COST";
                     sample_log << " rows=" << probe_rows
@@ -5849,23 +5889,27 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_shuffle_join_replan(directory, workers, shuffle_selection);
             return;
         }
-        if (broadcast_selection==BroadcastReplanSelection::ConcentrationCost) {
-            // Three four-row scans. Each key matches once in the middle
-            // scan. Distribute the remaining eight matches or give all to 1.
+        const bool split_build=broadcast_selection==BroadcastReplanSelection::BlockLayoutCost;
+        if (split_build || broadcast_selection==BroadcastReplanSelection::ConcentrationCost) {
             for (bool descending:{false,true}) {
                 for (size_t level:{3U,9U}) {
                     const auto copies=descending?12-level:level;
                     Directory sample(directory.path/((descending?"down-":"up-")+std::to_string(copies)));
                     fs::create_directory(sample.path);
-                    const auto base=sample.path/"base.parquet",extra=sample.path/"extra.parquet";
-                    for (const auto &file:{base,extra}) {
-                        const std::string key=file==extra && copies==9?"1::BIGINT":"k";
-                        oracle.query("COPY (SELECT "+key+" AS key,10::BIGINT AS value FROM ("+
-                            dense_probe_keys+") t ORDER BY k) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                    std::vector<fs::path> files;
+                    if (split_build) files=write_split_build(oracle,sample.path,copies==9);
+                    else {
+                        const auto base=sample.path/"base.parquet",extra=sample.path/"extra.parquet";
+                        for (const auto &file:{base,extra}) {
+                            const std::string key=file==extra && copies==9?"1::BIGINT":"k";
+                            oracle.query("COPY (SELECT "+key+" AS key,10::BIGINT AS value FROM ("+
+                                dense_probe_keys+") t ORDER BY k) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                        }
+                        files={extra,base,extra};
                     }
-                    const auto build=discover_parquet_table({extra,base,extra});
-                    const auto scan="read_parquet(["+sql_string(extra.string())+","+sql_string(base.string())+","+
-                        sql_string(extra.string())+"])";
+                    const auto build=discover_parquet_table(files);
+                    const auto scan="read_parquet(["+sql_string(files.at(0).string())+","+sql_string(files.at(1).string())+","+
+                        sql_string(files.at(2).string())+"])";
                     check(oracle.query("SELECT 1 FROM "+scan).rows==12 &&
                         oracle.query("SELECT key FROM "+scan+" GROUP BY key HAVING count(*)=CASE WHEN key=1 THEN "+
                         std::to_string(copies)+" ELSE "+std::to_string((12-copies)/3)+" END").rows==4 &&
@@ -6632,6 +6676,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-probe-first") {
             run(directory,true,false,false,BroadcastReplanSelection::ProbeFirst);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-block-layout-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::BlockLayoutCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-concentration-cost") {

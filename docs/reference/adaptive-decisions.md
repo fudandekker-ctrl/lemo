@@ -52,7 +52,7 @@
 | D07 动态分区裁剪 | S05–S10 [保留现状](#dpp-cost) | 实际跳过文件的成本能否覆盖过滤准备与等待 | 固定快照，对照复用、独立作业、统计缺失、未裁剪结果 |
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
-| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
+| D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) · [等块数对照](#d10-block-layout) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
 | D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
@@ -1063,7 +1063,21 @@
 
 本地 Release 的 `native_aqe_broadcast_concentration_cost` 三轮报告为 `20261224T034043Z-872b8f04`、`20261224T034212Z-9bdf18fb`、`20261224T034235Z-1f2be060`。每轮正反序各一遍，每种分布每遍预热 1 对再测 4 对，交替准入顺序。共 120 次查询，排除预热后 48 对，逐次数据在各报告目录的 `aqe-concentration-cost.json`。共享回归 `20261224T034256Z-d14b7705` 的 14 个入口通过，不计入样本。
 
-**下一项 D10-27** 让两组的三个构建任务都各写两个非空块，每个任务按 3 行和 1 行分配。轮换各块对应的键，保留上述两种总匹配分布，检查控制构建块数后的配对差异。
+<a id="d10-block-layout"></a>
+### D10-27 固定构建块数与每块行数 · 本地小样本通过
+
+**保留当前广播准入，结束这组小样本对照。** 固定构建侧块数后，集中组最慢结果任务的配对节省中位数为 7.109 ms，但整个动作只节省 0.279 ms，第二轮方向反转。均匀组同样没有稳定收益。仅凭输出集中度不足以增加准入规则。
+
+| 每键匹配数 | 最大任务输出行数 | 最慢结果任务 ms（接受 / 拒绝） | 动作配对节省 ms | 逐轮配对节省 ms | 接受更快 |
+|---|---:|---:|---:|---|---:|
+| 3 / 3 / 3 / 3 | 196,608 | 7.931 / 13.269 | −1.791 | −3.540 / +0.198 / −3.496 | 9/24 |
+| 9 / 1 / 1 / 1 | 589,824 | 10.957 / 18.082 | +0.279 | +0.273 / −0.477 / +0.445 | 17/24 |
+
+沿用 [D10-26](#d10-concentration) 的四桶全匹配、统一投影值、8,192 字节测试门槛、计时和配对口径。均匀组轮换 3 行块的键，1 行块固定使用第四个键。集中组固定 3 行块的键，轮换 1 行块的键。逐次从选中清单检查三个构建任务各写两个不同桶的非空块，分别为 3 行和 1 行。两组构建物化总量均为 2,511 字节，探测物化均为 1,047,545 字节。输出同为 786,432 行，编码大小仍分别为 1,719,336 和 1,430,531 字节。
+
+两组接受广播时新增构建阶段的耗时中位数均为 7.198 ms。阶段与任务耗时不能直接相加推导动作收益。各轮未隔离整机负载，不能把相对 D10-26 的变化归因于块数。后续若有真实负载中持续的结果任务长尾，再验证准入时可取得的统计能否预测整个动作收益。
+
+本地双 Worker Release 的 `native_aqe_broadcast_block_layout_cost` 三轮报告为 `20261224T045534Z-a889f148`、`20261224T045629Z-22763424`、`20261224T045642Z-77c32863`。每轮正反序各一遍，每种分布每遍预热 1 对再测 4 对，轮换准入顺序。120 次查询均通过 DuckDB 双向 `EXCEPT ALL`，排除预热后 48 对。按查询、阶段和任务关联 `AQE_BLOCK_LAYOUT_COST` 与诊断事件，核对探测块分配和任务输出，逐次数据在报告目录的 `aqe-block-layout-cost.json`。共享回归 `20261224T045659Z-a2fcb2c3` 的 15 个入口通过，不计入样本。
 
 <a id="skew-join"></a>
 ## D11 Join 倾斜拆分 · 保留现状
