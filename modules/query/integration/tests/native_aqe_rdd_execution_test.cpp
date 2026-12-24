@@ -4439,10 +4439,10 @@ private:
     mutable size_t downstream_candidates_=0;
 };
 
-enum class ExplicitFixtureJoin { Cross, LeftSemi, LeftAnti };
+enum class ExplicitFixtureJoin { Cross, LeftSemi, LeftAnti, HashLeft, HashRight };
 
 // The bound query uses Inner for these fixtures. Install an explicit
-// Catalyst join type through the Session's normal optimizer hook.
+// Catalyst join type or strategy hint through the Session's normal optimizer hook.
 class ExplicitJoinFixture final : public c::Rule<c::LogicalPlan> {
     friend struct c::NodeFactory<ExplicitJoinFixture>;
     struct GCArgs { std::string name; ExplicitFixtureJoin kind; };
@@ -4459,6 +4459,15 @@ public:
             if (!join || !join->condition() || !access.cast<const c::Inner>(join->join_type())) return {};
             c::JoinType::Ptr type;
             switch (kind_) {
+                case ExplicitFixtureJoin::HashLeft:
+                case ExplicitFixtureJoin::HashRight: {
+                    c::JoinHint hint;
+                    auto &side=kind_==ExplicitFixtureJoin::HashLeft?hint.left_hint:hint.right_hint;
+                    side=c::HintInfo{c::SHUFFLE_HASH};
+                    if (join->hint()==hint) return {};
+                    check(join->hint().is_empty(),"unexpected existing strategy in build-side fixture");
+                    return make<c::Join>(join->left(),join->right(),join->join_type(),join->condition(),hint);
+                }
                 case ExplicitFixtureJoin::Cross: type=make<c::Cross>(); break;
                 case ExplicitFixtureJoin::LeftSemi: type=make<c::LeftSemi>(); break;
                 case ExplicitFixtureJoin::LeftAnti: type=make<c::LeftAnti>(); break;
@@ -5462,7 +5471,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, SkewDirectionCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
+enum class ShuffleReplanSelection { All, ProjectedSkew, SkewCost, SkewSideCost, SkewDirectionCost, SkewBuildCost, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
 
 // Count logical input bytes on the installed plan, excluding retries and cache effects.
 // Each side has three maps with one nonempty block each, all for the same key.
@@ -5536,7 +5545,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
     const bool direction=selection==ShuffleReplanSelection::SkewDirectionCost;
-    const bool compare_sides=direction || selection==ShuffleReplanSelection::SkewSideCost;
+    const bool pin_build=selection==ShuffleReplanSelection::SkewBuildCost;
+    const bool compare_sides=pin_build || direction || selection==ShuffleReplanSelection::SkewSideCost;
     const bool cost=compare_sides || selection==ShuffleReplanSelection::SkewCost;
     constexpr size_t map_rows=256;
     if (cost) {
@@ -5591,11 +5601,13 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     }
     // Pair the same mode on the same Workers. Reverse which orientation
     // runs first every group, independently of the three-mode permutation.
-    const size_t orientations=direction?2:1;
+    const size_t orientations=(direction || pin_build)?2:1;
     for (size_t trial=0;trial<scenarios.size()*orientations;++trial) {
         const auto ordinal=trial/orientations;
         const auto scenario=scenarios[ordinal];
-        const bool swapped=direction && trial%2!=(ordinal/3)%2;
+        const bool alternate=trial%2!=(ordinal/3)%2;
+        const bool swapped=direction && alternate;
+        const bool build_left=pin_build && alternate;
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
         const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
@@ -5623,8 +5635,10 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        auto application=join_fixture_application(runtime,context,
-            cross?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::Cross}:std::nullopt);
+        std::optional<ExplicitFixtureJoin> fixture;
+        if (cross) fixture=ExplicitFixtureJoin::Cross;
+        if (pin_build) fixture=build_left?ExplicitFixtureJoin::HashLeft:ExplicitFixtureJoin::HashRight;
+        auto application=join_fixture_application(runtime,context,fixture);
         auto query=test::scan_query_fixture("skew_left",left_input);
         TableDefinition relation({},right_input.schema);relation.snapshot=right_input.snapshot;
         query.relational->relations.push_back({2,"skew_right","skew_right",relation});
@@ -5667,14 +5681,18 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             value.source_coalesced_aqe=true;
             auto &join=value.session.planner.join_selection.join_selection;
             join.testing=!dynamic;
-            join.force_apply_shuffled_hash_join=(dynamic || skew_merge)?"false":"true";
+            join.force_apply_shuffled_hash_join=(dynamic || skew_merge || pin_build)?"false":"true";
             join.prefer_sort_merge_join=true;
             join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
-            value.decorate_source_revision=[facts,dynamic,cross,skew_merge](NativeAdaptiveRevisionDriverFactory next) {
-                return [facts,dynamic,cross,skew_merge,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
+            value.decorate_source_revision=[facts,dynamic,cross,skew_merge,pin_build,build_left](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,dynamic,cross,skew_merge,pin_build,build_left,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
                     facts->result_stage=base->plan().result_stage;
+                    if (pin_build) check(controller->input_plan()->exists([&](const auto &node) {
+                        const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+                        return join && join->build_side()==(build_left?c::BuildLeft:c::BuildRight);
+                    }),"initial Shuffle Hash Join ignored the requested build side");
                     if (dynamic || skew_merge) check(controller->input_plan()->exists([&](const auto &node) {
                         return bool(access.cast<const e::joins::SortMergeJoinExec>(node));
                     }),"scenario must begin with an actual SortMergeJoin");
@@ -5866,9 +5884,13 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             }
             std::ostringstream sample;
             log_worker_timings(sample,offsets,coordinator.query_id(),selected.size());
-            sample << (direction?"AQE_SKEW_DIRECTION_COST":compare_sides?"AQE_SKEW_SIDE_COST":"AQE_SKEW_COST")
+            sample << (pin_build?"AQE_SKEW_BUILD_COST":direction?"AQE_SKEW_DIRECTION_COST":compare_sides?"AQE_SKEW_SIDE_COST":"AQE_SKEW_COST")
                 << " query=" << coordinator.query_id() << " result=" << stage->id;
-            if (direction) {
+            if (pin_build) {
+                check(facts->result_hash_build_left==build_left,"submitted Shuffle Hash Join changed build side");
+                check(!single || split_left,"single-side comparison must always split the same left input");
+                sample << " build_left=" << *facts->result_hash_build_left;
+            } else if (direction) {
                 check(facts->result_hash_build_left.has_value(),"missing submitted Shuffle Hash Join");
                 sample << " swapped=" << swapped << " build_left=" << *facts->result_hash_build_left;
             }
@@ -6785,6 +6807,10 @@ void run_selected_aqe(Directory &directory,int argc,char **argv) {
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
+            directory.success=true;return;
+        }
+        if(argc==2 && std::string(argv[1])=="--skew-build-cost") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewBuildCost);
             directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--skew-direction-cost") {

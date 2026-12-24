@@ -53,7 +53,7 @@
 | D08 扫描运行时过滤 | O12 [保留现状](#scan-runtime-filter) | 键域过大、过滤选择性低或到达过晚时可能放弃 | 测准备开销、扫描行数及到达时间。未就绪仍正确，保留 Join 最终判断，O18–O25 不等于已有原生 Bloom |
 | D09 Shuffle 读分区合并 | A02、A07–A10 [保留现状](#shuffle-coalescing) | 小任务过多或合并后并行度过低 | 固定初始桶数，核对兼容组、空输入、读域覆盖、任务数和最长任务 |
 | D10 物化后 Join 修订 | A03、A11、A15、A17 [保留现状](#adaptive-broadcast) · [Release 复测](#d10-release) · [稀疏时序](#d10-timing) · [准入重选](#d10-admission) · [原因观测](#d10-reasons) · [本地许可重试](#d10-permit-retry) · [派发顺序](#d10-order) · [统计等待](#d10-wait) · [安装前统计](#d10-visibility) · [受控顺序验证](#d10-order-test) · [安装前复核设计](#d10-precommit) · [只读验证](#d10-review-test) · [规划资格](#d10-policy) · [输入绑定](#d10-input-binding) · [候选生命周期](#d10-lifecycle) · [生产观测设计](#d10-observation) · [提案结果](#d10-proposal) · [广播复核](#d10-summary) · [观测成本](#d10-observation-cost) · [自然顺序](#d10-natural) · [统计可见性](#d10-visibility) · [广播准入对照](#d10-admission-cost) · [等量匹配对照](#d10-matched-cost) · [规模对照](#d10-scale-cost) · [阶段拆解](#d10-stage-cost) · [匹配重复度](#d10-multiplicity) · [输出集中度](#d10-concentration) · [等块数对照](#d10-block-layout) | [已发布的 Map 统计](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp)推翻初始估算 | 与 D05 分开，核对稀疏输入、保留侧、拒绝原因、实际安装及额外 Shuffle |
-| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
+| D11 Join 倾斜拆分 | A04、A12、A13、A20 有[绝对与相对门槛](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)。[保留现状](#skew-join) · [双侧热点计时](#d11-both-sides) · [单侧对照](#d11-side-cost) · [左右交换](#d11-direction-cost) · [固定规划构建侧](#d11-build-cost) | 热点桶拖长尾且存在合法拆分边界 | 单热键、均匀、门槛相等、不可拆，量化复制增量，核对重复和外连接行 |
 | D12 Rebalance 拆分 | A21、A22 限定来源。[保留现状](#rebalance-split) | 非 Join 的重平衡分区过大或碎片过多 | 区分来源与 D11，验证 Map 边界、碎片合并和输出分布 |
 | D13 本地 Shuffle 读取 | A16 规划读取，H05 决定本机借用。[保留现状](#local-read) | 已知块位置且可减少下载时比较可用并行度 | 分别测计划修订和物理下载，覆盖失去本地副本、重试与读域不变 |
 | D14 小块批量拉取 | H11 已限制相邻块、字节及许可。[保留现状](#batch-fetch) | 小块 RPC 成本高且接收预算充足 | 同源与跨源、许可不足、取消，核对单块回退、峰值和预算归还 |
@@ -1155,7 +1155,29 @@
 
 本地 Release 的 `native_aqe_skew_direction_cost` 三轮报告为 `20261224T052946Z-ee3b48a4`、`20261224T053049Z-7ee24d21`、`20261224T053103Z-ac3b2b49`。126 次查询均通过 DuckDB 双向 `EXCEPT ALL`，去预热后 18 组共 108 次。逐次关联 `AQE_SKEW_DIRECTION_COST`、阶段和任务记录，保存到各报告目录的 `aqe-skew-direction-cost.json`。共享回归 `20261224T053118Z-321283ef` 的 23 个入口通过，不计入样本。
 
-**下一项 D11-04** 先核查现有测试入口能否在相同输入下固定规划构建侧。只有实际提交的计划能分别覆盖拆构建侧与拆探测侧时，再比较两者的重复读取和动作耗时。
+<a id="d11-build-cost"></a>
+### D11-04 固定输入和规划构建侧 · 本地小样本通过
+
+**现有测试入口可以固定规划构建侧。** 三轮 126 次查询的初始计划和最终提交计划都遵循单侧提示。只拆左侧时，指定左侧构建相对指定右侧构建的动作耗时差中位数为 +0.337 ms，各轮为 +1.322、−0.366、−0.602 ms。方向不稳定，保留当前策略。
+
+[双 Worker 夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)在相同输入上通过 `ExplicitJoinFixture` 分别为左侧或右侧添加 `SHUFFLE_HASH`，关闭该场景中强制使用 Shuffle Hash Join 的测试选项。[JoinSelection](../../modules/query/execution/src/join_selection.cpp)优先尝试显式提示，[倾斜修订](../../modules/query/execution/src/joins/shuffled_hash_join_exec.cpp)重建子节点时保留构建侧。夹具核对初始与提交的 `ShuffledHashJoinExec`，不新增用户开关。
+
+**执行边界。** [原生区域编译](../../modules/query/spark_task/src/region.cpp)按原顺序编译两个子节点，[普通等值内连接](../../modules/query/spark_task/src/join.cpp)将左右输入按该顺序交给 DuckDB 的 `LogicalComparisonJoin::CreateJoin`，此处未按 `build_side` 调换。未观测 DuckDB 的物理构建侧。这组结果只能比较两种规划提示，不能归因于 Worker 构建哈希表的方向。
+
+| 规划构建侧 | 拆分方案 | 总逻辑读取 B | 重复读取 B | 最慢结果任务 ms | 结果阶段 ms | 动作 ms |
+|---|---|---:|---:|---:|---:|---:|
+| 右 | 不拆 | 9,114 | 0 | 16.911 | 19.844 | 63.275 |
+| 右 | 只拆左侧（规划探测侧） | 18,108 | 8,994 | 8.314 | 20.066 | 69.345 |
+| 右 | 双侧 | 27,342 | 18,228 | 5.375 | 21.298 | 76.166 |
+| 左 | 不拆 | 9,114 | 0 | 17.513 | 19.913 | 64.359 |
+| 左 | 只拆左侧（规划构建侧） | 18,108 | 8,994 | 8.343 | 19.959 | 68.962 |
+| 左 | 双侧 | 27,342 | 18,228 | 5.795 | 21.612 | 77.132 |
+
+表中耗时取各组中位数，差值先按组相减再取中位数。沿用 [D11-02](#d11-side-cost) 的原向输入、门槛和计时范围。只拆左侧相对同一构建侧不拆的动作耗时差，在右侧构建时为 +4.183 ms，左侧构建时为 +3.029 ms，两者都只有 5/18 组更快。未隔离整机负载，未测默认门槛下的大输入。
+
+本地 Release 的 `native_aqe_skew_build_cost` 三轮报告为 `20261224T054937Z-40bb4ce6`、`20261224T055052Z-1bee917c`、`20261224T055113Z-ec49d0d6`。每轮预热六次，再测三种拆分的六种排列，每种方案相邻运行两个构建侧，按组轮换先后。去预热后共 18 组、108 次查询。按查询、阶段和任务核对 `AQE_SKEW_BUILD_COST` 与诊断事件，逐次数据见各报告目录的 `aqe-skew-build-cost.json`。共享回归 `20261224T055132Z-b970e441` 的 24 个入口通过，不计入样本。
+
+**下一项 D11-05** 只读追踪普通等值内连接从原生逻辑计划到 DuckDB 物理执行的选边过程，核查现有诊断能否识别实际构建侧，再决定是否继续计时。
 
 <a id="rebalance-split"></a>
 ## D12 Rebalance 拆分 · 保留现状
