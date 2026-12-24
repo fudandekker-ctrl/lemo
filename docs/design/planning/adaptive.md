@@ -42,6 +42,8 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 每个候选安装前由同一物理程序根据当前有效物化重新生成，核对当前图、输入身份、generation、计算和完整读取域；选中物理规格只取自重算结果。DAG 先核对所有修改 Stage 从未尝试并准备任务集合，输出管理仍拒绝曾选中输出的 Stage，只有声明的消费者计算可在独立 codec 快照证明下替换。沿既有串行安装和失败清理契约，不增加跨对象回滚或 master 重启接续保证。旧 scope9、图格式18、Task27及读取种类5..8保持退役，不能用作新规则的兼容入口。
 
+[物理候选重绑](../../../modules/query/adaptive/native/src/physical_candidates.cpp)用于广播、热点 Join 和笛卡尔积拆分。每个修订 Stage 首次遇到完整共享读取时，统计一次存活任务数与最小 Task ID，供所有宽消费者复用。原读取只覆盖部分 Map 或修订后没有任务时，放弃该共享读取候选。显式块按旧任务对应的新任务列表展开，在各端口内去重。宽消费者按端口顺序重建输入，保留的输入也计入预算，每个任务最多 10,000 个输入，整次重绑累计最多 100,000 个。超限放弃候选，当前计划保持不变。
+
 ## 单输入 Shuffle coalesce 的物理读取修订
 
 初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。[当前执行计划格式](../../reference/protocols/execution-plan.md#编码格式与兼容)统一保存读取组；原生 coalesce 消费 `PhysicalShuffleReadGroup`。旧保存图不转换、不执行，需重新编译。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。

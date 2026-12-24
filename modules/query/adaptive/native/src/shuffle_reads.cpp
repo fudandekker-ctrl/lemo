@@ -1,4 +1,5 @@
 #include "lemo/adaptive/native_planning.hpp"
+#include "consumer_rebinding.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/plan/comparison.hpp"
 
@@ -12,6 +13,14 @@
 
 namespace lemo {
 namespace {
+using adaptive_detail::append_consumer_input;
+using adaptive_detail::ConsumerBlocks;
+using adaptive_detail::MapDomain;
+using adaptive_detail::map_domain;
+using adaptive_detail::rebind_consumer_inputs;
+using adaptive_detail::bind_full_map_read;
+using adaptive_detail::covers_all_maps;
+
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
@@ -98,53 +107,6 @@ bool source_row_local_computation(const PlanStage &stage, uint32_t variant) {
         if(input.port!=node.fragment.sources.front().port || input.read_group || !input.nodes.empty())return false;
         if(input.node ? (input.node>i || input.external) : (input.external!=fragment.sources.front().port))return false;
     }
-    return true;
-}
-using ConsumerBlocks = std::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>>;
-
-void append_consumer_input(PlanTask &task, PlanInputPort &port, PlanInput &&input) {
-    port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
-    task.inputs.push_back(std::move(input));
-}
-
-// Validated bindings assign each input slot to exactly one port. Rebuild only
-// the candidate, consuming the old slots in port order. A refusal discards it.
-template <class Rebind>
-const char *rebind_consumer_inputs(PlanTask &task, Rebind &&rebind) {
-    std::vector<PlanInput> inputs;
-    inputs.swap(task.inputs);
-    task.inputs.reserve(inputs.size());
-    std::vector<uint32_t> slots;
-    for (auto &port : task.input_ports) {
-        slots.swap(port.inputs);
-        port.inputs.clear();
-        port.inputs.reserve(slots.size());
-        ConsumerBlocks unique;
-        for (auto slot : slots) {
-            if (const auto *error = rebind(port, inputs.at(slot), unique)) return error;
-        }
-    }
-    return nullptr;
-}
-
-struct MapDomain {
-    uint32_t count = 0;
-    uint32_t first_task = 0;
-};
-
-// A complete shared read is anchored at the smallest Task ID, independent
-// of reducer order. Zero mappers use the reserved zero anchor.
-MapDomain map_domain(const PlanStage &stage) {
-    if (stage.tasks.empty()) return {};
-    const auto first = std::min_element(stage.tasks.begin(), stage.tasks.end(),
-        [](const auto &a, const auto &b) { return a.id < b.id; });
-    return {static_cast<uint32_t>(stage.tasks.size()), first->id};
-}
-
-bool rebind_full_map_read(PlanInput &input, size_t previous_count, const MapDomain &maps) {
-    if (!input.shuffle || input.shuffle->map_begin || input.shuffle->map_end != previous_count) return false;
-    input.shuffle->map_end = maps.count;
-    input.producer->task_id = maps.first_task;
     return true;
 }
 
@@ -282,8 +244,9 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
                     }
                     const auto &domain = parent->second;
                     if (input.shuffle) {
-                        if (!rebind_full_map_read(input, domain.previous.size(), domain.maps))
+                        if (!covers_all_maps(input, domain.previous.size()))
                             return "source-replay-needs-partial-map-consumer-lowering";
+                        bind_full_map_read(input, domain.maps);
                     } else {
                         auto &ref = *input.producer;
                         const auto owner = domain.mapping.find(ref.task_id);
@@ -643,9 +606,10 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                                 [&](const auto &e) { return e.id == port.exchange && e.port == input.producer->port; });
                             if (exchange == sink->exchanges.end()) return "consumer-exchange-identity-mismatch";
                             if (input.shuffle) {
-                                if (!shared_maps) shared_maps = map_domain(updated);
-                                if (!rebind_full_map_read(input, sink->tasks.size(), *shared_maps))
+                                if (!covers_all_maps(input, sink->tasks.size()))
                                     return "unproved-shared-map-subdomain-rebinding";
+                                if (!shared_maps) shared_maps = map_domain(updated);
+                                bind_full_map_read(input, *shared_maps);
                             } else {
                                 if (owners.empty()) owners = task_group_owners(result.task_groups);
                                 input.producer->task_id = owners.at(input.producer->task_id);
@@ -803,7 +767,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
                 if (!changed && !accepts_full_map_rebind(result.plan, downstream, sink->exchanges[0].id)) return {};
                 if (input.producer->port != sink->exchanges[0].port || input.producer->task_id != old_maps.first_task ||
-                        !rebind_full_map_read(input, old_maps.count, new_maps)) return {};
+                        !covers_all_maps(input, old_maps.count)) return {};
+                bind_full_map_read(input, new_maps);
                 changed = true;
             }
             if (changed) { ++consumers;result.revised_stages.push_back(downstream.id); }

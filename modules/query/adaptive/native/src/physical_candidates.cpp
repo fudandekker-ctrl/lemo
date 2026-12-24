@@ -1,4 +1,5 @@
 #include "lemo/adaptive/native_planning.hpp"
+#include "consumer_rebinding.hpp"
 #include "replication_cost.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
@@ -62,15 +63,21 @@ physical::OutputProperties adaptive_broadcast_read_properties(
     return properties;
 }
 
+} // namespace
+
+namespace adaptive_detail {
 // All output layouts remain unchanged. Wide consumers get the new map domain;
 // no narrow consumer is silently allowed to inherit an obsolete partition proof.
-bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
-                     const std::map<uint32_t,std::vector<uint32_t>> &mapping) {
-    size_t rebound_inputs=0;
-    std::map<uint32_t,std::map<uint32_t,std::vector<uint32_t>>> pending{{r.consumer_stage,mapping}};
-    while(!pending.empty()) {
-        auto entry=std::move(*pending.begin());pending.erase(pending.begin());
-        const auto id=entry.first;const auto &producer=stage(original,id);
+bool rebind_consumers(const ExecutionPlan &original, AdaptiveResultPlan &r, TaskReplacements mapping) {
+    size_t rebound_inputs = 0;
+    std::map<uint32_t, TaskReplacements> pending;
+    pending.emplace(r.consumer_stage, std::move(mapping));
+    while (!pending.empty()) {
+        auto entry = pending.extract(pending.begin());
+        const auto id = entry.key();
+        const auto &producer = stage(original, id);
+        const auto &revised = stage(r.plan, id);
+        std::optional<MapDomain> maps;
         for(auto &child:r.plan.stages) {
             if(child.id==id)continue;
             bool reads=false,narrow=false;
@@ -89,8 +96,11 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                        !seen.insert(task.inputs[0].producer->task_id).second)return false;
                 }
                 if(seen.size()!=producer.tasks.size())return false;
-                const auto old=child.tasks;const auto prototype=old.front();child.tasks.clear();
-                const auto &revised=stage(r.plan,id);std::map<uint32_t,std::vector<uint32_t>> next;
+                std::vector<PlanTask> old;
+                old.swap(child.tasks);
+                child.tasks.reserve(revised.tasks.size());
+                const auto &prototype = old.front();
+                TaskReplacements next;
                 for(const auto &parent:revised.tasks) {
                     if(parent.output_ports.size()!=1 || parent.output_ports.front().layout!=OutputLayout::Single)return false;
                     auto task=prototype;task.id=parent.id;task.partition_id.reset();
@@ -99,38 +109,53 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                     for(const auto &previous:old)next[previous.id].push_back(parent.id);
                 }
                 child.shuffle_reads.clear();pending.emplace(child.id,std::move(next));
-            } else for(auto &task:child.tasks) {
-                auto old=task.inputs;std::vector<PlanInput> inputs;
-                for(auto &port:task.input_ports) {
-                    auto indices=port.inputs;port.inputs.clear();std::set<Block> seen;
-                    for(auto index:indices) {
-                        auto input=old.at(index);
-                        if(input.producer && input.producer->stage_id==id) {
-                            if(port.kind==PartitionReadKind::Source)return false;
-                            const auto ex=std::find_if(producer.exchanges.begin(),producer.exchanges.end(),[&](const auto &e){return e.id==port.exchange && e.port==input.producer->port;});
-                            if(ex==producer.exchanges.end())return false;
+            } else {
+                for (auto &task : child.tasks) {
+                    const auto append = [&](PlanInputPort &port, PlanInput &&input) -> const char * {
+                        if (task.inputs.size() >= 10000 || ++rebound_inputs > 100000) return "consumer-input-limit";
+                        append_consumer_input(task, port, std::move(input));
+                        return nullptr;
+                    };
+                    const auto *error = rebind_consumer_inputs(task,
+                        [&](PlanInputPort &port, PlanInput &input, ConsumerBlocks &seen) -> const char * {
+                            if (!input.producer || input.producer->stage_id != id) {
+                                if (input.producer && !seen.insert(identity(*input.producer)).second) return nullptr;
+                                return append(port, std::move(input));
+                            }
+                            if (port.kind == PartitionReadKind::Source) return "source-has-producer";
+                            const auto ex = std::find_if(producer.exchanges.begin(), producer.exchanges.end(),
+                                [&](const auto &e) { return e.id == port.exchange && e.port == input.producer->port; });
+                            if (ex == producer.exchanges.end()) return "consumer-exchange-mismatch";
                             if (input.shuffle) {
-                                if (input.shuffle->map_begin || input.shuffle->map_end!=producer.tasks.size()) return false;
-                                const auto &revised=stage(r.plan,id);
-                                if (revised.tasks.empty() || inputs.size()>=10000 || ++rebound_inputs>100000) return false;
-                                input.shuffle->map_end=revised.tasks.size();
-                                input.producer->task_id=std::min_element(revised.tasks.begin(),revised.tasks.end(),
-                                    [](const auto &a,const auto &b){return a.id<b.id;})->id;
-                                port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));continue;
+                                if (!covers_all_maps(input, producer.tasks.size())) return "partial-shared-map-domain";
+                                if (!maps) maps = map_domain(revised);
+                                if (!maps->count) return "empty-shared-map-domain";
+                                bind_full_map_read(input, *maps);
+                                return append(port, std::move(input));
                             }
-                            for(auto target:entry.second.at(input.producer->task_id)) {
-                                auto replacement=input;replacement.producer->task_id=target;
-                                if(seen.insert(identity(*replacement.producer)).second) {if(inputs.size()>=10000 || ++rebound_inputs>100000)return false;port.inputs.push_back(inputs.size());inputs.push_back(std::move(replacement));}
+                            const auto &targets = entry.mapped().at(input.producer->task_id);
+                            for (size_t i = 0; i < targets.size(); ++i) {
+                                input.producer->task_id = targets[i];
+                                if (!seen.insert(identity(*input.producer)).second) continue;
+                                // Only fan-out requires a copy. The last target takes the original slot.
+                                if (const auto *failure = append(port, i + 1 == targets.size() ? std::move(input) : input))
+                                    return failure;
                             }
-                        } else if(!input.producer || seen.insert(identity(*input.producer)).second) {if(inputs.size()>=10000 || ++rebound_inputs>100000)return false;port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));}
-                    }
-                }task.inputs=std::move(inputs);
+                            return nullptr;
+                        });
+                    if (error) return false;
+                }
+                child.shuffle_reads.clear();
+                child.shuffle_reads = analyze_physical_shuffle_reads(r.plan, child).groups;
             }
-            if(!narrow){child.shuffle_reads.clear();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
             if(std::find(r.revised_stages.begin(),r.revised_stages.end(),child.id)==r.revised_stages.end())r.revised_stages.push_back(child.id);
         }
-    }return true;
+    }
+    return true;
 }
+} // namespace adaptive_detail
+
+namespace {
 bool candidate_fits(AdaptiveResultPlan &candidate, const ValidatedAdaptivePlan *validated) {
     try { candidate.snapshot=validated ? make_plan_snapshot(std::move(candidate.plan),candidate.query_id,validated->snapshot()) :
         make_plan_snapshot(candidate.plan,candidate.query_id);return true; }
@@ -316,7 +341,7 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
         }
     }
     result.rule = AdaptiveRule::NonEquiSplit;
-    if (!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated)) return {};
+    if (!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)) || !candidate_fits(result,validated)) return {};
     return result;
 }
 
@@ -457,7 +482,7 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
                 (void)physical::derive_prepared_output_properties(*replacement.selected_node, children);
                 result.rule=AdaptiveRule::Broadcast;
                 trace.broadcast_reason="consumer-rebind-rejected";
-                if(!rebind_consumers(plan,result,mapping))return {};
+                if(!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)))return {};
                 trace.broadcast_reason="candidate-capacity-limit";
                 if(!candidate_fits(result,validated))return {};
                 trace.broadcast_reason="candidate";
@@ -546,7 +571,7 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
     updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};result.rule=AdaptiveRule::Skew;
     trace.skew_reason="consumer-rebind-rejected";
-    if(!rebind_consumers(plan,result,mapping))return {};
+    if(!adaptive_detail::rebind_consumers(plan, result, std::move(mapping)))return {};
     trace.skew_reason="candidate-capacity-limit";
     if(!candidate_fits(result,validated))return {};
     trace.skew_reason="candidate";
