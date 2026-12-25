@@ -373,7 +373,11 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 try {
                 PartitionFileSelectors selectors;
                 std::map<std::string, MetadataRead> reads;
-                const bool sample_stats = lookup_stats && !table_write && jobs && !plan.native_analysis_only;
+                // EXPLAIN receives the same pinned manifest as execution, without
+                // a job executor. Only execution may request additional NDV data.
+                const bool read_query = !table_write && !plan.native_analysis_only;
+                const bool use_manifest = read_query && native_optimizer.cbo_enabled;
+                const bool lookup_ndv = read_query && jobs && lookup_stats;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
                     if (!import_files.empty()) {
                         require(table_write && !delete_equality && rewrite_files.empty() &&
@@ -398,13 +402,14 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         return TableCatalog{{"__lemo_file_import", std::move(input)}};
                     }
                     return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
-                        !table_write && source_aqe_enabled ? &selectors : nullptr, sample_stats ? &reads : nullptr); }();
+                        !table_write && source_aqe_enabled ? &selectors : nullptr,
+                        (use_manifest || lookup_ndv) ? &reads : nullptr); }();
                 if (scope && source_options.row_group_splitting && !table_write && !plan.native_analysis_only &&
                     import_files.empty() && rewrite_files.empty() && !delete_equality)
                     collect_managed_row_groups(fixed, source_options.partition_bytes, check_cancelled);
                 std::map<std::string, FileGroupObservation> file_groups;
                 FixedCostCatalog costs;
-                if (sample_stats) {
+                if (lookup_ndv) {
                     check_cancelled();
                     try {
                         file_groups = lookup_stats(plan, fixed, reads, check_cancelled,
@@ -413,10 +418,10 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         check_cancelled();
                         costs.clear();
                     }
-                    if (native_optimizer.cbo_enabled) attach_manifest_costs(reads, fixed, costs);
-                    reads.clear();
-                    check_cancelled();
                 }
+                if (use_manifest) attach_manifest_costs(reads, fixed, costs);
+                reads.clear();
+                if (lookup_ndv || use_manifest) check_cancelled();
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 std::function<void()> published;

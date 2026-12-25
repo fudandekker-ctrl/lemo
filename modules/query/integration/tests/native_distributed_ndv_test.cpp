@@ -788,6 +788,52 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     EXPECT_EQ(oracle.query("(" + expected + ") EXCEPT ALL (" + actual + ")").rows, 0u);
 }
 
+TEST(DistributedNdv, ExplainUsesPinnedManifestWithoutLookingUpCachedJoinKeys) {
+    Directory directory;
+    ServiceProcess metadata_service;
+    const auto endpoint = metadata_service.start(directory.path);
+    MetadataClient client(endpoint);
+    const MetadataTable table{"local", "default", "ndv"};
+    DuckDBExecutor oracle((directory.path / "oracle").string());
+    const auto head = seed_table(client, table, oracle);
+    const auto read = client.begin_read_transaction(table, "explain-sample", 0, head.table_id);
+    // Two eight-row files, two NULLs per file and three overlapping keys.
+    client.publish_ndv(read, ndv_engine_version(), 2, {16, 12, 9});
+    client.commit_read_transaction(table, read.transaction_id);
+    ASSERT_FALSE(read.manifest_columns.empty());
+
+    ServiceProcess master;
+    const auto log = directory.path / "master.log";
+    const auto address = master.launch(log, "coordinator=", {
+        master_binary, "master", "127.0.0.1:0", (directory.path / "master").string(),
+        "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
+        "--master-auto-rewrite-enabled", "off"});
+    ClusterClient frontend(address, 5000);
+    const auto binding = frontend.read_context("postgres", {"data"}).at(0);
+    TableDefinition source({}, binding.source_schema);
+    source.snapshot = binding.snapshot;
+    auto query = test::join_query_fixture({{"data", source}}, "data", "data");
+    test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
+    const auto trace_id = std::string(32, 'c');
+    {
+        RpcTraceContext trace("00-" + trace_id + "-abababababababab-01");
+        EXPECT_FALSE(frontend.explain_plan("postgres", 2, encode_native_query(query)).empty());
+    }
+    ASSERT_TRUE(master.stop());
+    std::ifstream logs(log);
+    size_t scans = 0;
+    for (std::string line; std::getline(logs, line);) {
+        EXPECT_EQ(line.find("/lemo.wire.Metadata/LookupNdv"), line.npos);
+        if (line.find("\"event\":\"fixed_scan_statistics\"") == line.npos ||
+                line.find(trace_id) == line.npos) continue;
+        ++scans;
+        EXPECT_NE(line.find("\"columns_source\":\"manifest\""), line.npos) << line;
+        EXPECT_NE(line.find("\"ndv_columns\":0"), line.npos) << line;
+    }
+    EXPECT_GT(scans, 0u);
+    directory.success = !testing::Test::HasFailure();
+}
+
 TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
     Directory directory;
     ServiceProcess metadata_service;
