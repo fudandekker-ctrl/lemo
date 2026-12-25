@@ -54,8 +54,13 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
+| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM 的 `MappedVarchar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
 | `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
+
+例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
+
+这里沿用 DuckDB 2.0.0 的 `BoundReferenceExpression`、`BoundConstantExpression` 和 `FunctionBinder::BindScalarFunction`，保留原生重载解析与严格 NULL 折叠。映射只描述实参位置，不引入 SQL 命名参数或宏展开。
 
 查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
 
@@ -2068,8 +2073,8 @@ internal entry 的完整双 overload family、实际 arity 的签名/callbacks/p
 `btrim1` 向 `dotrim` 传入一个普通空格，相关用例见 `src/test/regress/sql/strings.sql`。
 PG 的 `btrim(x)` 对应逻辑 `TRIM`，选择 `main.trim(x, ' ')`（Expression），仅删除两端 U+0020。
 本次不改变 PG 特殊语法 `TRIM(... FROM ...)` 的准入范围。
-相较原先复用的单参重载，NBSP 和 EM SPACE 会保留。物理模板认证第二项的类型和值，
-恢复后重新绑定实际参数时沿用该常量。跨方言恢复即使后端同为 NONE 也拒绝。
+NBSP 和 EM SPACE 会保留。固定空格来自候选的参数映射，逻辑节点仍只有一个输入。
+显式字符集使用原序映射。跨方言恢复即使后端同为 NONE 也拒绝。
 其余原生单参请求继续用 DuckDB UnaryTrimFunction（Template），删除 Unicode Zs。
 Spark CLI 已在前端为省略字符集的调用传入普通空格，走原有双参路径。
 比较键开关、LTRIM 和 RTRIM 不参与此选择。

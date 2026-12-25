@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "scalar_arguments.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
@@ -274,168 +275,67 @@ duckdb::unique_ptr<duckdb::Expression> replace_template(duckdb::Connection &conn
     auto expression=bind_replace_arguments(connection,std::move(slots));
     qualify_replace_template(*expression);return expression;
 }
-void qualify_trim_template(const duckdb::Expression &expression, size_t inputs, bool fixed_space) {
-    if ((inputs != 1 && inputs != 2) || (fixed_space && inputs != 1))
-        throw std::invalid_argument("TRIM callable invalid logical arity");
-    const auto arity = inputs + size_t(fixed_space);
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::TrimFun::GetFunctions().GetFunctionByOffset(arity-1);
-    if(!function || function->GetChildren().size()!=arity || function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-        !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
-        throw std::invalid_argument("Trim callable differs from the fixed native builtin");
-    if (fixed_space) {
-        const auto *set = dynamic_cast<const duckdb::BoundConstantExpression *>(function->GetChildren()[1].get());
-        if (!set || !set->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-                set->GetValue().IsNull() || set->GetValue().GetValue<std::string>() != " ")
-            throw std::invalid_argument("TRIM callable fixed space changed");
+using binding_detail::ScalarArgumentMap;
+using binding_detail::ScalarInputs;
+
+// The trim family shares a fixed catalog contract: one plain VARCHAR
+// overload per arity, no bind data, and a plain VARCHAR result.
+struct MappedVarchar {
+    decltype(&duckdb::TrimFun::GetFunctions) family;
+    ScalarArgumentMap arguments = {};
+
+    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &connection, const char *name,
+            ScalarInputs inputs) const {
+        auto physical = arguments.apply(std::move(inputs));
+        duckdb::unique_ptr<duckdb::Expression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+                duckdb::QualifiedName("system", "main", duckdb::Identifier(name)));
+            const auto expected = family();
+            if (!entry.internal || entry.functions.Size() != expected.functions.size())
+                throw std::invalid_argument("mapped scalar builtin family changed");
+            for (size_t i = 0; i < expected.functions.size(); ++i) {
+                const auto &actual = entry.functions.GetFunctionByOffset(i);
+                const auto &fixed = expected.GetFunctionByOffset(i);
+                if (!(actual->GetCallbacks() == fixed->GetCallbacks()) ||
+                        !(actual->GetProperties() == fixed->GetProperties()) ||
+                        !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
+                    throw std::invalid_argument("mapped scalar requires the fixed native builtin");
+            }
+            duckdb::FunctionBinder binder(*connection.context);
+            duckdb::ErrorData error;
+            result = binder.BindScalarFunction(entry, std::move(physical), error);
+            if (!result) error.Throw();
+        });
+        return result;
     }
-    for(size_t i=0;i<inputs;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        const auto type=duckdb::LogicalType::VARCHAR;
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
-            throw std::invalid_argument("Trim callable argument slot/type changed");
+
+    void qualify(const duckdb::Expression &expression, size_t arity, bool is_template) const {
+        const auto count = arguments.physical_arity(arity);
+        const auto expected = family();
+        if (!count || count > expected.functions.size() ||
+                !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+            throw std::invalid_argument("mapped scalar result type or arity changed");
+        // Actual arguments can trigger DuckDB's strict NULL folding. The
+        // placeholder template must always retain its authenticated slots.
+        const auto *constant = dynamic_cast<const duckdb::BoundConstantExpression *>(&expression);
+        if (!is_template && constant && constant->GetValue().IsNull()) return;
+        const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+        const auto &fixed = expected.GetFunctionByOffset(count - 1);
+        if (!function || function->GetChildren().size() != count || function->BindInfo() ||
+                !(function->Function().GetCallbacks() == fixed->GetCallbacks()) ||
+                !(function->Function().GetProperties() == fixed->GetProperties()) ||
+                !function->Function().GetDefinition()->GetSignature().IsSameOverload(fixed->GetSignature()))
+            throw std::invalid_argument("mapped scalar differs from the fixed native overload");
+        if (!is_template) return;
+        if (!arguments.matches(function->GetChildren(), arity))
+            throw std::invalid_argument("mapped scalar input slot or literal changed");
+        for (const auto &child : function->GetChildren())
+            if (!child->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+                throw std::invalid_argument("mapped scalar input type changed");
     }
-}
-duckdb::unique_ptr<duckdb::Expression> bind_trim_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("trim")));
-        const auto expected=duckdb::TrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("TRIM callable builtin family changed");
-        for(size_t i=0;i<expected.functions.size();++i) {
-            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
-            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
-                    !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                throw std::invalid_argument("TRIM callable requires the fixed native builtin");
-        }
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
-    });
-    return expression;
-}
-template<bool FixedSpace>
-duckdb::unique_ptr<duckdb::Expression> trim_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()!=1 && arguments.size()!=2)throw std::invalid_argument("TRIM callable requires one or two inputs");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-    for(size_t i=0;i<arguments.size();++i) {
-        const auto &type=arguments[i].native_type;
-        if(arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
-                !type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("TRIM callable requires plain VARCHAR inputs");
-        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
-    }
-    // PostgreSQL 17.4 btrim1 supplies U+0020 to dotrim. Only the physical
-    // expression gains a constant. An explicit second input is always a slot.
-    if constexpr (FixedSpace)
-        slots.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value(" ")));
-    auto expression = bind_trim_arguments(connection, std::move(slots));
-    qualify_trim_template(*expression, arguments.size(), FixedSpace);
-    return expression;
-}
-void qualify_ltrim_template(const duckdb::Expression &expression,size_t arity) {
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::LtrimFun::GetFunctions().GetFunctionByOffset(arity-1);
-    if(!function || function->GetChildren().size()!=arity || function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-        !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
-        throw std::invalid_argument("Ltrim callable differs from the fixed native builtin");
-    for(size_t i=0;i<arity;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        const auto type=duckdb::LogicalType::VARCHAR;
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
-            throw std::invalid_argument("Ltrim callable argument slot/type changed");
-    }
-}
-duckdb::unique_ptr<duckdb::Expression> bind_ltrim_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("ltrim")));
-        const auto expected=duckdb::LtrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("LTRIM callable builtin family changed");
-        for(size_t i=0;i<expected.functions.size();++i) {
-            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
-            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
-                    !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                throw std::invalid_argument("LTRIM callable requires the fixed native builtin");
-        }
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
-    });
-    return expression;
-}
-duckdb::unique_ptr<duckdb::Expression> ltrim_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()!=1 && arguments.size()!=2)throw std::invalid_argument("LTRIM callable requires one or two inputs");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-    for(size_t i=0;i<arguments.size();++i) {
-        const auto &type=arguments[i].native_type;
-        if(arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
-                !type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("LTRIM callable requires plain VARCHAR inputs");
-        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
-    }
-    auto expression=bind_ltrim_arguments(connection,std::move(slots));
-    qualify_ltrim_template(*expression,arguments.size());return expression;
-}
-void qualify_rtrim_template(const duckdb::Expression &expression,size_t arity) {
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::RtrimFun::GetFunctions().GetFunctionByOffset(arity-1);
-    if(!function || function->GetChildren().size()!=arity || function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-        !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
-        throw std::invalid_argument("Rtrim callable differs from the fixed native builtin");
-    for(size_t i=0;i<arity;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        const auto type=duckdb::LogicalType::VARCHAR;
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
-            throw std::invalid_argument("Rtrim callable argument slot/type changed");
-    }
-}
-duckdb::unique_ptr<duckdb::Expression> bind_rtrim_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("rtrim")));
-        const auto expected=duckdb::RtrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("RTRIM callable builtin family changed");
-        for(size_t i=0;i<expected.functions.size();++i) {
-            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
-            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
-                    !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                throw std::invalid_argument("RTRIM callable requires the fixed native builtin");
-        }
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
-    });
-    return expression;
-}
-duckdb::unique_ptr<duckdb::Expression> rtrim_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()!=1 && arguments.size()!=2)throw std::invalid_argument("RTRIM callable requires one or two inputs");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-    for(size_t i=0;i<arguments.size();++i) {
-        const auto &type=arguments[i].native_type;
-        if(arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
-                !type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("RTRIM callable requires plain VARCHAR inputs");
-        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
-    }
-    auto expression=bind_rtrim_arguments(connection,std::move(slots));
-    qualify_rtrim_template(*expression,arguments.size());return expression;
-}
+};
+
 void qualify_lpad_template(const duckdb::Expression &expression) {
     const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
     const auto expected=duckdb::LpadFun::GetFunction();
@@ -956,10 +856,11 @@ using ExpressionBinder = decltype(&codepoint_reverse_template);
 struct CatalogResult { Type type; };
 struct ScalarProvider {
     const char *name;
-    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder> binder;
+    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder, MappedVarchar> binder;
     K kernel = K::Template;
     constexpr bool valid_for(Id) const {
         if (!name || !*name) return false;
+        if (auto mapped = std::get_if<MappedVarchar>(&binder)) return mapped->family != nullptr;
         if (auto fn = std::get_if<TemplateBinder>(&binder)) return *fn != nullptr;
         if (auto fn = std::get_if<ExpressionBinder>(&binder)) return *fn != nullptr;
         return true;
@@ -996,6 +897,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
     {Id::FormatDate, "FORMAT_SPARK_DATE", 1, 1},
 };
+constexpr binding_detail::ScalarArgument space_trim[] = {binding_detail::InputSlot{0}, binding_detail::FixedText{" "}};
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", like_template}},
     {Id::Substring, {"substring", substring_template}},
@@ -1003,13 +905,14 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Repeat, {"repeat", repeat_template}},
     {Id::Instr, {"strpos", instr_template}},
     {Id::Replace, {"replace", replace_template}},
-    {Id::Trim, {"trim", trim_template<false>}, {Domain::Standard,
+    {Id::Trim, {"trim", MappedVarchar{duckdb::TrimFun::GetFunctions}}, {Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::UnicodeSpaceSeparator; })}},
-    {Id::Trim, {"trim", trim_template<true>, K::Expression}, {Domain::Standard,
+    {Id::Trim, {"trim", MappedVarchar{duckdb::TrimFun::GetFunctions, ScalarArgumentMap::from<space_trim>()},
+        K::Expression}, {Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::AsciiSpace; })}},
-    {Id::Trim, {"trim", trim_template<false>}, {Domain::ExplicitTrimSet}},
-    {Id::Ltrim, {"ltrim", ltrim_template}},
-    {Id::Rtrim, {"rtrim", rtrim_template}},
+    {Id::Trim, {"trim", MappedVarchar{duckdb::TrimFun::GetFunctions}}, {Domain::ExplicitTrimSet}},
+    {Id::Ltrim, {"ltrim", MappedVarchar{duckdb::LtrimFun::GetFunctions}}},
+    {Id::Rtrim, {"rtrim", MappedVarchar{duckdb::RtrimFun::GetFunctions}}},
     {Id::Lpad, {"lpad", lpad_template}},
     {Id::Rpad, {"rpad", rpad_template}},
     {Id::Left, {"left", left_template}},
@@ -1042,9 +945,11 @@ const udf::LogicalUdf<Id> &logical_udf(Id id) {
     if (id == Id::Mod) id = Id::Remainder;
     return udf::lookup(logical_udfs, id);
 }
+constexpr Domain scalar_arity_domain(Id id, size_t arity) {
+    return id == Id::Trim && arity == 2 ? Domain::ExplicitTrimSet : Domain::Standard;
+}
 Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
     switch (id) {
-    case Id::Trim: return types.size() == 2 ? Domain::ExplicitTrimSet : Domain::Standard;
     case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Hex: case Id::Bin:
     case Id::MakeDate: case Id::Unhex: case Id::FullMatch: case Id::LambdaIndex:
         if (!types.empty()) {
@@ -1058,10 +963,27 @@ Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
             if (first == duckdb::LogicalType::BIGINT) return Domain::Int64;
         }
         throw std::invalid_argument("unsupported native UDF input domain");
-    default: return Domain::Standard;
+    default: return scalar_arity_domain(id, types.size());
     }
 }
-using ScalarInputs = duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>;
+constexpr bool valid_argument_maps() {
+    for (const auto &candidate : physical_udfs) {
+        const auto *mapped = std::get_if<MappedVarchar>(&candidate.provider.binder);
+        if (!mapped) continue;
+        const auto &logical = udf::lookup(logical_udfs, candidate.logical);
+        if (!logical.min_args || logical.max_args > 2) return false;
+        bool covered = false;
+        for (size_t arity = logical.min_args; arity <= logical.max_args; ++arity) {
+            if (scalar_arity_domain(logical.id, arity) != candidate.when.domain) continue;
+            covered = true;
+            if (!mapped->arguments.valid_for(arity) || mapped->arguments.physical_arity(arity) > 2) return false;
+        }
+        if (!covered) return false;
+    }
+    return true;
+}
+static_assert(valid_argument_maps(), "invalid physical scalar argument mapping");
+
 ScalarInputs scalar_inputs(const std::vector<catalyst::AnnotatedType> &arguments) {
     ScalarInputs inputs;
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -1076,6 +998,7 @@ struct BoundScalar {
     duckdb::unique_ptr<duckdb::Expression> expression;
     NativeScalarKernel kernel;
     std::string name;
+    const ScalarProvider *mapped = nullptr;
 };
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
@@ -1098,6 +1021,17 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         return {(*bind)(connection), provider.kernel, provider.name};
     const auto *name = id == Id::Mod ? "mod" : provider.name;
     const auto qualified = std::string("main.") + name;
+    if (const auto *mapped = std::get_if<MappedVarchar>(&provider.binder)) {
+        for (const auto &input : arguments) {
+            const auto &type = input.native_type;
+            if (input.annotations || type.HasAlias() || type.HasExtensionInfo() ||
+                    !type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+                throw std::invalid_argument(std::string(logical.name) + " callable requires plain VARCHAR inputs");
+        }
+        auto expression = mapped->bind(connection, name, scalar_inputs(arguments));
+        mapped->qualify(*expression, arguments.size(), true);
+        return {std::move(expression), provider.kernel, qualified, &provider};
+    }
     if (auto *bind = std::get_if<TemplateBinder>(&provider.binder))
         return {(*bind)(connection, arguments), provider.kernel, qualified};
     if (auto *result = std::get_if<CatalogResult>(&provider.binder)) {
@@ -1165,6 +1099,44 @@ public:
 private:
     const Fields fields_;
 };
+// Keep the registry reference local to this binding. A stored definition
+// owns only its typed snapshot, never a provider address or a second map.
+BoundScalar reselect_scalar(duckdb::Connection &connection, const NativeExpressionFunction &function,
+        const std::vector<catalyst::AnnotatedType> &types) {
+    auto selected = resolve_scalar(connection, function.implementation(), types);
+    if (selected.kernel != function.kernel() || selected.name != function.debug_name() ||
+            !binding_detail::same_snapshot(snapshot_native_expression(connection, *selected.expression), function.snapshot()))
+        throw std::invalid_argument(std::string(logical_udf(function.implementation()).name) +
+            " callable binding environment changed");
+    if (selected.mapped) {
+        selected.expression = restore_native_expression(connection, function.snapshot());
+        std::get<MappedVarchar>(selected.mapped->binder).qualify(*selected.expression, types.size(), true);
+    }
+    return selected;
+}
+
+duckdb::unique_ptr<duckdb::Expression> compile_mapped_scalar(duckdb::Connection &connection,
+        const catalyst::NativeScalarFunction &function, Id id,
+        std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    if (!native || native->implementation() != id)
+        throw std::invalid_argument(std::string(logical_udf(id).name) + " callable requires its qualified provider");
+    const auto types = native->input_types();
+    if (arguments.size() != types.size()) throw std::invalid_argument("mapped scalar argument arity changed");
+    ScalarInputs inputs;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        if (!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(types[i].native_type))
+            throw std::invalid_argument("mapped scalar argument type changed");
+        inputs.push_back(std::move(arguments[i]));
+    }
+    const auto selected = reselect_scalar(connection, *native, types);
+    if (!selected.mapped) throw std::invalid_argument("missing scalar argument mapping");
+    const auto &provider = std::get<MappedVarchar>(selected.mapped->binder);
+    auto result = provider.bind(connection, selected.mapped->name, std::move(inputs));
+    provider.qualify(*result, types.size(), false);
+    return result;
+}
+
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_intrinsic(duckdb::Connection &connection,
         ScalarId implementation, std::vector<catalyst::AnnotatedType> arguments) {
     auto selected = resolve_scalar(connection, implementation, arguments);
@@ -1607,36 +1579,7 @@ bool is_native_trim_function(const catalyst::NativeScalarFunction &function) {
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    if(!is_native_trim_function(function))throw std::invalid_argument("TRIM callable requires its qualified provider");
-    auto qualified=restore_native_scalar_function(connection,function);
-    const auto inputs=function.input_types();
-    if(arguments.size()!=inputs.size())throw std::invalid_argument("TRIM callable argument arity changed");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
-    for(size_t i=0;i<arguments.size();++i) {
-        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
-            throw std::invalid_argument("TRIM callable argument type changed");
-        native.push_back(std::move(arguments[i]));
-    }
-    // Preserve the selected overload when rebinding real inputs for native
-    // NULL folding. Only the authenticated template can supply an extra child.
-    const auto &expected = qualified->Cast<duckdb::BoundFunctionExpression>();
-    if (expected.GetChildren().size() > inputs.size())
-        native.push_back(expected.GetChildren().back()->Copy());
-    auto result=bind_trim_arguments(connection,std::move(native));
-    if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
-        throw std::invalid_argument("TRIM callable result type changed");
-    const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
-    const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
-    if(actual) {
-        if(actual->BindInfo() || actual->GetChildren().size()!=expected.GetChildren().size() ||
-                !(actual->Function().GetCallbacks()==expected.Function().GetCallbacks()) ||
-                !(actual->Function().GetProperties()==expected.Function().GetProperties()) ||
-                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected.Function().GetDefinition()->GetSignature()))
-            throw std::invalid_argument("TRIM callable compiled kernel changed");
-    } else if(!constant || !constant->GetValue().IsNull()) {
-        throw std::invalid_argument("TRIM callable compiled root changed");
-    }
-    return result;
+    return compile_mapped_scalar(connection, function, ScalarId::Trim, std::move(arguments));
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_ltrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
@@ -1647,32 +1590,7 @@ bool is_native_ltrim_function(const catalyst::NativeScalarFunction &function) {
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    if(!is_native_ltrim_function(function))throw std::invalid_argument("LTRIM callable requires its qualified provider");
-    auto qualified=restore_native_scalar_function(connection,function);
-    const auto inputs=function.input_types();
-    if(arguments.size()!=inputs.size())throw std::invalid_argument("LTRIM callable argument arity changed");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
-    for(size_t i=0;i<arguments.size();++i) {
-        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
-            throw std::invalid_argument("LTRIM callable argument type changed");
-        native.push_back(std::move(arguments[i]));
-    }
-    auto result=bind_ltrim_arguments(connection,std::move(native));
-    if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
-        throw std::invalid_argument("LTRIM callable result type changed");
-    const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
-    const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
-    const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
-    if(actual) {
-        if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
-                !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
-                !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
-            throw std::invalid_argument("LTRIM callable compiled kernel changed");
-    } else if(!constant || !constant->GetValue().IsNull()) {
-        throw std::invalid_argument("LTRIM callable compiled root changed");
-    }
-    return result;
+    return compile_mapped_scalar(connection, function, ScalarId::Ltrim, std::move(arguments));
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rtrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
@@ -1683,32 +1601,7 @@ bool is_native_rtrim_function(const catalyst::NativeScalarFunction &function) {
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    if(!is_native_rtrim_function(function))throw std::invalid_argument("RTRIM callable requires its qualified provider");
-    auto qualified=restore_native_scalar_function(connection,function);
-    const auto inputs=function.input_types();
-    if(arguments.size()!=inputs.size())throw std::invalid_argument("RTRIM callable argument arity changed");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
-    for(size_t i=0;i<arguments.size();++i) {
-        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
-            throw std::invalid_argument("RTRIM callable argument type changed");
-        native.push_back(std::move(arguments[i]));
-    }
-    auto result=bind_rtrim_arguments(connection,std::move(native));
-    if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
-        throw std::invalid_argument("RTRIM callable result type changed");
-    const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
-    const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
-    const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
-    if(actual) {
-        if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
-                !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
-                !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
-            throw std::invalid_argument("RTRIM callable compiled kernel changed");
-    } else if(!constant || !constant->GetValue().IsNull()) {
-        throw std::invalid_argument("RTRIM callable compiled root changed");
-    }
-    return result;
+    return compile_mapped_scalar(connection, function, ScalarId::Rtrim, std::move(arguments));
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_lpad_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
@@ -2002,13 +1895,10 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         const auto implementation = scalar->implementation();
         if (implementation == ScalarId::Snapshot)
             return restore_native_expression(connection, scalar->snapshot());
-        const auto &logical = logical_udf(implementation);
         const auto types = scalar->input_types();
-        auto selected = resolve_scalar(connection, implementation, types);
+        auto selected = reselect_scalar(connection, *scalar, types);
+        if (selected.mapped) return std::move(selected.expression);
         const auto &current = selected.expression;
-        if (selected.kernel != scalar->kernel() || selected.name != scalar->debug_name() ||
-                !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), scalar->snapshot()))
-            throw std::invalid_argument(std::string(logical.name) + " callable binding environment changed");
         auto restored = restore_native_expression(connection, scalar->snapshot());
         switch (implementation) {
         case ScalarId::Snapshot:
@@ -2034,9 +1924,8 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Repeat: qualify_repeat_template(*restored); break;
         case ScalarId::Instr: qualify_instr_template(*restored); break;
         case ScalarId::Replace: qualify_replace_template(*restored); break;
-        case ScalarId::Trim: qualify_trim_template(*restored, types.size(), selected.kernel == K::Expression); break;
-        case ScalarId::Ltrim: qualify_ltrim_template(*restored, types.size()); break;
-        case ScalarId::Rtrim: qualify_rtrim_template(*restored, types.size()); break;
+        case ScalarId::Trim: case ScalarId::Ltrim: case ScalarId::Rtrim:
+            throw std::invalid_argument("missing scalar argument mapping");
         case ScalarId::Lpad: qualify_lpad_template(*restored); break;
         case ScalarId::Rpad: qualify_rpad_template(*restored); break;
         case ScalarId::Left: qualify_left_template(*restored); break;

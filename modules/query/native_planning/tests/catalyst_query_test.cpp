@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "scalar_contract_cases.hpp"
+#include "../src/catalyst_binding/scalar_arguments.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -9248,6 +9249,60 @@ void register_runtime_precision(const char *name, const char *logical, const cha
 void register_scalar_contract_cases() {
     namespace cases = lemo::test::scalar_cases;
     register_ingress("scalar_registry_coverage", [](IngressFixture &) { cases::check_coverage(); });
+    register_ingress("scalar_argument_mapping", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using namespace lemo::binding_detail;
+            static constexpr ScalarArgument layout[] = {InputSlot{1}, FixedText{"abc"}, InputSlot{0}};
+            constexpr auto mapping = ScalarArgumentMap::from<layout>();
+            static_assert(mapping.valid_for(2) && !mapping.valid_for(1));
+            ScalarInputs inputs;
+            for (size_t i = 0; i < 2; ++i)
+                inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR, i));
+            EXPECT_TRUE(ScalarArgumentMap{}.matches(inputs, 2));
+            auto slots = mapping.apply(std::move(inputs));
+            ASSERT_EQ(slots.size(), 3u);
+            EXPECT_TRUE(mapping.matches(slots, 2));
+            std::swap(slots[0], slots[2]);
+            EXPECT_TRUE(!mapping.matches(slots, 2));
+            std::swap(slots[0], slots[2]);
+            slots[1] = d::make_uniq<d::BoundConstantExpression>(d::Value("abc "));
+            EXPECT_TRUE(!mapping.matches(slots, 2));
+            slots[1] = d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR));
+            EXPECT_TRUE(!mapping.matches(slots, 2));
+
+            d::Connection connection(fixture.database);
+            ScalarInputs values;
+            for (auto text : {"X", "abc-abc"})
+                values.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(text)));
+            auto expression = bind_native_scalar(connection, "main", "replace", mapping.apply(std::move(values)));
+            EXPECT_EQ(evaluate_native_constant(connection, *expression).GetValue<std::string>(), "X-X");
+        });
+    });
+    register_ingress("scalar_argument_mapping_rejections", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using namespace lemo::binding_detail;
+            static constexpr ScalarArgument repeated[] = {InputSlot{0}, InputSlot{0}};
+            static constexpr ScalarArgument omitted[] = {InputSlot{0}, FixedText{" "}};
+            static constexpr ScalarArgument outside[] = {InputSlot{0}, InputSlot{2}};
+            static_assert(!ScalarArgumentMap::from<repeated>().valid_for(2));
+            static_assert(!ScalarArgumentMap::from<omitted>().valid_for(2));
+            static_assert(!ScalarArgumentMap::from<outside>().valid_for(2));
+            d::Connection connection(fixture.database);
+            const auto arguments = [&] {
+                ScalarInputs inputs;
+                inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("x")));
+                inputs.push_back(bind_native_error(connection,
+                    d::make_uniq<d::BoundConstantExpression>(d::Value("must not evaluate"))));
+                return inputs;
+            };
+            rejects([&] { (void)ScalarArgumentMap::from<repeated>().apply(arguments()); },
+                "invalid scalar argument mapping");
+            static constexpr ScalarArgument swapped[] = {InputSlot{1}, InputSlot{0}};
+            rejects([&] { (void)ScalarArgumentMap::from<swapped>().apply(arguments()); },
+                "cannot reorder observable scalar arguments");
+            EXPECT_EQ(ScalarArgumentMap{}.apply(arguments()).size(), 2u);
+        });
+    });
     register_ingress("trim_dialect_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using Dialect = NativeQueryDialect;
