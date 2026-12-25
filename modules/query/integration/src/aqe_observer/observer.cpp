@@ -154,14 +154,15 @@ private:
         require(source->generation > old.generation, "native AQE stale or foreign generation snapshot");
         if (old.generation != 0) fresh(runtime, binding);
         auto &value = runtime.entries.at(binding.exchange_id);
-        auto stats = selected_shuffle_statistics(binding,*source);
         const auto &definitions = runtime.definition->plan().stages;
         const auto producer = std::find_if(definitions.begin(), definitions.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
         require(producer != definitions.end(), "native Shuffle producer layout disappeared");
         std::vector<uint32_t> map_tasks;
         for (const auto &task : producer->tasks) map_tasks.push_back(task.id);
+        auto stats = exchange_statistics(source->statistics, binding.output_port,
+            {map_tasks.size(), binding.buckets}, binding.shuffle_id);
         auto map_sizes = NativeShuffleMapSizes::create(*source, map_tasks, binding.output_port, static_cast<int32_t>(binding.buckets));
-        value.submission->statistics(std::move(stats.bytes), std::move(stats.rows), std::move(map_sizes));
+        value.submission->statistics(std::move(stats.runtime), std::move(map_sizes));
         value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
         aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats.map_stats);
         value.source = source; value.generation = source->generation;

@@ -1230,9 +1230,10 @@ private:
     mutable cppgc::Member<const aq::StageMaterializationSubmission> admitted_result_;
     void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
             const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
-        auto stats = nd::selected_shuffle_statistics(b,*source);
-        submission->statistics(std::move(stats.bytes),std::move(stats.rows),
-            NativeShuffleMapSizes::create(*source,fields_.get<3>().at(b.exchange_id),b.output_port,static_cast<int32_t>(b.buckets)));
+        const auto &maps = fields_.get<3>().at(b.exchange_id);
+        auto stats = nd::exchange_statistics(source->statistics, b.output_port, {maps.size(), b.buckets}, b.shuffle_id);
+        submission->statistics(std::move(stats.runtime),
+            NativeShuffleMapSizes::create(*source, maps, b.output_port, static_cast<int32_t>(b.buckets)));
         if (fields_.get<8>().count(b.exchange_id)) submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
         producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
     }

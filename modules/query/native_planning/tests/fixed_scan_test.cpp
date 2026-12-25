@@ -4,6 +4,7 @@
 #include <duckdb/main/database.hpp>
 #include <unistd.h>
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/fixed_statistics.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -408,6 +409,35 @@ struct ScanLog {
         return result;
     }
 };
+
+TEST(FixedScan, OptionalStatisticsKeepEstimatesSeparateAndRejectStaleCoverage) {
+    auto table = synthetic_table();
+    const auto missing = fixed_statistics(table);
+    EXPECT_FALSE(missing.summary.rows);
+    EXPECT_FALSE(missing.summary.stored_bytes);
+    EXPECT_FALSE(missing.summary.estimated_rows);
+    EXPECT_FALSE(missing.facts);
+    EXPECT_FALSE(missing.costs);
+    table.selected_file_rows = 0;
+    EXPECT_EQ(fixed_statistics(table).summary.estimated_rows, 0u);
+    EXPECT_FALSE(fixed_statistics(table).summary.rows);
+    table.selected_file_rows = 16;
+    auto costs = key_costs(table);
+    EXPECT_EQ(fixed_statistics(table, &costs).costs, &costs);
+    ++costs.snapshot.catalog_revision;
+    EXPECT_FALSE(fixed_statistics(table, &costs).costs);
+    --costs.snapshot.catalog_revision;
+    costs.files.push_back(costs.files.front());
+    EXPECT_FALSE(fixed_statistics(table, &costs).costs);
+    table.statistics = TableStatistics{0, 42};
+    const auto exact = fixed_statistics(table, &costs);
+    EXPECT_EQ(exact.summary.rows, 0u);
+    EXPECT_EQ(exact.summary.stored_bytes, 42u);
+    EXPECT_FALSE(exact.summary.estimated_rows);
+    EXPECT_FALSE(exact.costs);
+    ASSERT_TRUE(exact.facts);
+    EXPECT_TRUE(exact.facts->columns.empty());
+}
 
 TEST(FixedScan, TraceManifestStatisticsAndRejectMismatchedCosts) {
     ScanLog log;

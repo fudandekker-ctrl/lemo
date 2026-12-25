@@ -2,6 +2,7 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/plan/source_inputs.hpp"
+#include "lemo/plan/fixed_statistics.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "../shared/fixed_source.hpp"
@@ -85,34 +86,31 @@ static void set_range(c::ScanColumnStatistics &report, LogicalType type, int64_t
 }
 
 // Preserve the first rejection for diagnostics, even if another key succeeds.
-static const char *add_column_costs(c::ScanStatistics &result, const NativeFixedInput &input) {
-    const auto *costs = input.catalog_value().costs(input.table_name());
-    const auto &source = input.definition();
-    if (!costs) return "no-column-costs";
-    if (!matches_cost_input(source, *costs)) return "cost-input-mismatch";
+static const char *add_column_costs(c::ScanStatistics &result, const TableDefinition &source,
+                                    const FixedColumnCosts &costs) {
     const char *reason = nullptr;
-    for (const auto &item : costs->manifest) {
+    for (const auto &item : costs.manifest) {
         const auto field = std::find_if(source.schema.begin(), source.schema.end(),
             [&](const auto &f) { return f.id == item.field_id && f.type == item.type; });
-        if (field == source.schema.end() || (item.nulls && *item.nulls > costs->rows)) {
+        if (field == source.schema.end() || (item.nulls && *item.nulls > costs.rows)) {
             if (!reason) reason = "invalid-manifest-column";
             continue;
         }
         c::ScanColumnStatistics report;
         if (item.nulls) report.null_count = static_cast<int64_t>(*item.nulls);
-        if (item.minimum && item.maximum && item.nulls != costs->rows &&
+        if (item.minimum && item.maximum && item.nulls != costs.rows &&
                 statistics_valid_range(field->type, *item.minimum, *item.maximum))
             set_range(report, field->type, *item.minimum, *item.maximum);
         if (report.null_count || report.min)
             result.column_stats.emplace(std::vector<std::string>{field->name}, std::move(report));
     }
     for (const auto &field : source.schema) {
-        const auto it = costs->columns.find(field.id);
-        if (it == costs->columns.end() || field.type != LogicalType{LogicalTypeId::BigInt}) continue;
+        const auto it = costs.columns.find(field.id);
+        if (it == costs.columns.end() || field.type != LogicalType{LogicalTypeId::BigInt}) continue;
         const auto &sample = it->second;
         const NdvIdentity expected{source.snapshot->table_id, source.snapshot->metadata_uri, "whole-table",
             field.id, field.type, "approx_count_distinct", duckdb::DuckDB::LibraryVersion()};
-        const auto estimate = Ndv::estimate(sample.ndv, expected, costs->rows, sample.nulls);
+        const auto estimate = Ndv::estimate(sample.ndv, expected, costs.rows, sample.nulls);
         const auto ndv = estimate.for_cost();
         // Two zero NDVs cannot supply the denominator for join estimation.
         if (!ndv || !*ndv) {
@@ -208,9 +206,8 @@ public:
     }
     std::optional<int64_t> runtime_filter_cost_row_count() const override {
         if (selected_input_) return {};
-        const auto &stats = input()->definition().statistics;
-        if (stats && stats->rows_known && stats->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-            return static_cast<int64_t>(stats->rows);
+        const auto rows = fixed_statistics(input()->definition()).summary.rows;
+        if (rows && *rows <= uint64_t(INT64_MAX)) return static_cast<int64_t>(*rows);
         return {};
     }
     c::ScanStatistics estimate_statistics() const override {
@@ -222,12 +219,16 @@ public:
             unavailable("runtime-pruned");
             return result;
         }
-        const auto &source = input()->definition();
-        const auto &statistics = source.statistics;
-        if (!statistics && source.snapshot && source.selected_file_rows) {
-            const auto rows = *source.selected_file_rows;
-            if (rows > uint64_t(INT64_MAX) || (source.empty_source && rows != 0)) {
-                unavailable(rows > uint64_t(INT64_MAX) ? "row-count-overflow" : "inconsistent-empty-source");
+        const auto fixed = input();
+        const auto &source = fixed->definition();
+        const auto *candidate = !source.statistics && source.selected_file_rows ?
+            fixed->catalog_value().costs(fixed->table_name()) : nullptr;
+        const auto view = fixed_statistics(source, candidate);
+        const auto *statistics = view.facts;
+        if (view.summary.estimated_rows) {
+            const auto rows = *view.summary.estimated_rows;
+            if (rows > uint64_t(INT64_MAX)) {
+                unavailable("row-count-overflow");
                 return result;
             }
             result.num_rows = static_cast<int64_t>(rows);
@@ -245,14 +246,17 @@ public:
             }
             if (rows <= uint64_t(INT64_MAX) / width)
                 result.size_in_bytes = static_cast<int64_t>(rows * width);
-            const auto reason = add_column_costs(result, *input());
+            const auto reason = view.costs ? add_column_costs(result, source, *view.costs) :
+                candidate ? "cost-input-mismatch" : "no-column-costs";
             trace_statistics(result, nullptr, "size-overflow", reason);
             return result;
         }
-        result.num_rows = runtime_filter_cost_row_count();
+        if (view.summary.rows && *view.summary.rows <= uint64_t(INT64_MAX))
+            result.num_rows = static_cast<int64_t>(*view.summary.rows);
         // Stored file bytes are not Spark FileScan size estimates.
         if (!statistics) {
-            unavailable(source.snapshot ? "missing-file-rows" : "missing-snapshot");
+            unavailable(!source.snapshot ? "missing-snapshot" :
+                source.selected_file_rows ? "inconsistent-empty-source" : "missing-file-rows");
             return result;
         }
         const bool tracing = lemo_query_trace_enabled();

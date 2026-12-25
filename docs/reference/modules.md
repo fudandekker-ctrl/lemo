@@ -232,7 +232,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 ### 普通与 source AQE observer 的实现边界
 
-原单文件 observer 已拆入 `query/integration/src/aqe_observer`。`internal.hpp` 仅供该目录内部使用，保存原 Submission、Factory、Generation/Runtime 和 native qualification 定义；`common.cpp` 编译原完整物化认证、溢出检查与零 map/普通 map 统计转换。它们不是另一份 OutputTracker，也不替换原选中 Attempt/generation 或有效性证据。
+原单文件 observer 已拆入 `query/integration/src/aqe_observer`。`internal.hpp` 仅供该目录内部使用，保存原 Submission、Factory、Generation/Runtime 和 native qualification 定义；`common.cpp` 保留完整物化认证与分桶溢出检查。[端口统计读取](../../modules/query/adaptive/contracts/include/lemo/adaptive/output_statistics.hpp)只投影已验收的统计，供 Master 和规划适配共用。[Exchange 汇总](../../modules/query/integration/src/native_exchange_statistics.hpp)生成可选 MapStats 和[运行时统计值](../../modules/query/integration/src/native_runtime_statistics.hpp)，后者在规划回调内构造 Catalyst 统计。它们不是另一份 OutputTracker，也不替换原选中 Attempt/generation 或有效性证据。
 
 `observer.cpp` 拥有原 ObserverState、普通 factory/owner observer、每次执行的外部 envelope；`source_observer.cpp` 在同一编译单元保留原 registry State、版本/绑定安装和 SourceObserverEnvelope/SourceOwnerObserver。保留同一 TU 是为了沿用原 private friend、同一 owner 的访问和关闭顺序，没有为拆文件新增公共状态访问口。原 private 类/字段、Root/Member/weak witness、claim、重入围栏、失败传播及 close/析构正文保持原实现；共享类仍是同一个类型，不按路径复制状态。
 

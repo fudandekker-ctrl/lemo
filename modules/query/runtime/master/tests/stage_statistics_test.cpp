@@ -58,8 +58,11 @@ void sql_job_materialization_contract() {
     auto second=make_plan_snapshot(next,"sql-domain");
     tracker.begin_job(second);
     check(tracker.selected_count(0)==2 && !tracker.ready(0));
+    check(!tracker.statistics({0, 0}));
     const auto reused=tracker.complete(0);
     check(reused->generation>generation && reused->statistics.plan_sha256==second->sha256());
+    const auto rollup = tracker.statistics({0, 0});
+    check(rollup && rollup->generation == reused->generation && rollup->plan_sha256 == second->sha256());
     check(tracker.selected(0,1)->local.identity==selected[1].identity);
     check(tracker.invalidate(selected[0].identity) && tracker.selected_count(0)==1);
     auto replacement=selected[0];replacement.identity.attempt_id=6;
@@ -222,6 +225,62 @@ protected:
 };
 }
 
+TEST_F(StageStatisticsContracts, QueryOnlyCurrentSelectionByPortPartitionAndProducer) {
+    OutputTracker tracker(plan, "q", digest);
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+    test::register_outputs(tracker, {selected.front()});
+    EXPECT_FALSE(tracker.statistics({0, 0, 0, selected.front().identity}));
+    test::register_outputs(tracker, {selected.back()});
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+    tracker.complete(0);
+    const auto all = tracker.statistics({0, 0});
+    ASSERT_TRUE(all);
+    EXPECT_EQ(all->query_id, "q");
+    EXPECT_EQ(all->plan_sha256, digest);
+    EXPECT_EQ(all->generation, 1u);
+    EXPECT_EQ(all->selected_tasks, 2u);
+    EXPECT_EQ(all->partitions, 2u);
+    EXPECT_EQ(all->summary.rows, 17u);
+    EXPECT_EQ(all->summary.stored_bytes, 100u);
+    EXPECT_FALSE(all->summary.estimated_rows);
+    const auto bucket = tracker.statistics({0, 0, 1});
+    ASSERT_TRUE(bucket);
+    EXPECT_EQ(bucket->summary.rows, 10u);
+    EXPECT_EQ(bucket->summary.stored_bytes, 60u);
+    const auto id = selected.front().identity;
+    const auto task = tracker.statistics({0, 0, {}, id});
+    ASSERT_TRUE(task);
+    EXPECT_EQ(task->summary.rows, 5u);
+    EXPECT_EQ(task->summary.stored_bytes, 30u);
+    const auto block = tracker.statistics({0, 0, 0, id});
+    ASSERT_TRUE(block);
+    EXPECT_EQ(block->summary.rows, 2u);
+    EXPECT_EQ(block->summary.stored_bytes, 10u);
+    EXPECT_FALSE(tracker.statistics({0, 1}));
+    EXPECT_FALSE(tracker.statistics({0, 0, 2}));
+    EXPECT_FALSE(tracker.statistics({0, 1, {}, id}));
+    EXPECT_FALSE(tracker.statistics({0, 0, 2, id}));
+    EXPECT_FALSE(tracker.statistics({0, 0, 0, TaskIdentity{"other", 0, 0, 2}}));
+    ASSERT_TRUE(tracker.invalidate(id));
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+    auto retry = selected.front();
+    ++retry.identity.attempt_id;
+    retry.outputs[0].rows = 0;
+    test::register_outputs(tracker, {retry});
+    tracker.complete(0);
+    EXPECT_FALSE(tracker.statistics({0, 0, 0, id}));
+    const auto repaired = tracker.statistics({0, 0});
+    ASSERT_TRUE(repaired);
+    EXPECT_EQ(repaired->generation, 2u);
+    EXPECT_EQ(repaired->summary.rows, 15u);
+    const auto zero = tracker.statistics({0, 0, 0, retry.identity});
+    ASSERT_TRUE(zero);
+    EXPECT_EQ(zero->summary.rows, 0u);
+    EXPECT_EQ(zero->summary.stored_bytes, 10u);
+    tracker.release();
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+}
+
 TEST_F(StageStatisticsContracts, ReceiptAndFileOrderingDoNotChangeFixedStatisticsOrDiagnosticOrder) {
     const auto expected = "stage 0 query \"q\" plan_sha256 " + digest +
         "\nselected 0 2\nselected 1 4\npartition 0 rows 7 stored_bytes 40\n"
@@ -320,6 +379,10 @@ TEST_F(StageStatisticsContracts, FailedCompletionDoesNotConsumeGenerationAndCanR
     EXPECT_EQ(view->generation, 1u);
     EXPECT_EQ(view->statistics.port_partitions.at({0, 0}).rows, std::numeric_limits<uint64_t>::max());
     EXPECT_EQ(view->statistics.port_partitions.at({0, 1}).rows, 10u);
+    const auto rollup = tracker.statistics({0, 0});
+    ASSERT_TRUE(rollup);
+    EXPECT_FALSE(rollup->summary.rows);
+    EXPECT_EQ(rollup->summary.stored_bytes, 100u);
     EXPECT_EQ(tracker.epoch(), 4u);
     EXPECT_EQ(tracker.selected(0, 0), preserved);
     EXPECT_FALSE(tracker.invalidate(overflowing[1].identity));

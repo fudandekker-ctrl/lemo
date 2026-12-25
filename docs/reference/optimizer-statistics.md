@@ -26,6 +26,26 @@
 | 平均有效载荷宽度 | 非 NULL VARCHAR 的 UTF-8 / BLOB 字节平均值 | 默认未知，不以压缩列块大小除行数代替 |
 | 单列常见值频率 | 已有来源统计提供的有符号整数精确频率；每列最多 16 项、每来源最多 16 列，NULL 另计 | 缺失保持未知，不主动扫描补齐 |
 
+### 查询内的统计读取与汇总
+
+[StatisticsSummary](../../modules/foundation/common/include/lemo/common/statistics_summary.hpp) 分开返回实测行数、存储字节和规划估计行数。三项均可缺失。没有输入证据时返回空值，已确认零行的文件仍可有非零字节。按互斥分区或文件出现次数汇总时，缺项或加法溢出只使对应指标未知。列事实和仅供估算的列信息保留各自的证据检查，不按分区累加 NDV。
+
+- [固定来源](../../modules/query/plan/include/lemo/plan/fixed_statistics.hpp)借用当前绑定的表或文件统计。整表优先使用原有 TableStatistics。选中文件行数仅作估计，附带的列成本须匹配快照版本、文件顺序、重数和行数。按文件序号下钻仅查该文件已有证据；显式调用 `rollup_fixed_files` 才遍历整个文件袋，不回填表统计。运行时裁剪后的扫描沿用原有拒绝继承规则。
+- [OutputTracker::statistics](../../modules/query/runtime/master/src/query/output_tracker.cpp) 只读取当前物化结果，可按 Stage 输出端口、分区和完整 TaskIdentity 查询。结果附带查询、计划摘要和物化代次。未完成、失效、已释放、旧 Attempt 或范围不匹配时无结果。压缩为空桶位图的输出按已验证的零行零字节计。控制轮次切换后须重新查询。该接口不改变调度、恢复或 AQE 的有效性判定。
+- 按端口汇总只遍历已有分区计数，按 Task 查询复用已选输出索引和空桶位图。不会读取数据文件、启动额外 Task 或持久化运行时统计。Task 内部算子未报告的指标继续缺失。
+
+[端口汇总](../../modules/query/adaptive/contracts/include/lemo/adaptive/output_statistics.hpp)供诊断、普通及自适应 Shuffle、预执行和广播读取。各入口先按原有职责确认物化来源、绑定和代次。已知端口缺少预期桶、布局不符或统计与选中清单不一致仍按原路径拒绝，不能解释为空输入。诊断按无符号 64 位逐项检查溢出，AQE 汇总保留 Catalyst 大整数精度。
+
+| 已物化 Shuffle | 行数与存储字节 | MapStats |
+|---|---|---|
+| 计划确认没有 Map 任务 | 合计均为 0，不能按 Task 或桶下钻 | 空值 |
+| 有 Map，全部为已证明的无载荷空桶 | 合计均为 0，可按桶下钻 | 原分区数的全零向量 |
+| 有 Map，零行但有文件字节 | 行数为 0，保留实际字节 | 各桶实际字节 |
+
+[运行时适配](../../modules/query/integration/src/native_runtime_statistics.hpp)只在规划回调内构造属性映射。预留的列统计按输出 ExprId 与类型匹配，当前生产路径没有执行列统计提供方，属性映射为空。不会继承扫描前的源列值。未物化的 QueryStage 不发布运行时统计，LogicalQueryStage 仍可回退到逻辑估计。
+
+对照 Spark 4.0.1（上文固定提交）的 `QueryStageExec.computeStats`、`ShuffleExchangeExec.mapOutputStatisticsFuture/runtimeStatistics`、`BroadcastExchangeExec.runtimeStatistics`、`MapOutputTracker.getStatistics`、`MapOutputTrackerSuite` 的输出注销用例和 `AdaptiveQueryExecSuite` 的 SPARK-35442。采用物化后读取和零 Map 语义，实际计数沿用 Lemo 已选清单和有效代次。未运行上游测试。
+
 <a id="fixed-scan-statistics"></a>
 ### 固定扫描的规划跟踪
 

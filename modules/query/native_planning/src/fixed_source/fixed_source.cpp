@@ -1,5 +1,6 @@
 #include "../shared/fixed_source.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/plan/fixed_statistics.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <algorithm>
 
@@ -38,13 +39,11 @@ std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &fi
         [](const auto &field) { return d::Identifier(field.name) == d::Identifier("file_row_number"); });
     const auto add_occurrence = [&](const std::string &location) {
         p::SourceRange range{location, {}};
-        const auto file_stats = fixed.file_statistics.find(location);
-        if (file_stats != fixed.file_statistics.end() && file_stats->second.data_bytes_known)
-            range.file_bytes = file_stats->second.data_bytes;
+        const auto metrics = fixed_file_statistics(fixed, ranges.size()).summary;
+        range.file_bytes = metrics.stored_bytes;
         const auto groups = fixed.file_row_groups.find(location);
         if (groups != fixed.file_row_groups.end()) {
-            const auto stats = fixed.file_statistics.find(location);
-            if (stats == fixed.file_statistics.end() || !stats->second.rows_known) {
+            if (!metrics.rows) {
                 ranges.push_back(std::move(range));
                 return; // Optional hints cannot establish a complete row domain without its fixed count.
             }
@@ -54,7 +53,7 @@ std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &fi
                     "fixed row-group metadata has a gap/overlap or row overflow");
                 position += group.rows;
             }
-            require(position == stats->second.rows, "fixed row groups differ from fixed row count");
+            require(position == *metrics.rows, "fixed row groups differ from fixed row count");
             if (row_number_available && position && groups->second.size() <= group_budget) {
                 for (const auto &group : groups->second) if (group.rows)
                     range.row_groups.push_back({{group.row_start, group.row_start + group.rows}, group.compressed_bytes});

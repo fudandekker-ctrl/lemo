@@ -1,3 +1,4 @@
+#include "native_exchange_statistics.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
@@ -170,8 +171,8 @@ public:
     void cancel_shuffle_job(const ShufflePtr &exchange, const std::string &) override { check(exchange); cancelled_ = true; }
     void cancel_broadcast_job(const BroadcastPtr &exchange, const std::string &) override { check(exchange); cancelled_ = true; }
     bool cancelled() const { return cancelled_; }
-    c::Statistics runtime_statistics(const ShufflePtr &exchange) const override { check(exchange); return statistics(); }
-    c::Statistics runtime_statistics(const BroadcastPtr &exchange) const override { check(exchange); return statistics(); }
+    c::Statistics runtime_statistics(const ShufflePtr &exchange) const override { check(exchange); return statistics(exchange); }
+    c::Statistics runtime_statistics(const BroadcastPtr &exchange) const override { check(exchange); return statistics(exchange); }
     int32_t shuffle_id(const ShufflePtr &exchange) const override { check(exchange); return shuffle_; }
     int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return maps_; }
     int32_t num_partitions(const ShufflePtr &exchange) const override { check(exchange); return reducers_; }
@@ -207,32 +208,23 @@ public:
             return session->native_rdd_backend()->project(project, source);
         }
         const auto read = access.cast<const a::AQEShuffleReadExec>(physical);
-        require_prepared(ready_ && source && read && read->partition_specs() == specs &&
+        require_prepared(statistics_ && source && read && read->partition_specs() == specs &&
             source->handle()->shuffle_id() == shuffle_ && source->handle()->num_partitions() == reducers_ &&
             source->parent()->get_num_partitions() == maps_, "prepared read differs from its native lowering");
         return read_with_output(access, read, source);
     }
     a::NativeMaterializationResult publish(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port,
             std::optional<e::NativeBroadcastPayload> broadcast) {
-        require_prepared(!ready_ && !cancelled_, "prepared runtime already completed or cancelled");
+        require_prepared(!statistics_ && !cancelled_, "prepared runtime already completed or cancelled");
         require_prepared(broadcast.has_value() == (shuffle_ < 0), "prepared completion has the wrong Exchange payload");
-        if (maps.empty()) {
-            ready_ = true;
-            if (broadcast) return a::NativeMaterializationResult::from(c::qualify_native(std::move(*broadcast)));
-            return a::NativeMaterializationResult::from(c::qualify_native(a::NativeMaterializationMapStats::null()));
-        }
-        c::BigInt bytes = 0, rows = 0;
-        std::vector<uint64_t> sizes;
-        for (int32_t bucket = 0; bucket < reducers_; ++bucket) {
-            const auto &part = source.statistics.port_partitions.at({port, uint32_t(bucket)});
-            bytes += part.stored_bytes; rows += part.rows; sizes.push_back(part.stored_bytes);
-        }
-        bytes_ = std::move(bytes); rows_ = std::move(rows);
-        if (shuffle_ >= 0) map_sizes_ = NativeShuffleMapSizes::create(source, maps, port, reducers_);
-        ready_ = true;
+        require_prepared(reducers_ >= 0, "negative prepared reducer count");
+        const auto shuffle = broadcast ? std::nullopt : std::optional<int32_t>(shuffle_);
+        auto stats = native_aqe_detail::exchange_statistics(source.statistics, port,
+            {maps.size(), static_cast<uint32_t>(reducers_)}, shuffle);
+        if (shuffle && !maps.empty()) map_sizes_ = NativeShuffleMapSizes::create(source, maps, port, reducers_);
+        statistics_ = std::move(stats.runtime);
         if (broadcast) return a::NativeMaterializationResult::from(c::qualify_native(std::move(*broadcast)));
-        const auto stats = a::NativeMaterializationMapStats::create(shuffle_, std::move(sizes));
-        return a::NativeMaterializationResult::from(c::qualify_native(stats));
+        return a::NativeMaterializationResult::from(c::qualify_native(std::move(stats.map_stats)));
     }
 private:
     PreparedRuntime(e::PlanningObjectIdentity key, int32_t shuffle, int32_t maps, int32_t reducers)
@@ -240,17 +232,17 @@ private:
     void check(e::SparkPlan::Ptr exchange) const {
         require_prepared(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign prepared Exchange runtime");
     }
-    c::Statistics statistics() const {
-        require_prepared(ready_, "prepared statistics requested before completion");
-        return c::Statistics(bytes_, rows_, {}, true);
+    c::Statistics statistics(e::SparkPlan::Ptr exchange) const {
+        require_prepared(statistics_.has_value(), "prepared statistics requested before completion");
+        return statistics_->for_exchange(exchange);
     }
     e::PlanningObjectIdentity key_;
     int32_t shuffle_, maps_, reducers_;
     a::NativeMaterializationSignal signal_;
     std::weak_ptr<PreparedRuntime> issued_;
     std::optional<NativeShuffleMapSizes> map_sizes_;
-    c::BigInt bytes_ = 0, rows_ = 0;
-    bool ready_ = false, cancelled_ = false;
+    std::optional<native_aqe_detail::RuntimeStatistics> statistics_;
+    bool cancelled_ = false;
 };
 } // namespace
 

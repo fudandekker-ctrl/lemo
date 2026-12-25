@@ -1,3 +1,4 @@
+#include "native_runtime_statistics.hpp"
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/cli/native_source_replan.hpp"
@@ -41,12 +42,12 @@ public:
         if (!statistics_) throw std::logic_error("Broadcast statistics require a selected build output");
         // AttributeMap is callback-local even when empty. Retain only native
         // facts and reconstruct the Catalyst view in the requesting frame.
-        return c::Statistics(c::BigInt(statistics_->first), c::BigInt(statistics_->second), {}, true);
+        return statistics_->for_exchange(exchange);
     }
     void add_view(e::PlanningObjectIdentity exchange) { exchanges_.push_back(std::move(exchange)); }
     void complete(uint64_t bytes,uint64_t rows) {
         if (cancelled_ || statistics_) throw std::logic_error("invalid Broadcast build completion");
-        statistics_.emplace(bytes, rows);
+        statistics_ = native_aqe_detail::RuntimeStatistics{bytes, rows};
     }
 private:
     void verify(const BroadcastPtr &exchange) const {
@@ -57,7 +58,7 @@ private:
     }
     std::vector<e::PlanningObjectIdentity> exchanges_;
     a::NativeMaterializationSignal signal_=a::NativeMaterializationSignal::create();
-    std::optional<std::pair<uint64_t,uint64_t>> statistics_;
+    std::optional<native_aqe_detail::RuntimeStatistics> statistics_;
     bool cancelled_=false;
 };
 }

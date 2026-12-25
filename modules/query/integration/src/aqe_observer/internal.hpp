@@ -1,4 +1,5 @@
 #pragma once
+#include "../native_exchange_statistics.hpp"
 // Private observer implementation contracts; never include from public adapters.
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
@@ -47,7 +48,7 @@ public:
     c::Statistics runtime_statistics(const ShufflePtr &exchange) const override {
         check(exchange);
         require(bool(statistics_), "native Shuffle statistics are not materialized");
-        return c::Statistics(statistics_->first, statistics_->second, {}, true);
+        return statistics_->for_exchange(exchange);
     }
     int32_t shuffle_id(const ShufflePtr &exchange) const override { check(exchange); return shuffle_id_; }
     int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return mappers_; }
@@ -98,9 +99,9 @@ public:
         if (reader_generation_) reader_generation_->revoke();
     }
     void invalidate_map_sizes() { map_sizes_.reset(); } // Revoke derived statistics only, never outputs.
-    void statistics(c::BigInt bytes, c::BigInt rows, NativeShuffleMapSizes map_sizes) {
+    void statistics(RuntimeStatistics stats, NativeShuffleMapSizes map_sizes) {
         require(!statistics_, "native Shuffle statistics already settled");
-        statistics_.emplace(std::move(bytes), std::move(rows));
+        statistics_.emplace(std::move(stats));
         map_sizes_.emplace(std::move(map_sizes));
     }
 private:
@@ -125,7 +126,7 @@ private:
     std::weak_ptr<const Materialization> selected_source_;
     std::optional<NativeShuffleMapSizes> map_sizes_;
     std::weak_ptr<Submission> issued_;
-    std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
+    std::optional<RuntimeStatistics> statistics_;
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo::catalyst {
@@ -202,9 +203,4 @@ struct Runtime {
 };
 void authenticate_source(const ExecutionPlanSnapshot &definition, const Binding &binding, const Materialization &source,
         const std::string &original_sha = {});
-struct SelectedShuffleStatistics {
-    c::BigInt bytes, rows;
-    aq::NativeMaterializationMapStats map_stats;
-};
-SelectedShuffleStatistics selected_shuffle_statistics(const Binding &, const Materialization &);
 } // namespace lemo::native_aqe_detail

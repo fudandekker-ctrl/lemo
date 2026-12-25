@@ -799,25 +799,16 @@ TEST(Dataset, ByteCoalesceCountsSharedAndExplicitJoinSidesSeparately) {
     EXPECT_TRUE(same_adaptive_plan(plan, base->plan()));
 }
 
-TEST(Dataset, ByteCoalesceCountsCompactEmptyBucketsInPartialMapReads) {
-    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
-    auto &sink = plan.stages.back();
-    for (auto &task : sink.tasks) {
-        for (uint32_t map = 0; map < 2; ++map)
-            task.inputs[map].shuffle = SharedShuffleRead{map, map + 1, task.id + 1};
-    }
-    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
-    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
-    const auto base = make_plan_snapshot(plan, "partial");
-    OutputTracker tracker(plan, base->query(), base->sha256());
+static void register_sparse_outputs(OutputTracker &tracker, const ExecutionPlan &plan,
+                                    const std::string &query, bool all_empty) {
     const auto &stage = plan.stages.front();
     for (const auto &task : stage.tasks) {
         ResultManifest manifest;
-        manifest.identity = {base->query(), stage.id, task.id, 0};
+        manifest.identity = {query, stage.id, task.id, 0};
         std::vector<std::string> hashes;
         for (uint32_t bucket = 0; bucket < 3; ++bucket) {
             const auto key = remote_task_key(manifest.identity) + output_suffix(0, bucket);
-            const bool empty = bucket == 1;
+            const bool empty = all_empty || bucket == 1;
             auto &file = manifest.outputs.emplace_back();
             file.partition = bucket;
             file.path = std::filesystem::path("/objects") / key;
@@ -830,11 +821,65 @@ TEST(Dataset, ByteCoalesceCountsCompactEmptyBucketsInPartialMapReads) {
         const SchedulingWorker worker{{"127.0.0.1", 9001}, "worker-a", "registration-a", 2};
         tracker.register_selected(OutputTracker::prepare_selected(spec, manifest, worker, hashes));
     }
+}
+
+TEST(Dataset, FullyEmptyShuffleHasKnownZeroStatisticsWithoutPayloads) {
+    const auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    const auto base = make_plan_snapshot(plan, "empty");
+    OutputTracker tracker(plan, base->query(), base->sha256());
+    register_sparse_outputs(tracker, plan, base->query(), true);
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+    const auto *current = tracker.complete(0);
+    ASSERT_NE(current, nullptr);
+    ASSERT_EQ(current->blocks.size(), 0u);
+    const auto stage = tracker.statistics({0, 0});
+    ASSERT_TRUE(stage);
+    EXPECT_EQ(stage->selected_tasks, 2u);
+    EXPECT_EQ(stage->partitions, 3u);
+    EXPECT_EQ(stage->summary.rows, 0u);
+    EXPECT_EQ(stage->summary.stored_bytes, 0u);
+    for (uint32_t task = 0; task < 2; ++task) {
+        const TaskIdentity id{"empty", 0, task, 0};
+        const auto output = tracker.statistics({0, 0, {}, id});
+        ASSERT_TRUE(output);
+        EXPECT_EQ(output->partitions, 3u);
+        EXPECT_EQ(output->summary.rows, 0u);
+        EXPECT_EQ(output->summary.stored_bytes, 0u);
+        EXPECT_FALSE(tracker.statistics({0, 1, {}, id}));
+    }
+    ASSERT_TRUE(tracker.invalidate({"empty", 0, 0, 0}));
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+}
+
+TEST(Dataset, ByteCoalesceCountsCompactEmptyBucketsInPartialMapReads) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    auto &sink = plan.stages.back();
+    for (auto &task : sink.tasks) {
+        for (uint32_t map = 0; map < 2; ++map)
+            task.inputs[map].shuffle = SharedShuffleRead{map, map + 1, task.id + 1};
+    }
+    sink.shuffle_reads = analyze_physical_shuffle_reads(plan, sink).groups;
+    ASSERT_EQ(sink.shuffle_reads.size(), 1u);
+    const auto base = make_plan_snapshot(plan, "partial");
+    OutputTracker tracker(plan, base->query(), base->sha256());
+    const auto &stage = plan.stages.front();
+    register_sparse_outputs(tracker, plan, base->query(), false);
     const auto *source = tracker.complete(0);
     ASSERT_NE(source, nullptr);
     ASSERT_EQ(source->blocks.size(), 4u);
     ASSERT_TRUE(source->blocks.is_empty(0, 0, 1));
     ASSERT_TRUE(source->blocks.is_empty(1, 0, 1));
+    const auto id = source->statistics.selected.front();
+    const auto empty = tracker.statistics({stage.id, 0, 1, id});
+    ASSERT_TRUE(empty);
+    EXPECT_EQ(empty->summary.rows, 0u);
+    EXPECT_EQ(empty->summary.stored_bytes, 0u);
+    const auto task_summary = tracker.statistics({stage.id, 0, {}, id});
+    ASSERT_TRUE(task_summary);
+    EXPECT_EQ(task_summary->partitions, 3u);
+    EXPECT_EQ(task_summary->summary.rows, 2u);
+    EXPECT_EQ(task_summary->summary.stored_bytes, 20u);
+    EXPECT_FALSE(tracker.statistics({stage.id, 0, 3, id}));
     const auto result = coalesce_shuffle_reads(plan, 1, *source, nullptr, 20, nullptr, nullptr, 1, 1);
     ASSERT_TRUE(result);
     // The middle bucket takes no bytes but keeps its original position.
@@ -1127,6 +1172,29 @@ ExecutionPlan zero_map_probe_with_broadcast() {
     plan.result_stage = sink.id;
     plan.stages.push_back(std::move(sink));
     return plan;
+}
+
+TEST(Dataset, ZeroMapStatisticsRequireCompletedExchangeAndNeverInventBuckets) {
+    const auto plan = zero_map_probe_with_broadcast();
+    const auto base = make_plan_snapshot(plan, "no-maps");
+    OutputTracker tracker(base, base->query(), base->sha256());
+    EXPECT_FALSE(tracker.statistics({0, 0}));
+    const auto *current = tracker.complete(0);
+    ASSERT_NE(current, nullptr);
+    ASSERT_TRUE(current->statistics.selected.empty());
+    ASSERT_TRUE(current->statistics.port_partitions.empty());
+    const auto stats = tracker.statistics({0, 0});
+    ASSERT_TRUE(stats);
+    EXPECT_EQ(stats->generation, current->generation);
+    EXPECT_EQ(stats->selected_tasks, 0u);
+    EXPECT_EQ(stats->partitions, 0u);
+    EXPECT_EQ(stats->summary.rows, 0u);
+    EXPECT_EQ(stats->summary.stored_bytes, 0u);
+    EXPECT_FALSE(tracker.statistics({0, 1}));
+    EXPECT_FALSE(tracker.statistics({0, 0, 0}));
+    EXPECT_FALSE(tracker.statistics({0, 0, {}, TaskIdentity{"no-maps", 0, 0, 0}}));
+    tracker.release();
+    EXPECT_FALSE(tracker.statistics({0, 0}));
 }
 
 TEST(Dataset, EmptyMapDomainReplayResetsSharedBroadcastAnchor) {

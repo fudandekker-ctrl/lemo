@@ -1,3 +1,4 @@
+#include "lemo/adaptive/output_statistics.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
@@ -328,11 +329,12 @@ public:
                 const auto controller=access.borrow(state->controller);
                 if (const auto port=controller->broadcast_output_port(stage)) {
                     const auto &stats=source->statistics;
-                    const auto &partition=stats.port_partitions.at({*port,0});
+                    const auto output = read_output_port<uint64_t>(stats, *port, {}, ExchangeStatisticsDomain{stats.selected.size(), 1});
+                    if (!output) throw std::logic_error("incomplete Broadcast output statistics");
                     std::vector<uint32_t> tasks;
                     for (const auto &identity : stats.selected) tasks.push_back(identity.task_id);
                     controller->complete_broadcast(stage,stats.query_id,stats.plan_sha256,source->generation,
-                        std::move(tasks),partition.stored_bytes,partition.rows);
+                        std::move(tasks), output->summary.stored_bytes.value(), output->summary.rows.value());
                 }
                 state->revisions->completed(stage,std::move(source)); state->advance(access);
             }

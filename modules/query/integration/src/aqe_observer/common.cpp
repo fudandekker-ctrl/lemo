@@ -53,17 +53,4 @@ void authenticate_source(const ExecutionPlanSnapshot &definition, const Binding 
             require(computed.count({binding.output_port, bucket}) == 1, "native AQE missing Shuffle bucket");
 
 }
-// Called only after authenticate_source proves complete selected output. Spark
-// completes a zero-map Shuffle with null MapStats, distinct from nonempty maps
-// whose output sizes are all zero. Native runtime row/byte facts remain known.
-SelectedShuffleStatistics selected_shuffle_statistics(const Binding &binding, const Materialization &source) {
-    if (source.statistics.selected.empty()) return {0,0,aq::NativeMaterializationMapStats::null()};
-    std::vector<uint64_t> bytes;
-    c::BigInt total = 0, rows = 0;
-    for (uint32_t bucket=0; bucket<binding.buckets; ++bucket) {
-        const auto &part = source.statistics.port_partitions.at({binding.output_port,bucket});
-        bytes.push_back(part.stored_bytes); total += part.stored_bytes; rows += part.rows;
-    }
-    return {std::move(total),std::move(rows),aq::NativeMaterializationMapStats::create(binding.shuffle_id,std::move(bytes))};
-}
 } // namespace lemo::native_aqe_detail

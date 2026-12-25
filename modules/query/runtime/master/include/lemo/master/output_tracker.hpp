@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/common/statistics_summary.hpp"
 #include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/materialization.hpp"
 #include "lemo/cluster/resources.hpp"
@@ -41,6 +42,20 @@ struct TrackedOutputBlock {
     std::string sha256;
     uint64_t epoch = 0;
 };
+// An observation is valid for this selection only. Re-query after a control
+// turn instead of using a retained observation to certify current availability.
+struct OutputStatisticsScope {
+    uint32_t stage, port;
+    std::optional<uint32_t> partition = {};
+    std::optional<TaskIdentity> producer = {};
+};
+struct OutputStatistics {
+    OutputStatisticsScope scope;
+    std::string query_id, plan_sha256;
+    uint64_t generation;
+    size_t selected_tasks, partitions;
+    StatisticsSummary summary;
+};
 // Query-local, serialized by the Coordinator event pump. Accepted scheduler
 // selections are the only inputs; this class never picks an
 // Attempt, probes storage, or schedules repairs. Stage views are derived caches.
@@ -74,6 +89,7 @@ public:
     };
     std::optional<Completion> try_complete(uint32_t stage);
     bool ready(uint32_t stage) const;
+    std::optional<OutputStatistics> statistics(const OutputStatisticsScope &) const;
     const Materialization *materialization(uint32_t stage) const;
     // Extends read lifetime only. An old snapshot is not evidence of current validity.
     std::shared_ptr<const Materialization> materialization_snapshot(uint32_t stage) const;

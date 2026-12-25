@@ -53,30 +53,20 @@ void trace_single_hash_output(const ExecutionPlan &plan, const NativeJobCompilat
             return;
         }
         record.field("shuffle_id", int64_t(*owner->shuffle_id));
-        const auto current = outputs.ready(producer->id) ? outputs.materialization_snapshot(producer->id) : nullptr;
-        if (!current || !current->generation || current->statistics.stage_id != producer->id ||
-                current->statistics.query_id != outputs.query()) {
+        const auto current = outputs.statistics({producer->id, exchange.port});
+        if (!current) {
             record.field("reason", "unavailable");
             return;
         }
-        const auto &stats = current->statistics;
-        record.field("generation", current->generation).field("selected_maps", uint64_t(stats.selected.size()));
-        uint64_t rows = 0, bytes = 0;
-        for (uint32_t bucket = 0; bucket < exchange.buckets; ++bucket) {
-            const auto it = stats.port_partitions.find({exchange.port, bucket});
-            if (it == stats.port_partitions.end()) {
-                record.field("reason", "incomplete");
-                return;
-            }
-            const auto &part = it->second;
-            if (part.rows > UINT64_MAX - rows || part.stored_bytes > UINT64_MAX - bytes) {
-                record.field("reason", "overflow");
-                return;
-            }
-            rows += part.rows;
-            bytes += part.stored_bytes;
+        record.field("generation", current->generation).field("selected_maps", uint64_t(current->selected_tasks));
+        if (current->selected_tasks && current->partitions != exchange.buckets) {
+            record.field("reason", "incomplete");
+            return;
         }
-        record.field("rows", rows).field("stored_bytes", bytes).field("reason", "selected");
+        const auto &summary = current->summary;
+        if (summary.rows) record.field("rows", *summary.rows);
+        if (summary.stored_bytes) record.field("stored_bytes", *summary.stored_bytes);
+        record.field("reason", summary.rows && summary.stored_bytes ? "selected" : "overflow");
     });
 }
 int32_t count(size_t value) {

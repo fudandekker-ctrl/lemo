@@ -4,6 +4,7 @@
 #include "lemo/table/parquet.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/plan/rdd.hpp"
+#include "lemo/plan/fixed_statistics.hpp"
 #include <cstdlib>
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/query.hpp"
@@ -322,6 +323,32 @@ TEST(NativeFixedSourceContract, ManagedFootersRequireMatchingPinnedLocalFiles) {
 
 TEST(NativeFixedSourceContract, FixedBindingContracts) {
     fixed_binding_contracts();
+}
+
+TEST(NativeFixedSourceContract, FileRollupPreservesOccurrencesAndIndependentUnknowns) {
+    TableDefinition table;
+    EXPECT_FALSE(rollup_fixed_files(table).rows);
+    EXPECT_FALSE(rollup_fixed_files(table).stored_bytes);
+    table.object_uris = {"s3://b/a", "s3://b/b", "s3://b/a"};
+    table.file_statistics["s3://b/a"] = TableStatistics{3, 10};
+    table.file_statistics["s3://b/pruned"] = TableStatistics{99, 99};
+    table.statistics = TableStatistics{6, 23};
+    EXPECT_FALSE(fixed_file_statistics(table, 1).facts);
+    EXPECT_FALSE(fixed_file_statistics(table, 3).facts);
+    EXPECT_FALSE(rollup_fixed_files(table).rows);
+    EXPECT_FALSE(rollup_fixed_files(table).stored_bytes);
+    auto &b = table.file_statistics["s3://b/b"];
+    b = TableStatistics{0, 3};
+    EXPECT_EQ(fixed_file_statistics(table, 1).summary.rows, 0u);
+    EXPECT_EQ(rollup_fixed_files(table).rows, 6u);
+    EXPECT_EQ(rollup_fixed_files(table).stored_bytes, 23u);
+    b.rows_known = false;
+    EXPECT_FALSE(rollup_fixed_files(table).rows);
+    EXPECT_EQ(rollup_fixed_files(table).stored_bytes, 23u);
+    b.rows_known = true;
+    b.data_bytes = UINT64_MAX;
+    EXPECT_EQ(rollup_fixed_files(table).rows, 6u);
+    EXPECT_FALSE(rollup_fixed_files(table).stored_bytes);
 }
 
 TEST(NativeFixedSourceContract, FixedRangeFacts) {

@@ -1,4 +1,5 @@
 #include "lemo/master/output_tracker.hpp"
+#include "lemo/adaptive/output_statistics.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/plan/comparison.hpp"
 #include <algorithm>
@@ -316,6 +317,56 @@ std::shared_ptr<const Materialization> OutputTracker::materialization_snapshot(u
 bool OutputTracker::ready(uint32_t id) const {stage_definition(id);return stages_.at(id).ready;}
 const Materialization *OutputTracker::materialization(uint32_t id) const {
     require(ready(id),"stage not ready");return materializations_.ready(id);
+}
+std::optional<OutputStatistics> OutputTracker::statistics(const OutputStatisticsScope &scope) const {
+    // The cache is built only after validating every selected Task and the
+    // entire output layout. Invalidation and Job replacement discard it.
+    const auto *current = materializations_.ready(scope.stage);
+    if (!current || !current->generation) return {};
+    const auto &stats = current->statistics;
+    if (stats.query_id != query_ || stats.stage_id != scope.stage) return {};
+
+    if (!scope.producer) {
+        std::optional<ExchangeStatisticsDomain> domain;
+        if (stats.selected.empty()) {
+            const auto &stage = stage_definition(scope.stage);
+            if (!stage.tasks.empty()) return {};
+            for (const auto &exchange : stage.exchanges)
+                if (exchange.port == scope.port) domain = ExchangeStatisticsDomain{0, exchange.buckets};
+        }
+        const auto port = read_output_port<uint64_t>(stats, scope.port, scope.partition, domain);
+        if (!port) return {};
+        return OutputStatistics{scope, query_, stats.plan_sha256, current->generation,
+                                stats.selected.size(), port->partitions, port->summary};
+    }
+    StatisticsRollup total;
+    size_t partitions = 0;
+    const auto first = std::make_pair(scope.port, scope.partition.value_or(0));
+    const auto covers = [&](const auto &key) {
+        return key.first == scope.port && (!scope.partition || key.second == *scope.partition);
+    };
+    const auto *task = selected(scope.stage, scope.producer->task_id);
+    if (!task || !(task->local.identity == *scope.producer)) return {};
+    // Payload-free buckets are absent from output_indices. Only an
+    // admitted empty-bucket proof can turn that absence into zero.
+    const auto *empty = task->empty_buckets();
+    if (scope.partition) {
+        if (task->is_compact_empty(scope.port, *scope.partition)) partitions = 1;
+    } else if (empty) {
+        const auto port = empty->ports().find(scope.port);
+        if (port != empty->ports().end()) partitions = port->second.count;
+    }
+    if (partitions) total.add({0, 0, {}});
+    const auto &index = task->output_indices;
+    auto it = index.lower_bound(first);
+    for (; it != index.end() && covers(it->first); ++it) {
+        const auto &file = task->local.outputs.at(it->second);
+        total.add({file.rows, file.bytes, {}});
+        ++partitions;
+    }
+    if (!partitions) return {};
+    return OutputStatistics{scope, query_, stats.plan_sha256, current->generation,
+                            1, partitions, total.result()};
 }
 std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const {
     require(ready(id),"stage not ready");std::vector<SelectedTaskOutput> result;

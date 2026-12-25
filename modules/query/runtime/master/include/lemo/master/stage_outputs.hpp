@@ -34,6 +34,9 @@ public:
         return tracker_.materialization_snapshot(stage);
     }
     bool ready(uint32_t stage) const { return tracker_.ready(stage); }
+    std::optional<OutputStatistics> statistics(const OutputStatisticsScope &scope) const {
+        return tracker_.statistics(scope);
+    }
     // Metadata views reuse the original Shuffle scope fence without reading
     // or copying any producer selection/availability snapshot.
     void require_active() const { shuffle_.require_active(); }
