@@ -58,6 +58,21 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
             native_expected(round_oracle).elements()
         ), round_sql
 
+    def check_btrim_dialect():
+        # The input depends on a column, so PG cannot fold the probe away.
+        source = "CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' \u00a0x\u2003 '::TEXT END"
+        sql = (f"SELECT btrim({source}), btrim({source}, ' \u00a0\u2003'), btrim({source}, '') "
+               "FROM business.native_values")
+        lines, errors, _, _ = client.query("EXPLAIN " + sql)
+        assert not errors, errors
+        plan = '\n'.join(row[0] for row in lines)
+        assert 'udf_policy dialect=postgres_17_4_v1 ' in plan, plan
+        assert 'udf logical=TRIM physical=main.trim kernel=Expression inputs=VARCHAR' in plan.splitlines(), plan
+        assert 'udf logical=TRIM physical=main.trim kernel=Template inputs=VARCHAR,VARCHAR' in plan.splitlines(), plan
+        expected = Counter({('\u00a0x\u2003', 'x', ' \u00a0x\u2003 '): 5, (None, None, None): 1})
+        actual = Counter(map(tuple, query(sql)))
+        assert actual == expected, (actual, expected)
+
     def check_distributed_scalar_families():
         scalar_text="CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' AbCxy '::TEXT END"
         scalar_date="CASE WHEN amount IS NULL THEN NULL::DATE ELSE DATE '2024-02-29' END"
@@ -154,6 +169,7 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         'joined_numeric_expressions': check_joined_numeric_expressions,
         'text_case_conversion': check_text_case_conversion,
         'floating_round_to_even': check_floating_round_to_even,
+        'btrim_dialect': check_btrim_dialect,
         'distributed_scalar_families': check_distributed_scalar_families,
         'prepared_scalar_parameters': check_prepared_scalar_parameters,
         'numeric_overflow_and_session_recovery': check_numeric_overflow_and_session_recovery,

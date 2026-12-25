@@ -274,7 +274,10 @@ duckdb::unique_ptr<duckdb::Expression> replace_template(duckdb::Connection &conn
     auto expression=bind_replace_arguments(connection,std::move(slots));
     qualify_replace_template(*expression);return expression;
 }
-void qualify_trim_template(const duckdb::Expression &expression,size_t arity) {
+void qualify_trim_template(const duckdb::Expression &expression, size_t inputs, bool fixed_space) {
+    if ((inputs != 1 && inputs != 2) || (fixed_space && inputs != 1))
+        throw std::invalid_argument("TRIM callable invalid logical arity");
+    const auto arity = inputs + size_t(fixed_space);
     const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
     const auto expected=duckdb::TrimFun::GetFunctions().GetFunctionByOffset(arity-1);
     if(!function || function->GetChildren().size()!=arity || function->BindInfo() ||
@@ -283,7 +286,13 @@ void qualify_trim_template(const duckdb::Expression &expression,size_t arity) {
         !(function->Function().GetProperties()==expected->GetProperties()) ||
         !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Trim callable differs from the fixed native builtin");
-    for(size_t i=0;i<arity;++i) {
+    if (fixed_space) {
+        const auto *set = dynamic_cast<const duckdb::BoundConstantExpression *>(function->GetChildren()[1].get());
+        if (!set || !set->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
+                set->GetValue().IsNull() || set->GetValue().GetValue<std::string>() != " ")
+            throw std::invalid_argument("TRIM callable fixed space changed");
+    }
+    for(size_t i=0;i<inputs;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
         const auto type=duckdb::LogicalType::VARCHAR;
         if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
@@ -309,6 +318,7 @@ duckdb::unique_ptr<duckdb::Expression> bind_trim_arguments(duckdb::Connection &c
     });
     return expression;
 }
+template<bool FixedSpace>
 duckdb::unique_ptr<duckdb::Expression> trim_template(duckdb::Connection &connection,
         const std::vector<catalyst::AnnotatedType> &arguments) {
     if(arguments.size()!=1 && arguments.size()!=2)throw std::invalid_argument("TRIM callable requires one or two inputs");
@@ -320,8 +330,13 @@ duckdb::unique_ptr<duckdb::Expression> trim_template(duckdb::Connection &connect
             throw std::invalid_argument("TRIM callable requires plain VARCHAR inputs");
         slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
     }
-    auto expression=bind_trim_arguments(connection,std::move(slots));
-    qualify_trim_template(*expression,arguments.size());return expression;
+    // PostgreSQL 17.4 btrim1 supplies U+0020 to dotrim. Only the physical
+    // expression gains a constant. An explicit second input is always a slot.
+    if constexpr (FixedSpace)
+        slots.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value(" ")));
+    auto expression = bind_trim_arguments(connection, std::move(slots));
+    qualify_trim_template(*expression, arguments.size(), FixedSpace);
+    return expression;
 }
 void qualify_ltrim_template(const duckdb::Expression &expression,size_t arity) {
     const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
@@ -957,7 +972,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Repeat, "REPEAT", 2, 2},
     {Id::Instr, "INSTR", 2, 2},
     {Id::Replace, "REPLACE", 3, 3},
-    {Id::Trim, "TRIM", 1, 2},
+    {Id::Trim, "TRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
     {Id::Ltrim, "LTRIM", 1, 2},
     {Id::Rtrim, "RTRIM", 1, 2},
     {Id::Lpad, "LPAD", 3, 3},
@@ -988,7 +1003,11 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Repeat, {"repeat", repeat_template}},
     {Id::Instr, {"strpos", instr_template}},
     {Id::Replace, {"replace", replace_template}},
-    {Id::Trim, {"trim", trim_template}},
+    {Id::Trim, {"trim", trim_template<false>}, {Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::UnicodeSpaceSeparator; })}},
+    {Id::Trim, {"trim", trim_template<true>, K::Expression}, {Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::AsciiSpace; })}},
+    {Id::Trim, {"trim", trim_template<false>}, {Domain::ExplicitTrimSet}},
     {Id::Ltrim, {"ltrim", ltrim_template}},
     {Id::Rtrim, {"rtrim", rtrim_template}},
     {Id::Lpad, {"lpad", lpad_template}},
@@ -1025,6 +1044,7 @@ const udf::LogicalUdf<Id> &logical_udf(Id id) {
 }
 Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
     switch (id) {
+    case Id::Trim: return types.size() == 2 ? Domain::ExplicitTrimSet : Domain::Standard;
     case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Hex: case Id::Bin:
     case Id::MakeDate: case Id::Unhex: case Id::FullMatch: case Id::LambdaIndex:
         if (!types.empty()) {
@@ -1597,17 +1617,21 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Conn
             throw std::invalid_argument("TRIM callable argument type changed");
         native.push_back(std::move(arguments[i]));
     }
+    // Preserve the selected overload when rebinding real inputs for native
+    // NULL folding. Only the authenticated template can supply an extra child.
+    const auto &expected = qualified->Cast<duckdb::BoundFunctionExpression>();
+    if (expected.GetChildren().size() > inputs.size())
+        native.push_back(expected.GetChildren().back()->Copy());
     auto result=bind_trim_arguments(connection,std::move(native));
     if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
         throw std::invalid_argument("TRIM callable result type changed");
-    const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
     const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
     const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
     if(actual) {
-        if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
-                !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
-                !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
+        if(actual->BindInfo() || actual->GetChildren().size()!=expected.GetChildren().size() ||
+                !(actual->Function().GetCallbacks()==expected.Function().GetCallbacks()) ||
+                !(actual->Function().GetProperties()==expected.Function().GetProperties()) ||
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected.Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("TRIM callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("TRIM callable compiled root changed");
@@ -2010,7 +2034,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Repeat: qualify_repeat_template(*restored); break;
         case ScalarId::Instr: qualify_instr_template(*restored); break;
         case ScalarId::Replace: qualify_replace_template(*restored); break;
-        case ScalarId::Trim: qualify_trim_template(*restored, types.size()); break;
+        case ScalarId::Trim: qualify_trim_template(*restored, types.size(), selected.kernel == K::Expression); break;
         case ScalarId::Ltrim: qualify_ltrim_template(*restored, types.size()); break;
         case ScalarId::Rtrim: qualify_rtrim_template(*restored, types.size()); break;
         case ScalarId::Lpad: qualify_lpad_template(*restored); break;

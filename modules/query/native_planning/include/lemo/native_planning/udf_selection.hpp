@@ -44,7 +44,7 @@ private:
 enum class Requirement { Either, On, Off };
 enum class Domain {
     Standard, Integral, Decimal, Floating, Text, Binary, Int64, RuntimePrecision, FrozenPrecision,
-    NullOnUndefined, NativeOnUndefined, NaturalLog, Chunked, ZeroBasedIndex, Count
+    NullOnUndefined, NativeOnUndefined, NaturalLog, Chunked, ZeroBasedIndex, ExplicitTrimSet, Count
 };
 constexpr unsigned domains(Domain domain) {
     return static_cast<unsigned>(domain) < static_cast<unsigned>(Domain::Count)
