@@ -363,7 +363,10 @@ def run_distributed_subqueries(*, args, db, execute_native, explain_native, lite
         options=['--native-query',saved,'--query_partitions','3','--aqe','off']
         job=root/(name+'-execution')
         if name=='scalar_global':
-            explain_native(options, expected_error="subquery requires the query's preparation Job executor")
+            pending=explain_native(options)
+            assert 'subquery_result pending execution-time preparation' in pending,pending
+            assert 'Subquery scalar-subquery#' in pending and 'HashAggregate' in pending,pending
+            assert 'result_stage ' not in pending and 'LEMO_PLAN 1' not in pending,pending
             output=execute_native(job, options)
             described=observed_native_plan(options, output)
         else:

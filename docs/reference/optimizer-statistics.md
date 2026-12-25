@@ -501,7 +501,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 默认由 Metadata 枚举文件时，CBO 开启时，Master 在普通只读查询的 `EXPLAIN` 和执行规划中都将[清单列汇总](metadata-service.md#manifest-column-costs)交给固定扫描。只绑定相同表身份、版本、快照、元信息 URI、按顺序保留重复项的文件列表和行数。按字段 ID 和类型接收 NULL 数、支持的整数及有限 DATE 的包含范围。它们仅供成本估算，不写入 `TableStatistics`，不作为精确极值、裁剪证明或 NDV。仅固定快照、运行时改选文件或缺失汇总时保持原有回退。
 
-[查询准备](../../modules/query/integration/src/query_preparation.cpp)直接复用读事务响应。`EXPLAIN` 读取清单列汇总无需作业执行器，也不额外查询或采集 NDV。需要[预执行子查询](../../modules/query/integration/src/native_read_planning.cpp)才能完成规划的语句仍可能无法生成完整的 `EXPLAIN`。执行规划可合并同一输入的缓存 NDV，NULL 数冲突时舍弃该列 NDV。因此两条路径共享清单估计，但缓存命中或 AQE 调整后计划仍可能不同。
+[查询准备](../../modules/query/integration/src/query_preparation.cpp)直接复用读事务响应。`EXPLAIN` 读取清单列汇总无需作业执行器，也不额外查询或采集 NDV。需要预执行子查询时，按[只规划解释](protocols/frontend-master.md#planning-only-explain)展示当前物理树。执行规划可合并同一输入的缓存 NDV，NULL 数冲突时舍弃该列 NDV。因此两条路径共享清单估计，但缓存命中或 AQE 调整后计划仍可能不同。
 
 沿用 Spark 4.0.1 的 `DataSourceV2Relation.transformV2Stats` 和 `FilterEstimation` 的可选列指标模型。叶节点 `IS NULL` 和 `IS NOT NULL` 可单独使用 NULL 数，等值常量在范围外可估为零。只有 NULL 数时，除可确认全 NULL 与非空常量比较外，等值选择率保持未知。普通范围比较仍需 NDV。与 Spark 对完整统计的处理相比，VARCHAR/BLOB 原本没有 NDV 时，`IS NULL` 过滤后仍保留未知，以免两侧字符串区间默认相交时连接估算用两个零 NDV 做除法。扫描报告有列指标不表示每个过滤或连接都能据此估算。
 

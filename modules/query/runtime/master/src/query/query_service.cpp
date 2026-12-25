@@ -1297,6 +1297,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             } catch (const RangeSamplingRequired &pending) {
                 description += "range_boundaries pending execution-time sampling\n";
                 description += pending.physical_plan;
+            } catch (const SubqueryPreparationRequired &pending) {
+                description += "subquery_result pending execution-time preparation\n";
+                description += pending.physical_plan;
             }
             require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
             response->set_description(description);

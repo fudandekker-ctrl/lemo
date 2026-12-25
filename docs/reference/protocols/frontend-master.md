@@ -379,6 +379,7 @@ Statement Describe、Portal Describe 和实际返回共用已冻结签名；不�
 实际 VALUES 图需[格式14 / Task21](task.md#task-v21-原生-values-图)，优化消除后按剩余图选协议。
 当时的固定源码依据见[接入记录](../../work-items/native-planning-completion.md#原生-values-接入)。
 
+<a id="planning-only-explain"></a>
 ### 只规划解释 v1
 
 ```text
@@ -391,7 +392,7 @@ principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 tr
 不调用 write resolver，也不联系 Worker。master 解码后调用同一 `ClusterPlanResolver`，
 因此授权、固定来源校验及编译失败不能被 Explain 绕过。内部规划回调的 `PlanningCheck` 在此为显式空操作检查：请求不拥有Query取消身份，不把RPC结束解释为已登记查询的取消；执行查询的协作检查与剩余在途中断边界见[master设计](../../design/master.md#planning-cancellation-cooperation)。
 
-成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
+成功响应为不含 NUL、最多 512 KiB 的纯文本。完整降低的计划采用以下前缀。
 
 ```text
 planning_path native
@@ -405,7 +406,15 @@ LEMO_PLAN 1
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
-Range Exchange 需要运行采样才能确定分桶边界。对此类计划，ExplainPlan 返回实际物理算子树和 `range_boundaries pending execution-time sampling`，不派发 Worker。已经完整降低的计划仍返回原 Stage/Task 描述。
+
+当规划必须等待执行结果时，[ExplainPlan](../../../modules/query/runtime/master/src/query/query_service.cpp) 保留前三行，接着展示首先遇到的准备条件和当前物理算子树。此时没有 `LEMO_PLAN 1` 或最终 Stage/Task 摘要。
+
+| 标记 | 待执行的工作 |
+|---|---|
+| `range_boundaries pending execution-time sampling` | Range Exchange 需要采样以确定分桶边界 |
+| `subquery_result pending execution-time preparation` | 主计划依赖尚未取得的子查询结果，树中保留子查询及其输入 |
+
+[规划器](../../../modules/query/integration/src/native_read_planning.cpp)先校验当前准备任务的输入，展示时不派发该任务，也不填充假设结果。此树不保证后续降低会成功。真实执行仍需完成准备、标量基数检查和最终计划校验。
 
 PG 的 C ABI 接受现有 SELECT/INSERT Statement 值，完成现有 Statement 校验后，仅将内含 NativeQuery 交给同一个 ExplainPlan RPC。INSERT 标注 `Planning Scope: INSERT source query`；该解释不包含目标写入、发布或提交，也不调用 SubmitWritePlan。源权限照常由 master resolver 核对，目标权限及绑定仍由 PG 的 INSERT 准备路径处理。
 CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。

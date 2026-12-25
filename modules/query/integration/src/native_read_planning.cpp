@@ -1224,6 +1224,9 @@ public:
                 const auto layout=prepare_native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
                 for(const auto &attribute:subquery->output())types.push_back(attribute->data_type());
+                // As for Range sampling, validate the preparation input first.
+                // Render the parent and its subqueries while the owner is active.
+                if (!stage_ids) throw SubqueryPreparationRequired(plan->tree_string());
                 std::get<8>(fields_.get<0>())=access.member(subquery);
                 std::get<9>(fields_.get<0>())=access.member(rdd);
                 subquery_pending.emplace(PendingSubqueryInput{std::move(lowered.query),std::move(types),
@@ -1984,7 +1987,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                     require_range(!on_owner,"subquery preparation must execute outside the planning owner");
                     auto active=request.activate_captured();
                     auto rule_trace = observe_rule_executor_trace();
-                    if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "subquery Job executor missing";},[] {throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");});
+                    if (!jobs) throw std::logic_error("pending subquery lost its preparation Job executor");
                     const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
                     check_execution();
                     auto rows = lemo::diagnose_compilation("preparation.result.read", __FILE__, __LINE__,

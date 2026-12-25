@@ -25,4 +25,11 @@ struct RangeSamplingRequired final : ClusterQueryError {
         : ClusterQueryError("0A000", "Range Exchange requires the query's preparation Job executor"),
           physical_plan(std::move(plan)) {}
 };
+// Only ExplainPlan can present this tree instead of requiring a prepared result.
+struct SubqueryPreparationRequired final : ClusterQueryError {
+    std::string physical_plan;
+    explicit SubqueryPreparationRequired(std::string plan)
+        : ClusterQueryError("0A000", "subquery requires the query's preparation Job executor"),
+          physical_plan(std::move(plan)) {}
+};
 } // namespace lemo

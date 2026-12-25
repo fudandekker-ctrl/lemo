@@ -1773,6 +1773,21 @@ void preparation_result_consumption_contract() {
                 return p::fixed_source_domain_partitions(domain);
             })};
     };
+    // Without a Job executor the unresolved scalar must remain visible.
+    // The source file deliberately does not exist, so it cannot be sampled.
+    try {
+        (void)application.compile(query,{{"preparation_source",fixed}},conf,configuration,
+            identity(),session_identity(),[]{},scalar_storage_schema(outer.output_schema));
+        throw std::runtime_error("unresolved scalar returned an executable plan");
+    } catch (const SubqueryPreparationRequired &pending) {
+        check(pending.sqlstate == "0A000" &&
+              pending.physical_plan.find("Project") != std::string::npos &&
+              pending.physical_plan.find("Subquery scalar-subquery#") != std::string::npos &&
+              pending.physical_plan.find("BatchScan preparation_source") != std::string::npos,
+              ("pending scalar must describe both physical trees\n" + pending.physical_plan).c_str());
+    }
+    check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
+          "pending scalar leaked planning context");
     for(int count:{0,1,2}) {
         ScalarPreparationFixture jobs(runtime,{count});
         bool cardinality=false;
