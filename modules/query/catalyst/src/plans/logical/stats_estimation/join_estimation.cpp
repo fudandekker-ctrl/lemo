@@ -49,6 +49,11 @@ class Estimator {
 public:
     Estimator(const Join &join, const StatisticsOptions &options)
         : join_(join), options_(options), left_(join.left()->stats(options)), right_(join.right()->stats(options)) {}
+    bool has_key_evidence() const {
+        const auto keys = ExtractEquiJoinKeys::unapply(join_, options_.distinct_keys.default_literal);
+        return keys && (!keys_with_stats(*keys).empty() || unique(keys->left, keys->left_keys) ||
+            unique(keys->right, keys->right_keys));
+    }
     std::optional<Statistics> estimate() {
         const auto &type = join_.join_type();
         if (CurrentAccess::get().cast<const Inner>(type) || CurrentAccess::get().cast<const Cross>(type) ||
@@ -207,5 +212,8 @@ private:
 }
 std::optional<Statistics> JoinEstimation::estimate(const Join &join, const StatisticsOptions &options) {
     return Estimator(join, options).estimate();
+}
+bool JoinEstimation::has_key_evidence(const Join &join, const StatisticsOptions &options) {
+    return Estimator(join, options).has_key_evidence();
 }
 } // namespace lemo::catalyst

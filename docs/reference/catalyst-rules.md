@@ -1140,6 +1140,10 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 
 **候选成本比较。** 固定 Spark 在构造候选 Join 和必要的 Project 后比较累计成本。由于该成本只依赖两侧已有子计划的累计成本和根成本，Lemo 在确认连接边有效后就能比较。对同一输入集合，只为首个候选和后续严格更优的候选构造 Join、合并已消费条件并按原规则裁剪列。已有成本的行数或字节数为零时保留原计划，等成本时也保留原计划。枚举顺序、搜索阈值和成本公式保持不变。可选 `debug_log` 中的 `eligible pairs` 统计通过过滤且存在连接边的候选数，`joins built` 统计实际构造的 Join 数（含后来被替换的计划），`number of plans in memo` 统计各层保留的计划数（含叶节点）。
 
+**新分支的统计依据。** 固定 Spark 的 `CostBasedJoinReorder.scala:392–403` 将限制复合内侧列为未实现的过滤思路。Lemo 在规则取得 DP 的完整结果后检查新组成的两输入分支。例如原计划 `(A ⋈ B) ⋈ C` 中，B、C 各有独立连接 A 的条件，且还有 B 与 C 的连接条件。如果搜索选中 `A ⋈ (B ⋈ C)`，先检查 B 与 C 这条边的[键统计和唯一性](catalyst-logical-plan.md#join-estimation)。该边没有任一可用于估算的双侧键统计，且任一侧都不能证明连接键唯一时，整个区域保留进入规则时的计划，避免先将可能大量重复匹配的两侧独立连接。其他边的统计不能代替这条边。无额外扫描或统计预热。
+
+检查沿用区域提取的输入身份和纯属性投影边界。两输入原先分别作为同一棵树上内外两个连接的直接输入，每次连接都要有引用本输入和其余树、且不依赖另一输入的合取项。原有的输入对、只靠 B 才能连接 C 的普通链，以及两个分属不同子树且不存在上述先后接入关系的输入不触发保护。只检查选中树中两个孩子都是区域输入的 Join。未改变公共 `JoinReorderDP::search`、候选枚举、代价公式、配置或执行阶段。[追踪](query-parameters.md#optimizer-controls)区分搜索后保留原计划与搜索前跳过。
+
 **单输入条件保护。** 固定 Spark 的 `buildJoin` 只接收两侧均不能单独求值的条件。已有 ON 中可能保留单侧条件，例如包含可能抛错的转换的表达式，见[谓词下推](#push-predicate-through-join)。这种条件不会成为任何 DP 连接边，剩余引用可能使最终 Project 多出列。即使输出保留全部相关列，条件本身仍可能丢失。Lemo 在行数检查通过后按相同的引用范围判断：若任一合取项的引用是某个提取输入输出的子集（包括空引用常量），保留整个连续区域原有的连接和谓词位置，不尝试下推或重排。[跟踪](query-parameters.md#optimizer-controls)记录跳过原因。直接调用 `JoinReorderDP::search` 时还核对最终计划的 ExpressionSet 与输入条件集合，未消费的确定性条件导致规划错误。原有输出集合与顺序校验仍生效。
 
 配置校验同时保留规则构造/直接搜索边界。统计未知只走源不搜索路径；真实统计、默认 Literal 提供者或接缝异常不被吞掉。公共 search 对不连通/无法生成唯一最终计划保持源断言性质的错误，不静默改成 Cartesian/Gather。普通来源条件的有效性、连接图准备和规则前置批次仍由相应 owner 负责。[配置测试](../../modules/foundation/configuration/tests/sql_conf_test.cpp)及[真实 fixed Scan→默认 SparkOptimizer 测试](../../modules/query/native_planning/tests/optimizer_read_test.cpp)新增默认 off、双开关、低成本三表选择、未知行数、阈值/star filter、六项漂移及新工厂消费断言；本增量已由CBO集中记录完成所选配置/默认Optimizer验证，不把既有 DP 算法报告扩为本次集成证据，也不宣称完整 CBO、目录统计或 PG/Task 链闭合。

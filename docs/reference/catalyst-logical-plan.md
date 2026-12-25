@@ -1293,6 +1293,8 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 
 构造无条件先取左 stats、再取右 stats，包括 semi/anti 与不支持的 JoinType。支持 Inner/Cross/LeftOuter/RightOuter/FullOuter、LeftSemi/LeftAnti；其他 None。semi/anti 随后只要求左行数，再读取左统计、按原生输出宽度重建结果，保留左列统计但不继承 runtime；这与[既有 size-only semi/anti 直接返回左 Statistics](#join-statistics)的职责不同。rowCountsExist、ExtractEquiJoinKeys、完整键资格收集、左右 distinctKeys 查询、cardinality 计算按源顺序执行；不能因左唯一或初始零行跳过右侧唯一性。
 
+[成本重排](catalyst-rules.md#cost-based-join-reorder)通过 `JoinEstimation::has_key_evidence` 复用相同的等值键提取、双侧计数资格和 distinctKeys 子集判断。此接口仅判断是否存在至少一对合格的键或任一侧的唯一性证明，命中后可短路。它不改变估算器的求值顺序，也不根据估计行数是否恰好等于两侧乘积来猜测统计是否可用。
+
 仅两侧都是 AttributeReference 且各自有 NDV/nullCount 的键进入估算，表达式键、NULL-safe 生成的 Coalesce/IsNull 键不擅自当作普通属性键。初始 cardinality 上界由双方/单方唯一性决定，否则为行数乘积；每一对使用原左右统计，所有相交对都写 keyStats，行数取各对最小估算值，不除多个 NDV 的乘积。初始/中途 card=0 才停止后续 pair 估算。临时 keyStats 保留结构 Attribute 相等与哈希、左写后右写，结束后才转换 ExprId-keyed AttributeMap；不提前合并或改成只保留决定最小行数的一对。
 
 | 固定源分支 | 采用的合同 |

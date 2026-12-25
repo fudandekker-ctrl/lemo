@@ -21,5 +21,6 @@ namespace lemo::catalyst {
 class Join;
 struct JoinEstimation {
     static std::optional<Statistics> estimate(const Join &, const StatisticsOptions &);
+    static bool has_key_evidence(const Join &, const StatisticsOptions &);
 };
 } // namespace lemo::catalyst

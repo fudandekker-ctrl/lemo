@@ -365,6 +365,47 @@ TEST(CatalystCostBasedJoinReorder, BuildOnlyImprovingCandidates) {
     });
 }
 
+TEST(CatalystCostBasedJoinReorder, ProtectIndependentAttachmentsWithoutKeyStats) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        static thread_local c::JoinReorderTrace last;
+        const auto options = enabled();
+        const auto rule = planning_node<c::CostBasedJoinReorder>(options);
+        const auto a = attr("a"), b = attr("b"), c_key = attr("c");
+        const auto x = attr("x"), y = attr("y");
+        const auto trunk = source(1000, 12000, {{a, {}}});
+        const auto ab = f.eq(a, b), ac = f.eq(a, c_key), xy = f.eq(x, y);
+        const auto both = planning_node<c::And>(ac, xy);
+        for (int known = 0; known <= 2; ++known) {
+            const auto left = source(10, 160, {{b, column(10)}, {x, known ? column(2) : c::ColumnStat{}}});
+            const auto right = source(20, 320, {{c_key, column(20)}, {y, known == 2 ? column(2) : c::ColumnStat{}}});
+            const auto original = project({a}, join(join(trunk, left, ab), right, both));
+            const c::ExpressionSet edges({ab, ac, xy});
+            // Without a guard the 10 x 20 pair beats either join with the
+            // 1000-row input, even when the pair has no usable key stats.
+            const auto winner = c::JoinReorderDP::search(options, {trunk, left, right}, edges, {a});
+            check(top_join(winner)->right() == trunk, "fixture must favor a new independent branch");
+            const auto result = rule->apply(original);
+            assert_closed(result, {ab, ac, xy}, {a});
+            check(result->fast_equals(*(known == 2 ? winner : Plan(original))),
+                "only matching stats on both sides of the new edge justify the branch");
+            c::JoinReorderTrace::Scope trace([](const auto &record) noexcept { last = record; });
+            check(rule->apply(original)->fast_equals(*result) && last.search_ns &&
+                std::string(last.outcome) == (known == 2 ? "performed" : "unestimated_branch") &&
+                last.join_order_changed == (known == 2), "trace must describe the accepted order");
+            const auto chain = join(join(trunk, left, ab), right, xy);
+            const auto reordered = rule->apply(chain);
+            check(top_join(reordered)->right() == trunk && std::string(last.outcome) == "performed",
+                "a chain still permits the cheaper pair without key stats");
+            assert_closed(reordered, {ab, xy}, chain->output());
+            const auto existing = join(join(right, left, xy), trunk, planning_node<c::And>(ab, ac));
+            const auto kept = rule->apply(existing);
+            check(top_join(kept)->right() == trunk && std::string(last.outcome) == "performed",
+                "a pre-existing pair is not a new branch");
+        }
+    });
+}
+
 TEST(CatalystCostBasedJoinReorder, ConnectedSubsetBudget) {
     for (int count : {4, 6, 8}) {
         for (int round = 0; round <= 4; ++round) {

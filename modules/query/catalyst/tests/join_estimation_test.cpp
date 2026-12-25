@@ -134,6 +134,14 @@ void source_edges(Fixture &f){
         auto stats=f.estimate(join(left,right,make<c::Inner>(),f.eq(a,b)));
         const int expected=lu&&ru?3:lu?3:ru?5:15;
         check(stats.row_count==expected,"source initial uniqueness cardinality upper bound");
+        const auto no_stats_left = source(5, {{a, {}}}, lu ? c::DistinctKeys{c::ExpressionSet({a})} : c::DistinctKeys{});
+        const auto no_stats_right = source(3, {{b, {}}}, ru ? c::DistinctKeys{c::ExpressionSet({b})} : c::DistinctKeys{});
+        const auto pair = join(no_stats_left, no_stats_right, make<c::Inner>(), f.eq(a,b));
+        check(c::JoinEstimation::has_key_evidence(*pair, cbo()) == (lu || ru),
+            "either matching distinct key provides evidence without column counts");
+        auto disabled = cbo();
+        disabled.distinct_keys.propagate_distinct_keys_enabled = false;
+        check(!c::JoinEstimation::has_key_evidence(*pair, disabled), "disabled uniqueness cannot justify a new branch");
     }
     auto left=source(5,{{a,column(5,1,5)}}),right=source(3,{{b,column(2,1,2)}});
     auto safe=f.estimate(join(left,right,make<c::Inner>(),f.eq(a,b,true)));

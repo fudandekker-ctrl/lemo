@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <algorithm>
 #include <unordered_set>
@@ -59,6 +60,50 @@ const Join *joinable(const LogicalPlan::Ptr &plan) {
 bool attributes_only(const Project &project) {
     return [&] { const auto planning_range_0 = project.project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
         [](const auto &field) { return dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = field; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); }); }();
+}
+// Follow exactly the same boundaries as extract_inner_joins. DP reuses
+// the input nodes, including opaque inputs with their own joins.
+const Join *region_join(const LogicalPlan::Ptr &plan) {
+    if (const auto project = CurrentAccess::get().cast<const Project>(plan);
+        project && attributes_only(*project)) return joinable(project->child());
+    return joinable(plan);
+}
+
+// Was this input attached to the existing tree by a predicate independent
+// of its proposed partner? A chain A-B-C has no such edge for C without B.
+bool attached_to_rest(const Join &join, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &partner) {
+    for (const auto &condition : PredicateHelper::split_conjunctive_predicates(*join.condition())) {
+        const auto refs = condition->references();
+        if (!refs.intersect(input->output_set()).empty() && !refs.subset_of(input->output_set()) &&
+            refs.intersect(partner->output_set()).empty()) return true;
+    }
+    return false;
+}
+
+const Join *attachment(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &input) {
+    const auto *join = region_join(tree);
+    if (!join || join->left() == input || join->right() == input) return join;
+    if (const auto *found = attachment(join->left(), input)) return found;
+    return attachment(join->right(), input);
+}
+
+bool attached_later(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &partner) {
+    const auto *outer = attachment(tree, input);
+    if (!outer) return false;
+    const auto rest = outer->left() == input ? outer->right() : outer->left();
+    const auto *inner = attachment(rest, partner);
+    return inner && attached_to_rest(*outer, input, partner) && attached_to_rest(*inner, partner, input);
+}
+
+bool unestimated_branch(const LogicalPlan::Ptr &before, const LogicalPlan::Ptr &after,
+        const StatisticsOptions &options) {
+    const auto *join = region_join(after);
+    if (!join) return false;
+    const auto left = join->left(), right = join->right();
+    if (region_join(left) || region_join(right))
+        return unestimated_branch(before, left, options) || unestimated_branch(before, right, options);
+    return (attached_later(before, left, right) || attached_later(before, right, left)) &&
+        !JoinEstimation::has_key_evidence(*join, options);
 }
 // DP retains the original item pointers. Compare ordered binary trees, ignoring
 // the attribute projections inserted to prune columns or restore output order.
@@ -390,10 +435,13 @@ LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPla
     using Clock = std::chrono::steady_clock;
     const auto start = trace.observer ? Clock::now() : Clock::time_point{};
     const auto selected = JoinReorderDP::search(options, extracted.first, extracted.second, output);
-    if (trace.observer) {
+    if (trace.observer)
         record.search_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-        trace.observe_result(extracted.second, plan, selected);
+    if (unestimated_branch(plan, selected, options.star_schema.statistics)) {
+        if (trace.observer) trace.observe_result(extracted.second, plan, plan);
+        return skip("unestimated_branch");
     }
+    if (trace.observer) trace.observe_result(extracted.second, plan, selected);
     auto result = replace_with_ordered_join(selected);
     record.outcome = "performed";
     return result;
