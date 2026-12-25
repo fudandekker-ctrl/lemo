@@ -153,5 +153,13 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_list_fold(duckdb::Connection 
 duckdb::unique_ptr<duckdb::Expression> bind_native_lambda_invoke(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> body,
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// The adapter describes the expression built for this connection, never a
+// caller-supplied dialect override.
+enum class LambdaIndexAdapter { SubtractOne, Direct };
+struct NativeLambdaIndex {
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    LambdaIndexAdapter adapter;
+};
+NativeLambdaIndex resolve_native_zero_based_lambda_index(duckdb::Connection &, duckdb::idx_t ordinal);
 duckdb::unique_ptr<duckdb::Expression> bind_native_zero_based_lambda_index(duckdb::Connection &, duckdb::idx_t ordinal = 0);
 } // namespace lemo

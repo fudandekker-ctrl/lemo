@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
@@ -702,16 +703,21 @@ duckdb::unique_ptr<duckdb::Expression> concat_ws_template(duckdb::Connection &co
     auto expression=bind_concat_ws_arguments(connection,std::move(slots));
     qualify_concat_ws_template(*expression,arguments.size());return expression;
 }
+enum class ExtractOp { DatePart };
+constexpr udf::LogicalUdf<ExtractOp> extract_ops[] = {{ExtractOp::DatePart, "DATE_EXTRACT", 2, 2}};
+constexpr udf::PhysicalUdf<ExtractOp, const char *> extract_providers[] = {{ExtractOp::DatePart, "date_part"}};
+static_assert(udf::complete(extract_ops, extract_providers));
 duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection &connection,
         const duckdb::Value &field,duckdb::unique_ptr<duckdb::Expression> source) {
     if(field.type().HasAlias() || field.type().HasExtensionInfo() || !field.type().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) || !source ||
             (source->GetReturnType()!=duckdb::LogicalType::DATE && source->GetReturnType()!=duckdb::LogicalType::TIMESTAMP &&
                 source->GetReturnType()!=duckdb::LogicalType::TIME && source->GetReturnType()!=duckdb::LogicalType::INTERVAL) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
         throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP, TIME or INTERVAL source");
+    const auto native = udf::select(extract_ops[0], 2, {binding_detail::udf_dialect(connection)}, extract_providers);
     duckdb::unique_ptr<duckdb::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("date_part")));
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier(native)));
         const auto fixed=duckdb::DatePartFun::GetFunctions();
         if(!entry.internal)throw std::invalid_argument("Extract builtin family changed");
         duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
@@ -759,19 +765,36 @@ duckdb::unique_ptr<duckdb::Expression> bind_trunc_arguments(duckdb::Connection &
         result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
     });return result;
 }
+enum class TruncOp { Trunc };
+constexpr udf::LogicalUdf<TruncOp> trunc_ops[] = {
+    {TruncOp::Trunc, "TRUNC", 1, 2, udf::domains(udf::Domain::Standard, udf::Domain::RuntimePrecision,
+        udf::Domain::FrozenPrecision)},
+};
+constexpr udf::PhysicalUdf<TruncOp, NativeScalarKernel> trunc_providers[] = {
+    {TruncOp::Trunc, NativeScalarKernel::Template},
+    {TruncOp::Trunc, NativeScalarKernel::RuntimePrecision, {udf::Domain::RuntimePrecision}},
+    {TruncOp::Trunc, NativeScalarKernel::FrozenPrecision, {udf::Domain::FrozenPrecision}},
+};
+static_assert(udf::complete(trunc_ops, trunc_providers));
+NativeScalarKernel trunc_kernel(udf::Dialect dialect, size_t arity, bool frozen) {
+    const auto domain = frozen ? udf::Domain::FrozenPrecision :
+        arity == 2 ? udf::Domain::RuntimePrecision : udf::Domain::Standard;
+    return udf::select(trunc_ops[0], arity, {dialect, domain}, trunc_providers);
+}
 duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connection,
         const std::vector<catalyst::AnnotatedType> &types,const duckdb::Value *precision) {
     if(types.empty() || types.size()>2 || !types[0].native_type.IsNumeric() ||
             (types.size()==2 && types[1].native_type!=duckdb::LogicalType::INTEGER))
         throw std::invalid_argument("TRUNC requires numeric input and optional INTEGER precision");
-    if(types.size()==2 && types[0].native_type.id()==duckdb::LogicalTypeId::DECIMAL && !precision)
+    const auto kernel = trunc_kernel(binding_detail::udf_dialect(connection), types.size(), precision != nullptr);
+    if(types.size()==2 && types[0].native_type.id()==duckdb::LogicalTypeId::DECIMAL && kernel != NativeScalarKernel::FrozenPrecision)
         throw std::invalid_argument("TRUNC DECIMAL requires frozen precision");
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
     for(size_t i=0;i<types.size();++i) {
         const auto &type=types[i].native_type;
         if(types[i].annotations || !type.IsComplete() || type.HasAlias() || type.HasExtensionInfo())
             throw std::invalid_argument("TRUNC requires plain complete input types");
-        if(i==1 && precision)args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(*precision));
+        if(i==1 && kernel == NativeScalarKernel::FrozenPrecision)args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(*precision));
         else args.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
     }
     return bind_trunc_arguments(connection,std::move(args));
@@ -836,48 +859,181 @@ duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connec
     auto expression=bind_round_arguments(connection,std::move(slots));
     qualify_round_template(*expression,arguments);return expression;
 }
-// Stable planning discriminators, never catalog offsets or function pointers.
-// Aliases can request the same logical operation through distinct catalog names.
-enum class ScalarImplementation {
-    Snapshot, Like, Substring, Round, Repeat, Instr, Replace, Trim, Ltrim,
-    Rtrim, Lpad, Rpad, Left, Right, Reverse, ConcatWs, Remainder, Mod, Divide, IntegralDivide
-};
-using TemplateBinder = decltype(&round_template);
-struct ScalarRecipe {
-    constexpr ScalarRecipe(ScalarImplementation id, const char *name, const char *logical_name, TemplateBinder bind)
-        : id(id), name(name), logical_name(logical_name), binder(bind) {}
-    constexpr ScalarRecipe(ScalarImplementation id, const char *name, catalyst::BinaryArithmeticKind kind)
-        : id(id), name(name), logical_name(binding_detail::numeric_logical_name(kind)), binder(kind) {}
+duckdb::unique_ptr<duckdb::Expression> codepoint_reverse_template(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto &text = d::LogicalType::VARCHAR;
+    const auto slot = [&] { return d::make_uniq<d::BoundReferenceExpression>(text, 0); };
+    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
+    const auto call = [&](const char *name, auto... children) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        (arguments.push_back(std::move(children)), ...);
+        return bind_native_scalar(connection, "main", name, std::move(arguments));
+    };
+    auto points = call("regexp_extract_all", slot(), constant(d::Value("(?s).")));
+    auto reversed = call("list_slice", std::move(points), constant(d::Value::BIGINT(-1)),
+        constant(d::Value::BIGINT(1)), constant(d::Value::BIGINT(-1)));
+    auto joined = call("list_aggregate", std::move(reversed), constant(d::Value("string_agg")), constant(d::Value("")));
+    auto empty = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL, slot(), constant(d::Value("")));
+    auto result = d::make_uniq<d::BoundCaseExpression>(std::move(empty), constant(d::Value("")), std::move(joined));
+    return result;
+}
+duckdb::unique_ptr<duckdb::Expression> date_text_normalization_template(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto &text = d::LogicalType::VARCHAR;
+    const auto constant = [](const char *value) { return d::make_uniq<d::BoundConstantExpression>(d::Value(value)); };
+    d::vector<d::unique_ptr<d::Expression>> extract;
+    extract.push_back(d::make_uniq<d::BoundReferenceExpression>(text, 0));
+    // Partial dates must consume the entire input. Only a full date may have a time suffix.
+    extract.push_back(constant(R"(^(?s:([+-]?[0-9]{4,7}(?:-[0-9]{1,2}(?:-[0-9]{1,2}|\z)|\z))(?:[ T].*)?)$)"));
+    extract.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));
+    auto prefix = bind_native_scalar(connection, "main", "regexp_extract", std::move(extract));
+    const auto append_default = [&](d::unique_ptr<d::Expression> input, const char *pattern, const char *replacement) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(input));
+        arguments.push_back(constant(pattern));
+        arguments.push_back(constant(replacement));
+        return bind_native_scalar(connection, "main", "regexp_replace", std::move(arguments));
+    };
+    auto signed_year = append_default(std::move(prefix), R"(^\+)", "");
+    auto with_month = append_default(std::move(signed_year), "^(-?[0-9]{4,7})$", R"(\1-01)");
+    auto with_day = append_default(std::move(with_month), "^(-?[0-9]{4,7}-[0-9]{1,2})$", R"(\1-01)");
+    return with_day;
+}
+duckdb::unique_ptr<duckdb::Expression> spark_date_format_template(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto slot = [] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0); };
+    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
+    const auto call = [&](const char *name, auto... children) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        (arguments.push_back(std::move(children)), ...);
+        return bind_native_scalar(connection, "main", name, std::move(arguments));
+    };
+    auto year = call("year", slot());
+    auto negative = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
+        year->Copy(), constant(d::Value::BIGINT(0)));
+    auto extended = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        year->Copy(), constant(d::Value::BIGINT(9999)));
+    auto positive_format = d::make_uniq<d::BoundCaseExpression>(std::move(extended),
+        constant(d::Value("+%04d-%s")), constant(d::Value("%04d-%s")));
+    auto format = d::make_uniq<d::BoundCaseExpression>(std::move(negative),
+        constant(d::Value("-%04d-%s")), std::move(positive_format));
+    auto month_day = call("strftime", slot(), constant(d::Value("%m-%d")));
+    auto result = call("printf", std::move(format), call("abs", std::move(year)), std::move(month_day));
+    return result;
+}
 
-    ScalarImplementation id;
+// Persist a typed operation and the selected kernel. A catalog alias only
+// changes the lookup spelling, never the semantic identity or policy table.
+enum class ScalarId {
+    Like, Substring, Round, Repeat, Instr, Replace, Trim,
+    Ltrim, Rtrim, Lpad, Rpad, Left, Right, Reverse,
+    ConcatWs, Remainder, Divide, IntegralDivide, LambdaIndex, EncodeUtf8, DecodeUtf8,
+    Hex, Bin, MakeDate, Unhex, FullMatch, ReverseCodepoints, NormalizeDate,
+    FormatDate,
+    Count, Mod, Snapshot
+};
+using Id = ScalarId;
+using K = NativeScalarKernel;
+using Domain = udf::Domain;
+using Type = duckdb::LogicalTypeId;
+using TemplateBinder = decltype(&round_template);
+using ExpressionBinder = decltype(&codepoint_reverse_template);
+struct CatalogResult { Type type; };
+struct ScalarProvider {
     const char *name;
-    const char *logical_name;
-    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind> binder;
+    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder> binder;
+    K kernel = K::Template;
 };
-constexpr ScalarRecipe scalar_recipes[] = {
-    {ScalarImplementation::Like, "like_escape", "LIKE", like_template},
-    {ScalarImplementation::Substring, "substring", "Substring", substring_template},
-    {ScalarImplementation::Round, "round", "ROUND", round_template},
-    {ScalarImplementation::Repeat, "repeat", "REPEAT", repeat_template},
-    {ScalarImplementation::Instr, "strpos", "INSTR", instr_template},
-    {ScalarImplementation::Replace, "replace", "REPLACE", replace_template},
-    {ScalarImplementation::Trim, "trim", "TRIM", trim_template},
-    {ScalarImplementation::Ltrim, "ltrim", "LTRIM", ltrim_template},
-    {ScalarImplementation::Rtrim, "rtrim", "RTRIM", rtrim_template},
-    {ScalarImplementation::Lpad, "lpad", "LPAD", lpad_template},
-    {ScalarImplementation::Rpad, "rpad", "RPAD", rpad_template},
-    {ScalarImplementation::Left, "left", "LEFT", left_template},
-    {ScalarImplementation::Right, "right", "RIGHT", right_template},
-    {ScalarImplementation::Reverse, "reverse", "REVERSE", reverse_template},
-    {ScalarImplementation::ConcatWs, "concat_ws", "CONCAT_WS", concat_ws_template},
-    {ScalarImplementation::Remainder, "%", catalyst::BinaryArithmeticKind::Remainder},
-    {ScalarImplementation::Mod, "mod", catalyst::BinaryArithmeticKind::Remainder},
-    {ScalarImplementation::Divide, "/", catalyst::BinaryArithmeticKind::Divide},
-    {ScalarImplementation::IntegralDivide, "//", catalyst::BinaryArithmeticKind::IntegralDivide},
+constexpr udf::LogicalUdf<Id> logical_udfs[] = {
+    {Id::Like, "LIKE", 3, 3},
+    {Id::Substring, "Substring", 3, 3},
+    {Id::Round, "ROUND", 2, 2},
+    {Id::Repeat, "REPEAT", 2, 2},
+    {Id::Instr, "INSTR", 2, 2},
+    {Id::Replace, "REPLACE", 3, 3},
+    {Id::Trim, "TRIM", 1, 2},
+    {Id::Ltrim, "LTRIM", 1, 2},
+    {Id::Rtrim, "RTRIM", 1, 2},
+    {Id::Lpad, "LPAD", 3, 3},
+    {Id::Rpad, "RPAD", 3, 3},
+    {Id::Left, "LEFT", 2, 2},
+    {Id::Right, "RIGHT", 2, 2},
+    {Id::Reverse, "REVERSE", 1, 1},
+    {Id::ConcatWs, "CONCAT_WS", 2, SIZE_MAX},
+    {Id::Remainder, "REMAINDER", 2, 2},
+    {Id::Divide, "DIVIDE", 2, 2},
+    {Id::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2},
+    {Id::LambdaIndex, "LAMBDA_INDEX", 1, 1, udf::domains(Domain::Int64)},
+    {Id::EncodeUtf8, "ENCODE_UTF8", 1, 1, udf::domains(Domain::Text)},
+    {Id::DecodeUtf8, "DECODE_UTF8", 1, 1, udf::domains(Domain::Binary)},
+    {Id::Hex, "HEX", 1, 1, udf::domains(Domain::Text, Domain::Binary, Domain::Int64)},
+    {Id::Bin, "BIN", 1, 1, udf::domains(Domain::Int64)},
+    {Id::MakeDate, "MAKE_DATE", 3, 3, udf::domains(Domain::Int64)},
+    {Id::Unhex, "UNHEX", 1, 1, udf::domains(Domain::Text)},
+    {Id::FullMatch, "REGEXP_FULL_MATCH", 2, 2, udf::domains(Domain::Text)},
+    {Id::ReverseCodepoints, "REVERSE_CODEPOINTS", 1, 1},
+    {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
+    {Id::FormatDate, "FORMAT_SPARK_DATE", 1, 1},
 };
-const ScalarRecipe &scalar_recipe(ScalarImplementation id) {
-    for (const auto &recipe : scalar_recipes) if (recipe.id == id) return recipe;
-    throw std::invalid_argument("scalar implementation has no intrinsic binding recipe");
+constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
+    {Id::Like, {"like_escape", like_template}},
+    {Id::Substring, {"substring", substring_template}},
+    {Id::Round, {"round", round_template, K::RuntimePrecision}},
+    {Id::Repeat, {"repeat", repeat_template}},
+    {Id::Instr, {"strpos", instr_template}},
+    {Id::Replace, {"replace", replace_template}},
+    {Id::Trim, {"trim", trim_template}},
+    {Id::Ltrim, {"ltrim", ltrim_template}},
+    {Id::Rtrim, {"rtrim", rtrim_template}},
+    {Id::Lpad, {"lpad", lpad_template}},
+    {Id::Rpad, {"rpad", rpad_template}},
+    {Id::Left, {"left", left_template}},
+    {Id::Right, {"right", right_template}},
+    {Id::Reverse, {"reverse", reverse_template}},
+    {Id::ConcatWs, {"concat_ws", concat_ws_template}},
+    {Id::Remainder, {"%", catalyst::BinaryArithmeticKind::Remainder}},
+    {Id::Divide, {"/", catalyst::BinaryArithmeticKind::Divide}},
+    {Id::IntegralDivide, {"//", catalyst::BinaryArithmeticKind::IntegralDivide}},
+    {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::Direct, K::LambdaIndexDirect}, {Domain::Int64, udf::Dialect::Spark}},
+    {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::SubtractOne, K::LambdaIndexSubtractOne},
+        {Domain::Int64, udf::Dialect::Default}},
+    {Id::EncodeUtf8, {"encode", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
+    {Id::DecodeUtf8, {"decode", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
+    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Text}},
+    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
+    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Int64}},
+    {Id::Bin, {"bin", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Int64}},
+    {Id::MakeDate, {"make_date", CatalogResult{Type::DATE}, K::Catalog}, {Domain::Int64}},
+    {Id::Unhex, {"unhex", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
+    {Id::FullMatch, {"regexp_full_match", CatalogResult{Type::BOOLEAN}, K::Catalog}, {Domain::Text}},
+    {Id::ReverseCodepoints, {"reverse_codepoints", codepoint_reverse_template, K::Expression}},
+    {Id::NormalizeDate, {"normalize_date_text", date_text_normalization_template, K::Expression}},
+    {Id::FormatDate, {"format_spark_date", spark_date_format_template, K::Expression}},
+};
+static_assert(std::size(logical_udfs) == static_cast<size_t>(Id::Count));
+static_assert(udf::complete(logical_udfs, physical_udfs), "incomplete scalar UDF registry");
+
+const udf::LogicalUdf<Id> &logical_udf(Id id) {
+    if (id == Id::Mod) id = Id::Remainder;
+    return udf::lookup(logical_udfs, id);
+}
+Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
+    switch (id) {
+    case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Hex: case Id::Bin:
+    case Id::MakeDate: case Id::Unhex: case Id::FullMatch: case Id::LambdaIndex:
+        if (!types.empty()) {
+            const auto &first = types.front().native_type;
+            for (const auto &type : types)
+                if (type.annotations || !type.native_type.EqualsIncludingCollation(first) ||
+                    type.native_type.HasAlias() || type.native_type.HasExtensionInfo())
+                    throw std::invalid_argument("native UDF requires plain homogeneous slots");
+            if (first.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR)) return Domain::Text;
+            if (first == duckdb::LogicalType::BLOB) return Domain::Binary;
+            if (first == duckdb::LogicalType::BIGINT) return Domain::Int64;
+        }
+        throw std::invalid_argument("unsupported native UDF input domain");
+    default: return Domain::Standard;
+    }
 }
 using ScalarInputs = duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>;
 ScalarInputs scalar_inputs(const std::vector<catalyst::AnnotatedType> &arguments) {
@@ -890,26 +1046,56 @@ ScalarInputs scalar_inputs(const std::vector<catalyst::AnnotatedType> &arguments
     return inputs;
 }
 
-binding_detail::ResolvedScalar resolve_scalar(duckdb::Connection &connection, const ScalarRecipe &recipe,
+struct BoundScalar {
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    NativeScalarKernel kernel;
+    std::string name;
+};
+BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
-    if (auto *bind = std::get_if<TemplateBinder>(&recipe.binder)) {
-        const auto kernel = recipe.id == ScalarImplementation::Round
-            ? NativeScalarKernel::RuntimePrecision : NativeScalarKernel::Template;
-        return {(*bind)(connection, arguments), kernel};
+    const auto &logical = logical_udf(id);
+    const auto &provider = udf::select(logical, arguments.size(),
+        {binding_detail::udf_dialect(connection), scalar_domain(id, arguments)}, physical_udfs);
+    if (auto *adapter = std::get_if<LambdaIndexAdapter>(&provider.binder)) {
+        auto index = resolve_native_zero_based_lambda_index(connection, 0);
+        if (index.adapter != *adapter) throw std::invalid_argument("native lambda adapter changed during binding");
+        return {std::move(index.expression), provider.kernel, provider.name};
     }
-    return binding_detail::resolve_numeric_udf(connection, std::get<catalyst::BinaryArithmeticKind>(recipe.binder),
-        recipe.name, scalar_inputs(arguments));
+    if (auto *bind = std::get_if<ExpressionBinder>(&provider.binder))
+        return {(*bind)(connection), provider.kernel, provider.name};
+    const auto *name = id == Id::Mod ? "mod" : provider.name;
+    const auto qualified = std::string("main.") + name;
+    if (auto *bind = std::get_if<TemplateBinder>(&provider.binder))
+        return {(*bind)(connection, arguments), provider.kernel, qualified};
+    if (auto *result = std::get_if<CatalogResult>(&provider.binder)) {
+        duckdb::unique_ptr<duckdb::Expression> native;
+        connection.context->RunFunctionInTransaction([&] {
+            auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+                duckdb::QualifiedName("system", "main", duckdb::Identifier(name)));
+            if (!entry.internal) throw std::invalid_argument("query UDF requires the native system catalog");
+            duckdb::FunctionBinder binder(*connection.context);
+            duckdb::ErrorData error;
+            native = binder.BindScalarFunction(entry, scalar_inputs(arguments), error);
+            if (!native) error.Throw();
+        });
+        if (!native->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType(result->type)))
+            throw std::invalid_argument("native UDF result type changed");
+        return {std::move(native), provider.kernel, qualified};
+    }
+    auto numeric = binding_detail::resolve_numeric_udf(connection,
+        std::get<catalyst::BinaryArithmeticKind>(provider.binder), name, scalar_inputs(arguments));
+    return {std::move(numeric.expression), numeric.kernel, qualified};
 }
 
 class NativeExpressionFunction final : public catalyst::NativeStringSliceDefinition {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string,
         catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>,
-        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarImplementation, NativeScalarKernel>;
+        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarId, NativeScalarKernel>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
     static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name,
             std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot,
-            ScalarImplementation implementation = ScalarImplementation::Snapshot,
+            ScalarId implementation = ScalarId::Snapshot,
             NativeScalarKernel kernel = NativeScalarKernel::Template) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
@@ -924,10 +1110,10 @@ public:
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
     const std::string &debug_name() const override { return fields_.get<1>(); }
     NativeScalarKernel kernel() const { return fields_.get<6>(); }
-    ScalarImplementation implementation() const { return fields_.get<5>(); }
+    ScalarId implementation() const { return fields_.get<5>(); }
     std::optional<catalyst::NativeStringSliceKind> slice_kind() const override {
-        if (implementation() == ScalarImplementation::Left)return catalyst::NativeStringSliceKind::Left;
-        if (implementation() == ScalarImplementation::Right)return catalyst::NativeStringSliceKind::Right;
+        if (implementation() == ScalarId::Left)return catalyst::NativeStringSliceKind::Left;
+        if (implementation() == ScalarId::Right)return catalyst::NativeStringSliceKind::Right;
         return std::nullopt;
     }
     bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
@@ -947,12 +1133,11 @@ private:
     const Fields fields_;
 };
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_intrinsic(duckdb::Connection &connection,
-        ScalarImplementation implementation, std::vector<catalyst::AnnotatedType> arguments) {
-    const auto &recipe = scalar_recipe(implementation);
-    auto selected = resolve_scalar(connection, recipe, arguments);
+        ScalarId implementation, std::vector<catalyst::AnnotatedType> arguments) {
+    auto selected = resolve_scalar(connection, implementation, arguments);
     auto snapshot = snapshot_native_expression(connection, *selected.expression);
     auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, std::string("main.") + recipe.name,
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, std::move(selected.name),
         std::move(arguments), std::move(snapshot), implementation, selected.kernel);
 }
 class TruncDefinition final : public catalyst::NativeScalarFunction {
@@ -965,6 +1150,10 @@ class TruncDefinition final : public catalyst::NativeScalarFunction {
         return {Fields(std::make_tuple(catalyst::qualify_native(std::move(types)),std::move(result),catalyst::qualify_native(std::move(snapshot)),access.member(precision),catalyst::qualify_native(std::move(value))))};
     }
 public:
+    NativeScalarKernel kernel() const {
+        return trunc_kernel(binding_detail::udf_dialect(snapshot().dialect_compatibility_mode),
+            fields_.get<0>().get().size(), bool(precision()));
+    }
     TruncDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<0>().get(); }
@@ -1008,6 +1197,10 @@ class ExtractDefinition final : public catalyst::NativeScalarFunction {
             catalyst::qualify_native(std::move(source_type))))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(ExtractOp::DatePart, 2, snapshot().dialect_compatibility_mode,
+            extract_ops, extract_providers, udf::Domain::Standard, NativeScalarKernel::Template);
+    }
     ExtractDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
     std::vector<catalyst::AnnotatedType> input_types() const override { return {fields_.get<3>().get()}; }
@@ -1072,18 +1265,25 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection,
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionCallable>::make(access, schema + "." + name, std::move(argument), std::move(snapshot));
 }
+BoundLambdaIndex bind_native_lambda_index(duckdb::Connection &connection) {
+    auto bound = resolve_scalar(connection, ScalarId::LambdaIndex, {catalyst::AnnotatedType(duckdb::LogicalType::BIGINT)});
+    return {std::move(bound.expression), {logical_udf(ScalarId::LambdaIndex).name, std::move(bound.name), bound.kernel}};
+}
 std::optional<NativeScalarSelection> native_scalar_selection(const catalyst::NativeScalarFunction &function) {
     if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function)) {
-        if (scalar->implementation() == ScalarImplementation::Snapshot) return {};
-        const auto &recipe = scalar_recipe(scalar->implementation());
-        return NativeScalarSelection{recipe.logical_name, scalar->debug_name(), scalar->kernel()};
+        if (scalar->implementation() == ScalarId::Snapshot) return {};
+        const auto &logical = logical_udf(scalar->implementation());
+        return NativeScalarSelection{logical.name, scalar->debug_name(), scalar->kernel()};
     }
+    if (const auto *extract = dynamic_cast<const ExtractDefinition *>(&function)) return extract->selection();
     if (const auto *trunc = dynamic_cast<const TruncDefinition *>(&function)) {
-        const auto kernel = trunc->precision() ? NativeScalarKernel::FrozenPrecision :
-            trunc->input_types().size() == 2 ? NativeScalarKernel::RuntimePrecision : NativeScalarKernel::Template;
-        return NativeScalarSelection{"TRUNC", "main.trunc", kernel};
+        return NativeScalarSelection{trunc_ops[0].name, "main.trunc", trunc->kernel()};
     }
-    if (auto round = binding_detail::round_selection(function)) return round;
+    if (auto selected = binding_detail::math_selection(function)) return selected;
+    if (auto selected = binding_detail::case_conversion_selection(function)) return selected;
+    if (auto selected = binding_detail::string_unary_selection(function)) return selected;
+    if (auto selected = binding_detail::string_predicate_selection(function)) return selected;
+    if (auto selected = binding_detail::concat_selection(function)) return selected;
     return binding_detail::binary_selection(function);
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(duckdb::Connection &connection,
@@ -1096,9 +1296,11 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
                 return type.IsNumeric() && !type.HasAlias() && !type.HasExtensionInfo();
             })) {
         const duckdb::Identifier identifier(name);
-        for (const auto &recipe : scalar_recipes)
-            if (std::holds_alternative<catalyst::BinaryArithmeticKind>(recipe.binder) && identifier == recipe.name)
-                return bind_intrinsic(connection, recipe.id, std::move(arguments));
+        if (identifier == "mod") return bind_intrinsic(connection, ScalarId::Mod, std::move(arguments));
+        for (const auto &entry : physical_udfs)
+            if (std::holds_alternative<catalyst::BinaryArithmeticKind>(entry.provider.binder) &&
+                    identifier == entry.provider.name)
+                return bind_intrinsic(connection, entry.logical, std::move(arguments));
     }
     auto expression = bind_native_scalar(connection, schema, name, scalar_inputs(arguments));
     auto snapshot = snapshot_native_expression(connection, *expression);
@@ -1106,23 +1308,34 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
     return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name,
         std::move(arguments), std::move(snapshot));
 }
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_query_builtin(
+        duckdb::Connection &connection, std::string_view logical_name, std::vector<catalyst::AnnotatedType> arguments) {
+    for (const auto &logical : logical_udfs) {
+        if (logical_name != logical.name) continue;
+        for (const auto &entry : physical_udfs)
+            if (entry.logical == logical.id && std::holds_alternative<CatalogResult>(entry.provider.binder))
+                return bind_intrinsic(connection, logical.id, std::move(arguments));
+    }
+    throw std::invalid_argument("unknown query scalar UDF");
+}
+
 bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "main.encode" &&
+    return native && native->implementation() == ScalarId::EncodeUtf8 &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR)} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
 }
 
 bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "main.decode" &&
+    return native && native->implementation() == ScalarId::DecodeUtf8 &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BLOB)} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
 }
 
 bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    if (!native || native->debug_name() != "main.hex" ||
+    if (!native || native->implementation() != ScalarId::Hex ||
         !(native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR))) return false;
     const auto types = native->input_types();
     if (types.size() != 1) return false;
@@ -1134,102 +1347,45 @@ bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
 
 bool is_native_bin_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "main.bin" &&
+    return native && native->implementation() == ScalarId::Bin &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BIGINT)} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_codepoint_reverse(duckdb::Connection &connection) {
-    namespace d = duckdb;
-    const auto &text = d::LogicalType::VARCHAR;
-    const auto slot = [&] { return d::make_uniq<d::BoundReferenceExpression>(text, 0); };
-    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
-    const auto call = [&](const char *name, auto... children) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        (arguments.push_back(std::move(children)), ...);
-        return bind_native_scalar(connection, "main", name, std::move(arguments));
-    };
-    auto points = call("regexp_extract_all", slot(), constant(d::Value("(?s).")));
-    auto reversed = call("list_slice", std::move(points), constant(d::Value::BIGINT(-1)),
-        constant(d::Value::BIGINT(1)), constant(d::Value::BIGINT(-1)));
-    auto joined = call("list_aggregate", std::move(reversed), constant(d::Value("string_agg")), constant(d::Value("")));
-    auto empty = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL, slot(), constant(d::Value("")));
-    auto result = d::make_uniq<d::BoundCaseExpression>(std::move(empty), constant(d::Value("")), std::move(joined));
-    auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "reverse_codepoints",
-        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(text)}, snapshot_native_expression(connection, *result));
+    return bind_intrinsic(connection, ScalarId::ReverseCodepoints,
+        {catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR)});
 }
 
 bool is_native_codepoint_reverse(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "reverse_codepoints";
+    return native && native->implementation() == ScalarId::ReverseCodepoints;
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_date_text_normalization(duckdb::Connection &connection) {
-    namespace d = duckdb;
-    const auto &text = d::LogicalType::VARCHAR;
-    const auto constant = [](const char *value) { return d::make_uniq<d::BoundConstantExpression>(d::Value(value)); };
-    d::vector<d::unique_ptr<d::Expression>> extract;
-    extract.push_back(d::make_uniq<d::BoundReferenceExpression>(text, 0));
-    // Partial dates must consume the entire input. Only a full date may have a time suffix.
-    extract.push_back(constant(R"(^(?s:([+-]?[0-9]{4,7}(?:-[0-9]{1,2}(?:-[0-9]{1,2}|\z)|\z))(?:[ T].*)?)$)"));
-    extract.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));
-    auto prefix = bind_native_scalar(connection, "main", "regexp_extract", std::move(extract));
-    const auto append_default = [&](d::unique_ptr<d::Expression> input, const char *pattern, const char *replacement) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(std::move(input));
-        arguments.push_back(constant(pattern));
-        arguments.push_back(constant(replacement));
-        return bind_native_scalar(connection, "main", "regexp_replace", std::move(arguments));
-    };
-    auto signed_year = append_default(std::move(prefix), R"(^\+)", "");
-    auto with_month = append_default(std::move(signed_year), "^(-?[0-9]{4,7})$", R"(\1-01)");
-    auto with_day = append_default(std::move(with_month), "^(-?[0-9]{4,7}-[0-9]{1,2})$", R"(\1-01)");
-    auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "normalize_date_text",
-        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(text)}, snapshot_native_expression(connection, *with_day));
+    return bind_intrinsic(connection, ScalarId::NormalizeDate,
+        {catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR)});
 }
 
 bool is_native_date_text_normalization(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "normalize_date_text";
+    return native && native->implementation() == ScalarId::NormalizeDate;
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_spark_date_format(duckdb::Connection &connection) {
-    namespace d = duckdb;
-    const auto slot = [] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0); };
-    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
-    const auto call = [&](const char *name, auto... children) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        (arguments.push_back(std::move(children)), ...);
-        return bind_native_scalar(connection, "main", name, std::move(arguments));
-    };
-    auto year = call("year", slot());
-    auto negative = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
-        year->Copy(), constant(d::Value::BIGINT(0)));
-    auto extended = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
-        year->Copy(), constant(d::Value::BIGINT(9999)));
-    auto positive_format = d::make_uniq<d::BoundCaseExpression>(std::move(extended),
-        constant(d::Value("+%04d-%s")), constant(d::Value("%04d-%s")));
-    auto format = d::make_uniq<d::BoundCaseExpression>(std::move(negative),
-        constant(d::Value("-%04d-%s")), std::move(positive_format));
-    auto month_day = call("strftime", slot(), constant(d::Value("%m-%d")));
-    auto result = call("printf", std::move(format), call("abs", std::move(year)), std::move(month_day));
-    auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "format_spark_date",
-        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(d::LogicalType::DATE)},
-        snapshot_native_expression(connection, *result));
+    return bind_intrinsic(connection, ScalarId::FormatDate,
+        {catalyst::AnnotatedType(duckdb::LogicalType::DATE)});
 }
 
 bool is_native_spark_date_format(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->debug_name() == "format_spark_date";
+    return native && native->implementation() == ScalarId::FormatDate;
 }
 
 bool is_native_make_date_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
     const catalyst::AnnotatedType integer(duckdb::LogicalType::BIGINT);
-    return native && native->debug_name() == "main.make_date" &&
+    return native && native->implementation() == ScalarId::MakeDate &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{integer, integer, integer} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::DATE);
 }
@@ -1237,7 +1393,7 @@ bool is_native_make_date_function(const catalyst::NativeScalarFunction &function
 bool is_native_unhex_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
     const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
-    return native && native->debug_name() == "main.unhex" &&
+    return native && native->implementation() == ScalarId::Unhex &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{text} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
 }
@@ -1245,32 +1401,32 @@ bool is_native_unhex_function(const catalyst::NativeScalarFunction &function) {
 bool is_native_full_match_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
     const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
-    return native && native->debug_name() == "main.regexp_full_match" &&
+    return native && native->implementation() == ScalarId::FullMatch &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{text, text} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BOOLEAN);
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Like, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Like, std::move(arguments));
 }
 bool is_native_like_function(const catalyst::NativeScalarFunction &function) {
     const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->implementation() == ScalarImplementation::Like;
+    return native && native->implementation() == ScalarId::Like;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_substring_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Substring, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Substring, std::move(arguments));
 }
 bool is_native_substring_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Substring;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Substring;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Round, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Round, std::move(arguments));
 }
 bool is_native_round_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Round;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Round;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1303,10 +1459,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_repeat_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Repeat, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Repeat, std::move(arguments));
 }
 bool is_native_repeat_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Repeat;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Repeat;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_repeat_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1339,10 +1495,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_repeat_function(duckdb::Co
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_instr_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Instr, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Instr, std::move(arguments));
 }
 bool is_native_instr_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Instr;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Instr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1375,10 +1531,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_replace_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Replace, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Replace, std::move(arguments));
 }
 bool is_native_replace_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Replace;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Replace;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1411,10 +1567,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::C
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_trim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Trim, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Trim, std::move(arguments));
 }
 bool is_native_trim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Trim;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Trim;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1447,10 +1603,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_ltrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Ltrim, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Ltrim, std::move(arguments));
 }
 bool is_native_ltrim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Ltrim;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Ltrim;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1483,10 +1639,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rtrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Rtrim, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Rtrim, std::move(arguments));
 }
 bool is_native_rtrim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Rtrim;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Rtrim;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1519,10 +1675,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_lpad_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Lpad, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Lpad, std::move(arguments));
 }
 bool is_native_lpad_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Lpad;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Lpad;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_lpad_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1555,10 +1711,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_lpad_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rpad_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Rpad, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Rpad, std::move(arguments));
 }
 bool is_native_rpad_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Rpad;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Rpad;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1591,10 +1747,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_left_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Left, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Left, std::move(arguments));
 }
 bool is_native_left_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Left;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Left;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1701,24 +1857,24 @@ bool is_native_extract_function(const catalyst::NativeScalarFunction &function) 
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_concat_ws_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::ConcatWs, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::ConcatWs, std::move(arguments));
 }
 bool is_native_concat_ws_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::ConcatWs;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::ConcatWs;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_reverse_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Reverse, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Reverse, std::move(arguments));
 }
 bool is_native_reverse_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Reverse;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Reverse;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_right_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarImplementation::Right, std::move(arguments));
+    return bind_intrinsic(connection, ScalarId::Right, std::move(arguments));
 }
 bool is_native_right_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarImplementation::Right;
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Right;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_right_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1807,39 +1963,49 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
     }
     if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function)) {
         const auto implementation = scalar->implementation();
-        if (implementation == ScalarImplementation::Snapshot)
+        if (implementation == ScalarId::Snapshot)
             return restore_native_expression(connection, scalar->snapshot());
-        const auto &recipe = scalar_recipe(implementation);
+        const auto &logical = logical_udf(implementation);
         const auto types = scalar->input_types();
-        auto selected = resolve_scalar(connection, recipe, types);
+        auto selected = resolve_scalar(connection, implementation, types);
         const auto &current = selected.expression;
-        if (selected.kernel != scalar->kernel() ||
+        if (selected.kernel != scalar->kernel() || selected.name != scalar->debug_name() ||
                 !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), scalar->snapshot()))
-            throw std::invalid_argument(std::string(recipe.logical_name) + " callable binding environment changed");
+            throw std::invalid_argument(std::string(logical.name) + " callable binding environment changed");
         auto restored = restore_native_expression(connection, scalar->snapshot());
         switch (implementation) {
-        case ScalarImplementation::Snapshot: break;
-        case ScalarImplementation::Remainder:
-        case ScalarImplementation::Mod:
-        case ScalarImplementation::Divide:
-        case ScalarImplementation::IntegralDivide:
+        case ScalarId::Snapshot:
+        case ScalarId::Count:
+            throw std::invalid_argument("invalid persisted scalar UDF identity");
+        case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8: case ScalarId::Hex:
+        case ScalarId::Bin: case ScalarId::MakeDate: case ScalarId::Unhex: case ScalarId::FullMatch:
+        case ScalarId::ReverseCodepoints: case ScalarId::NormalizeDate: case ScalarId::FormatDate:
+            // Rebuilt from the typed provider and compared with the complete
+            // original snapshot above, including dialect, children and result.
+            break;
+        case ScalarId::LambdaIndex:
+            throw std::invalid_argument("a lambda index can only be restored with its enclosing lambda");
+        case ScalarId::Remainder:
+        case ScalarId::Mod:
+        case ScalarId::Divide:
+        case ScalarId::IntegralDivide:
             binding_detail::check_numeric_kernel(*current, *restored, selected.kernel);
             break;
-        case ScalarImplementation::Like: qualify_like_template(*restored); break;
-        case ScalarImplementation::Substring: qualify_substring_template(*restored); break;
-        case ScalarImplementation::Round: qualify_round_template(*restored, types); break;
-        case ScalarImplementation::Repeat: qualify_repeat_template(*restored); break;
-        case ScalarImplementation::Instr: qualify_instr_template(*restored); break;
-        case ScalarImplementation::Replace: qualify_replace_template(*restored); break;
-        case ScalarImplementation::Trim: qualify_trim_template(*restored, types.size()); break;
-        case ScalarImplementation::Ltrim: qualify_ltrim_template(*restored, types.size()); break;
-        case ScalarImplementation::Rtrim: qualify_rtrim_template(*restored, types.size()); break;
-        case ScalarImplementation::Lpad: qualify_lpad_template(*restored); break;
-        case ScalarImplementation::Rpad: qualify_rpad_template(*restored); break;
-        case ScalarImplementation::Left: qualify_left_template(*restored); break;
-        case ScalarImplementation::Right: qualify_right_template(*restored); break;
-        case ScalarImplementation::Reverse: qualify_reverse_template(*restored); break;
-        case ScalarImplementation::ConcatWs: {
+        case ScalarId::Like: qualify_like_template(*restored); break;
+        case ScalarId::Substring: qualify_substring_template(*restored); break;
+        case ScalarId::Round: qualify_round_template(*restored, types); break;
+        case ScalarId::Repeat: qualify_repeat_template(*restored); break;
+        case ScalarId::Instr: qualify_instr_template(*restored); break;
+        case ScalarId::Replace: qualify_replace_template(*restored); break;
+        case ScalarId::Trim: qualify_trim_template(*restored, types.size()); break;
+        case ScalarId::Ltrim: qualify_ltrim_template(*restored, types.size()); break;
+        case ScalarId::Rtrim: qualify_rtrim_template(*restored, types.size()); break;
+        case ScalarId::Lpad: qualify_lpad_template(*restored); break;
+        case ScalarId::Rpad: qualify_rpad_template(*restored); break;
+        case ScalarId::Left: qualify_left_template(*restored); break;
+        case ScalarId::Right: qualify_right_template(*restored); break;
+        case ScalarId::Reverse: qualify_reverse_template(*restored); break;
+        case ScalarId::ConcatWs: {
             qualify_concat_ws_template(*restored, types.size());
             const auto &a = static_cast<const duckdb::BoundFunctionExpression &>(*current);
             const auto &b = static_cast<const duckdb::BoundFunctionExpression &>(*restored);

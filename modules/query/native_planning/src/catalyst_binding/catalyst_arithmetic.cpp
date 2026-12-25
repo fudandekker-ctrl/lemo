@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <duckdb/main/connection.hpp>
@@ -21,16 +22,22 @@ namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
-const char *name(c::UnaryArithmeticKind kind) {
-    switch (kind) { case c::UnaryArithmeticKind::Minus: return "-"; case c::UnaryArithmeticKind::Abs: return "abs"; }
-    throw std::invalid_argument("invalid unary arithmetic kind");
-}
+constexpr udf::LogicalUdf<c::UnaryArithmeticKind> unary_logical[] = {
+    {c::UnaryArithmeticKind::Abs, "ABS", 1, 1},
+    {c::UnaryArithmeticKind::Minus, "NEGATE", 1, 1},
+};
+constexpr udf::PhysicalUdf<c::UnaryArithmeticKind, const char *> unary_physical[] = {
+    {c::UnaryArithmeticKind::Abs, "abs"},
+    {c::UnaryArithmeticKind::Minus, "-"},
+};
+static_assert(udf::complete(unary_logical, unary_physical));
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryArithmeticKind kind,
     const c::AnnotatedType &argument, const c::Literal *literal = nullptr) {
     d::vector<d::unique_ptr<d::Expression>> slots;
     if (literal) slots.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
     else slots.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
-    return bind_native_scalar(connection, "main", name(kind), std::move(slots));
+    return bind_native_scalar(connection, "main", udf::select(udf::lookup(unary_logical, kind), 1,
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, unary_physical), std::move(slots));
 }
 class Definition final : public c::NativeUnaryArithmeticDefinition {
     using Fields = c::PlanningFields<c::UnaryArithmeticKind, c::QualifiedNative<c::AnnotatedType>,
@@ -47,12 +54,17 @@ class Definition final : public c::NativeUnaryArithmeticDefinition {
                             NativeExpressionSnapshot snapshot, bool null_intolerant) {
         c::AnnotatedType result{snapshot.properties.type,
             snapshot.properties.type.EqualsIncludingCollation(argument.native_type) ? argument.annotations : nullptr};
-        auto debug_name = name(kind);
+        auto debug_name = std::string(udf::select(udf::lookup(unary_logical, kind), 1,
+            {binding_detail::udf_dialect(snapshot.dialect_compatibility_mode)}, unary_physical));
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(argument)), c::qualify_native(std::move(result)),
             c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name)));
         return {GCArgs(std::move(fields))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+            unary_logical, unary_physical);
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : c::NativeUnaryArithmeticDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeUnaryArithmeticDefinition::Trace(v); fields_.Trace(v); }
@@ -120,20 +132,35 @@ d::unique_ptr<d::Expression> restore_native_unary_arithmetic(d::Connection &conn
     return definition->restore(connection);
 }
 namespace {
-const char *binary_name(c::BinaryArithmeticKind kind) {
-    switch (kind) {
-    case c::BinaryArithmeticKind::Add: return "+";
-    case c::BinaryArithmeticKind::Subtract: return "-";
-    case c::BinaryArithmeticKind::Multiply: return "*";
-    case c::BinaryArithmeticKind::IntegralDivide: return "//";
-    case c::BinaryArithmeticKind::Divide: return "/";
-    case c::BinaryArithmeticKind::Remainder: return "%";
-    case c::BinaryArithmeticKind::BitwiseAnd: return "&";
-    case c::BinaryArithmeticKind::BitwiseOr: return "|";
-    case c::BinaryArithmeticKind::BitwiseXor: return "xor";
-    }
-    throw std::invalid_argument("invalid binary arithmetic kind");
-}
+using BinaryOp = c::BinaryArithmeticKind;
+struct BinaryProvider {
+    const char *name;
+    // Bitwise families are fetched from the system catalog.
+    decltype(&d::OperatorAddFun::GetFunctions) functions;
+};
+constexpr udf::LogicalUdf<BinaryOp> binary_ops[] = {
+    {BinaryOp::Add, "ADD", 2, 2},
+    {BinaryOp::Subtract, "SUBTRACT", 2, 2},
+    {BinaryOp::Multiply, "MULTIPLY", 2, 2},
+    {BinaryOp::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2},
+    {BinaryOp::Divide, "DIVIDE", 2, 2},
+    {BinaryOp::Remainder, "REMAINDER", 2, 2},
+    {BinaryOp::BitwiseAnd, "BITWISE_AND", 2, 2},
+    {BinaryOp::BitwiseOr, "BITWISE_OR", 2, 2},
+    {BinaryOp::BitwiseXor, "BITWISE_XOR", 2, 2},
+};
+constexpr udf::PhysicalUdf<BinaryOp, BinaryProvider> binary_providers[] = {
+    {BinaryOp::Add, {"+", d::OperatorAddFun::GetFunctions}},
+    {BinaryOp::Subtract, {"-", d::OperatorSubtractFun::GetFunctions}},
+    {BinaryOp::Multiply, {"*", d::OperatorMultiplyFun::GetFunctions}},
+    {BinaryOp::IntegralDivide, {"//", d::OperatorIntegerDivideFun::GetFunctions}},
+    {BinaryOp::Divide, {"/", d::OperatorFloatDivideFun::GetFunctions}},
+    {BinaryOp::Remainder, {"%", d::OperatorModuloFun::GetFunctions}},
+    {BinaryOp::BitwiseAnd, {"&", nullptr}},
+    {BinaryOp::BitwiseOr, {"|", nullptr}},
+    {BinaryOp::BitwiseXor, {"xor", nullptr}},
+};
+static_assert(udf::complete(binary_ops, binary_providers));
 void require_integral_division_mode(d::Connection &connection) {
     if (!d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context))
         throw std::invalid_argument("native IntegralDivide requires error_on_division_by_zero=true");
@@ -145,18 +172,45 @@ void require_integral_division_mode(d::Connection &connection) {
 NativeScalarKernel numeric_kernel(d::Connection &connection, c::BinaryArithmeticKind kind,
         const d::ScalarFunction &prototype) {
     using K = NativeScalarKernel;
-    if (kind != c::BinaryArithmeticKind::Remainder && kind != c::BinaryArithmeticKind::Divide &&
-            kind != c::BinaryArithmeticKind::IntegralDivide) return K::Template;
-    const auto &type = prototype.GetSignature().GetReturnType();
-    const bool strict = d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context);
-    if (type.id() == d::LogicalTypeId::DECIMAL) return strict ? K::DecimalError : K::DecimalNull;
-    if (type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE) {
-        if (kind != c::BinaryArithmeticKind::IntegralDivide &&
-                d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context)) return K::FloatingIEEE;
-        return strict ? K::FloatingError : K::FloatingNull;
+    using Op = c::BinaryArithmeticKind;
+    using D = udf::Domain;
+    using M = udf::Dialect;
+    using R = udf::Requirement;
+    static constexpr udf::LogicalUdf<Op> operations[] = {
+        {Op::Remainder, "REMAINDER", 2, 2, udf::domains(D::Integral, D::Decimal, D::Floating)},
+        {Op::Divide, "DIVIDE", 2, 2, udf::domains(D::Floating)},
+        {Op::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2, udf::domains(D::Integral, D::Floating)},
+    };
+    static constexpr udf::PhysicalUdf<Op, K> kernels[] = {
+        {Op::Remainder, K::IntegralError, {D::Integral, M::Shared, R::Either, R::On}},
+        {Op::Remainder, K::IntegralNull, {D::Integral, M::Shared, R::Either, R::Off}},
+        {Op::Remainder, K::DecimalError, {D::Decimal, M::Shared, R::Either, R::On}},
+        {Op::Remainder, K::DecimalNull, {D::Decimal, M::Shared, R::Either, R::Off}},
+        {Op::Remainder, K::FloatingIEEE, {D::Floating, M::Shared, R::On}},
+        {Op::Remainder, K::FloatingError, {D::Floating, M::Shared, R::Off, R::On}},
+        {Op::Remainder, K::FloatingNull, {D::Floating, M::Shared, R::Off, R::Off}},
+        {Op::Divide, K::FloatingIEEE, {D::Floating, M::Shared, R::On}},
+        {Op::Divide, K::FloatingError, {D::Floating, M::Shared, R::Off, R::On}},
+        {Op::Divide, K::FloatingNull, {D::Floating, M::Shared, R::Off, R::Off}},
+        {Op::IntegralDivide, K::IntegralError, {D::Integral, M::Shared, R::Either, R::On}},
+        {Op::IntegralDivide, K::IntegralNull, {D::Integral, M::Shared, R::Either, R::Off}},
+        {Op::IntegralDivide, K::FloatingError, {D::Floating, M::Shared, R::Either, R::On}},
+        {Op::IntegralDivide, K::FloatingNull, {D::Floating, M::Shared, R::Either, R::Off}},
+    };
+    static_assert(udf::complete(operations, kernels), "incomplete division or remainder policy");
+    for (const auto &op : operations) {
+        if (op.id != kind) continue;
+        const auto &type = prototype.GetSignature().GetReturnType();
+        D domain;
+        if (type.id() == d::LogicalTypeId::DECIMAL) domain = D::Decimal;
+        else if (type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE) domain = D::Floating;
+        else if (type.IsIntegral()) domain = D::Integral;
+        else return K::Template; // INTERVAL division is outside the numeric domain.
+        return udf::select(op, 2, {binding_detail::udf_dialect(connection), domain,
+            d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
+            d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)}, kernels);
     }
-    if (type.IsIntegral()) return strict ? K::IntegralError : K::IntegralNull;
-    return K::Template; // e.g. INTERVAL division outside the numeric domain
+    return K::Template;
 }
 
 // ScalarFunctionCallbacks::operator== omits the two execution callbacks.
@@ -175,29 +229,14 @@ binding_detail::ResolvedScalar resolve_binary(d::Connection &connection, c::Bina
         const std::string &scalar_name = {}) {
     binding_detail::ResolvedScalar result{nullptr, NativeScalarKernel::Template};
     connection.context->RunFunctionInTransaction([&] {
-        auto functions = [&] {
-            switch (kind) {
-            case c::BinaryArithmeticKind::Add: return d::OperatorAddFun::GetFunctions();
-            case c::BinaryArithmeticKind::Subtract: return d::OperatorSubtractFun::GetFunctions();
-            case c::BinaryArithmeticKind::Multiply: return d::OperatorMultiplyFun::GetFunctions();
-            case c::BinaryArithmeticKind::Remainder: return d::OperatorModuloFun::GetFunctions();
-            case c::BinaryArithmeticKind::BitwiseAnd:
-            case c::BinaryArithmeticKind::BitwiseOr:
-            case c::BinaryArithmeticKind::BitwiseXor:
-                // Pin lookup to the system builtin set, not the user's search
-                // path. Preserve native signatures/bind state for restoration.
-                return d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
-                    d::QualifiedName("system", "main", d::Identifier(binary_name(kind)))).functions;
-            case c::BinaryArithmeticKind::Divide:
-                return d::OperatorFloatDivideFun::GetFunctions();
-            case c::BinaryArithmeticKind::IntegralDivide:
-                if (use == BinaryUse::Operator) require_integral_division_mode(connection);
-                return d::OperatorIntegerDivideFun::GetFunctions();
-            }
-            throw std::invalid_argument("invalid binary arithmetic kind");
-        }();
+        const auto &provider = udf::select(udf::lookup(binary_ops, kind), arguments.size(),
+            {binding_detail::udf_dialect(connection)}, binary_providers);
+        if (kind == BinaryOp::IntegralDivide && use == BinaryUse::Operator) require_integral_division_mode(connection);
+        auto functions = provider.functions ? provider.functions() :
+            d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+                d::QualifiedName("system", "main", d::Identifier(provider.name))).functions;
         d::FunctionBinder binder(*connection.context); d::ErrorData error;
-        auto index = binder.BindFunction(binary_name(kind), functions, arguments, {}, error);
+        auto index = binder.BindFunction(provider.name, functions, arguments, {}, error);
         if (!index.IsValid()) {
             if (use == BinaryUse::TypeProbe) {
                 d::vector<d::LogicalType> types;
@@ -217,6 +256,7 @@ binding_detail::ResolvedScalar resolve_binary(d::Connection &connection, c::Bina
             error.Throw();
         }
         auto prototype = *functions.GetFunctionByOffset(index.GetIndex());
+        result.kernel = numeric_kernel(connection, kind, prototype);
         if (use == BinaryUse::Scalar) {
             // Preserve scalar catalog lookup, including aliases and implicit
             // casts. A matching spelling alone cannot certify a built-in.
@@ -235,10 +275,9 @@ binding_detail::ResolvedScalar resolve_binary(d::Connection &connection, c::Bina
             // overload directly, without looking it up again by spelling.
             result.expression = binder.BindScalarFunction(actual, std::move(arguments), false);
         } else {
-            prototype.SetName(binary_name(kind));
+            prototype.SetName(provider.name);
             result.expression = binder.BindScalarFunction(prototype, std::move(arguments), true);
         }
-        result.kernel = numeric_kernel(connection, kind, prototype);
     });
     return result;
 }
@@ -276,7 +315,8 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
         std::vector<c::AnnotatedType> original_types, std::vector<std::optional<d::Value>> literals,
         std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant, c::EvalMode mode, bool ieee, bool zero_error, NativeScalarKernel kernel) {
         c::AnnotatedType result(snapshot.properties.type);
-        auto debug_name = binary_name(kind);
+        auto debug_name = udf::select(udf::lookup(binary_ops, kind), arguments.size(),
+            {binding_detail::udf_dialect(snapshot.dialect_compatibility_mode)}, binary_providers).name;
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(arguments)), c::qualify_native(std::move(original_types)),
             c::qualify_native(std::move(literals)), c::qualify_native(std::move(probes)), c::qualify_native(std::move(result)),
             c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name), mode, ieee, zero_error, kernel));
@@ -371,10 +411,11 @@ ResolvedScalar resolve_numeric_udf(d::Connection &connection, c::BinaryArithmeti
     return resolve_binary(connection, kind, std::move(arguments), BinaryUse::Scalar, name);
 }
 std::optional<NativeScalarSelection> binary_selection(const c::NativeScalarFunction &function) {
+    if (const auto *unary = dynamic_cast<const Definition *>(&function)) return unary->selection();
     const auto *binary = dynamic_cast<const BinaryDefinition *>(&function);
-    if (!binary || binary->kernel() == NativeScalarKernel::Template) return {};
-    return NativeScalarSelection{numeric_logical_name(binary->kind()),
-        std::string("main.") + binary_name(binary->kind()), binary->kernel()};
+    if (!binary) return {};
+    return NativeScalarSelection{udf::lookup(binary_ops, binary->kind()).name,
+        std::string("main.") + binary->debug_name(), binary->kernel()};
 }
 void check_numeric_kernel(const d::Expression &current, const d::Expression &restored, NativeScalarKernel kernel) {
     const auto *a = dynamic_cast<const d::BoundFunctionExpression *>(&current);

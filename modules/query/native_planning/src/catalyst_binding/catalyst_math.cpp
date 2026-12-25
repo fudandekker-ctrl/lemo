@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <duckdb/main/connection.hpp>
@@ -20,31 +21,83 @@ bool ieee_mode(d::Connection &connection) {
     connection.context->RunFunctionInTransaction([&] { result = d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context); });
     return result;
 }
-std::string function_name(c::UnaryMathKind kind) {
-    switch (kind) {
-    case c::UnaryMathKind::Log: return "ln";
-    case c::UnaryMathKind::Signum: return "sign";
-    case c::UnaryMathKind::ToDegrees: return "degrees";
-    case c::UnaryMathKind::ToRadians: return "radians";
-    case c::UnaryMathKind::Rint: return "round_even";
-    default: break;
-    }
-    auto name = std::string(c::unary_math_source_name(kind));
-    for (auto &letter : name) if (letter >= 'A' && letter <= 'Z') letter = static_cast<char>(letter + ('a' - 'A'));
-    return name;
-}
+constexpr udf::LogicalUdf<c::UnaryMathKind> unary_math_logical[] = {
+    {c::UnaryMathKind::Acos, "ACOS", 1, 1},
+    {c::UnaryMathKind::Asin, "ASIN", 1, 1},
+    {c::UnaryMathKind::Atan, "ATAN", 1, 1},
+    {c::UnaryMathKind::Cbrt, "CBRT", 1, 1},
+    {c::UnaryMathKind::Ceil, "CEIL", 1, 1},
+    {c::UnaryMathKind::Cos, "COS", 1, 1},
+    {c::UnaryMathKind::Sec, "SEC", 1, 1},
+    {c::UnaryMathKind::Cosh, "COSH", 1, 1},
+    {c::UnaryMathKind::Acosh, "ACOSH", 1, 1},
+    {c::UnaryMathKind::Exp, "EXP", 1, 1},
+    {c::UnaryMathKind::Expm1, "EXPM1", 1, 1},
+    {c::UnaryMathKind::Floor, "FLOOR", 1, 1},
+    {c::UnaryMathKind::Log, "LN", 1, 1},
+    {c::UnaryMathKind::Log2, "LOG2", 1, 1},
+    {c::UnaryMathKind::Log10, "LOG10", 1, 1},
+    {c::UnaryMathKind::Log1p, "LOG1P", 1, 1},
+    {c::UnaryMathKind::Rint, "RINT", 1, 1},
+    {c::UnaryMathKind::Signum, "SIGNUM", 1, 1},
+    {c::UnaryMathKind::Sin, "SIN", 1, 1},
+    {c::UnaryMathKind::Csc, "CSC", 1, 1},
+    {c::UnaryMathKind::Sinh, "SINH", 1, 1},
+    {c::UnaryMathKind::Asinh, "ASINH", 1, 1},
+    {c::UnaryMathKind::Sqrt, "SQRT", 1, 1},
+    {c::UnaryMathKind::Tan, "TAN", 1, 1},
+    {c::UnaryMathKind::Cot, "COT", 1, 1},
+    {c::UnaryMathKind::Tanh, "TANH", 1, 1},
+    {c::UnaryMathKind::Atanh, "ATANH", 1, 1},
+    {c::UnaryMathKind::ToDegrees, "DEGREES", 1, 1},
+    {c::UnaryMathKind::ToRadians, "RADIANS", 1, 1},
+};
+constexpr udf::PhysicalUdf<c::UnaryMathKind, const char *> unary_math_physical[] = {
+    {c::UnaryMathKind::Acos, "acos"},
+    {c::UnaryMathKind::Asin, "asin"},
+    {c::UnaryMathKind::Atan, "atan"},
+    {c::UnaryMathKind::Cbrt, "cbrt"},
+    {c::UnaryMathKind::Ceil, "ceil"},
+    {c::UnaryMathKind::Cos, "cos"},
+    {c::UnaryMathKind::Sec, "cos"},
+    {c::UnaryMathKind::Cosh, "cosh"},
+    {c::UnaryMathKind::Acosh, "acosh"},
+    {c::UnaryMathKind::Exp, "exp"},
+    {c::UnaryMathKind::Expm1, "expm1"},
+    {c::UnaryMathKind::Floor, "floor"},
+    {c::UnaryMathKind::Log, "ln"},
+    {c::UnaryMathKind::Log2, "log2"},
+    {c::UnaryMathKind::Log10, "log10"},
+    {c::UnaryMathKind::Log1p, "log1p"},
+    {c::UnaryMathKind::Rint, "round_even"},
+    {c::UnaryMathKind::Signum, "sign"},
+    {c::UnaryMathKind::Sin, "sin"},
+    {c::UnaryMathKind::Csc, "sin"},
+    {c::UnaryMathKind::Sinh, "sinh"},
+    {c::UnaryMathKind::Asinh, "asinh"},
+    {c::UnaryMathKind::Sqrt, "sqrt"},
+    {c::UnaryMathKind::Tan, "tan"},
+    {c::UnaryMathKind::Cot, "cot"},
+    {c::UnaryMathKind::Tanh, "tanh"},
+    {c::UnaryMathKind::Atanh, "atanh"},
+    {c::UnaryMathKind::ToDegrees, "degrees"},
+    {c::UnaryMathKind::ToRadians, "radians"},
+};
+static_assert(udf::complete(unary_math_logical, unary_math_physical));
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryMathKind kind, const c::AnnotatedType &argument) {
     d::vector<d::unique_ptr<d::Expression>> arguments;
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
+    const auto native = udf::select(udf::lookup(unary_math_logical, kind), 1,
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, unary_math_physical);
     if (kind == c::UnaryMathKind::Sec || kind == c::UnaryMathKind::Csc) {
-        auto denominator = bind_native_scalar(connection, "main", kind == c::UnaryMathKind::Sec ? "cos" : "sin", std::move(arguments));
+        auto denominator = bind_native_scalar(connection, "main", native, std::move(arguments));
         d::vector<d::unique_ptr<d::Expression>> division;
         division.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::DOUBLE(1)));
         division.push_back(std::move(denominator));
         return bind_native_scalar(connection, "main", "/", std::move(division));
     }
     if (kind == c::UnaryMathKind::Rint) arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)));
-    return bind_native_scalar(connection, "main", function_name(kind), std::move(arguments));
+    return bind_native_scalar(connection, "main", native, std::move(arguments));
 }
 bool same_kernels(const d::Expression &a, const d::Expression &b) {
     if (a.GetExpressionClass() != b.GetExpressionClass() || !a.GetReturnType().EqualsIncludingCollation(b.GetReturnType())) return false;
@@ -65,29 +118,46 @@ bool same_kernels(const d::Expression &a, const d::Expression &b) {
     for (size_t i = 0; i < left.size(); ++i) if (!same_kernels(*left[i], *right[i])) return false;
     return true;
 }
+constexpr udf::LogicalUdf<c::LeafMathKind> leaf_logical[] = {
+    {c::LeafMathKind::EulerNumber, "E", 0, 0},
+    {c::LeafMathKind::Pi, "PI", 0, 0},
+};
+constexpr udf::PhysicalUdf<c::LeafMathKind, const char *> leaf_physical[] = {
+    {c::LeafMathKind::EulerNumber, "exp"},
+    {c::LeafMathKind::Pi, "pi"},
+};
+static_assert(udf::complete(leaf_logical, leaf_physical));
+constexpr udf::LogicalUdf<c::BinaryMathKind> binary_math_logical[] = {
+    {c::BinaryMathKind::Atan2, "ATAN2", 2, 2},
+    {c::BinaryMathKind::Pow, "POW", 2, 2},
+    {c::BinaryMathKind::Hypot, "HYPOT", 2, 2},
+    {c::BinaryMathKind::Logarithm, "LOGARITHM", 2, 2, udf::domains(udf::Domain::Standard, udf::Domain::NaturalLog)},
+};
+constexpr udf::PhysicalUdf<c::BinaryMathKind, const char *> binary_math_physical[] = {
+    {c::BinaryMathKind::Atan2, "atan2"},
+    {c::BinaryMathKind::Pow, "pow"},
+    {c::BinaryMathKind::Hypot, "hypot"},
+    {c::BinaryMathKind::Logarithm, "log"},
+    {c::BinaryMathKind::Logarithm, "ln", {udf::Domain::NaturalLog}},
+};
+static_assert(udf::complete(binary_math_logical, binary_math_physical));
 d::unique_ptr<d::Expression> bind_leaf_template(d::Connection &connection, c::LeafMathKind kind) {
+    const auto native = udf::select(udf::lookup(leaf_logical, kind), 0,
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, leaf_physical);
     d::vector<d::unique_ptr<d::Expression>> arguments;
-    if (kind == c::LeafMathKind::EulerNumber) {
+    if (kind == c::LeafMathKind::EulerNumber)
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::DOUBLE(1)));
-        return bind_native_scalar(connection, "main", "exp", std::move(arguments));
-    }
-    if (kind == c::LeafMathKind::Pi) return bind_native_scalar(connection, "main", "pi", std::move(arguments));
-    throw std::invalid_argument("invalid leaf math kind");
+    return bind_native_scalar(connection, "main", native, std::move(arguments));
 }
 d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::BinaryMathKind kind,
     const std::vector<c::AnnotatedType> &arguments, bool natural) {
+    const auto domain = natural ? udf::Domain::NaturalLog : udf::Domain::Standard;
+    const auto native = udf::select(udf::lookup(binary_math_logical, kind), arguments.size(),
+        {binding_detail::udf_dialect(connection), domain}, binary_math_physical);
     d::vector<d::unique_ptr<d::Expression>> children;
     for (size_t i = natural ? 1 : 0; i < arguments.size(); ++i)
         children.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type, i));
-    const char *name = nullptr;
-    switch (kind) {
-    case c::BinaryMathKind::Atan2: name = "atan2"; break;
-    case c::BinaryMathKind::Pow: name = "pow"; break;
-    case c::BinaryMathKind::Hypot: name = "hypot"; break;
-    case c::BinaryMathKind::Logarithm: name = natural ? "ln" : "log"; break;
-    }
-    if (!name) throw std::invalid_argument("invalid binary math kind");
-    return bind_native_scalar(connection, "main", name, std::move(children));
+    return bind_native_scalar(connection, "main", native, std::move(children));
 }
 bool math_may_introduce_null(const d::Expression &expression) {
     // Numeric casts may be replaced by registered engine casts, including ones
@@ -116,6 +186,15 @@ class MathDefinition final : public Interface {
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        const auto dialect = stored_snapshot().dialect_compatibility_mode;
+        if constexpr (std::is_same_v<Kind, c::LeafMathKind>) {
+            return binding_detail::describe_catalog(kind(), 0, dialect, leaf_logical, leaf_physical);
+        } else {
+            return binding_detail::describe_catalog(kind(), 2, dialect, binary_math_logical, binary_math_physical,
+                natural_log() ? udf::Domain::NaturalLog : udf::Domain::Standard);
+        }
+    }
     MathDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Interface(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { Interface::Trace(v); fields_.Trace(v); }
     Kind kind() const override { return stored_kind(); }
@@ -158,20 +237,32 @@ private:
 };
 using LeafDefinition = MathDefinition<c::NativeLeafMathDefinition, c::LeafMathKind>;
 using BinaryDefinition = MathDefinition<c::NativeBinaryMathDefinition, c::BinaryMathKind>;
+enum class FactorialOp { Factorial };
+constexpr udf::LogicalUdf<FactorialOp> factorial_ops[] = {{FactorialOp::Factorial, "FACTORIAL", 1, 1}};
+constexpr udf::PhysicalUdf<FactorialOp, const char *> factorial_providers[] = {{FactorialOp::Factorial, "factorial"}};
+static_assert(udf::complete(factorial_ops, factorial_providers));
 d::unique_ptr<d::Expression> bind_factorial_template(d::Connection &connection, const c::AnnotatedType &argument) {
     d::vector<d::unique_ptr<d::Expression>> children;
     children.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
-    return bind_native_scalar(connection,"main","factorial",std::move(children));
+    const auto native = udf::select(factorial_ops[0], children.size(), {binding_detail::udf_dialect(connection)},
+        factorial_providers);
+    return bind_native_scalar(connection, "main", native, std::move(children));
 }
-const char *round_name(c::RoundKind kind) {
-    switch (kind) { case c::RoundKind::Round:return "round";case c::RoundKind::BRound:return "round_even"; }
-    throw std::invalid_argument("invalid RoundBase kind");
-}
+constexpr udf::LogicalUdf<c::RoundKind> round_logical[] = {
+    {c::RoundKind::Round, "ROUND", 2, 2, udf::domains(udf::Domain::FrozenPrecision)},
+    {c::RoundKind::BRound, "BROUND", 2, 2, udf::domains(udf::Domain::FrozenPrecision)},
+};
+constexpr udf::PhysicalUdf<c::RoundKind, const char *> round_physical[] = {
+    {c::RoundKind::Round, "round", {udf::Domain::FrozenPrecision}},
+    {c::RoundKind::BRound, "round_even", {udf::Domain::FrozenPrecision}},
+};
+static_assert(udf::complete(round_logical, round_physical));
 d::unique_ptr<d::Expression> bind_round_template(d::Connection &connection,c::RoundKind kind,const c::AnnotatedType &argument,const d::Value &scale) {
     d::vector<d::unique_ptr<d::Expression>> arguments;
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(scale));
-    auto result=bind_native_scalar(connection,"main",round_name(kind),std::move(arguments));
+    auto result=bind_native_scalar(connection,"main",udf::select(udf::lookup(round_logical, kind), 2,
+        {binding_detail::udf_dialect(connection), udf::Domain::FrozenPrecision}, round_physical),std::move(arguments));
     // Spark RoundBase evaluates its cached scale before the value child. A
     // typed native NULL contains no reference to the unused value expression.
     if (scale.IsNull()) return d::make_uniq<d::BoundConstantExpression>(d::Value(result->GetReturnType()));
@@ -193,6 +284,10 @@ class RoundDefinition final : public c::NativeRoundDefinition {
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().dialect_compatibility_mode,
+            round_logical, round_physical, udf::Domain::FrozenPrecision, NativeScalarKernel::FrozenPrecision);
+    }
     RoundDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeRoundDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeRoundDefinition::Trace(v); fields_.Trace(v); }
     c::RoundKind kind() const override { return stored_kind(); }
@@ -237,14 +332,20 @@ private:
     const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<7>().get(); }
 
 };
-const char *encoding_name(c::BinHexKind kind) {
-    switch (kind) { case c::BinHexKind::Bin:return "bin";case c::BinHexKind::Hex:return "hex"; }
-    throw std::invalid_argument("invalid Bin/Hex kind");
-}
+constexpr udf::LogicalUdf<c::BinHexKind> encoding_logical[] = {
+    {c::BinHexKind::Bin, "BIN", 1, 1},
+    {c::BinHexKind::Hex, "HEX", 1, 1},
+};
+constexpr udf::PhysicalUdf<c::BinHexKind, const char *> encoding_physical[] = {
+    {c::BinHexKind::Bin, "bin"},
+    {c::BinHexKind::Hex, "hex"},
+};
+static_assert(udf::complete(encoding_logical, encoding_physical));
 d::unique_ptr<d::Expression> bind_encoding_template(d::Connection &connection,c::BinHexKind kind,const c::AnnotatedType &argument) {
     d::vector<d::unique_ptr<d::Expression>> arguments;
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
-    return bind_native_scalar(connection,"main",encoding_name(kind),std::move(arguments));
+    return bind_native_scalar(connection,"main",udf::select(udf::lookup(encoding_logical, kind), 1,
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, encoding_physical),std::move(arguments));
 }
 bool encoding_may_introduce_null(const d::Expression &expression) {
     // Only the fixed encoding kernel directly over its input slot has the
@@ -268,6 +369,10 @@ class EncodingDefinition final : public c::NativeBinHexDefinition {
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+            encoding_logical, encoding_physical);
+    }
     EncodingDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeBinHexDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeBinHexDefinition::Trace(v); fields_.Trace(v); }
     c::BinHexKind kind() const override { return stored_kind(); }
@@ -326,6 +431,10 @@ class FactorialDefinition final : public c::NativeScalarFunction {
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(FactorialOp::Factorial, 1, stored_snapshot().dialect_compatibility_mode,
+            factorial_ops, factorial_providers);
+    }
     FactorialDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeScalarFunction::Trace(v); fields_.Trace(v); }
     std::vector<c::AnnotatedType> input_types() const override { return {stored_argument()}; }
@@ -363,10 +472,22 @@ class Definition final : public c::NativeUnaryMathDefinition {
         auto value_3 = c::qualify_native(std::move(snapshot));
         auto value_4 = null_intolerant;
         auto value_5 = ieee;
-        auto value_6 = function_name(kind);
+        auto value_6 = std::string(udf::lookup(unary_math_logical, kind).name);
+        for (auto &ch : value_6) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (kind == c::UnaryMathKind::Rint) value_6 = "round_even";
+        if (kind == c::UnaryMathKind::Signum) value_6 = "sign";
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        auto result = binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+            unary_math_logical, unary_math_physical);
+        if (kind() == c::UnaryMathKind::Sec || kind() == c::UnaryMathKind::Csc) {
+            result.native_name = "1 / " + result.native_name;
+            result.kernel = NativeScalarKernel::Expression;
+        }
+        return result;
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeUnaryMathDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeUnaryMathDefinition::Trace(v); fields_.Trace(v); }
     c::UnaryMathKind kind() const override { return stored_kind(); }
@@ -515,12 +636,14 @@ execution::PlanningBorrow<const c::Hex> bind_native_hex(d::Connection &connectio
 d::unique_ptr<d::Expression> restore_native_hex(d::Connection &connection,const c::Hex &expression) {
     return restore_encoding(connection,expression,c::BinHexKind::Hex);
 }
-std::optional<NativeScalarSelection> binding_detail::round_selection(const c::NativeScalarFunction &function) {
-    // Only the approved provider owns a prepared scale expression and value.
-    const auto *round = dynamic_cast<const RoundDefinition *>(&function);
-    if (!round) return {};
-    return NativeScalarSelection{round->kind() == c::RoundKind::Round ? "ROUND" : "BROUND",
-        std::string("main.") + round_name(round->kind()), NativeScalarKernel::FrozenPrecision};
+std::optional<NativeScalarSelection> binding_detail::math_selection(const c::NativeScalarFunction &function) {
+    if (const auto *node = dynamic_cast<const RoundDefinition *>(&function)) return node->selection();
+    if (const auto *node = dynamic_cast<const Definition *>(&function)) return node->selection();
+    if (const auto *node = dynamic_cast<const LeafDefinition *>(&function)) return node->selection();
+    if (const auto *node = dynamic_cast<const BinaryDefinition *>(&function)) return node->selection();
+    if (const auto *node = dynamic_cast<const EncodingDefinition *>(&function)) return node->selection();
+    if (const auto *node = dynamic_cast<const FactorialDefinition *>(&function)) return node->selection();
+    return {};
 }
 execution::PlanningBorrow<const c::RoundBase> bind_native_round(d::Connection &connection,const execution::PlanningBorrow<const c::RoundBase> &expression) {
     auto access = execution::CurrentAccess::get();

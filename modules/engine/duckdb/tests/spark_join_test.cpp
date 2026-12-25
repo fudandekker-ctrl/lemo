@@ -121,6 +121,21 @@ d::unique_ptr<d::LogicalOperator> region(d::Connection &con,e::SparkPlan::Ptr pl
 }
 void run(){
     d::DuckDB db(nullptr);d::Connection con(db);
+    phase = "binary string keys under both dialects";
+    for (const auto *mode : {"NONE", "SPARK"}) {
+        d::Connection session(db);
+        check(!session.Query(std::string("SET SESSION dialect_compatibility_mode='") + mode + "'")->HasError(),
+            "Join key dialect fixture");
+        auto x = attr("x", d::LogicalType::VARCHAR), y = attr("y", d::LogicalType::VARCHAR);
+        auto lhs = make<Input>(Attrs{x}), rhs = make<Input>(Attrs{y});
+        auto join = make<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{x}, e::SparkPlan::Expressions{y},
+            make<c::Inner>(), c::BuildRight, std::nullopt, lhs, rhs);
+        const auto missing = d::Value(d::LogicalType::VARCHAR);
+        auto rows = execute(session, region(session, join, lhs, rhs,
+            {{d::Value("A")}, {d::Value("a")}, {missing}}, {{d::Value("a")}, {missing}}));
+        expect(*rows, {"a|a"});
+    }
+    phase = "ordinary Join cases";
     auto a=attr("a"),lv=attr("lv"),b=attr("b"),rv=attr("rv");
     auto left=make<Input>(Attrs{a,lv}),right=make<Input>(Attrs{b,rv});
     auto null=d::Value(d::LogicalType::INTEGER);

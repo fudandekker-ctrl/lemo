@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -14,17 +15,32 @@
 namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
+using ConcatOp = c::NativeConcatKind;
+using ConcatFactory = decltype(&d::ConcatFun::GetFunction);
+constexpr udf::LogicalUdf<ConcatOp> concat_ops[] = {
+    {ConcatOp::Function, "CONCAT", 0, SIZE_MAX},
+    {ConcatOp::Operator, "||", 0, SIZE_MAX},
+};
+constexpr udf::PhysicalUdf<ConcatOp, ConcatFactory> concat_providers[] = {
+    {ConcatOp::Function, d::ConcatFun::GetFunction},
+    {ConcatOp::Operator, d::ConcatOperatorFun::GetFunction},
+};
+static_assert(udf::complete(concat_ops, concat_providers));
+ConcatFactory concat_factory(d::Connection &connection, ConcatOp kind, size_t arity) {
+    return udf::select(udf::lookup(concat_ops, kind), arity, {binding_detail::udf_dialect(connection)}, concat_providers);
+}
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
+    const auto factory = concat_factory(connection, kind, arguments.size());
     if(arguments.empty())return d::make_uniq<d::BoundConstantExpression>(d::Value(""));
     d::unique_ptr<d::Expression> result;
     connection.context->RunFunctionInTransaction([&]{
         d::FunctionBinder binder(*connection.context);
         if(kind==c::NativeConcatKind::Function){
             d::vector<d::unique_ptr<d::Expression>> slots;for(size_t i=0;i<arguments.size();++i)slots.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type,i));
-            result=binder.BindScalarFunction(d::ConcatFun::GetFunction(),std::move(slots));
+            result=binder.BindScalarFunction(factory(),std::move(slots));
         }else{
             result=d::make_uniq<d::BoundReferenceExpression>(arguments[0].native_type,0);
-            for(size_t i=1;i<arguments.size();++i){d::vector<d::unique_ptr<d::Expression>> pair;pair.push_back(std::move(result));pair.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type,i));result=binder.BindScalarFunction(d::ConcatOperatorFun::GetFunction(),std::move(pair),true);}
+            for(size_t i=1;i<arguments.size();++i){d::vector<d::unique_ptr<d::Expression>> pair;pair.push_back(std::move(result));pair.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type,i));result=binder.BindScalarFunction(factory(),std::move(pair),true);}
         }
     });return result;
 }
@@ -32,7 +48,7 @@ d::LogicalType resolve_type(d::Connection &connection,c::NativeConcatKind kind,c
     d::LogicalType result=d::LogicalType::VARCHAR;
     if(arguments.empty())return result;
     connection.context->RunFunctionInTransaction([&]{
-        const auto prototype=kind==c::NativeConcatKind::Operator?d::ConcatOperatorFun::GetFunction():d::ConcatFun::GetFunction();
+        const auto prototype=concat_factory(connection, kind, arguments.size())();
         d::BoundScalarFunction bound(prototype);
         bound.GetArguments().resize(kind==c::NativeConcatKind::Operator?2:arguments.size(),d::LogicalType::ANY);
         d::vector<d::unique_ptr<d::Expression>> slots;for(size_t i=0;i<arguments.size();++i)slots.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type,i));
@@ -76,6 +92,12 @@ class Definition final:public c::NativeConcatDefinition{
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        const auto &op = udf::lookup(concat_ops, kind());
+        const auto factory = udf::select(op, stored_arguments().size(),
+            {binding_detail::udf_dialect(stored_snapshot().dialect_compatibility_mode)}, concat_providers);
+        return {op.name, factory == d::ConcatFun::GetFunction ? "main.concat" : "main.||", NativeScalarKernel::Template};
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeConcatDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeConcatDefinition::Trace(v); fields_.Trace(v); }
     c::NativeConcatKind kind()const override{return stored_kind();}
@@ -155,5 +177,9 @@ bool can_distribute_native_concat_cast(d::Connection &connection,const c::Concat
     if(source.id()==d::LogicalTypeId::VARCHAR)return cast.native_binding()->identity;
     if(source.id()!=d::LogicalTypeId::BLOB||a->kind()!=c::NativeConcatKind::Operator)return false;
     bool builtin=false;connection.context->RunFunctionInTransaction([&]{builtin=!d::CastFunctionSet::Get(*connection.context).CanOverrideDefaultCast(source,target);});return builtin;
+}
+std::optional<NativeScalarSelection> binding_detail::concat_selection(const c::NativeScalarFunction &function) {
+    if (const auto *node = dynamic_cast<const Definition *>(&function)) return node->selection();
+    return {};
 }
 } // namespace lemo

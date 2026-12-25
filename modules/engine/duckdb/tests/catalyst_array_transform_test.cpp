@@ -1,9 +1,12 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -121,6 +124,35 @@ void run() {
     auto description = resolve(planning_node<ArrayTransform>(values, lambda(variable("i"), {"x", "i"})), attrs);
     auto spark_index = spark_compiler.compile(description);
     equal(execute(recovered, *spark_index, input)[0], expected_indexes, "source index remains zero based under SPARK native dialect");
+    // Same logical index and same raw BIGINT slot, two different physical
+    // adapters. Real list lambdas must still agree on zero-based positions.
+    const auto predicate = planning_node<IsNotNull>(planning_node<GetArrayItem>(values, variable("i"), false));
+    const auto filter = resolve(planning_node<ArrayFilter>(values, lambda(predicate, {"x", "i"})), attrs);
+    const auto words = planning_node<Literal>(d::Value::LIST(d::LogicalType::VARCHAR,
+        {d::Value(d::LogicalType::VARCHAR), d::Value("a"), d::Value("b")}));
+    const auto join = planning_node<ArrayJoin>(words, planning_node<Literal>(d::Value("|")));
+    const auto verify = [&](d::Connection &session, lemo::CatalystExpressionCompiler &local,
+                            lemo::NativeScalarKernel kernel, int32_t expected) {
+        auto bound = lemo::bind_native_lambda_index(session);
+        check(bound.selection.logical_name == "LAMBDA_INDEX" && bound.selection.native_name == "CAST" &&
+            bound.selection.kernel == kernel, "lambda recipe records the selected adapter");
+        d::DataChunk raw;
+        raw.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
+        raw.SetChildCardinality(1);
+        raw.data[0].SetValue(0, d::Value::BIGINT(1));
+        equal(execute(session, *bound.expression, raw)[0], d::Value::INTEGER(expected), "physical index adaptation");
+        auto filtered = execute(session, *local.compile(filter), input);
+        equal(filtered[0], list({d::Value(1), d::Value(3)}), "indexed filter skips the middle NULL");
+        check(filtered[1].IsNull(), "indexed filter preserves NULL list");
+        equal(filtered[2], list({}), "indexed filter preserves empty list");
+        equal(execute(session, *local.compile(join), input)[0], d::Value("a|b"), "no delimiter before first retained value");
+    };
+    verify(connection, compiler, lemo::NativeScalarKernel::LambdaIndexSubtractOne, 0);
+    verify(recovered, spark_compiler, lemo::NativeScalarKernel::LambdaIndexDirect, 1);
+    const auto spark_snapshot = lemo::snapshot_native_expression(recovered, *spark_index);
+    rejects([&] { lemo::restore_native_expression(connection, spark_snapshot); }, "native semantic expression dialect mismatch");
+    equal(execute(recovered, *lemo::restore_native_expression(recovered, spark_snapshot), input)[0],
+        expected_indexes, "restored SPARK lambda uses the original adapter");
     rejects([&] { lemo::restore_native_expression(recovered, snapshot); },"native semantic expression dialect mismatch");
     auto dangling = planning_node<NamedLambdaVariable>("dangling", d::LogicalType::INTEGER, true);
     rejects([&] { compiler.compile(dangling); },"lambda variable outside lexical scope");
@@ -143,6 +175,9 @@ void run() {
     for (auto &column : input.data) column.Slice(selection, 4);
     input.SetChildCardinality(4);
     auto selected_indexes = execute(connection, *indexed, input);
+    auto spark_indexes = execute(recovered, *spark_index, input);
+    for (size_t i = 0; i < selected_indexes.size(); ++i)
+        equal(spark_indexes[i], selected_indexes[i], "dialects agree after selection and across vector boundaries");
     equal(selected_indexes[0], list({}), "selected empty list");
     check(selected_indexes[3].IsNull(), "selected NULL list");
     const auto &children = d::ListValue::GetChildren(selected_indexes[1]);

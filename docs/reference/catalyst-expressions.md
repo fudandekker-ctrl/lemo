@@ -550,13 +550,15 @@ PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qual
 
 [CatalystExpressionCompiler](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)为每次 compile 建立独立词法帧，在 BindReferences 冻结查询输入后，使用完整 ExprId 区分局部参数和外层变量。ArrayTransform 编译 argument 及 functionsForEval 归一化后的 body；局部元素槽位由原生参数数决定，捕获的输入列/外层参数按身份去重，逐层追加为 DuckDB 函数 children。没有通过名字重新解析，也没有规划器中的逐元素循环。GetArrayItem 在 lambda 内使用当前原生槽位布局，包括引擎 BIGINT index 和捕获；不误用根输入 Schema。
 
-独立 [lambda.cpp](../../modules/engine/duckdb/src/lambda.cpp)构造真实 BoundLambdaExpression，由原生 list_transform 的 bind callback 创建 bind data；再按固定 ExpressionBinder 的方式追加 captures。单参数布局为 element/captures，双参数为 BIGINT index/element/captures；当前私有帧将完整ExprId映射到owned native parameter expression，Array保留上述物理布局，Map两变量可映射同一entry投影；绑定前核对 body 引用范围和类型，已绑定的内层 lambda 保留自己的作用域。计算、NULL/空列表、选择向量、结果内存均由引擎负责。Spark 的 INTEGER 零基索引在默认引擎模式下构造原生减一和 CAST，在 SPARK 模式下只 CAST；捕获外层 index 时捕获适配后的 INTEGER 表达式，不重复减一。
+独立 [lambda.cpp](../../modules/engine/duckdb/src/lambda.cpp)构造真实 BoundLambdaExpression，由原生 list_transform 的 bind callback 创建 bind data；再按固定 ExpressionBinder 的方式追加 captures。单参数布局为 element/captures，双参数为 BIGINT index/element/captures；当前私有帧将完整ExprId映射到owned native parameter expression，Array保留上述物理布局，Map两变量可映射同一entry投影；绑定前核对 body 引用范围和类型，已绑定的内层 lambda 保留自己的作用域。计算、NULL/空列表、选择向量、结果内存均由引擎负责。捕获外层 index 时捕获适配后的 INTEGER 表达式，不重复减一。
+
+带索引的 ArrayTransform、ArrayFilter 和 ArrayJoin 内部用于分隔符的索引共用[标量实现选择](planning-kernel.md#查询语义环境的固定与执行交接)。DuckDB 2.0.0 的 `extension/core_functions/lambda_functions.cpp` 在 LambdaExecuteInfo 中按连接设置确定 index_offset。默认模式从 1 开始，适配器先减一再转 INTEGER。SPARK 模式从 0 开始，只需转 INTEGER。引擎适配层一次返回实际构造的表达式和适配方式。普通单参数 Lambda 不生成索引。
 
 实际核读 Spark 固定 higherOrderFunctions.scala 的 ArrayTransform、HigherOrderFunctionsSuite 对应测试；DuckDB 固定 v2.0.0 的 list_transform.cpp、lambda_functions.cpp、bind_lambda.cpp、bind_function_expression.cpp 的 capture 交接，以及 lambda_scope.test、transform_with_index.test。语言/执行差异是把 Spark 的 eval/value cell 改为完整原生表达式；未移植 Spark 计算循环，也不增加普通算子物化或 Gather。原生其他高阶函数不在本次支持范围。
 
 内部 NativeExpressionSnapshot v3 在恢复原生表达式前核对版本、构建及版本化语义环境，再验收类型/属性与完整载荷；旧 v1/v2 和环境不符均拒绝。callable 相等包含环境载荷。设置集、连接固定、Task 交接与剩余范围统一见[查询语义环境](planning-kernel.md#查询语义环境的固定与执行交接)，不由局部 lambda 恢复推导完整 BindingEnvironment/UDF/扩展部署能力。
 
-[native_lambda](../../modules/engine/duckdb/tests/native_lambda_test.cpp)只链接语义库，验证原生元素/外部捕获、NULL/空列表、嵌套作用域、两种 dialect 的索引、独立实例恢复及错布局/类型/版本/环境拒绝。[catalyst_array_transform](../../modules/engine/duckdb/tests/catalyst_array_transform_test.cpp)组合真实 ResolveLambdaVariables/RuleExecutor、BindReferences、编译器和原生 ExpressionExecutor，覆盖局部遮蔽、隐藏 lambda、逐层输入捕获、外层 index 捕获、重复捕获、lambda 内数组索引、完整 UUID 的游离变量拒绝、原生产实例销毁后的恢复、固定 ARRAY/字符串、5,000 元素跨批次及重复选择向量。它们证明局部表达式组合，不代表完整 Analyzer、PG SQL、分布式 Task 或整套高阶函数已完成。
+[native_lambda](../../modules/engine/duckdb/tests/native_lambda_test.cpp)只链接语义库，验证原生元素/外部捕获、NULL/空列表、嵌套作用域、两种 dialect 的索引、独立实例恢复及错布局/类型/版本/环境拒绝。[catalyst_array_transform](../../modules/engine/duckdb/tests/catalyst_array_transform_test.cpp)组合真实 ResolveLambdaVariables/RuleExecutor、BindReferences、编译器和原生 ExpressionExecutor，覆盖局部遮蔽、隐藏 lambda、逐层输入捕获、外层 index 捕获、重复捕获、lambda 内数组索引、完整 UUID 的游离变量拒绝、原生产实例销毁后的恢复、固定 ARRAY/字符串、5,000 元素跨批次及重复选择向量。该入口还对照两种方言的实现标识、原始槽值、带索引过滤、首项分隔符及恢复。引擎层的 `engine_contract` 验证非零槽号和连接设置重置。它们证明局部表达式组合，不代表完整 Analyzer、PG SQL、分布式 Task 或整套高阶函数已完成。
 
 
 <a id="union-schema-annotations"></a>

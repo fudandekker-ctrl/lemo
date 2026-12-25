@@ -1,3 +1,4 @@
+#include <cmath>
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
@@ -549,6 +550,44 @@ void run() {
     auto extracted=c::PhysicalAggregation::unapply(rewritten);
     check(!extracted->aggregate_expressions.empty(),"native aggregate descriptions feed permanent physical extractor");
 }
+}
+
+TEST(CatalystNativeAggregate, UndefinedStatisticsKeepTheirPolicyAcrossRestore) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        d::DuckDB db(nullptr);
+        d::Connection baseline(db), spark(db);
+        query(spark, "SET SESSION dialect_compatibility_mode='SPARK'");
+        auto x = attr("x", d::LogicalType::DOUBLE), y = attr("y", d::LogicalType::DOUBLE);
+        for (auto *session : {&baseline, &spark}) {
+            const auto verify = [&](Fn nullable, Fn native, const char *null_name, const char *nan_name) {
+                SCOPED_TRACE(nan_name);
+                EXPECT_EQ(nullable->definition()->name(), null_name);
+                EXPECT_EQ(native->definition()->name(), nan_name);
+                EXPECT_FALSE(nullable->fast_equals(*native));
+                const auto input = "SELECT 1::DOUBLE AS x, 2::DOUBLE AS y";
+                EXPECT_TRUE(execute(*session, nullable, input).IsNull());
+                auto value = execute(*session, native, input);
+                ASSERT_FALSE(value.IsNull());
+                EXPECT_TRUE(std::isnan(value.GetValue<double>()));
+                EXPECT_THROW(lemo::restore_native_aggregate_function(session == &spark ? baseline : spark, *native),
+                    std::invalid_argument);
+            };
+            verify(lemo::bind_native_corr(*session, x, y, true), lemo::bind_native_corr(*session, x, y, false),
+                "corr_null", "corr");
+            verify(lemo::bind_native_covar_samp(*session, x, y, true), lemo::bind_native_covar_samp(*session, x, y, false),
+                "covar_samp", "covar_samp_nan");
+            verify(lemo::bind_native_var_samp(*session, x, true), lemo::bind_native_var_samp(*session, x, false),
+                "var_samp", "var_samp_nan");
+            verify(lemo::bind_native_stddev_samp(*session, x, true), lemo::bind_native_stddev_samp(*session, x, false),
+                "stddev_samp", "stddev_samp_nan");
+            verify(lemo::bind_native_skewness(*session, x, true), lemo::bind_native_skewness(*session, x, false),
+                "skewness_pop", "skewness_pop_nan");
+            verify(lemo::bind_native_kurtosis(*session, x, true), lemo::bind_native_kurtosis(*session, x, false),
+                "kurtosis_pop", "kurtosis_pop_nan");
+        }
+    });
+    host.close();
 }
 
 TEST(CatalystNativeAggregate, Run) {

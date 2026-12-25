@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/hugeint.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
@@ -978,33 +979,66 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
             name == "min" || name == "max" || native_bitwise_aggregate(name) ?
             ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
 }
+namespace {
+// Catalyst consumes the policy literal before binding. The aggregate
+// definition still owns the exact native name, bind data and state identity.
+enum class Statistic { Skewness, CovarSamp, Corr, VarSamp, StddevSamp, Kurtosis };
+constexpr udf::LogicalUdf<Statistic> stats_logical[] = {
+    {Statistic::Skewness, "SKEWNESS", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::CovarSamp, "COVAR_SAMP", 2, 2, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::Corr, "CORR", 2, 2, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::VarSamp, "VAR_SAMP", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::StddevSamp, "STDDEV_SAMP", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::Kurtosis, "KURTOSIS", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+};
+constexpr udf::PhysicalUdf<Statistic, const char *> stats_physical[] = {
+    {Statistic::Skewness, "skewness_pop", {udf::Domain::NullOnUndefined}},
+    {Statistic::Skewness, "skewness_pop_nan", {udf::Domain::NativeOnUndefined}},
+    {Statistic::CovarSamp, "covar_samp", {udf::Domain::NullOnUndefined}},
+    {Statistic::CovarSamp, "covar_samp_nan", {udf::Domain::NativeOnUndefined}},
+    {Statistic::Corr, "corr_null", {udf::Domain::NullOnUndefined}},
+    {Statistic::Corr, "corr", {udf::Domain::NativeOnUndefined}},
+    {Statistic::VarSamp, "var_samp", {udf::Domain::NullOnUndefined}},
+    {Statistic::VarSamp, "var_samp_nan", {udf::Domain::NativeOnUndefined}},
+    {Statistic::StddevSamp, "stddev_samp", {udf::Domain::NullOnUndefined}},
+    {Statistic::StddevSamp, "stddev_samp_nan", {udf::Domain::NativeOnUndefined}},
+    {Statistic::Kurtosis, "kurtosis_pop", {udf::Domain::NullOnUndefined}},
+    {Statistic::Kurtosis, "kurtosis_pop_nan", {udf::Domain::NativeOnUndefined}},
+};
+static_assert(udf::complete(stats_logical, stats_physical));
+const char *statistic_provider(duckdb::Connection &connection, Statistic kind, size_t arity, bool null_on_undefined) {
+    const auto domain = null_on_undefined ? udf::Domain::NullOnUndefined : udf::Domain::NativeOnUndefined;
+    return udf::select(udf::lookup(stats_logical, kind), arity,
+        {binding_detail::udf_dialect(connection), domain}, stats_physical);
+}
+} // namespace
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     // Spark Skewness is the uncorrected population third moment. Capture the
     // bound zero-variance policy in the actual native function/state identity.
     return bind_function(connection, {std::move(child)},
-        null_on_divide_by_zero ? "skewness_pop" : "skewness_pop_nan", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::Skewness, 1, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_covar_samp(duckdb::Connection &connection, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right, bool null_on_divide_by_zero) {
     return bind_function(connection, {std::move(left), std::move(right)},
-        null_on_divide_by_zero ? "covar_samp" : "covar_samp_nan", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::CovarSamp, 2, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &connection, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right, bool null_on_divide_by_zero) {
     return bind_function(connection, {std::move(left), std::move(right)},
-        null_on_divide_by_zero ? "corr_null" : "corr", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::Corr, 2, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_var_samp(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     return bind_function(connection, {std::move(child)},
-        null_on_divide_by_zero ? "var_samp" : "var_samp_nan", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::VarSamp, 1, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_stddev_samp(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     return bind_function(connection, {std::move(child)},
-        null_on_divide_by_zero ? "stddev_samp" : "stddev_samp_nan", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::StddevSamp, 1, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     // Fixed Spark Kurtosis evaluates n*M4/(M2*M2)-3: use the native
     // population kernel, not DuckDB's bias-corrected sample kurtosis.
     return bind_function(connection, {std::move(child)},
-        null_on_divide_by_zero ? "kurtosis_pop" : "kurtosis_pop_nan", ResultPolicy::BoundType);
+        statistic_provider(connection, Statistic::Kurtosis, 1, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);

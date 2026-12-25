@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -12,10 +13,19 @@
 namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
-const char *name(c::CaseConversionKind kind){return kind==c::CaseConversionKind::Upper?"upper":"lower";}
+constexpr udf::LogicalUdf<c::CaseConversionKind> case_conversion_logical[] = {
+    {c::CaseConversionKind::Upper, "UPPER", 1, 1},
+    {c::CaseConversionKind::Lower, "LOWER", 1, 1},
+};
+constexpr udf::PhysicalUdf<c::CaseConversionKind, const char *> case_conversion_physical[] = {
+    {c::CaseConversionKind::Upper, "upper"},
+    {c::CaseConversionKind::Lower, "lower"},
+};
+static_assert(udf::complete(case_conversion_logical, case_conversion_physical));
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::CaseConversionKind kind,const c::AnnotatedType &argument){
     d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
-    return bind_native_scalar(connection,"main",name(kind),std::move(arguments));
+    return bind_native_scalar(connection,"main",udf::select(udf::lookup(case_conversion_logical, kind), 1,
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, case_conversion_physical),std::move(arguments));
 }
 bool builtin(const d::Expression &expression,c::CaseConversionKind kind,const c::AnnotatedType &argument){
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(&expression);
@@ -36,10 +46,15 @@ class Definition final:public c::NativeCaseConversionDefinition{
         auto value_3 = c::qualify_native(std::move(snapshot));
         auto value_4 = fixed;
         auto value_5 = null_intolerant;
-        auto value_6 = std::string(name(kind));
+        auto value_6 = std::string(udf::select(udf::lookup(case_conversion_logical, kind), 1,
+            {binding_detail::udf_dialect(value_3.get().dialect_compatibility_mode)}, case_conversion_physical));
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+            case_conversion_logical, case_conversion_physical);
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeCaseConversionDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeCaseConversionDefinition::Trace(v); fields_.Trace(v); }
     c::CaseConversionKind kind()const override{return stored_kind();}
@@ -101,5 +116,9 @@ bool can_collapse_native_case_conversion(const c::CaseConversionExpression &oute
     if(literal->value().IsNull())return true;
     const auto stats=d::BaseStatistics::FromConstant(literal->value());
     return !d::StringStats::CanContainUnicode(stats);
+}
+std::optional<NativeScalarSelection> binding_detail::case_conversion_selection(const c::NativeScalarFunction &function) {
+    if (const auto *node = dynamic_cast<const Definition *>(&function)) return node->selection();
+    return {};
 }
 } // namespace lemo

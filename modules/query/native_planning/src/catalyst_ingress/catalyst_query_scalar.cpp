@@ -1148,7 +1148,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 "Catalyst ingress MAKE_DATE requires plain BIGINT operands");
             children.push_back(child);
         }
-        auto definition = bind_native_scalar_function(connection_, "main", "make_date", {integer, integer, integer});
+        auto definition = bind_native_query_builtin(connection_, "MAKE_DATE", {integer, integer, integer});
         require(is_native_make_date_function(*definition), "Catalyst ingress MAKE_DATE requires the native signature");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
     }
@@ -1180,7 +1180,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         auto child = scalar(value->children.front(), visible);
         require(child->data_type().EqualsIncludingCollation(source) && !child->type_annotations(),
             "Catalyst ingress UTF-8 conversion input type does not match");
-        auto definition = bind_native_scalar_function(connection_, "main", encode ? "encode" : "decode",
+        auto definition = bind_native_query_builtin(connection_, encode ? "ENCODE_UTF8" : "DECODE_UTF8",
             {c::AnnotatedType(source)});
         require(encode ? is_native_utf8_encoding_function(*definition) : is_native_utf8_decoding_function(*definition),
             "Catalyst ingress UTF-8 conversion requires its native signature");
@@ -1193,7 +1193,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(!child->type_annotations() && (type.EqualsIncludingCollation(d::LogicalType::VARCHAR) ||
             type.EqualsIncludingCollation(d::LogicalType::BLOB) || type.EqualsIncludingCollation(d::LogicalType::BIGINT)),
             "Catalyst ingress HEX requires plain VARCHAR, BLOB or BIGINT");
-        auto definition = bind_native_scalar_function(connection_, "main", "hex", {c::AnnotatedType(type)});
+        auto definition = bind_native_query_builtin(connection_, "HEX", {c::AnnotatedType(type)});
         require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
     }
@@ -1202,7 +1202,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         auto child = scalar(value->children[0], visible);
         require(child->data_type() == d::LogicalType::BIGINT && !child->type_annotations(),
             "Catalyst ingress BIN requires plain BIGINT");
-        auto definition = bind_native_scalar_function(connection_, "main", "bin", {c::AnnotatedType(d::LogicalType::BIGINT)});
+        auto definition = bind_native_query_builtin(connection_, "BIN", {c::AnnotatedType(d::LogicalType::BIGINT)});
         require(is_native_bin_function(*definition), "Catalyst ingress BIN requires the native BIN signature");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
     }
@@ -1230,7 +1230,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
             "Catalyst ingress numeric text validation requires plain VARCHAR");
         const c::AnnotatedType text(d::LogicalType::VARCHAR);
-        auto definition = bind_native_scalar_function(connection_, "main", "regexp_full_match", {text, text});
+        auto definition = bind_native_query_builtin(connection_, "REGEXP_FULL_MATCH", {text, text});
         require(is_native_full_match_function(*definition), "Catalyst ingress requires native text validation");
         consume_entries(1);
         auto pattern = c::NodeFactory<c::Literal>::make(access, d::Value(numeric_text_pattern));
@@ -1242,8 +1242,8 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
             "Catalyst ingress UNHEX requires plain VARCHAR");
         const c::AnnotatedType text(d::LogicalType::VARCHAR);
-        auto validator = bind_native_scalar_function(connection_, "main", "regexp_full_match", {text, text});
-        auto decoder = bind_native_scalar_function(connection_, "main", "unhex", {text});
+        auto validator = bind_native_query_builtin(connection_, "REGEXP_FULL_MATCH", {text, text});
+        auto decoder = bind_native_query_builtin(connection_, "UNHEX", {text});
         require(is_native_full_match_function(*validator) && is_native_unhex_function(*decoder),
             "Catalyst ingress UNHEX requires native validation and decoding signatures");
         // Guard decoding so malformed hex yields NULL without masking input errors.

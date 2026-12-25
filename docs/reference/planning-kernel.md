@@ -24,15 +24,30 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 [查询描述](protocols/bound-plan.md#查询编码)携带 Spark 兼容标记时，分析和执行在各自新连接上设置 DuckDB 的 SESSION `dialect_compatibility_mode=SPARK`。未标记时保留原生配置。这里只选择固定 DuckDB 已有的兼容行为，未开放任意 SET 透传，未承诺 Spark 全部函数或错误语义。
 
-[标量绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)在优化前按逻辑操作、输入类型和查询连接解析。固定模板（如 LIKE、SUBSTRING、INSTR）和数值绑定共用 ScalarRecipe。普通调用保留原生查找与快照恢复，不能仅凭同名取得专用模板资格。计划保存实现标识、实际输入与输出类型、原生快照及必要的语义参数，不保存注册表偏移或进程内回调。恢复时复核环境、定义与计算内核，不向 Worker 下发新的选择规则。
+[标量绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)在优化前根据逻辑操作、输入和查询连接选择实现。[定义模板](../../modules/query/native_planning/include/lemo/native_planning/udf_selection.hpp)供不同函数族复用。新增内置函数时按下表填写，在所属模块保留类型、NULL、异常、求值和恢复检查。
+
+| 定义 | 需要声明或验证的内容 |
+|---|---|
+| `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
+| `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `Shared` 只表示两个现有模式共用候选。差异行为分别声明互斥的条件。 |
+| `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、两种模式和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
+| 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
+
+例如，`LENGTH` 对 BLOB 绑定 `octet_length`，普通文本绑定 `length`。两条候选都可供默认和 Spark 模式使用。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 
 [数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仍要求严格除零。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
 
 规划阶段可用 `native_scalar_selection`（`scalar_selection.hpp`）读取逻辑名、原生入口和实现类别。它只用于观察，不能取代完整定义做缓存键或执行资格证明。ROUND、TRUNC 区分运行时精度和已冻结精度，精度表达式和值仍由原专用定义持有。未识别的普通函数没有专用选择结果。
 
+局部参数也可使用同一选择器。带索引的 [Lambda](catalyst-expressions.md#arraytransform-的局部原生编译与恢复) 通过 `bind_native_lambda_index` 同时取得原生表达式和 `NativeScalarSelection`。逻辑名为 `LAMBDA_INDEX`，两个实现的最后一步都是 CAST。对同一个原始 BIGINT 值 1，默认模式的 `LambdaIndexSubtractOne` 输出 0，Spark 模式的 `LambdaIndexDirect` 输出 1。真实列表的首元素在两种模式下都映射为 0。这个局部参数不开放按 SQL 名字查找，完整表达式负责保存和恢复。
+
 - 原生 `BindBinaryFloatingPoint` 对浮点除法和浮点取余优先应用 IEEE 行为。关闭 IEEE 时按除零配置报错或返回 NULL。
 - `BindDivisionByZero` 对整数取余和整除按除零配置绑定。`DecimalModuloResolveTypes` 将 DECIMAL 放宽到 DOUBLE 时仍沿用原重载的除零策略。只能根据原始重载识别实现，恢复时在同一进程内单独核对原生计算和选择回调，计算内核不一致时拒绝。
 - 对照 DuckDB 的 `src/function/function_binder.cpp`、`src/function/scalar/operator/arithmetic.cpp` 和 `test/sql/function/operator/test_division_by_zero.test`。项目验证入口为 `spark_command_exec`、`catalyst_query_ingress`、`catalyst_query_type_coercion`、`catalyst_division_type_coercion` 和 `catalyst_integral_division_type_coercion`。
+
+[统计聚合](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)在解析语义参数后，为 CORR、COVAR_SAMP、VAR_SAMP、STDDEV_SAMP、SKEWNESS、KURTOSIS 选择未定义结果返回 NULL 或按原生行为计算的入口。绑定定义保留实际函数名、状态类型和合并资格。单行输入的 NULL 与 NaN 由 `catalyst_native_aggregate` 验证。该选择不授予新的部分聚合或跨 Task 合并能力。
+
+DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/function/scalar/string/length.cpp` 和 `extension/core_functions/aggregate/algebraic/` 提供原生计算。对照上游 `encode.test`、`test_length.test`、`test_corr.test`、`test_stddev.test` 的输入与错误边界。Lemo 负责登记已支持的语义入口和复核冻结定义。Join 与 Shuffle 仍按比较域和现有 Hash 合同准入，对照 `src/execution/join_hashtable.cpp` 的首列 Hash 和后续列 CombineHash。`spark_native_join` 和 `native_hash_rdd_execution` 分别覆盖两种模式下的字符串等值匹配和原始键路由限制。
 
 [原生 Hash Exchange](../../modules/query/spark_task/src/native_rdd.cpp)对直接 VARCHAR 键额外使用查询编译连接核实 DuckDB 分组键。若默认 collation 会改写直接引用，拒绝按原始字节路由。已准备的 VARCHAR 键必须从实际输入沿 Project、聚合阶段等追溯到可恢复的原生分组调用，避免再次应用 collation。Hash 聚合的资格和计划相等性包含完整绑定环境，合并能力、状态布局和代表值仍按各自合同校验。
 

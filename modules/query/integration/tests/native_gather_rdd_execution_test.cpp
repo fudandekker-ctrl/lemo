@@ -267,15 +267,20 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
             make<c::HashPartitioning>(c::LogicalPlan::Expressions{plain}, int32_t(buckets)),
             e::SparkPlan::Attributes{plain}, collated_schema);
         direct->validate_comparison_domain(*connection, {});
-        d::Connection nocase(runtime->database());
-        check(!nocase.Query("SET SESSION default_collation='nocase'")->HasError(), "default collation fixture");
-        rejected_collation = false;
-        try {
-            direct->validate_comparison_domain(nocase, {});
-        } catch (const std::invalid_argument &error) {
-            rejected_collation = std::string(error.what()).find("prepared binary key") != std::string::npos;
+        for (const auto *mode : {"NONE", "SPARK"}) {
+            d::Connection session(runtime->database());
+            check(!session.Query(std::string("SET SESSION dialect_compatibility_mode='") + mode + "'")->HasError(),
+                "Hash key dialect fixture");
+            direct->validate_comparison_domain(session, {});
+            check(!session.Query("SET SESSION default_collation='nocase'")->HasError(), "default collation fixture");
+            rejected_collation = false;
+            try {
+                direct->validate_comparison_domain(session, {});
+            } catch (const std::invalid_argument &error) {
+                rejected_collation = std::string(error.what()).find("prepared binary key") != std::string::npos;
+            }
+            check(rejected_collation, "default collation must not route raw case-sensitive keys");
         }
-        check(rejected_collation, "default collation must not route raw case-sensitive keys");
         direct->validate_comparison_domain(*connection, {});
         std::vector<uint32_t> expected_ordinals;
         std::vector<c::ExprId> expected_expr_ids;

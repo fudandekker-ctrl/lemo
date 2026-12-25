@@ -19,15 +19,25 @@ namespace d = duckdb;
 int32_t native_expression_dialect(d::Connection &connection) {
     return static_cast<int32_t>(d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context));
 }
-d::unique_ptr<d::Expression> bind_native_zero_based_lambda_index(d::Connection &connection, d::idx_t ordinal) {
+NativeLambdaIndex resolve_native_zero_based_lambda_index(d::Connection &connection, d::idx_t ordinal) {
     d::unique_ptr<d::Expression> index = d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BIGINT, ordinal);
-    if (d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context) != d::DialectCompatibilityMode::SPARK) {
+    // DuckDB LambdaExecuteInfo supplies BIGINT child_idx + index_offset.
+    // An unknown offset cannot safely be treated as one-based.
+    switch (d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context)) {
+    case d::DialectCompatibilityMode::SPARK:
+        return {bind_native_cast(connection, std::move(index), d::LogicalType::INTEGER), LambdaIndexAdapter::Direct};
+    case d::DialectCompatibilityMode::NONE: {
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(std::move(index));
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
         index = bind_native_scalar(connection, "main", "-", std::move(arguments), true);
+        return {bind_native_cast(connection, std::move(index), d::LogicalType::INTEGER), LambdaIndexAdapter::SubtractOne};
     }
-    return bind_native_cast(connection, std::move(index), d::LogicalType::INTEGER);
+    }
+    throw std::invalid_argument("unsupported native lambda index base");
+}
+d::unique_ptr<d::Expression> bind_native_zero_based_lambda_index(d::Connection &connection, d::idx_t ordinal) {
+    return resolve_native_zero_based_lambda_index(connection, ordinal).expression;
 }
 namespace {
 d::LogicalType unnamed_fold_type(const d::LogicalType &type) {

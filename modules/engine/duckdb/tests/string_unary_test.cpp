@@ -1,5 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
@@ -48,8 +50,17 @@ Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
+    explicit Fixture(const char *mode = nullptr) : lease(configure(database, mode)) {}
+    static lemo::NativePlanningConnection configure(d::DuckDB &database, const char *mode) {
+        auto connection = std::make_unique<d::Connection>(database);
+        if (mode) {
+            auto result = connection->Query(std::string("SET SESSION dialect_compatibility_mode='") + mode + "'");
+            if (result->HasError()) result->ThrowError();
+        }
+        return lemo::NativePlanningConnection::create(std::move(connection));
+    }
     d::DuckDB database{nullptr};
-    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    lemo::NativePlanningConnection lease;
     d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
@@ -276,6 +287,54 @@ TEST(CatalystStringUnary, Matrix) {
     host.invoke([](Access &) {
         Fixture f;
         matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, LocalCompositionsPreserveSemanticArguments) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        for (const auto *mode : {"NONE", "SPARK"}) {
+            Fixture f(mode);
+            const auto bytes = literal(d::Value::BLOB_RAW(std::string(60, '\0')));
+            for (bool chunk : {false, true}) {
+                const auto encoded = planning_node<c::Base64Encode>(bytes, chunk);
+                auto expected = std::string(80, 'A');
+                if (chunk) expected.insert(76, "\r\n");
+                EXPECT_EQ(f.compiler.evaluate_constant(encoded).ToString(), expected);
+            }
+            const auto fields = literal(d::Value("ab,c,ab"));
+            const auto position = [&](const char *word) {
+                return f.compiler.evaluate_constant(planning_node<c::FindInSet>(literal(d::Value(word)), fields));
+            };
+            EXPECT_EQ(position("ab"), d::Value::INTEGER(1));
+            EXPECT_EQ(position("a"), d::Value::INTEGER(0));
+            const auto last = planning_node<c::LastDay>(literal(d::Value::DATE(2024, 2, 1)));
+            EXPECT_EQ(f.compiler.evaluate_constant(last), d::Value::DATE(2024, 2, 29));
+        }
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, LengthSelectsByInputInBothDialects) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        for (const auto *mode : {"NONE", "SPARK"}) {
+            Fixture f(mode);
+            for (const auto &value : {d::Value("花"), d::Value::BLOB_RAW(std::string_view("abc"))}) {
+                const auto length = planning_cast<const c::Length>(bind_expression(f, Kind::Length, literal(value)));
+                const auto bytes = planning_cast<const c::OctetLength>(bind_expression(f, Kind::OctetLength, literal(value)));
+                const auto chars_choice = lemo::native_scalar_selection(*length->function());
+                const auto bytes_choice = lemo::native_scalar_selection(*bytes->function());
+                ASSERT_TRUE(chars_choice && bytes_choice);
+                EXPECT_EQ(chars_choice->logical_name, "LENGTH");
+                EXPECT_EQ(bytes_choice->logical_name, "OCTET_LENGTH");
+                EXPECT_EQ(chars_choice->native_name, std::string("main.") + sql_function(Kind::Length, value.type()));
+                EXPECT_EQ(bytes_choice->native_name, std::string("main.") + sql_function(Kind::OctetLength, value.type()));
+                EXPECT_EQ(f.compiler.evaluate_constant(length), d::Value::BIGINT(value.type() == d::LogicalType::VARCHAR ? 1 : 3));
+                EXPECT_EQ(f.compiler.evaluate_constant(bytes), d::Value::BIGINT(3));
+            }
+        }
     });
     host.close();
 }

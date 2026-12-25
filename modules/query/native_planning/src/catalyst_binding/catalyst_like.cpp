@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -100,6 +101,20 @@ Native builtin(d::Connection &connection, const char *name, Arguments arguments)
     });
     return result;
 }
+enum class PatternOp { Like, NotLike };
+struct PatternProvider {
+    const char *name;
+    decltype(&d::LikeEscapeFun::GetFunction) prototype;
+};
+constexpr udf::LogicalUdf<PatternOp> pattern_ops[] = {
+    {PatternOp::Like, "LIKE", 3, 3},
+    {PatternOp::NotLike, "NOT LIKE", 3, 3},
+};
+constexpr udf::PhysicalUdf<PatternOp, PatternProvider> pattern_providers[] = {
+    {PatternOp::Like, {"like_escape", d::LikeEscapeFun::GetFunction}},
+    {PatternOp::NotLike, {"not_like_escape", d::NotLikeEscapeFun::GetFunction}},
+};
+static_assert(udf::complete(pattern_ops, pattern_providers));
 Native like_call(d::Connection &connection, Native input, Native pattern, char16_t escape, bool negated = false) {
     if (escape > 0x7f) throw std::invalid_argument("Like native escape qualification currently requires ASCII");
     Arguments arguments;
@@ -108,8 +123,10 @@ Native like_call(d::Connection &connection, Native input, Native pattern, char16
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(std::string(1, static_cast<char>(escape)))));
     // Pin this kernel before executing a catalog bind callback. Its native
     // value/error semantics are intentionally DuckDB's, not Java regex eval.
-    const auto expected = negated ? d::NotLikeEscapeFun::GetFunction() : d::LikeEscapeFun::GetFunction();
-    auto result = builtin(connection, negated ? "not_like_escape" : "like_escape", std::move(arguments));
+    const auto &op = udf::lookup(pattern_ops, negated ? PatternOp::NotLike : PatternOp::Like);
+    const auto &provider = udf::select(op, arguments.size(), {binding_detail::udf_dialect(connection)}, pattern_providers);
+    const auto expected = provider.prototype();
+    auto result = builtin(connection, provider.name, std::move(arguments));
     const auto *function = dynamic_cast<const d::BoundFunctionExpression *>(result.get());
     if (!function || function->GetChildren().size() != 3 ||
         !result->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN) ||

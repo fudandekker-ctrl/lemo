@@ -595,6 +595,29 @@ TEST_F(EngineContract, ComparatorSortPreservesStableValuesAndRejectsNullComparat
     ASSERT_EQ(values.size(),3u);
     for(unsigned i=0;i<3;++i) EXPECT_EQ(values[i].GetValue<int32_t>(),int(3-i));
 }
+TEST_F(EngineContract, LambdaIndexSelectsTheAdapterForTheCurrentSessionAndOrdinal) {
+    d::DataChunk input;
+    input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT, d::LogicalType::BIGINT});
+    input.SetChildCardinality(1);
+    input.data[0].SetValue(0, d::Value::BIGINT(99));
+    input.data[1].SetValue(0, d::Value::BIGINT(1));
+    const auto verify = [&](LambdaIndexAdapter adapter, int32_t expected) {
+        auto bound = resolve_native_zero_based_lambda_index(connection, 1);
+        ASSERT_EQ(bound.adapter, adapter);
+        ASSERT_EQ(bound.expression->GetReturnType(), d::LogicalType::INTEGER);
+        d::Vector result(d::LogicalType::INTEGER);
+        connection.context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*connection.context, *bound.expression);
+            executor.ExecuteExpression(input, result);
+        });
+        EXPECT_EQ(result.GetValue(0).GetValue<int32_t>(), expected);
+    };
+    verify(LambdaIndexAdapter::SubtractOne, 0);
+    sql("SET SESSION dialect_compatibility_mode='SPARK'");
+    verify(LambdaIndexAdapter::Direct, 1);
+    sql("RESET dialect_compatibility_mode");
+    verify(LambdaIndexAdapter::SubtractOne, 0);
+}
 TEST_F(EngineContract, LambdaCapturesAndIndexesUseDeclaredSlots) {
     d::vector<Expr> captures;
     captures.push_back(value(d::Value::INTEGER(10)));

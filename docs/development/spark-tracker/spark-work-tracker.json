@@ -1677,8 +1677,8 @@
       "next": "扩展前按函数核对目标引擎的类型、精度与错误行为。",
       "acceptance": "ROUND、TRUNC 区分运行参数与影响类型的常量精度，改变语义参数后原绑定失效，错误与 NULL 行为可对照。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。 新增统一选择与诊断尚未发布。",
-      "note": "ROUND、TRUNC 沿用绑定参数与精度检查，规划时可区分运行时精度和冻结精度。",
+      "delivery": "基础实现（1d73c8b59）和标量实现选择与诊断（f5b4218f2）已进入 main，后续候选按函数验收。",
+      "note": "逻辑定义声明参数数量和输入类别，专用定义继续持有真实类型与绑定参数。ROUND、TRUNC 区分运行时精度和冻结精度。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1710,8 +1710,8 @@
       "next": "核对后续候选的原生定义、绑定参数、异机恢复与目标方言实测。",
       "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。 新增统一选择与诊断尚未发布。",
-      "note": "固定模板和数值重载共用选择入口。% 和 mod 共享逻辑身份，除法、整除和取余通过 DuckDB 按实际重载及配置选择回调。未开放通用 UDF 部署。",
+      "delivery": "基础实现（1d73c8b59）和标量实现选择与诊断（f5b4218f2）已进入 main，后续候选按函数验收。",
+      "note": "工作区已分离逻辑定义与物理候选。固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1744,7 +1744,7 @@
       "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
       "published": false,
       "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。native_hash_rdd_execution 和 native_aggregate_rdd_distinct_rewrite 覆盖拒绝与合法跨阶段路径。",
+      "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。工作区补充默认与 Spark 模式下字符串 Join 和原始键分桶的回归，保留现有 Hash 合同。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1777,7 +1777,7 @@
       "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
       "published": false,
       "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "HashAggregate 的资格、相等和哈希包含冻结环境，继续校验原生状态与合并合同。未增加通用 UDAF 注册。",
+      "note": "HashAggregate 的资格、相等和哈希包含冻结环境。工作区的六个统计聚合按未定义结果策略选择原生实现，保留原有状态与合并合同。未增加通用 UDAF 注册。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6724,8 +6724,8 @@
         "next": "扩展前按函数核对目标引擎的类型、精度与错误行为。",
         "acceptance": "ROUND、TRUNC 区分运行参数与影响类型的常量精度，改变语义参数后原绑定失效，错误与 NULL 行为可对照。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。 新增统一选择与诊断尚未发布。",
-        "note": "ROUND、TRUNC 沿用绑定参数与精度检查，规划时可区分运行时精度和冻结精度。",
+        "delivery": "基础实现（1d73c8b59）和标量实现选择与诊断（f5b4218f2）已进入 main，后续候选按函数验收。",
+        "note": "逻辑定义声明参数数量和输入类别，专用定义继续持有真实类型与绑定参数。ROUND、TRUNC 区分运行时精度和冻结精度。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6761,8 +6761,8 @@
         "next": "核对后续候选的原生定义、绑定参数、异机恢复与目标方言实测。",
         "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。 新增统一选择与诊断尚未发布。",
-        "note": "固定模板和数值重载共用选择入口。% 和 mod 共享逻辑身份，除法、整除和取余通过 DuckDB 按实际重载及配置选择回调。未开放通用 UDF 部署。",
+        "delivery": "基础实现（1d73c8b59）和标量实现选择与诊断（f5b4218f2）已进入 main，后续候选按函数验收。",
+        "note": "工作区已分离逻辑定义与物理候选。固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6799,7 +6799,7 @@
         "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
         "published": false,
         "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。native_hash_rdd_execution 和 native_aggregate_rdd_distinct_rewrite 覆盖拒绝与合法跨阶段路径。",
+        "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。工作区补充默认与 Spark 模式下字符串 Join 和原始键分桶的回归，保留现有 Hash 合同。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6836,7 +6836,7 @@
         "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
         "published": false,
         "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "HashAggregate 的资格、相等和哈希包含冻结环境，继续校验原生状态与合并合同。未增加通用 UDAF 注册。",
+        "note": "HashAggregate 的资格、相等和哈希包含冻结环境。工作区的六个统计聚合按未定义结果策略选择原生实现，保留原有状态与合并合同。未增加通用 UDAF 注册。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"

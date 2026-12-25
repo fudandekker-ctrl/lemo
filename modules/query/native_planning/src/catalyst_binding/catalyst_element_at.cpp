@@ -3,6 +3,7 @@
 // MAP map_extract_value. DuckDB owns vector execution, equality and memory.
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_element_at.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
@@ -432,7 +433,7 @@ Native bind_native_array_join(d::Connection &connection, Native array, Native de
     concat.push_back(reference(d::LogicalType::VARCHAR, 2)); concat.push_back(reference(d::LogicalType::VARCHAR, 1));
     auto piece = d::make_uniq<d::BoundCaseExpression>(
         d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,
-            bind_native_zero_based_lambda_index(connection, 0), constant(d::Value::INTEGER(0))),
+            bind_native_lambda_index(connection).expression, constant(d::Value::INTEGER(0))),
         reference(d::LogicalType::VARCHAR, 1), bind_native_scalar(connection, "main", "concat", std::move(concat)));
     d::vector<Native> separator_capture;
     separator_capture.push_back(bind_native_cast(connection, reference(delimiter_type, delimiter_index), d::LogicalType::VARCHAR));

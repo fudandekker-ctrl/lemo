@@ -1,0 +1,123 @@
+#pragma once
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace lemo::udf {
+// Profiles are the two modes supported by the pinned engine. Unmarked
+// frontends keep the connection's actual mode. Shared is a candidate mask.
+enum class Dialect { Default, Spark, Shared };
+enum class Requirement { Either, On, Off };
+enum class Domain {
+    Standard, Integral, Decimal, Floating, Text, Binary, Int64, RuntimePrecision, FrozenPrecision,
+    NullOnUndefined, NativeOnUndefined, NaturalLog, Chunked, Count
+};
+constexpr unsigned domains(Domain domain) {
+    return static_cast<unsigned>(domain) < static_cast<unsigned>(Domain::Count)
+        ? 1u << static_cast<unsigned>(domain) : 0;
+}
+template<class... Rest>
+constexpr unsigned domains(Domain domain, Rest... other) {
+    return domains(domain) | domains(other...);
+}
+struct Facts {
+    Dialect dialect;
+    Domain domain = Domain::Standard;
+    bool ieee = false;
+    bool error_on_zero = false;
+};
+struct Conditions {
+    Domain domain = Domain::Standard;
+    Dialect dialect = Dialect::Shared;
+    Requirement ieee = Requirement::Either;
+    Requirement error_on_zero = Requirement::Either;
+
+    static constexpr bool accepts(Requirement requirement, bool value) {
+        return requirement == Requirement::Either || requirement == (value ? Requirement::On : Requirement::Off);
+    }
+    constexpr bool matches(Facts facts) const {
+        return domain == facts.domain && (dialect == Dialect::Shared || dialect == facts.dialect) &&
+            accepts(ieee, facts.ieee) && accepts(error_on_zero, facts.error_on_zero);
+    }
+};
+
+template<class Id>
+struct LogicalUdf {
+    Id id;
+    const char *name;
+    size_t min_args;
+    size_t max_args;
+    unsigned inputs = domains(Domain::Standard);
+};
+template<class Id, class Provider>
+struct PhysicalUdf {
+    Id logical;
+    Provider provider;
+    Conditions when = {};
+};
+
+// No registration-order tie breaking. DuckDB still owns overload costs,
+// implicit casts, result types and bind data inside the selected provider.
+template<class Id, class Provider, size_t N>
+constexpr const Provider &select(const LogicalUdf<Id> &logical, size_t arity, Facts facts,
+                                const PhysicalUdf<Id, Provider> (&candidates)[N]) {
+    if (arity < logical.min_args || arity > logical.max_args)
+        throw std::invalid_argument(std::string(logical.name) + " invalid UDF argument count");
+    if (facts.dialect != Dialect::Default && facts.dialect != Dialect::Spark)
+        throw std::invalid_argument("unknown UDF execution dialect");
+    if (!(logical.inputs & domains(facts.domain)))
+        throw std::invalid_argument(std::string(logical.name) + " unsupported physical UDF input");
+    const Provider *selected = nullptr;
+    for (const auto &candidate : candidates) {
+        if (candidate.logical != logical.id || !candidate.when.matches(facts)) continue;
+        if (selected) throw std::invalid_argument(std::string(logical.name) + " ambiguous physical UDF");
+        selected = &candidate.provider;
+    }
+    if (!selected) throw std::invalid_argument(std::string(logical.name) + " no compatible physical UDF");
+    return *selected;
+}
+
+// Check both directions. Each declared input domain must be covered exactly
+// once across the two modes and the four setting combinations.
+template<class Id, class Provider, size_t N, size_t M>
+constexpr bool complete(const LogicalUdf<Id> (&logical)[N], const PhysicalUdf<Id, Provider> (&physical)[M]) {
+    for (const auto &entry : logical) {
+        if (!entry.name || !*entry.name || entry.min_args > entry.max_args) return false;
+        for (const auto &other : logical) {
+            if (&entry == &other) continue;
+            if (entry.id == other.id || std::string_view(entry.name) == other.name) return false;
+        }
+        unsigned covered = 0;
+        for (const auto &candidate : physical) {
+            if (candidate.logical != entry.id) continue;
+            if (!domains(candidate.when.domain)) return false;
+            bool reachable = false;
+            covered |= domains(candidate.when.domain);
+            for (unsigned bits = 0; bits < 8; ++bits) {
+                const Facts facts{bits & 1 ? Dialect::Spark : Dialect::Default, candidate.when.domain,
+                    bool(bits & 2), bool(bits & 4)};
+                reachable |= candidate.when.matches(facts);
+                size_t matches = 0;
+                for (const auto &other : physical)
+                    if (other.logical == entry.id && other.when.matches(facts)) ++matches;
+                if (matches != 1) return false;
+            }
+            if (!reachable) return false;
+        }
+        if (!covered || covered != entry.inputs) return false;
+    }
+    for (const auto &candidate : physical) {
+        bool found = false;
+        for (const auto &entry : logical) if (entry.id == candidate.logical) found = true;
+        if (!found) return false;
+    }
+    return true;
+}
+template<class Id, size_t N>
+constexpr const LogicalUdf<Id> &lookup(const LogicalUdf<Id> (&entries)[N], Id id) {
+    for (const auto &entry : entries) if (entry.id == id) return entry;
+    throw std::invalid_argument("unregistered logical UDF");
+}
+} // namespace lemo::udf

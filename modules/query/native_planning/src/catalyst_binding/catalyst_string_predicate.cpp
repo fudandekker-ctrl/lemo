@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -13,13 +14,21 @@ namespace {
 std::string default_collation(d::Connection &connection){
     std::string result;connection.context->RunFunctionInTransaction([&]{result=d::Settings::Get<d::DefaultCollationSetting>(*connection.context);});return result;
 }
-const char *name(c::StringPredicateKind kind){
-    switch(kind){case c::StringPredicateKind::Contains:return "contains";case c::StringPredicateKind::StartsWith:return "starts_with";case c::StringPredicateKind::EndsWith:return "ends_with";}
-    throw std::invalid_argument("invalid StringPredicate kind");
-}
+constexpr udf::LogicalUdf<c::StringPredicateKind> predicate_logical[] = {
+    {c::StringPredicateKind::Contains, "CONTAINS", 2, 2},
+    {c::StringPredicateKind::StartsWith, "STARTS_WITH", 2, 2},
+    {c::StringPredicateKind::EndsWith, "ENDS_WITH", 2, 2},
+};
+constexpr udf::PhysicalUdf<c::StringPredicateKind, const char *> predicate_physical[] = {
+    {c::StringPredicateKind::Contains, "contains"},
+    {c::StringPredicateKind::StartsWith, "starts_with"},
+    {c::StringPredicateKind::EndsWith, "ends_with"},
+};
+static_assert(udf::complete(predicate_logical, predicate_physical));
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::StringPredicateKind kind,const std::vector<c::AnnotatedType> &types){
     d::vector<d::unique_ptr<d::Expression>> arguments;for(size_t i=0;i<types.size();++i)arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[i].native_type,i));
-    return bind_native_scalar(connection,"main",name(kind),std::move(arguments));
+    return bind_native_scalar(connection,"main",udf::select(udf::lookup(predicate_logical, kind), types.size(),
+        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, predicate_physical),std::move(arguments));
 }
 bool introduces_null(const d::Expression &expression){
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(&expression);if(!function || function->GetChildren().size()!=2)return true;
@@ -38,10 +47,15 @@ class Definition final:public c::NativeStringPredicateDefinition{
         auto value_4 = std::move(collation);
         auto value_5 = nullable;
         auto value_6 = null_intolerant;
-        auto value_7 = std::string(name(kind));
+        auto value_7 = std::string(udf::select(udf::lookup(predicate_logical, kind), 2,
+            {binding_detail::udf_dialect(value_3.get().dialect_compatibility_mode)}, predicate_physical));
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().dialect_compatibility_mode,
+            predicate_logical, predicate_physical);
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringPredicateDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeStringPredicateDefinition::Trace(v); fields_.Trace(v); }
     c::StringPredicateKind kind()const override{return stored_kind();}
@@ -82,5 +96,9 @@ execution::PlanningBorrow<const c::StringPredicate> bind_native_string_predicate
 }
 d::unique_ptr<d::Expression> restore_native_string_predicate(d::Connection &connection,const c::StringPredicate &expression){
     const auto *definition=expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().operator->()):nullptr;if(!definition)throw std::invalid_argument("StringPredicate requires a valid native definition provider");return definition->restore(connection);
+}
+std::optional<NativeScalarSelection> binding_detail::string_predicate_selection(const c::NativeScalarFunction &function) {
+    if (const auto *node = dynamic_cast<const Definition *>(&function)) return node->selection();
+    return {};
 }
 } // namespace lemo

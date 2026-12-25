@@ -11,7 +11,8 @@ namespace catalyst { class NativeScalarFunction; }
 enum class NativeScalarKernel {
     Template, RuntimePrecision, FrozenPrecision,
     IntegralError, IntegralNull, DecimalError, DecimalNull,
-    FloatingError, FloatingNull, FloatingIEEE
+    FloatingError, FloatingNull, FloatingIEEE,
+    LambdaIndexSubtractOne, LambdaIndexDirect, Catalog, Expression
 };
 struct NativeScalarSelection {
     std::string logical_name;

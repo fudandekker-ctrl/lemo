@@ -8,6 +8,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/scalar_selection.hpp"
+#include "lemo/native_planning/udf_selection.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -159,6 +160,135 @@ TEST(NativeLeafContract, ScalarUdfRestoresTheSelectedRemainderPolicy) {
         EXPECT_EQ(evaluate(nullable, on_null, 3).GetValue<int64_t>(), 1);
         EXPECT_TRUE(evaluate(nullable, on_null, 0).IsNull());
         EXPECT_THROW(evaluate(strict, on_error, 0), d::Exception);
+    });
+}
+
+TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
+    namespace u = lemo::udf;
+    enum class Op { Sample, Missing };
+    constexpr u::LogicalUdf<Op> ops[] = {{Op::Sample, "sample", 1, 1, u::domains(u::Domain::Text, u::Domain::Binary)}};
+    using Candidate = u::PhysicalUdf<Op, int>;
+    constexpr Candidate distinct[] = {
+        {Op::Sample, 1, {u::Domain::Text, u::Dialect::Default}},
+        {Op::Sample, 2, {u::Domain::Text, u::Dialect::Spark}},
+        {Op::Sample, 3, {u::Domain::Binary}}
+    };
+    static_assert(u::complete(ops, distinct));
+    constexpr Candidate ambiguous[] = {
+        {Op::Sample, 1, {u::Domain::Text}}, {Op::Sample, 2, {u::Domain::Text}}, {Op::Sample, 3, {u::Domain::Binary}}
+    };
+    constexpr Candidate absent_domain[] = {{Op::Sample, 1, {u::Domain::Text}}};
+    static_assert(!u::complete(ops, absent_domain));
+    constexpr Candidate orphan[] = {distinct[0], distinct[1], distinct[2], {Op::Missing, 1}};
+    constexpr Candidate gap[] = {distinct[1], distinct[2]};
+    static_assert(!u::complete(ops, ambiguous));
+    static_assert(!u::complete(ops, orphan));
+    static_assert(!u::complete(ops, gap));
+    EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, distinct), 1);
+    EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Spark, u::Domain::Text}, distinct), 2);
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, gap), std::invalid_argument);
+    for (auto dialect : {u::Dialect::Default, u::Dialect::Spark}) {
+        EXPECT_EQ(u::select(ops[0], 1, {dialect, u::Domain::Binary}, distinct), 3);
+        EXPECT_THROW(u::select(ops[0], 2, {dialect, u::Domain::Text}, distinct), std::invalid_argument);
+        EXPECT_THROW(u::select(ops[0], 1, {dialect}, distinct), std::invalid_argument);
+        EXPECT_THROW(u::select(ops[0], 1, {dialect, u::Domain::Text}, ambiguous), std::invalid_argument);
+    }
+}
+
+TEST(NativeLeafContract, ExplicitUtf8BindingRetainsIdentityAndNativeErrorSemantics) {
+    d::DuckDB database(nullptr);
+    d::Connection baseline(database), spark(database);
+    ASSERT_FALSE(spark.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    e::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        const c::AnnotatedType text(d::LogicalType::VARCHAR), bytes(d::LogicalType::BLOB);
+        const auto evaluate = [](d::Connection &connection, const auto &function, const d::Value &value) {
+            auto expression = lemo::restore_native_scalar_function(connection, *function);
+            d::DataChunk input;
+            input.Initialize(d::Allocator::DefaultAllocator(), {value.type()});
+            input.SetChildCardinality(1);
+            input.data[0].SetValue(0, value);
+            d::Vector output(expression->GetReturnType());
+            connection.context->RunFunctionInTransaction([&] {
+                d::ExpressionExecutor executor(*connection.context, *expression);
+                executor.ExecuteExpression(input, output);
+            });
+            return output.GetValue(0);
+        };
+        for (auto *session : {&baseline, &spark}) {
+            const auto encode = lemo::bind_native_query_builtin(*session, "ENCODE_UTF8", {text});
+            const auto decode = lemo::bind_native_query_builtin(*session, "DECODE_UTF8", {bytes});
+            const auto generic = lemo::bind_native_scalar_function(*session, "main", "encode", {text});
+            EXPECT_FALSE(lemo::native_scalar_selection(*generic));
+            EXPECT_FALSE(lemo::is_native_utf8_encoding_function(*generic));
+            ASSERT_TRUE(lemo::is_native_utf8_encoding_function(*encode));
+            ASSERT_TRUE(lemo::is_native_utf8_decoding_function(*decode));
+            const auto selected = lemo::native_scalar_selection(*encode);
+            ASSERT_TRUE(selected);
+            EXPECT_EQ(selected->logical_name, "ENCODE_UTF8");
+            EXPECT_EQ(selected->native_name, "main.encode");
+            EXPECT_EQ(selected->kernel, lemo::NativeScalarKernel::Catalog);
+            const auto encoded = evaluate(*session, encode, d::Value("你好"));
+            EXPECT_EQ(encoded.type(), d::LogicalType::BLOB);
+            EXPECT_EQ(evaluate(*session, decode, encoded).GetValue<std::string>(), "你好");
+            EXPECT_TRUE(evaluate(*session, encode, d::Value(d::LogicalType::VARCHAR)).IsNull());
+            EXPECT_TRUE(evaluate(*session, decode, d::Value(d::LogicalType::BLOB)).IsNull());
+            EXPECT_THROW(evaluate(*session, decode, d::Value::BLOB_RAW(std::string_view("\xff", 1))), d::Exception);
+            EXPECT_THROW(lemo::bind_native_query_builtin(*session, "ENCODE_UTF8", {bytes}), std::invalid_argument);
+            EXPECT_THROW(lemo::bind_native_query_builtin(*session, "DECODE_UTF8", {text}), std::invalid_argument);
+            EXPECT_THROW(lemo::bind_native_query_builtin(*session, "LAMBDA_INDEX", {text}), std::invalid_argument);
+            EXPECT_THROW(lemo::restore_native_scalar_function(session == &spark ? baseline : spark, *encode),
+                std::invalid_argument);
+        }
+    });
+}
+
+TEST(NativeLeafContract, QueryBuiltinsRestoreActualSlotsAndComposedExpressions) {
+    d::DuckDB database(nullptr);
+    d::Connection baseline(database), spark(database);
+    ASSERT_FALSE(spark.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    e::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        const c::AnnotatedType text(d::LogicalType::VARCHAR), bytes(d::LogicalType::BLOB), number(d::LogicalType::BIGINT);
+        const auto one = d::Value::BIGINT(1);
+        for (auto *session : {&baseline, &spark}) {
+            const auto evaluate = [&](const auto &function, std::vector<d::Value> values,
+                                      const char *logical, lemo::NativeScalarKernel kernel) {
+                auto selected = lemo::native_scalar_selection(*function);
+                EXPECT_TRUE(selected && selected->logical_name == logical && selected->kernel == kernel);
+                auto expression = lemo::restore_native_scalar_function(*session, *function);
+                d::vector<d::LogicalType> types;
+                for (const auto &value : values) types.push_back(value.type());
+                d::DataChunk input;
+                input.Initialize(d::Allocator::DefaultAllocator(), types);
+                input.SetChildCardinality(1);
+                for (size_t i = 0; i < values.size(); ++i) input.data[i].SetValue(0, values[i]);
+                d::Vector output(expression->GetReturnType());
+                session->context->RunFunctionInTransaction([&] {
+                    d::ExpressionExecutor executor(*session->context, *expression);
+                    executor.ExecuteExpression(input, output);
+                });
+                return output.GetValue(0);
+            };
+            const auto call = [&](const char *name, std::vector<c::AnnotatedType> types, std::vector<d::Value> values) {
+                return evaluate(lemo::bind_native_query_builtin(*session, name, types), values, name,
+                    lemo::NativeScalarKernel::Catalog);
+            };
+            EXPECT_EQ(call("HEX", {text}, {d::Value("A")}).ToString(), "41");
+            EXPECT_EQ(call("HEX", {bytes}, {call("UNHEX", {text}, {d::Value("41")})}).ToString(), "41");
+            EXPECT_EQ(call("HEX", {number}, {d::Value::BIGINT(15)}).ToString(), "F");
+            EXPECT_EQ(call("BIN", {number}, {d::Value::BIGINT(5)}).ToString(), "101");
+            EXPECT_TRUE(call("REGEXP_FULL_MATCH", {text, text}, {d::Value("aa"), d::Value("a+")}).GetValue<bool>());
+            EXPECT_THROW(lemo::bind_native_query_builtin(*session, "MAKE_DATE", {number, text, number}), std::invalid_argument);
+            auto date = call("MAKE_DATE", {number, number, number}, {d::Value::BIGINT(2024), one, one});
+            constexpr auto composed = lemo::NativeScalarKernel::Expression;
+            EXPECT_EQ(evaluate(lemo::bind_native_spark_date_format(*session), {date}, "FORMAT_SPARK_DATE", composed)
+                .ToString(), "2024-01-01");
+            EXPECT_EQ(evaluate(lemo::bind_native_date_text_normalization(*session), {d::Value("2024")},
+                "NORMALIZE_DATE_TEXT", composed).ToString(), "2024-01-01");
+            EXPECT_EQ(evaluate(lemo::bind_native_codepoint_reverse(*session), {d::Value("a好")},
+                "REVERSE_CODEPOINTS", composed).ToString(), "好a");
+        }
     });
 }
 

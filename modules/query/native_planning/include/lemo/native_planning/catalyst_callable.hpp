@@ -1,8 +1,17 @@
 #pragma once
+#include <string_view>
 #include "lemo/catalyst/expressions/native_callable.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
 namespace lemo {
 namespace catalyst { class NativeScalarUDF; class Expression; class ApplyFunctionExpression; }
+// Local slot zero belongs to an indexed list lambda. The enclosing expression
+// owns the snapshot, so compiling this slot needs no separate serialization.
+struct BoundLambdaIndex {
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    NativeScalarSelection selection;
+};
+BoundLambdaIndex bind_native_lambda_index(duckdb::Connection &);
 // Qualify the permanent scalar UDF against its real native definition. This
 // neither evaluates arguments nor manufactures bindings for unknown functions.
 void qualify_native_scalar_udf(const catalyst::NativeScalarUDF &);
@@ -16,6 +25,9 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
+// Explicit ingress identity. Generic catalog lookup cannot confer this qualification.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_query_builtin(
+    duckdb::Connection &, std::string_view logical_name, std::vector<catalyst::AnnotatedType> arguments);
 bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &);
 bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &);
 bool is_native_hex_function(const catalyst::NativeScalarFunction &);

@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -13,16 +14,32 @@ namespace {
 std::string default_collation(d::Connection &connection){
     std::string result;connection.context->RunFunctionInTransaction([&]{result=d::Settings::Get<d::DefaultCollationSetting>(*connection.context);});return result;
 }
-const char *name(c::StringUnaryKind kind){
-    switch(kind){case c::StringUnaryKind::Length:return "length";case c::StringUnaryKind::BitLength:return "bit_length";
-    case c::StringUnaryKind::OctetLength:return "octet_length";case c::StringUnaryKind::Ascii:return "ascii";case c::StringUnaryKind::Chr:return "chr";}
-    throw std::invalid_argument("invalid StringUnary kind");
+constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
+    {c::StringUnaryKind::Length, "LENGTH", 1, 1, udf::domains(udf::Domain::Standard, udf::Domain::Binary)},
+    {c::StringUnaryKind::OctetLength, "OCTET_LENGTH", 1, 1, udf::domains(udf::Domain::Standard, udf::Domain::Text)},
+    {c::StringUnaryKind::BitLength, "BIT_LENGTH", 1, 1},
+    {c::StringUnaryKind::Ascii, "ASCII", 1, 1},
+    {c::StringUnaryKind::Chr, "CHR", 1, 1},
+};
+constexpr udf::PhysicalUdf<c::StringUnaryKind, const char *> string_physical[] = {
+    {c::StringUnaryKind::Length, "length"},
+    {c::StringUnaryKind::Length, "octet_length", {udf::Domain::Binary}},
+    {c::StringUnaryKind::OctetLength, "octet_length"},
+    {c::StringUnaryKind::OctetLength, "strlen", {udf::Domain::Text}},
+    {c::StringUnaryKind::BitLength, "bit_length"},
+    {c::StringUnaryKind::Ascii, "ascii"},
+    {c::StringUnaryKind::Chr, "chr"},
+};
+static_assert(udf::complete(string_logical, string_physical));
+udf::Domain string_domain(c::StringUnaryKind kind, const d::LogicalType &type) {
+    if (kind == c::StringUnaryKind::Length && type.id() == d::LogicalTypeId::BLOB) return udf::Domain::Binary;
+    if (kind == c::StringUnaryKind::OctetLength && type.id() == d::LogicalTypeId::VARCHAR) return udf::Domain::Text;
+    return udf::Domain::Standard;
 }
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::StringUnaryKind kind,const std::vector<c::AnnotatedType> &types){
     if(types.size()!=1)throw std::invalid_argument("StringUnary input arity");
-    const char *function_name=name(kind);
-    if(kind==c::StringUnaryKind::Length && types[0].native_type.id()==d::LogicalTypeId::BLOB)function_name="octet_length";
-    if(kind==c::StringUnaryKind::OctetLength && types[0].native_type.id()==d::LogicalTypeId::VARCHAR)function_name="strlen";
+    const auto function_name = udf::select(udf::lookup(string_logical, kind), types.size(),
+        {binding_detail::udf_dialect(connection), string_domain(kind, types[0].native_type)}, string_physical);
     d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[0].native_type,0));
     return bind_native_scalar(connection,"main",function_name,std::move(arguments));
 }
@@ -43,10 +60,15 @@ class Definition final:public c::NativeStringUnaryDefinition{
         auto value_4 = std::move(collation);
         auto value_5 = nullable;
         auto value_6 = null_intolerant;
-        auto value_7 = std::string(name(kind));
+        auto value_7 = std::string(udf::lookup(string_logical, kind).name);
+        for (auto &ch : value_7) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
+    NativeScalarSelection selection() const {
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+            string_logical, string_physical, string_domain(kind(), stored_arguments()[0].native_type));
+    }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringUnaryDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeStringUnaryDefinition::Trace(v); fields_.Trace(v); }
     c::StringUnaryKind kind()const override{return stored_kind();}
@@ -101,4 +123,8 @@ execution::PlanningBorrow<const c::Ascii> bind_native_string_unary(d::Connection
 d::unique_ptr<d::Expression> restore_native_string_unary(d::Connection &connection,const c::Ascii &expression){return restore_node(connection,expression);}
 execution::PlanningBorrow<const c::Chr> bind_native_string_unary(d::Connection &connection,const execution::PlanningBorrow<const c::Chr> &expression){return bind_node(connection,expression);}
 d::unique_ptr<d::Expression> restore_native_string_unary(d::Connection &connection,const c::Chr &expression){return restore_node(connection,expression);}
+std::optional<NativeScalarSelection> binding_detail::string_unary_selection(const c::NativeScalarFunction &function) {
+    if (const auto *node = dynamic_cast<const Definition *>(&function)) return node->selection();
+    return {};
+}
 } // namespace lemo

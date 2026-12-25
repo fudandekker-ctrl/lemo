@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/duckdb/semantic.hpp"
@@ -13,9 +14,25 @@
 namespace lemo {
 namespace c = catalyst; namespace d = duckdb;
 namespace {
-template<class Builtin,class Expression>
+enum class Extremum { Least, Greatest };
+struct ExtremumProvider {
+    const char *name;
+    decltype(&d::LeastFun::GetFunctions) functions;
+};
+constexpr udf::LogicalUdf<Extremum> extrema[] = {
+    {Extremum::Least, "LEAST", 2, SIZE_MAX},
+    {Extremum::Greatest, "GREATEST", 2, SIZE_MAX},
+};
+constexpr udf::PhysicalUdf<Extremum, ExtremumProvider> providers[] = {
+    {Extremum::Least, {"least", d::LeastFun::GetFunctions}},
+    {Extremum::Greatest, {"greatest", d::GreatestFun::GetFunctions}},
+};
+static_assert(udf::complete(extrema, providers));
+template<Extremum op, class Expression>
 std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connection &connection, const Expression &expression) {
-    const std::string label=Builtin::Name;
+    const auto &provider = udf::select(udf::lookup(extrema, op), expression.children().size(),
+        {binding_detail::udf_dialect(connection)}, providers);
+    const std::string label = provider.name;
     if (expression.children().size() < 2 || !expression.children_resolved())
         throw std::invalid_argument(label+" requires at least two resolved prepared operands");
     const auto type=expression.children()[0]->data_type();
@@ -29,9 +46,9 @@ std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connec
     connection.context->RunFunctionInTransaction([&] {
         if(type.id()==d::LogicalTypeId::VARCHAR && !d::Settings::Get<d::DefaultCollationSetting>(*connection.context).empty())
             throw std::invalid_argument(label+" VARCHAR requires an empty default collation");
-        auto fixed = Builtin::GetFunctions();
+        auto fixed = provider.functions();
         auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
-            d::QualifiedName(d::Identifier("system"), d::Identifier("main"), d::Identifier(Builtin::Name)));
+            d::QualifiedName(d::Identifier("system"), d::Identifier("main"), d::Identifier(provider.name)));
         if (!entry.internal || entry.functions.Size() != fixed.Size()) throw std::invalid_argument(label+" native overload family changed");
         for (d::idx_t i = 0; i < fixed.Size(); ++i) {
             const auto &actual = entry.functions.GetFunctionByOffset(i);
@@ -63,24 +80,24 @@ std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connec
 }
 execution::PlanningBorrow<const c::Least> bind_native_least(d::Connection &connection, const execution::PlanningBorrow<const c::Least> &expression) {
     if (!expression) throw std::invalid_argument("null Least expression");
-    auto prepared = prepare<d::LeastFun>(connection, *expression);
+    auto prepared = prepare<Extremum::Least>(connection, *expression);
     return expression->with_native_binding(std::move(prepared.second));
 }
 d::unique_ptr<d::Expression> restore_native_least(d::Connection &connection, const c::Least &expression) {
     if (!expression.binding_matches_input()) throw std::invalid_argument("Least requires valid native binding for current inputs");
-    auto prepared = prepare<d::LeastFun>(connection, expression);
+    auto prepared = prepare<Extremum::Least>(connection, expression);
     if (!(prepared.second == *expression.native_binding()))
         throw std::invalid_argument("Least native binding environment changed; rebind expression");
     return std::move(prepared.first);
 }
 execution::PlanningBorrow<const c::Greatest> bind_native_greatest(d::Connection &connection, const execution::PlanningBorrow<const c::Greatest> &expression) {
     if(!expression)throw std::invalid_argument("null Greatest expression");
-    auto prepared=prepare<d::GreatestFun>(connection,*expression);
+    auto prepared=prepare<Extremum::Greatest>(connection,*expression);
     return expression->with_native_binding(std::move(prepared.second));
 }
 d::unique_ptr<d::Expression> restore_native_greatest(d::Connection &connection,const c::Greatest &expression) {
     if(!expression.binding_matches_input())throw std::invalid_argument("Greatest requires valid native binding for current inputs");
-    auto prepared=prepare<d::GreatestFun>(connection,expression);
+    auto prepared=prepare<Extremum::Greatest>(connection,expression);
     if(!(prepared.second==*expression.native_binding()))
         throw std::invalid_argument("Greatest native binding environment changed; rebind expression");
     return std::move(prepared.first);

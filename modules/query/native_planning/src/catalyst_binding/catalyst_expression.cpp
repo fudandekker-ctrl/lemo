@@ -1,3 +1,4 @@
+#include "udf_context.hpp"
 #include "native_read_validation_trace.hpp"
 #include <limits>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
@@ -62,6 +63,35 @@ namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
+// The existing Catalyst nodes freeze the semantic arguments (including
+// MIME chunking). Only their native expression builders are selected here.
+enum class LocalOp { Base64, LastDay };
+struct LocalProvider {
+    const char *name;
+    bool chunked = false;
+};
+constexpr udf::LogicalUdf<LocalOp> local_ops[] = {
+    {LocalOp::Base64, "BASE64", 1, 1, udf::domains(udf::Domain::Standard, udf::Domain::Chunked)},
+    {LocalOp::LastDay, "LAST_DAY", 1, 1},
+};
+constexpr udf::PhysicalUdf<LocalOp, LocalProvider> local_providers[] = {
+    {LocalOp::Base64, {"to_base64"}},
+    {LocalOp::Base64, {"to_base64", true}, {udf::Domain::Chunked}},
+    {LocalOp::LastDay, {"last_day"}},
+};
+static_assert(udf::complete(local_ops, local_providers));
+
+enum class SetOp { FindInSet };
+struct SetProvider {
+    decltype(&d::StringSplitFun::GetFunction) split;
+    decltype(&d::ListPositionFun::GetFunction) position;
+};
+constexpr udf::LogicalUdf<SetOp> set_ops[] = {{SetOp::FindInSet, "FIND_IN_SET", 2, 2}};
+constexpr udf::PhysicalUdf<SetOp, SetProvider> set_providers[] = {
+    {SetOp::FindInSet, {d::StringSplitFun::GetFunction, d::ListPositionFun::GetFunction}},
+};
+static_assert(udf::complete(set_ops, set_providers));
+
 d::ExpressionType comparison_operation(const c::BinaryComparison &expression) {
     if (dynamic_cast<const c::EqualTo *>(&expression)) return d::ExpressionType::COMPARE_EQUAL;
     if (dynamic_cast<const c::EqualNullSafe *>(&expression)) return d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
@@ -862,7 +892,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lam
             throw std::invalid_argument("lambda parameter type differs from native input layout");
         local.slots.push_back(element_type);
         local.parameters.push_back({element,d::make_uniq<d::BoundReferenceExpression>(element_type,index?1:0)});
-        if (index) local.parameters.push_back({index,bind_native_zero_based_lambda_index(connection_,0)});
+        if (index) local.parameters.push_back({index, bind_native_lambda_index(connection_).expression});
         const auto physical_parameter_count=local.slots.size();
         auto body = compile_bound(transform->function_for_eval(), local);
         result = bind_native_list_transform(connection_, std::move(argument), std::move(body), physical_parameter_count, std::move(local.native_captures));
@@ -893,7 +923,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lam
         if (index) local.slots.push_back(d::LogicalType::BIGINT);
         local.slots.push_back(element_type);
         local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, index ? 1 : 0)});
-        if (index) local.parameters.push_back({index, bind_native_zero_based_lambda_index(connection_, 0)});
+        if (index) local.parameters.push_back({index, bind_native_lambda_index(connection_).expression});
         const auto parameter_count = local.slots.size();
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
@@ -1262,10 +1292,13 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
         // Catalog NULL folding must not turn this computed VARCHAR into a
         // STRING_LITERAL binding merely because the original input is NULL.
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BLOB,0));
-        auto encoded=bind_native_scalar(connection_,"main","to_base64",std::move(arguments));
+        const auto domain = base64->chunk_base64() ? udf::Domain::Chunked : udf::Domain::Standard;
+        const auto &provider = udf::select(udf::lookup(local_ops, LocalOp::Base64), arguments.size(),
+            {binding_detail::udf_dialect(connection_), domain}, local_providers);
+        auto encoded = bind_native_scalar(connection_, "main", provider.name, std::move(arguments));
         if(encoded->GetReturnType()!=d::LogicalType::VARCHAR)
             throw std::logic_error("Base64 native encoding changed its VARCHAR result");
-        if(!base64->chunk_base64())result=std::move(encoded);
+        if(!provider.chunked)result=std::move(encoded);
         else {
             // MIME output is ASCII. Native regexp chunks it into consecutive
             // groups of at most 76 bytes, then native string_agg inserts CRLF
@@ -1302,6 +1335,8 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
         }
         if(!d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())
             throw std::invalid_argument("FindInSet binary native execution requires an empty default collation");
+        const auto &provider = udf::select(set_ops[0], find->children().size(),
+            {binding_detail::udf_dialect(connection_)}, set_providers);
         auto word=compile_child(find->left());
         CompilationScope word_scope;word_scope.parent=&scope;word_scope.slots={d::LogicalType::VARCHAR};
         auto set=compile_bound(find->right(),word_scope);
@@ -1319,11 +1354,11 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
         d::vector<d::unique_ptr<d::Expression>> split_args;
         split_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
         split_args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(",")));
-        auto fields=intrinsic(d::StringSplitFun::GetFunction(),d::StringSplitFun::Name,std::move(split_args));
+        auto fields=intrinsic(provider.split(),d::StringSplitFun::Name,std::move(split_args));
         d::vector<d::unique_ptr<d::Expression>> search_args;
         search_args.push_back(std::move(fields));
         search_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,1));
-        auto position=intrinsic(d::ListPositionFun::GetFunction(),d::ListPositionFun::Name,std::move(search_args));
+        auto position=intrinsic(provider.position(),d::ListPositionFun::Name,std::move(search_args));
         if(position->GetReturnType()!=d::LogicalType::INTEGER)
             throw std::logic_error("FindInSet native position changed its INTEGER result");
         auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,d::LogicalType::INTEGER);
@@ -1631,7 +1666,9 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
             throw std::invalid_argument("LastDay native execution requires prepared DATE input");
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
-        auto body = bind_native_scalar(connection_, "main", "last_day", std::move(arguments));
+        const auto &provider = udf::select(udf::lookup(local_ops, LocalOp::LastDay), arguments.size(),
+            {binding_detail::udf_dialect(connection_)}, local_providers);
+        auto body = bind_native_scalar(connection_, "main", provider.name, std::move(arguments));
         if (body->GetReturnType() != d::LogicalType::DATE)
             throw std::logic_error("LastDay native result differs from DATE");
         result = bind_native_lambda_invoke(connection_, compile_child(last->child()), std::move(body));
