@@ -263,6 +263,7 @@ def main():
         assert digest(dataset / table['file']) == table['sha256']
     binary, module = args.binary.resolve(), args.module.resolve()
     report = {'status': 'running', 'platform': platform.platform(), 'topology': 'single_host_two_workers',
+              'scale': manifest['scale'],
               'oracle_profile': {'default_null_order': 'NULLS_LAST_ON_ASC_FIRST_ON_DESC', 'collation': 'binary/C'},
               'dataset': str(dataset), 'manifest_sha256': digest(dataset / 'manifest.json'),
               'binary_sha256': digest(binary), 'module_sha256': digest(module),

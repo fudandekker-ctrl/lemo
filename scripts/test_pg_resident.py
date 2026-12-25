@@ -321,13 +321,19 @@ def main():
         print('artifacts='+str(root), flush=True)
         tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'on')
         assert tpcds_aqe in ('on', 'off'), 'LEMO_TPCDS_AQE must be on or off'
+        scale = os.environ.get('LEMO_TPCDS_SCALE', '0.01')
+        if scale not in ('0.01', '10'):
+            raise ValueError('LEMO_TPCDS_SCALE must be 0.01 or 10')
         require_match = os.environ.get('LEMO_TPCDS_REQUIRE_MATCH', '0')
         if require_match not in ('0', '1'):
             raise ValueError('LEMO_TPCDS_REQUIRE_MATCH must be 0 or 1')
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
-                        '--scale', '0.01', '--aqe', tpcds_aqe]
+                        '--scale', scale, '--aqe', tpcds_aqe]
+        if scale == '10':
+            # Match the SF10 query and RPC budgets used by the remote workload.
+            command += ['--frontend-rpc-timeout-ms', '360000']
         for setting, option in (('LEMO_TPCDS_CBO', '--cbo'),
                                 ('LEMO_TPCDS_CBO_JOIN_REORDER', '--cbo-join-reorder'),
                                 ('LEMO_TPCDS_NDV_WARMUP', '--ndv-warmup')):
@@ -339,7 +345,7 @@ def main():
             command += ['--native-optimizer-rule', rule]
         if os.environ.get('LEMO_TPCDS_TELEMETRY') == '1':
             command += ['--telemetry']
-        diagnostic_timeout = os.environ.get('LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')
+        diagnostic_timeout = os.environ.get('LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS', '300' if scale == '10' else None)
         if diagnostic_timeout is not None:
             diagnostic_timeout = int(diagnostic_timeout)
             assert DEFAULT_TIMEOUT_SECONDS < diagnostic_timeout <= 3600, (

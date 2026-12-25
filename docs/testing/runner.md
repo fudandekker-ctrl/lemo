@@ -539,7 +539,9 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 本地 TPC-DS 功能观测
 
-`python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+`python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（默认 SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+
+本地 `LEMO_TPCDS_SCALE` 接受 `0.01`（默认）或 `10`。SF10 默认沿用大规模查询的 300 秒语句、任务执行及接纳预算和 360 秒前端 RPC 预算，记录为扩展超时诊断，不作为 60 秒基线。规模记录在观测报告和数据清单中。若 DuckDB 扩展的原版 SQL 摘要与仓库固定清单不一致，生成数据时通过 `LEMO_TPCDS_QUERIES` 指向已验证的全套 99 条原文。在同一规模下复用首轮数据目录以比较开关。本机每张源表使用一个输入 Parquet 文件，导入受管表时指定 16 个分区。单机双 Worker 的观测不代表远端 HDFS nightly。
 
 本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`。未指定的开关沿用 Master 默认值（基础估算开、成本重排关）。观测报告的 `cbo` 和 `cbo_join_reorder` 分别记录显式值或 `master_default`，实际生效值可查 `cbo_policy`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
 
@@ -551,11 +553,11 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。
 
-`LEMO_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`LEMO_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
+`LEMO_TPCDS_DATASET` 可只读复用已有、摘要与所选规模均匹配的数据目录；`LEMO_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
 
 `LEMO_TPCDS_TELEMETRY=1` 启用 RPC 边界日志与 Worker 传输计数快照，并在逐查询执行前保存 EXPLAIN 与前端 owned 计划。EXPLAIN 成功只证明计划生成；失败或取消时核对 master 的 `events.log`、`materializations.log` 与 RPC 终态，不再读取内部计时文件。此选项不调整超时、AQE 或查询文本。
 
-本地 TPC-DS 测试的单条 SQL、Task 和 admission 预算默认均为 60 秒。需要延长等待诊断时，可指定 `LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（61..3600 秒），同时覆盖这三项预算。前端 RPC 预算仍为 500 毫秒，runner 外层期限沿用原配置。报告记录实际 `statement_timeout_seconds` 和 `coordinator_timeout_ms`，并用 `run_purpose=extended_timeout_diagnostic` 区分延长预算的诊断结果与默认基线。
+本地 SF 0.01 的单条 SQL、Task 和 admission 预算默认均为 60 秒。需要延长等待诊断时，可指定 `LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（61..3600 秒），同时覆盖这三项预算。该参数不改变前端 RPC 预算（SF 0.01 为 500 毫秒，SF10 为 360 秒），runner 外层期限沿用原配置。报告记录实际 `statement_timeout_seconds` 和 `coordinator_timeout_ms`，并用 `run_purpose=extended_timeout_diagnostic` 区分延长预算的诊断结果与默认基线。
 
 `--case tpcds-cardinality-audit` 通过相同入口只读核算固定数据中 Q64/Q72 热点 LP 的中间基数及等值绑定后再检查不等条件的关系前缀基数；大关系以频数乘积求和代替写出展开行，记录所用 SQL 和精确计数。它不改变生产查询，也不证明分布式查询完整执行正确。
 
