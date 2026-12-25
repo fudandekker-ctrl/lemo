@@ -116,6 +116,8 @@ Spark CLI 的 `lemo.sql.rtrim.enabled` 映射到独立的 SparkRtrim 标记。�
 
 上游对照采用 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `RewriteCollationJoin`、`CollationSuite`、`HashPartitioning.partitionIdExpression` 与 `EnsureRequirements` 的键准备和双侧分区兼容要求。Lemo 继续使用 DuckDB 的比较键和向量 Hash，桶号不承诺与 Spark Murmur3 相同。DuckDB 的 `collation_binding.cpp`、`bind_comparison_expression.cpp`、`vector_hash.cpp` 和 `test_default_collations.test` 提供原生依据。[重写用例](../../modules/query/catalyst/tests/rewrite_collation_join_test.cpp)对照 SQL 的 NULL 安全比较与实际 BLOB Hash，[分区用例](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)对照 Spark 和 PG 标记下二进制字符串 Join 与单机结果。自动改写任意表达式键、跨 Worker 非二进制排序及完整方言兼容均不在该范围内。
 
+[跨算子回归](../../scripts/spark_sql_session_cases.py) 的 `binary_comparison_domain` 和 `rtrim_comparison_domain` 使用同一组 12 行输入，按预先列出的有序等价类分别核对逐对比较、等值 Join、GROUP BY、SELECT DISTINCT、ORDER BY、窗口分区和并列排名。NULL 在普通等号下返回 UNKNOWN，在分组与窗口中属于同一类。用例核对 EXPLAIN 中窗口读取两桶 Hash 交换的计划，并独立执行 SQL 检查结果。计划断言不证明任务最终落在哪个 Worker。
+
 正式 C++ Spark 入口在分析前固定查询连接，全部已记录设置显式写入 SESSION。连接借用及快照恢复核对环境漂移，NativeLogicalPlan 的复制保留环境身份。查询级 RDD 服务为后续编译和 AQE 会话继承该环境。
 
 原生 I/O 载荷 v2 携带该环境，Task 外层字段和算子格式编号不变，旧内部载荷 v1 拒绝。Worker 在原生类型绑定和计划恢复前安装并核验环境，只使用 SESSION 设置；同一执行连接或组合区域不能混合环境。安装中途失败的连接附件保持不可用，不回退默认值继续执行。区域辅助连接、最终执行连接及原生图复制沿同一环境；重试使用原片段字节，不重新读取机器默认值。

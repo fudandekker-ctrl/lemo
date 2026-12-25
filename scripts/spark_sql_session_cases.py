@@ -2,6 +2,8 @@
 
 import subprocess
 
+from plan_description import input_summaries, stage_sections, task_count
+
 
 def run_metadata_sql(binary, settings, sql, **overrides):
     return subprocess.run(
@@ -548,6 +550,83 @@ def rtrim_window_partition_filter(binary, root, settings):
         "FROM VALUES (1,'a '),(2,'a'),(3,''),(4,' ') AS t(id,p)) AS w "
         "WHERE LENGTH(p)=1 ORDER BY id",
         ['lemo.sql.rtrim.enabled\ttrue', '2\t2', '4\t2'])
+
+
+def check_comparison_domain(binary, settings, enabled, groups):
+    # Split peers between two inputs. The oracle is a hand-written sequence
+    # of equivalence classes in ascending order, NULLS LAST, then id.
+    source = ("(SELECT * FROM VALUES (1,'a  '),(3,'a '),(5,'A'),(7,''),(9,'a\t'),(11,'a'),(12,NULL) AS x(id,k) "
+              "UNION ALL SELECT * FROM VALUES (2,'a'),(4,' a'),(6,NULL),(8,'  '),(10,'a\u00a0') AS y(id,k))")
+    ids = [i for group in groups for i in group]
+    assert sorted(ids) == list(range(1, 13))
+    group_of = {i: group for group in groups for i in group}
+    nulls = (6, 12)
+    setting = 'lemo.sql.rtrim.enabled'
+    mode = 'true' if enabled else 'false'
+
+    def run(sql):
+        result = run_metadata_sql(binary, settings, f"SET {setting}={mode}; {sql}")
+        rows = result.stdout.splitlines()
+        assert result.returncode == 0 and rows[:1] == [f'{setting}\t{mode}'], (
+            mode, sql, result.stdout, result.stderr)
+        return rows[1:]
+
+    # Project every comparison, including UNKNOWN. A JOIN alone would not
+    # distinguish UNKNOWN from a false result on a NULL operand.
+    pairs = f"{source} AS l CROSS JOIN {source} AS r"
+    comparisons = run(f"SELECT l.id,r.id,l.k=r.k FROM {pairs}")
+    expected = []
+    matches = []
+    for i in ids:
+        for j in ids:
+            equal = r'\N' if i in nulls or j in nulls else 'true' if j in group_of[i] else 'false'
+            expected.append(f'{i}\t{j}\t{equal}')
+            if equal == 'true':
+                matches.append(f'{i}\t{j}')
+    assert sorted(comparisons) == sorted(expected), (mode, comparisons)
+    joined = run(f"SELECT l.id,r.id FROM {source} AS l JOIN {source} AS r ON l.k=r.k")
+    assert sorted(joined) == sorted(matches), (mode, joined)
+
+    # A representative may be any original spelling. Read back the CLI's
+    # escaped text and require exactly one occurrence per class.
+    spellings = ('a  ', 'a', 'a ', ' a', 'A', r'\N', '', '  ', r'a\t', 'a\u00a0', 'a', r'\N')
+    classes = {value: group_of[i] for i, value in enumerate(spellings, 1)}
+    grouped = run(f"SELECT k,COUNT(*),MIN(id) FROM {source} AS t GROUP BY k")
+    actual = [(classes[k], int(count), int(first)) for k, count, first in (row.split('\t') for row in grouped)]
+    assert sorted(actual) == sorted((g, len(g), min(g)) for g in groups), (mode, grouped)
+    distinct = run(f"SELECT DISTINCT k FROM {source} AS t")
+    assert sorted(classes[k] for k in distinct) == sorted(groups), (mode, distinct)
+
+    ordered = run(f"SELECT id,k FROM {source} AS t ORDER BY k NULLS LAST,id")
+    assert ordered == [f'{i}\t{spellings[i - 1]}' for i in ids], (mode, ordered)
+    ranks = run(f"SELECT id,RANK() OVER w,DENSE_RANK() OVER w FROM {source} AS t "
+                "WINDOW w AS (ORDER BY k NULLS LAST)")
+    assert sorted(ranks) == sorted(f'{i}\t{ids.index(g[0]) + 1}\t{dense}'
+                                   for dense, g in enumerate(groups, 1) for i in g), (mode, ranks)
+
+    window = (f"SELECT id,MIN(id) OVER w,COUNT(*) OVER w FROM {source} AS t "
+              "WINDOW w AS (PARTITION BY k)")
+    plan = '\n'.join(run(f"EXPLAIN {window}"))
+    dialect = 'spark_4_0_1_rtrim_v1' if enabled else 'spark_4_0_1_v1'
+    assert f'udf_policy dialect={dialect} ' in plan, plan
+    # Only count the Hash exchange that actually feeds the two window tasks.
+    hashes = {(stage.split()[0], line.split()[1]) for stage in stage_sections(plan)
+              for line in stage.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 2 ' in line}
+    assert any((read['producer_stage_id'], read['exchange']) in hashes
+               for stage in stage_sections(plan) if 'region_window ' in stage and task_count(stage) == 2
+               for read in input_summaries(stage)), plan
+    partitions = run(window)
+    assert sorted(partitions) == sorted(f'{i}\t{min(g)}\t{len(g)}' for g in groups for i in g), (mode, partitions)
+
+
+def binary_comparison_domain(binary, root, settings):
+    check_comparison_domain(binary, settings, False,
+        [(7,), (8,), (4,), (5,), (2, 11), (9,), (3,), (1,), (10,), (6, 12)])
+
+
+def rtrim_comparison_domain(binary, root, settings):
+    check_comparison_domain(binary, settings, True,
+        [(7, 8), (4,), (5,), (1, 2, 3, 11), (9,), (10,), (6, 12)])
 
 
 def rtrim_join(binary, root, settings):
@@ -1998,6 +2077,8 @@ SESSION_ENTRY_CASES = {
         rtrim_grouping,
         rtrim_having,
         rtrim_join,
+        binary_comparison_domain,
+        rtrim_comparison_domain,
         rtrim_window_ranking,
         rtrim_window_order_tuple,
         rtrim_window_partition_filter,
