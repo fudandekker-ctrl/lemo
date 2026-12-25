@@ -1,4 +1,6 @@
 #include "expression_comparison.hpp"
+#include "numeric_resolution.hpp"
+#include <variant>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
@@ -834,53 +836,86 @@ duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connec
     auto expression=bind_round_arguments(connection,std::move(slots));
     qualify_round_template(*expression,arguments);return expression;
 }
-// A logical call has exactly one selected recipe. Only this discriminator
-// and the bound definition survive planning, never a callback or catalog pointer.
+// Stable planning discriminators, never catalog offsets or function pointers.
+// Aliases can request the same logical operation through distinct catalog names.
 enum class ScalarImplementation {
     Snapshot, Like, Substring, Round, Repeat, Instr, Replace, Trim, Ltrim,
-    Rtrim, Lpad, Rpad, Left, Right, Reverse, ConcatWs
+    Rtrim, Lpad, Rpad, Left, Right, Reverse, ConcatWs, Remainder, Mod, Divide, IntegralDivide
 };
+using TemplateBinder = decltype(&round_template);
 struct ScalarRecipe {
-    const char *native_name;
+    constexpr ScalarRecipe(ScalarImplementation id, const char *name, const char *logical_name, TemplateBinder bind)
+        : id(id), name(name), logical_name(logical_name), binder(bind) {}
+    constexpr ScalarRecipe(ScalarImplementation id, const char *name, catalyst::BinaryArithmeticKind kind)
+        : id(id), name(name), logical_name(binding_detail::numeric_logical_name(kind)), binder(kind) {}
+
+    ScalarImplementation id;
+    const char *name;
     const char *logical_name;
-    decltype(&round_template) bind;
+    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind> binder;
 };
-ScalarRecipe scalar_recipe(ScalarImplementation implementation) {
-    switch (implementation) {
-    case ScalarImplementation::Like: return {"main.like_escape", "LIKE", like_template};
-    case ScalarImplementation::Substring: return {"main.substring", "Substring", substring_template};
-    case ScalarImplementation::Round: return {"main.round", "ROUND", round_template};
-    case ScalarImplementation::Repeat: return {"main.repeat", "REPEAT", repeat_template};
-    case ScalarImplementation::Instr: return {"main.strpos", "INSTR", instr_template};
-    case ScalarImplementation::Replace: return {"main.replace", "REPLACE", replace_template};
-    case ScalarImplementation::Trim: return {"main.trim", "TRIM", trim_template};
-    case ScalarImplementation::Ltrim: return {"main.ltrim", "LTRIM", ltrim_template};
-    case ScalarImplementation::Rtrim: return {"main.rtrim", "RTRIM", rtrim_template};
-    case ScalarImplementation::Lpad: return {"main.lpad", "LPAD", lpad_template};
-    case ScalarImplementation::Rpad: return {"main.rpad", "RPAD", rpad_template};
-    case ScalarImplementation::Left: return {"main.left", "LEFT", left_template};
-    case ScalarImplementation::Right: return {"main.right", "RIGHT", right_template};
-    case ScalarImplementation::Reverse: return {"main.reverse", "REVERSE", reverse_template};
-    case ScalarImplementation::ConcatWs: return {"main.concat_ws", "CONCAT_WS", concat_ws_template};
-    case ScalarImplementation::Snapshot: break;
-    }
+constexpr ScalarRecipe scalar_recipes[] = {
+    {ScalarImplementation::Like, "like_escape", "LIKE", like_template},
+    {ScalarImplementation::Substring, "substring", "Substring", substring_template},
+    {ScalarImplementation::Round, "round", "ROUND", round_template},
+    {ScalarImplementation::Repeat, "repeat", "REPEAT", repeat_template},
+    {ScalarImplementation::Instr, "strpos", "INSTR", instr_template},
+    {ScalarImplementation::Replace, "replace", "REPLACE", replace_template},
+    {ScalarImplementation::Trim, "trim", "TRIM", trim_template},
+    {ScalarImplementation::Ltrim, "ltrim", "LTRIM", ltrim_template},
+    {ScalarImplementation::Rtrim, "rtrim", "RTRIM", rtrim_template},
+    {ScalarImplementation::Lpad, "lpad", "LPAD", lpad_template},
+    {ScalarImplementation::Rpad, "rpad", "RPAD", rpad_template},
+    {ScalarImplementation::Left, "left", "LEFT", left_template},
+    {ScalarImplementation::Right, "right", "RIGHT", right_template},
+    {ScalarImplementation::Reverse, "reverse", "REVERSE", reverse_template},
+    {ScalarImplementation::ConcatWs, "concat_ws", "CONCAT_WS", concat_ws_template},
+    {ScalarImplementation::Remainder, "%", catalyst::BinaryArithmeticKind::Remainder},
+    {ScalarImplementation::Mod, "mod", catalyst::BinaryArithmeticKind::Remainder},
+    {ScalarImplementation::Divide, "/", catalyst::BinaryArithmeticKind::Divide},
+    {ScalarImplementation::IntegralDivide, "//", catalyst::BinaryArithmeticKind::IntegralDivide},
+};
+const ScalarRecipe &scalar_recipe(ScalarImplementation id) {
+    for (const auto &recipe : scalar_recipes) if (recipe.id == id) return recipe;
     throw std::invalid_argument("scalar implementation has no intrinsic binding recipe");
+}
+using ScalarInputs = duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>;
+ScalarInputs scalar_inputs(const std::vector<catalyst::AnnotatedType> &arguments) {
+    ScalarInputs inputs;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        if (!arguments[i].native_type.IsComplete()) throw std::invalid_argument("native scalar argument type is incomplete");
+        if (arguments[i].annotations) throw std::invalid_argument("native scalar logical type annotations require a qualified provider");
+        inputs.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(arguments[i].native_type, i));
+    }
+    return inputs;
+}
+
+binding_detail::ResolvedScalar resolve_scalar(duckdb::Connection &connection, const ScalarRecipe &recipe,
+        const std::vector<catalyst::AnnotatedType> &arguments) {
+    if (auto *bind = std::get_if<TemplateBinder>(&recipe.binder)) {
+        const auto kernel = recipe.id == ScalarImplementation::Round
+            ? NativeScalarKernel::RuntimePrecision : NativeScalarKernel::Template;
+        return {(*bind)(connection, arguments), kernel};
+    }
+    return binding_detail::resolve_numeric_udf(connection, std::get<catalyst::BinaryArithmeticKind>(recipe.binder),
+        recipe.name, scalar_inputs(arguments));
 }
 
 class NativeExpressionFunction final : public catalyst::NativeStringSliceDefinition {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string,
         catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>,
-        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarImplementation>;
+        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarImplementation, NativeScalarKernel>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
     static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name,
             std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot,
-            ScalarImplementation implementation = ScalarImplementation::Snapshot) {
+            ScalarImplementation implementation = ScalarImplementation::Snapshot,
+            NativeScalarKernel kernel = NativeScalarKernel::Template) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), implementation))};
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), implementation, kernel))};
     }
 public:
     NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeStringSliceDefinition(access), fields_(std::move(args.fields)) {}
@@ -888,6 +923,7 @@ public:
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
     const std::string &debug_name() const override { return fields_.get<1>(); }
+    NativeScalarKernel kernel() const { return fields_.get<6>(); }
     ScalarImplementation implementation() const { return fields_.get<5>(); }
     std::optional<catalyst::NativeStringSliceKind> slice_kind() const override {
         if (implementation() == ScalarImplementation::Left)return catalyst::NativeStringSliceKind::Left;
@@ -898,26 +934,26 @@ public:
     bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && implementation() == native->implementation() && fields_.get<0>() == native->fields_.get<0>() &&
+        return native && kernel() == native->kernel() && implementation() == native->implementation() && fields_.get<0>() == native->fields_.get<0>() &&
             debug_name() == native->debug_name() && fields_.get<2>().get() == native->fields_.get<2>().get() &&
             result_type() == native->result_type() && binding_detail::same_snapshot(snapshot(), native->snapshot());
     }
     size_t hash_code() const override {
-        return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(snapshot().payload) ^ static_cast<size_t>(implementation());
+        return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(snapshot().payload) ^ static_cast<size_t>(implementation()) ^
+            (static_cast<size_t>(kernel()) << 8);
     }
     const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
 private:
     const Fields fields_;
 };
-// Numeric truncation is carried by the standard native scalar descriptor.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_intrinsic(duckdb::Connection &connection,
         ScalarImplementation implementation, std::vector<catalyst::AnnotatedType> arguments) {
-    const auto recipe = scalar_recipe(implementation);
-    auto expression = recipe.bind(connection, arguments);
-    auto snapshot = snapshot_native_expression(connection, *expression);
+    const auto &recipe = scalar_recipe(implementation);
+    auto selected = resolve_scalar(connection, recipe, arguments);
+    auto snapshot = snapshot_native_expression(connection, *selected.expression);
     auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, recipe.native_name,
-        std::move(arguments), std::move(snapshot), implementation);
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, std::string("main.") + recipe.name,
+        std::move(arguments), std::move(snapshot), implementation, selected.kernel);
 }
 class TruncDefinition final : public catalyst::NativeScalarFunction {
     using Fields=catalyst::PlanningFields<catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>,cppgc::Member<const catalyst::Expression>,catalyst::QualifiedNative<duckdb::Value>>;
@@ -1036,18 +1072,39 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection,
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionCallable>::make(access, schema + "." + name, std::move(argument), std::move(snapshot));
 }
+std::optional<NativeScalarSelection> native_scalar_selection(const catalyst::NativeScalarFunction &function) {
+    if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function)) {
+        if (scalar->implementation() == ScalarImplementation::Snapshot) return {};
+        const auto &recipe = scalar_recipe(scalar->implementation());
+        return NativeScalarSelection{recipe.logical_name, scalar->debug_name(), scalar->kernel()};
+    }
+    if (const auto *trunc = dynamic_cast<const TruncDefinition *>(&function)) {
+        const auto kernel = trunc->precision() ? NativeScalarKernel::FrozenPrecision :
+            trunc->input_types().size() == 2 ? NativeScalarKernel::RuntimePrecision : NativeScalarKernel::Template;
+        return NativeScalarSelection{"TRUNC", "main.trunc", kernel};
+    }
+    if (auto round = binding_detail::round_selection(function)) return round;
+    return binding_detail::binary_selection(function);
+}
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(duckdb::Connection &connection,
     const std::string &schema, const std::string &name, std::vector<catalyst::AnnotatedType> arguments) {
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> inputs;
-    for (size_t i = 0; i < arguments.size(); ++i) {
-        if (!arguments[i].native_type.IsComplete()) throw std::invalid_argument("native scalar argument type is incomplete");
-        if (arguments[i].annotations) throw std::invalid_argument("native scalar logical type annotations require a qualified provider");
-        inputs.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(arguments[i].native_type, i));
+    // Only qualified numeric slots use the fixed arithmetic families.
+    // Other types and user-provided names retain ordinary native lookup.
+    if (duckdb::Identifier(schema) == "main" && arguments.size() == 2 &&
+            std::all_of(arguments.begin(), arguments.end(), [](const auto &argument) {
+                const auto &type = argument.native_type;
+                return type.IsNumeric() && !type.HasAlias() && !type.HasExtensionInfo();
+            })) {
+        const duckdb::Identifier identifier(name);
+        for (const auto &recipe : scalar_recipes)
+            if (std::holds_alternative<catalyst::BinaryArithmeticKind>(recipe.binder) && identifier == recipe.name)
+                return bind_intrinsic(connection, recipe.id, std::move(arguments));
     }
-    auto expression = bind_native_scalar(connection, schema, name, std::move(inputs));
+    auto expression = bind_native_scalar(connection, schema, name, scalar_inputs(arguments));
     auto snapshot = snapshot_native_expression(connection, *expression);
     auto access = execution::CurrentAccess::get();
-    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name, std::move(arguments), std::move(snapshot));
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name,
+        std::move(arguments), std::move(snapshot));
 }
 bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
@@ -1752,14 +1809,22 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         const auto implementation = scalar->implementation();
         if (implementation == ScalarImplementation::Snapshot)
             return restore_native_expression(connection, scalar->snapshot());
-        const auto recipe = scalar_recipe(implementation);
+        const auto &recipe = scalar_recipe(implementation);
         const auto types = scalar->input_types();
-        auto current = recipe.bind(connection, types);
-        if (!binding_detail::same_snapshot(snapshot_native_expression(connection, *current), scalar->snapshot()))
+        auto selected = resolve_scalar(connection, recipe, types);
+        const auto &current = selected.expression;
+        if (selected.kernel != scalar->kernel() ||
+                !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), scalar->snapshot()))
             throw std::invalid_argument(std::string(recipe.logical_name) + " callable binding environment changed");
         auto restored = restore_native_expression(connection, scalar->snapshot());
         switch (implementation) {
         case ScalarImplementation::Snapshot: break;
+        case ScalarImplementation::Remainder:
+        case ScalarImplementation::Mod:
+        case ScalarImplementation::Divide:
+        case ScalarImplementation::IntegralDivide:
+            binding_detail::check_numeric_kernel(*current, *restored, selected.kernel);
+            break;
         case ScalarImplementation::Like: qualify_like_template(*restored); break;
         case ScalarImplementation::Substring: qualify_substring_template(*restored); break;
         case ScalarImplementation::Round: qualify_round_template(*restored, types); break;

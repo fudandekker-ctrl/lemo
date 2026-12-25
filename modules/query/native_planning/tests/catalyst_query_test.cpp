@@ -7,6 +7,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
@@ -4345,6 +4346,9 @@ void round_control_lp_ingress(d::Connection &connection) {
         const auto function=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
         check(function && is_native_round_function(*function->function()) && function->children().size()==2 &&
             planning_cast<const c::ApplyFunctionExpression>(function->clone())->function()==function->function(),"computed primitive precision keeps both actual children and its private standard ApplyFunctionExpression definition");
+        const auto selected = native_scalar_selection(*function->function());
+        check(selected && selected->logical_name == "ROUND" && selected->kernel == NativeScalarKernel::RuntimePrecision,
+            "primitive ROUND retains a runtime precision slot");
         check(restore_native_scalar_function(connection,*function->function())->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"ROUND definition contains only typed slots, never a cached value-dependent constant");
         auto oracle=connection.Query("SELECT "+item.sql);check(!oracle->HasError(),"independent computed ROUND SQL binds");const auto chunk=oracle->Fetch();
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));const auto actual=compiler.evaluate_constant(function),expected=chunk->GetValue(0,0);
@@ -4357,7 +4361,7 @@ void round_control_lp_ingress(d::Connection &connection) {
     const auto changed=function->with_new_children({planning_node<c::Literal>(d::Value::DOUBLE(8.88)),planning_node<c::Literal>(d::Value::INTEGER(0))});
     check(changed->resolved() && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<double>()==9,"same-type child replacement rebinds actual arguments and cannot reuse a stale folded result");
     const auto ordinary=bind_native_scalar_function(connection,"main","round",function->function()->input_types());
-    check(ordinary->debug_name()==function->function()->debug_name() && !is_native_round_function(*ordinary),"generic same-name callable does not acquire ROUND read admission");
+    check(!native_scalar_selection(*ordinary) && ordinary->debug_name()==function->function()->debug_name() && !is_native_round_function(*ordinary),"generic same-name callable does not acquire ROUND read admission");
     const auto forged=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children(function->children().begin(),function->children().end())),"v")},planning_cast<const c::Project>(plan)->child());
     rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"expression family is not yet supported");
     rejects([&]{validate_native_optimizer_read_plan(connection,forged,c::OptimizerReadPhase::Before);},"expression family is not yet supported");
@@ -4386,6 +4390,9 @@ void round_control_lp_ingress(d::Connection &connection) {
         auto oracle=connection.Query(std::string("SELECT round(9.95::DECIMAL(9,2),")+(null?"nullif(1,1)":"0+1")+")");check(!oracle->HasError(),"constant-dependent Decimal control SQL binds");
         const auto expression=value_of(admitted_scalar_query(connection,query_for(call(operand,control,encode_duckdb_type(oracle->GetTypes()[0])))));
         const auto round=planning_cast<const c::Round>(expression);check(round && round->binding_matches_input(),"foldable DECIMAL precision uses the original cached standard Round provider");
+        const auto selected = native_scalar_selection(*round->function());
+        check(selected && selected->logical_name == "ROUND" && selected->kernel == NativeScalarKernel::FrozenPrecision,
+            "DECIMAL ROUND retains frozen precision even for a folded NULL");
         const auto chunk=oracle->Fetch();const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(round),expected=chunk->GetValue(0,0);
         check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"DECIMAL cached precision agrees with native type resolution and NULL");
     }
@@ -5462,9 +5469,17 @@ void remainder_lp_ingress(d::Connection &) {
             validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
         }
         const auto integer_zero=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),integer_expression(0)},bigint))));
+        const auto integer_choice = native_scalar_selection(*planning_cast<const c::Remainder>(integer_zero)->function());
+        check(integer_choice && integer_choice->logical_name == "REMAINDER" &&
+            integer_choice->kernel == (zero_error ? NativeScalarKernel::IntegralError : NativeScalarKernel::IntegralNull),
+            "integer Remainder selects the checked family independently of IEEE");
         if(zero_error)rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(integer_zero);},"Division by zero");
         else check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(integer_zero).IsNull(),"integer modulo zero follows native NULL setting");
         const auto floating_zero=value_of(admitted_scalar_query(connection,query_for(call({number("7.0"),number("0.0")},dbl))));
+        const auto float_choice = native_scalar_selection(*planning_cast<const c::Remainder>(floating_zero)->function());
+        check(float_choice && float_choice->kernel == (ieee ? NativeScalarKernel::FloatingIEEE :
+            zero_error ? NativeScalarKernel::FloatingError : NativeScalarKernel::FloatingNull),
+            "floating Remainder selects IEEE before applying zero policy");
         if(ieee)check(std::isnan(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero).GetValue<double>()),"IEEE modulo zero is native fmod NaN");
         else if(zero_error)rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero);},"Division by zero");
         else check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero).IsNull(),"non-IEEE modulo zero follows native NULL setting");
@@ -5499,6 +5514,9 @@ void remainder_lp_ingress(d::Connection &) {
         planning_node<c::Literal>(d::Value("1").DefaultCastAs(d::LogicalType::DECIMAL(38,0))),
         planning_node<c::Literal>(d::Value("0.1").DefaultCastAs(d::LogicalType::DECIMAL(38,38)))));
     check(fallback->data_type()==d::LogicalType::DOUBLE,"Remainder records DuckDB DECIMAL overflow fallback domain without a Spark decimal formula");
+    const auto fallback_choice = native_scalar_selection(*fallback->function());
+    check(fallback_choice && fallback_choice->kernel == NativeScalarKernel::DecimalError,
+        "DECIMAL fallback must retain its original checked kernel even with DOUBLE result");
     rejects([&]{(void)restore_native_binary_arithmetic(connection,*fallback);},"restored kernel changed");
     const auto provisional=call({decimal_expression("5.5"),decimal_expression("2.0")},{LogicalTypeId::Decimal,38,0});
     const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{LogicalTypeId::Decimal,2,1})));
@@ -5571,6 +5589,11 @@ void trunc_lp_ingress(d::Connection &connection) {
     for(size_t i=0;i<2;++i){const auto *slot=dynamic_cast<const d::BoundReferenceExpression *>(f->GetChildren()[i].get());check(slot && slot->Index()==i,"TRUNC binds each original row operand exactly once");}
     const auto frozen_plan=admitted_scalar_query(connection,query_for(call({decimal_expression("-125.59"),integer_expression(-1)},{LogicalTypeId::Decimal,5,0})));
     const auto frozen=planning_cast<const c::ApplyFunctionExpression>(value_of(frozen_plan));
+    const auto runtime_choice = native_scalar_selection(*e->function());
+    const auto frozen_choice = native_scalar_selection(*frozen->function());
+    check(runtime_choice && frozen_choice && runtime_choice->logical_name == "TRUNC" &&
+        frozen_choice->logical_name == "TRUNC" && runtime_choice->kernel == NativeScalarKernel::RuntimePrecision &&
+        frozen_choice->kernel == NativeScalarKernel::FrozenPrecision, "TRUNC distinguishes runtime and frozen precision");
     const auto equivalent=frozen->with_new_children({frozen->children()[0],planning_node<c::Literal>(d::Value::INTEGER(-1))});
     check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(equivalent).GetValue<double>()==-120,
         "constant folding the frozen precision to an equivalent INTEGER literal retains its binding");

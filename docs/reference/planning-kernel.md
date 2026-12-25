@@ -24,7 +24,15 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 [查询描述](protocols/bound-plan.md#查询编码)携带 Spark 兼容标记时，分析和执行在各自新连接上设置 DuckDB 的 SESSION `dialect_compatibility_mode=SPARK`。未标记时保留原生配置。这里只选择固定 DuckDB 已有的兼容行为，未开放任意 SET 透传，未承诺 Spark 全部函数或错误语义。
 
-[标量定义](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)对 ROUND、LIKE、SUBSTRING、INSTR 等受控调用以单一实现标识选择绑定模板。原生重载和必要转换由模板按连接及参数类型绑定。编译时以同一模板复核版本、环境、载荷和表达式属性，再检查恢复后的函数结构。一般已绑定表达式沿快照恢复，DECIMAL 精度及 TRUNC 等专用绑定保留各自的参数条件。未引入动态函数部署。
+[标量绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)在优化前按逻辑操作、输入类型和查询连接解析。固定模板（如 LIKE、SUBSTRING、INSTR）和数值绑定共用 ScalarRecipe。普通调用保留原生查找与快照恢复，不能仅凭同名取得专用模板资格。计划保存实现标识、实际输入与输出类型、原生快照及必要的语义参数，不保存注册表偏移或进程内回调。恢复时复核环境、定义与计算内核，不向 Worker 下发新的选择规则。
+
+[数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仍要求严格除零。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
+
+规划阶段可用 `native_scalar_selection`（`scalar_selection.hpp`）读取逻辑名、原生入口和实现类别。它只用于观察，不能取代完整定义做缓存键或执行资格证明。ROUND、TRUNC 区分运行时精度和已冻结精度，精度表达式和值仍由原专用定义持有。未识别的普通函数没有专用选择结果。
+
+- 原生 `BindBinaryFloatingPoint` 对浮点除法和浮点取余优先应用 IEEE 行为。关闭 IEEE 时按除零配置报错或返回 NULL。
+- `BindDivisionByZero` 对整数取余和整除按除零配置绑定。`DecimalModuloResolveTypes` 将 DECIMAL 放宽到 DOUBLE 时仍沿用原重载的除零策略。只能根据原始重载识别实现，恢复时在同一进程内单独核对原生计算和选择回调，计算内核不一致时拒绝。
+- 对照 DuckDB 的 `src/function/function_binder.cpp`、`src/function/scalar/operator/arithmetic.cpp` 和 `test/sql/function/operator/test_division_by_zero.test`。项目验证入口为 `spark_command_exec`、`catalyst_query_ingress`、`catalyst_query_type_coercion`、`catalyst_division_type_coercion` 和 `catalyst_integral_division_type_coercion`。
 
 [原生 Hash Exchange](../../modules/query/spark_task/src/native_rdd.cpp)对直接 VARCHAR 键额外使用查询编译连接核实 DuckDB 分组键。若默认 collation 会改写直接引用，拒绝按原始字节路由。已准备的 VARCHAR 键必须从实际输入沿 Project、聚合阶段等追溯到可恢复的原生分组调用，避免再次应用 collation。Hash 聚合的资格和计划相等性包含完整绑定环境，合并能力、状态布局和代表值仍按各自合同校验。
 

@@ -1,4 +1,5 @@
 #include "expression_comparison.hpp"
+#include "numeric_resolution.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
@@ -513,6 +514,13 @@ execution::PlanningBorrow<const c::Hex> bind_native_hex(d::Connection &connectio
 }
 d::unique_ptr<d::Expression> restore_native_hex(d::Connection &connection,const c::Hex &expression) {
     return restore_encoding(connection,expression,c::BinHexKind::Hex);
+}
+std::optional<NativeScalarSelection> binding_detail::round_selection(const c::NativeScalarFunction &function) {
+    // Only the approved provider owns a prepared scale expression and value.
+    const auto *round = dynamic_cast<const RoundDefinition *>(&function);
+    if (!round) return {};
+    return NativeScalarSelection{round->kind() == c::RoundKind::Round ? "ROUND" : "BROUND",
+        std::string("main.") + round_name(round->kind()), NativeScalarKernel::FrozenPrecision};
 }
 execution::PlanningBorrow<const c::RoundBase> bind_native_round(d::Connection &connection,const execution::PlanningBorrow<const c::RoundBase> &expression) {
     auto access = execution::CurrentAccess::get();

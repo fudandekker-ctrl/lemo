@@ -7,6 +7,7 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -158,6 +159,71 @@ TEST(NativeLeafContract, ScalarUdfRestoresTheSelectedRemainderPolicy) {
         EXPECT_EQ(evaluate(nullable, on_null, 3).GetValue<int64_t>(), 1);
         EXPECT_TRUE(evaluate(nullable, on_null, 0).IsNull());
         EXPECT_THROW(evaluate(strict, on_error, 0), d::Exception);
+    });
+}
+
+TEST(NativeLeafContract, NumericRecipesShareKernelsAcrossDialectsButKeepTheirBindingEnvironment) {
+    using K = lemo::NativeScalarKernel;
+    d::DuckDB database(nullptr);
+    d::Connection baseline(database), spark(database);
+    ASSERT_FALSE(spark.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    e::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        const auto bind = [](d::Connection &connection, const char *name, const d::LogicalType &type) {
+            return lemo::bind_native_scalar_function(connection, "main", name,
+                {c::AnnotatedType(type), c::AnnotatedType(type)});
+        };
+        for (auto *connection : {&baseline, &spark}) {
+            ASSERT_FALSE(connection->Query("SET SESSION ieee_floating_point_ops=true")->HasError());
+            ASSERT_FALSE(connection->Query("SET SESSION error_on_division_by_zero=false")->HasError());
+            const auto verify = [&](const char *name, const d::LogicalType &type, const char *logical, K kernel) {
+                const auto function = bind(*connection, name, type);
+                const auto selected = lemo::native_scalar_selection(*function);
+                ASSERT_TRUE(selected);
+                EXPECT_EQ(selected->logical_name, logical);
+                EXPECT_EQ(selected->native_name, std::string("main.") + name);
+                EXPECT_EQ(selected->kernel, kernel);
+                EXPECT_NO_THROW(lemo::restore_native_scalar_function(*connection, *function));
+            };
+            verify("%", d::LogicalType::BIGINT, "REMAINDER", K::IntegralNull);
+            verify("mod", d::LogicalType::BIGINT, "REMAINDER", K::IntegralNull);
+            const auto mixed = lemo::bind_native_scalar_function(*connection, "MAIN", "MoD",
+                {c::AnnotatedType(d::LogicalType::DECIMAL(38, 0)), c::AnnotatedType(d::LogicalType::DECIMAL(38, 38))});
+            const auto choice = lemo::native_scalar_selection(*mixed);
+            ASSERT_TRUE(choice);
+            EXPECT_EQ(choice->native_name, "main.mod");
+            EXPECT_EQ(choice->kernel, K::DecimalNull);
+            EXPECT_THROW(lemo::restore_native_scalar_function(*connection, *mixed), std::invalid_argument);
+            verify("%", d::LogicalType::DOUBLE, "REMAINDER", K::FloatingIEEE);
+            verify("/", d::LogicalType::DOUBLE, "DIVIDE", K::FloatingIEEE);
+            verify("//", d::LogicalType::BIGINT, "INTEGRAL_DIVIDE", K::IntegralNull);
+            verify("%", d::LogicalType::DECIMAL(12, 2), "REMAINDER", K::DecimalNull);
+            ASSERT_FALSE(connection->Query("SET SESSION ieee_floating_point_ops=false")->HasError());
+            verify("%", d::LogicalType::DOUBLE, "REMAINDER", K::FloatingNull);
+            ASSERT_FALSE(connection->Query("SET SESSION error_on_division_by_zero=true")->HasError());
+            verify("%", d::LogicalType::DOUBLE, "REMAINDER", K::FloatingError);
+            verify("%", d::LogicalType::BIGINT, "REMAINDER", K::IntegralError);
+            EXPECT_FALSE(lemo::native_scalar_selection(*bind(*connection, "+", d::LogicalType::BIGINT)));
+        }
+        const auto left = bind(baseline, "%", d::LogicalType::BIGINT);
+        const auto right = bind(spark, "%", d::LogicalType::BIGINT);
+        auto a = lemo::restore_native_scalar_function(baseline, *left);
+        auto b = lemo::restore_native_scalar_function(spark, *right);
+        using Execute = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
+        const auto execute = [](const d::Expression &expression) -> Execute {
+            const auto &callbacks = expression.Cast<d::BoundFunctionExpression>().Function().GetCallbacks();
+            const auto target = callbacks.function.target<Execute>();
+            return target ? *target : nullptr;
+        };
+        ASSERT_NE(execute(*a), nullptr);
+        EXPECT_EQ(execute(*a), execute(*b));
+        EXPECT_THROW(lemo::restore_native_scalar_function(spark, *left), std::invalid_argument);
+        EXPECT_THROW(lemo::restore_native_scalar_function(baseline, *right), std::invalid_argument);
+        ASSERT_FALSE(baseline.Query("SET SESSION error_on_division_by_zero=false")->HasError());
+        const auto nullable = bind(baseline, "%", d::LogicalType::BIGINT);
+        auto other = lemo::restore_native_scalar_function(baseline, *nullable);
+        ASSERT_NE(execute(*other), nullptr);
+        EXPECT_NE(execute(*a), execute(*other));
     });
 }
 
