@@ -331,6 +331,19 @@ TEST_F(NativeUdfRetry, PostgresRetriesAndRejectsUnmarkedInputWithTheSameBackendM
     verify_failure(*first, mixed, "mixed execution environments", false);
 }
 
+TEST_F(NativeUdfRetry, RejectMixedSparkKeyPoliciesBeforeReplay) {
+    const Policy trimmed{NativeQueryDialect::Spark401RtrimV1, false, false};
+    const auto udf = compile_fragment(trimmed, K::IntegralNull);
+    auto mixed = request(1, region(spark, udf));
+    auto valid = request(2, region(trimmed, udf));
+    verify_failure(*first, mixed, "mixed execution environments", false);
+    verify_remainder(*second, valid);
+    ++mixed.spec.identity.attempt_id;
+    ++valid.spec.identity.attempt_id;
+    verify_failure(*second, mixed, "mixed execution environments", false);
+    verify_remainder(*first, valid);
+}
+
 TEST_F(NativeUdfRetry, RejectMixedRegionDivisionPolicies) {
     const auto udf = compile_fragment(spark, K::IntegralNull);
     auto mixed = request(1, region({spark.dialect, false, true}, udf));

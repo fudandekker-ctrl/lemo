@@ -131,7 +131,8 @@ struct NativeQueryBlock {
 enum class NativeQueryDialect : uint8_t {
     Unspecified = uint8_t(SqlDialect::Default),
     Spark401V1 = uint8_t(SqlDialect::Spark),
-    Postgres174V1 = uint8_t(SqlDialect::Postgres)
+    Postgres174V1 = uint8_t(SqlDialect::Postgres),
+    Spark401RtrimV1 = uint8_t(SqlDialect::SparkRtrim)
 };
 inline const DialectProfile &query_dialect_profile(NativeQueryDialect dialect) {
     return dialect_profile(static_cast<SqlDialect>(dialect));

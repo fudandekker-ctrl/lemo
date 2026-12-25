@@ -217,6 +217,36 @@ TEST_F(EngineContract, RecoveredComparisonKeysUseTheProfileAndFrozenCollation) {
     }
 }
 
+TEST_F(EngineContract, RtrimKeySkipsOnlyTrailingAsciiSpaceAcrossRecovery) {
+    configure_binding_dialect(connection, SqlDialect::SparkRtrim);
+    freeze_native_binding_environment(connection);
+    const auto environment = capture_native_binding_environment(connection);
+    d::Connection original(database), worker(database);
+    configure_binding_dialect(original, SqlDialect::Spark);
+    EXPECT_THROW(adopt_native_binding_environment(original, environment), std::invalid_argument);
+    adopt_native_binding_environment(worker, environment);
+    EXPECT_EQ(binding_dialect(worker), SqlDialect::SparkRtrim);
+    EXPECT_FALSE(native_direct_hash_key(worker, d::LogicalType::VARCHAR));
+    EXPECT_TRUE(native_direct_hash_key(worker, d::LogicalType::VARCHAR_COLLATION("binary")));
+    auto equals = [&](const char *left, const char *right) {
+        auto expr = bind_native_comparison(worker, value(d::Value(left)), value(d::Value(right)),
+            d::ExpressionType::COMPARE_EQUAL);
+        return evaluate_native_constant(worker, *expr).GetValue<bool>();
+    };
+    EXPECT_TRUE(equals("a", "a   "));
+    EXPECT_TRUE(equals("", "   "));
+    EXPECT_TRUE(equals("中", "中 "));
+    EXPECT_FALSE(equals("a", " a"));
+    EXPECT_FALSE(equals("a", "A "));
+    EXPECT_FALSE(equals("a", "a\t "));
+    EXPECT_FALSE(equals("a", "a\xC2\xA0"));
+    d::vector<Expr> inputs;
+    inputs.push_back(value(d::Value("a ")));
+    inputs.push_back(value(d::Value("a")));
+    inputs.push_back(value(d::Value(d::LogicalType::VARCHAR)));
+    EXPECT_TRUE(evaluate_native_constant(worker, *bind_native_in(worker, std::move(inputs))).GetValue<bool>());
+}
+
 TEST_F(EngineContract, BackendSettingAloneDoesNotAssignAFrontendProfile) {
     sql("SET SESSION dialect_compatibility_mode='SPARK'");
     const auto unmarked = capture_native_binding_environment(connection);

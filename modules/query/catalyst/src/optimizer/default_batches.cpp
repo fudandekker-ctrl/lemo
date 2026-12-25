@@ -198,7 +198,8 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushProjectionThroughLimit", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushProjectionThroughLimit>::make(access); }(); });
     append("ReorderJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderJoin>::make(access, service_context()->reorder_join()); }(); });
     append("EliminateOuterJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateOuterJoin>::make(access, service_context()->eliminate_outer_join()); }(); });
-    append("PushDownPredicates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, service_context()->predicate_comparisons()); }(); });
+    append("PushDownPredicates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access,
+        service_context()->predicate_comparisons(), service_context()->finish_analysis().collation_join); }(); });
     append("PushDownLeftSemiAntiJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownLeftSemiAntiJoin>::make(access, service_context()->semi_anti_push_down()); }(); });
     append("PushLeftSemiLeftAntiThroughJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushLeftSemiLeftAntiThroughJoin>::make(access); }(); });
     append("OptimizeJoinCondition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeJoinCondition>::make(access, service_context()->join_condition_equality()); }(); });
@@ -297,7 +298,8 @@ Optimizer::Batch Optimizer::infer_filters_batch() const {
 Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
     const auto options = service_context()->predicate_comparisons();
     return {"Push extra predicate through join", optimizer_fixed_point(), {
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushExtraPredicateThroughJoin>::make(access, options); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, options); }()}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushExtraPredicateThroughJoin>::make(access, options); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, options,
+            service_context()->finish_analysis().collation_join); }()}};
 }
 Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
     return {"Eliminate Sorts", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSorts>::make(access); }(),

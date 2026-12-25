@@ -95,7 +95,8 @@ public:
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }();
             }
             const auto pattern = classify(literal->value().GetValue<std::string>(), like->escape_char());
-            if (pattern.kind == PatternKind::None) return {};
+            if (pattern.kind == PatternKind::None ||
+                (pattern.kind == PatternKind::EqualTo && !bindings_.exact_like_is_equality)) return {};
             if (!qualified_prefix_suffix(pattern) ||
                     (pattern.kind == PatternKind::StartsAndEndsWith && !safe_input(like->left())))
                 return {};
@@ -108,7 +109,9 @@ public:
         std::vector<Pattern> matched;
         for (const auto &pattern : multi->patterns()) {
             const auto candidate = pattern ? classify(*pattern, u'\\') : Pattern{};
-            if (candidate.kind == PatternKind::None || !qualified_prefix_suffix(candidate)) remaining.push_back(pattern);
+            if (candidate.kind == PatternKind::None || !qualified_prefix_suffix(candidate) ||
+                (candidate.kind == PatternKind::EqualTo && !bindings_.exact_like_is_equality))
+                remaining.push_back(pattern);
             else matched.push_back(candidate);
         }
         // Empty/all-NULL/fully unsimplifiable collections retain identity and

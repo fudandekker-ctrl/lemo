@@ -17,15 +17,17 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/rules/rule.hpp"
+#include "lemo/catalyst/expressions/collation_key.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace lemo::catalyst {
 class PushPredicateThroughNonJoin final : public Rule<LogicalPlan>, public PredicateHelper {
 private:
-    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    struct GCArgs { std::string rule_name; std::tuple<int32_t, cppgc::Member<const CollationJoinBackend>> fields; };
     friend struct NodeFactory<PushPredicateThroughNonJoin>;
-    static GCArgs prepare(PlanningOwnerAccess &, CommutativeOptions options = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, CommutativeOptions options = {},
+            PlanningBorrow<const CollationJoinBackend> keys = {}) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.PushPredicateThroughNonJoin");
-        return {std::move(rule_name), {options.multi_commutative_op_threshold}};
+        return {std::move(rule_name), {options.multi_commutative_op_threshold, access.member(keys)}};
     }
 public:
     PushPredicateThroughNonJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -40,6 +42,6 @@ private:
     Ptr residual(const Expression::Children &, const Ptr &) const;
 private:
     CommutativeOptions options_value() const { return {fields_.get<0>()}; }
-    PlanningFields<int32_t> fields_;
+    PlanningFields<int32_t, cppgc::Member<const CollationJoinBackend>> fields_;
 };
 } // namespace lemo::catalyst

@@ -68,6 +68,16 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
         const auto &fields = aggregate->aggregate_expressions();
         if (std::all_of(fields.begin(), fields.end(), [](const auto &field) { return field->deterministic(); }) &&
             !aggregate->grouping_expressions().empty()) {
+            // A non-binary group may return one original spelling. Evaluating
+            // LENGTH (or any other raw-value predicate) on each input row
+            // before choosing this representative can change the group count.
+            if (const auto keys = CurrentAccess::get().local(fields_.get<1>())) {
+                for (const auto &group : aggregate->grouping_expressions()) {
+                    if (group->data_type().id() == duckdb::LogicalTypeId::VARCHAR &&
+                        !keys->is_binary_stable(AnnotatedType(group->data_type(), group->type_annotations())))
+                        return {};
+                }
+            }
             const auto aliases = get_alias_map(*aggregate);
             Expression::Children push_down, stay_up;
             for (const auto &part : split_conjunctive_predicates(condition)) {

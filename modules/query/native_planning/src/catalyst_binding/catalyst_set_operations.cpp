@@ -1,5 +1,6 @@
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -21,7 +22,8 @@ c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const 
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<c::Literal>::make(access,std::move(value));
 }
-bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
+static bool grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys,
+        bool allow_dialect_key) {
     if (keys.empty()) return false;
     auto access = c::CurrentAccess::get();
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
@@ -36,6 +38,12 @@ bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const
         const auto &facts = equality->native_binding();
         if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
             throw std::invalid_argument("set-operation equality is inconsistent or observable");
+        if (allow_dialect_key && native_dialect_transforms_key(*connection.context, type)) {
+            // Probe the same snapshot-producing binder as the later Aggregate.
+            // Never authorize raw VARCHAR routing for a transformed key.
+            (void)bind_native_collation_key(connection, c::NodeFactory<c::CollationKey>::make(access, key));
+            continue;
+        }
         auto grouped = prepare_native_grouping_key(connection,
             duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
         const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
@@ -44,6 +52,12 @@ bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const
             return false;
     }
     return true;
+}
+bool native_distinct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
+    return grouping_key_attributes(connection, keys, true);
+}
+bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
+    return grouping_key_attributes(connection, keys, false);
 }
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
     if (!native_direct_grouping_key_attributes(*owner(), keys))

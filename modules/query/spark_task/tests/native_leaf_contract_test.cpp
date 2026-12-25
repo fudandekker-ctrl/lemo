@@ -355,7 +355,7 @@ TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
     using Candidate = u::PhysicalUdf<Op, int>;
     constexpr Candidate distinct[] = {
         {Op::Sample, 1, {u::Domain::Text, {u::Dialect::Default, u::Dialect::Postgres}}},
-        {Op::Sample, 2, {u::Domain::Text, u::Dialect::Spark}},
+        {Op::Sample, 2, {u::Domain::Text, {u::Dialect::Spark, u::Dialect::SparkRtrim}}},
         {Op::Sample, 3, {u::Domain::Binary}}
     };
     static_assert(u::complete(ops, distinct));
@@ -376,6 +376,7 @@ TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
     static_assert(!u::complete(ops, gap));
     EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, distinct), 1);
     EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Spark, u::Domain::Text}, distinct), 2);
+    EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::SparkRtrim, u::Domain::Text}, distinct), 2);
     EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, gap), std::invalid_argument);
     for (auto dialect : {u::Dialect::Default, u::Dialect::Spark, u::Dialect::Postgres}) {
         EXPECT_EQ(u::select(ops[0], 1, {dialect, u::Domain::Binary}, distinct), 3);

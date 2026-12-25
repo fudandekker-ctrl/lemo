@@ -7,13 +7,13 @@
 namespace lemo {
 // Profile identity is versioned on the wire. These policy choices are local
 // to that version and never replace the identity in a snapshot or cache key.
-enum class SqlDialect : uint8_t { Default, Spark, Postgres, Count };
+enum class SqlDialect : uint8_t { Default, Spark, Postgres, SparkRtrim, Count };
 enum class DivisionPolicy : uint8_t { Native, Error, Null };
 enum class DialectBackend : uint8_t { Inherit, None, Spark };
 enum class DialectArithmetic : uint8_t { Inherit, Checked, SparkAnsi };
 enum class TextLengthPolicy : uint8_t { Length, CharLength };
 enum class SinglePairCorrelation : uint8_t { Native, Null };
-enum class ComparisonKeyPolicy : uint8_t { NativeCollation };
+enum class ComparisonKeyPolicy : uint8_t { NativeCollation, RtrimSpace };
 
 struct DialectProfile {
     SqlDialect id;
@@ -45,6 +45,8 @@ inline constexpr DialectProfile dialect_profiles[] = {
         TextLengthPolicy::Length, SinglePairCorrelation::Null, ComparisonKeyPolicy::NativeCollation},
     {SqlDialect::Postgres, "postgres_17_4_v1", DialectBackend::None, DialectArithmetic::Checked,
         TextLengthPolicy::CharLength, SinglePairCorrelation::Native, ComparisonKeyPolicy::NativeCollation},
+    {SqlDialect::SparkRtrim, "spark_4_0_1_rtrim_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
+        TextLengthPolicy::Length, SinglePairCorrelation::Null, ComparisonKeyPolicy::RtrimSpace},
 };
 
 constexpr bool valid_dialect_profiles() {
@@ -55,8 +57,8 @@ constexpr bool valid_dialect_profiles() {
             (profile.backend == DialectBackend::Inherit) != unmarked ||
             (unmarked && profile.arithmetic != DialectArithmetic::Inherit) ||
             profile.backend > DialectBackend::Spark || profile.arithmetic > DialectArithmetic::SparkAnsi ||
-            profile.keys != ComparisonKeyPolicy::NativeCollation ||
-            profile.supports_spark_ansi() != (profile.id == SqlDialect::Spark)) return false;
+            profile.keys > ComparisonKeyPolicy::RtrimSpace ||
+            profile.supports_spark_ansi() != (profile.id == SqlDialect::Spark || profile.id == SqlDialect::SparkRtrim)) return false;
         for (char ch : profile.marker)
             if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9') && ch != '_') return false;
         for (const auto &other : dialect_profiles)

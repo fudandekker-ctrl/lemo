@@ -25,10 +25,11 @@ private:
     using Fields = PlanningFields<cppgc::Member<const CombineFilters>, cppgc::Member<const PushPredicateThroughNonJoin>, cppgc::Member<const PushPredicateThroughJoin>>;
     struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const CombineFilters>, cppgc::Member<const PushPredicateThroughNonJoin>, cppgc::Member<const PushPredicateThroughJoin>> fields; };
     friend struct NodeFactory<PushDownPredicates>;
-    static GCArgs prepare(PlanningOwnerAccess &access, CommutativeOptions options = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, CommutativeOptions options = {},
+            PlanningBorrow<const CollationJoinBackend> keys = {}) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.PushDownPredicates");
         auto combine = NodeFactory<CombineFilters>::make(access, options);
-        auto non_join = NodeFactory<PushPredicateThroughNonJoin>::make(access, options);
+        auto non_join = NodeFactory<PushPredicateThroughNonJoin>::make(access, options, keys);
         auto join = NodeFactory<PushPredicateThroughJoin>::make(access, options);
         return {std::move(rule_name), {access.member(combine), access.member(non_join), access.member(join)}};
     }

@@ -5,6 +5,8 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/common/native_engine_identity.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -101,6 +103,11 @@ std::optional<uint32_t> native_grouping_representative_key(d::Connection &connec
     std::function<c::Expression::Ptr(c::Expression::Ptr,execution::SparkPlan::Ptr)> source;
     source=[&](c::Expression::Ptr expression,execution::SparkPlan::Ptr child)->c::Expression::Ptr {
         while (const auto alias=access.cast<const c::Alias>(expression)) expression=alias->child();
+        if (const auto key = access.cast<const c::CollationKey>(expression)) {
+            if (!native_dialect_transforms_key(*connection.context, key->child()->data_type())) return {};
+            (void)restore_native_collation_key(connection, *key);
+            return key->child();
+        }
         if (const auto apply=access.cast<const c::ApplyFunctionExpression>(expression)) {
             if (!is_native_grouping_callable(*apply->function()) || apply->children().size()!=1) return {};
             (void)restore_native_scalar_function(connection,*apply->function());

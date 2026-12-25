@@ -29,6 +29,7 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 | Default（未标记） | 保留会话原值 | 继承原生设置 | `length` | 原生 | 原生 collation |
 | Spark | SPARK | 报错，关闭 ANSI 后返回 NULL | `length` | NULL | 原生 collation |
 | Postgres | NONE | 报错 | `char_length` | 原生 | 原生 collation |
+| SparkRtrim（显式开启） | SPARK | 与 Spark 相同 | `length` | NULL | 普通 VARCHAR 忽略尾部 U+0020 |
 
 **新增方言的定义模板**
 
@@ -41,7 +42,7 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 1. 身份和标记决定查询及冻结环境的版本，后端模式只用于设置和校验连接。两个读取入口共用 `marked_dialect_profile`，仅缺少标记的旧格式使用 Default。新增标记仍需单独评审协议、前端及旧端拒绝行为。既有版本的含义不能就地改变。
 2. 优先选择已有策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
-3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 从连接身份选择 `keys`。当前只支持 DuckDB 2.0.0 `ExpressionBinder::PushCollation`，优先使用显式 collation，再看会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
+3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 从连接身份选择 `keys`。显式 collation 优先。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
 4. 用 `native_query_contract`、`engine_contract` 检查标记、配置和恢复拒绝，用 `spark_command_exec`、`catalyst_query_ingress` 检查候选覆盖与实际绑定，再核对相关前端、键路由和 Worker 重试。测试按实际影响扩展。
 
 PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB 2.0.0 的 `length` 别名，提供独立的目录入口选择，计算内核仍共享。PG 17.4 的 `exec_parse_message`、`exec_bind_message` 和 `prepare.sql` 为分析与绑定分离的参考。这里保持 PG 已确定的类型和权限，不承诺 PostgreSQL 计算语义等价。
@@ -105,7 +106,9 @@ EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查
 
 DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/function/scalar/string/length.cpp` 和 `extension/core_functions/aggregate/algebraic/` 提供原生计算。对照上游 `encode.test`、`test_length.test`、`test_corr.test`、`test_stddev.test` 的输入与错误边界。Lemo 负责登记已支持的语义入口和复核冻结定义。Join 与 Shuffle 沿用 DuckDB 的 Hash 合同，对照 `src/execution/join_hashtable.cpp` 的首列 Hash 和后续列 CombineHash。
 
-**比较键与分桶。** [比较绑定](../../modules/engine/duckdb/src/semantic.cpp)、[排序](../../modules/engine/duckdb/src/order.cpp)、[分组](../../modules/engine/duckdb/src/grouping.cpp)和 [Join 键](../../modules/query/native_planning/src/catalyst_binding/catalyst_collation.cpp)通过 `apply_native_comparison_key` 使用同一查询环境。三个现有方言身份共享 DuckDB 2.0.0 的 `ExpressionBinder::PushCollation`。显式 collation 和会话默认值的解析归原生绑定器。普通二进制 VARCHAR 保留前导和尾随空格，`nocase` 不负责去空格。这里没有实现 PG 定长字符填充或 Spark 的 `RTRIM` 规则。排序方向、NULL 位置、普通与 NULL 安全等号、分组代表值分别由原算子决定。
+**比较键与分桶。** [比较绑定](../../modules/engine/duckdb/src/semantic.cpp)、[排序](../../modules/engine/duckdb/src/order.cpp)、[分组](../../modules/engine/duckdb/src/grouping.cpp)和 [Join 键](../../modules/query/native_planning/src/catalyst_binding/catalyst_collation.cpp)通过 `apply_native_comparison_key` 使用同一查询环境。未标记、默认 Spark 和 PG 的普通二进制 VARCHAR 保留前导和尾随空格，`nocase` 不负责去空格。未实现 PG 定长字符填充。
+
+Spark CLI 的 `lemo.sql.rtrim.enabled` 映射到独立的 SparkRtrim 标记。查询、环境 v3 和恢复检查沿用同一身份。参照 Spark 4.0.1 `CollationFactory`、`UTF8String.trimRight` 和 `CollationSuite`，只处理普通 VARCHAR 尾部的 U+0020。DuckDB 2.0.0 `extension/core_functions/scalar/string/trim.cpp` 的单参数入口会删除 Unicode Zs 类空格，因此使用 `RtrimFun` 的双参数入口 `rtrim(value, ' ')`，见 `test/sql/function/string/test_trim.test`。IN 在原生绑定前对每个操作数使用同一策略。直接列等值 Join、分组、SELECT DISTINCT 和查询 ORDER BY 通过 `CollationKey` 生成 BLOB，使用原有计算键投影和分区资格校验。普通 DISTINCT 经 `ReplaceDistinctWithAggregate` 使用与分组相同的准备键和原值代表；INTERSECT 和 EXCEPT 保留直接键限制。分组后通过 `First` 取组内某个原值，具体拼写不保证固定。该开关不为嵌套字符串、窗口分区或其他函数引入通用 collation 支持。排序方向、NULL 位置、普通与 NULL 安全等号、分组代表值分别由原算子决定。
 
 `native_direct_hash_key` 对输入槽做零行原生准备。只有无需转换、序号和类型都未变的槽才能直接参与 Hash。转换后的 Join 键沿用 `CollationKey` 的 BLOB 表示。已准备的 VARCHAR 分组键须由[实际输入](../../modules/query/spark_task/src/aggregate.cpp)沿 Project、聚合等节点追溯到可恢复的原生分组调用，避免重复应用 collation。[Hash Exchange](../../modules/query/spark_task/src/native_rdd.cpp)核实生产端路由。[分区 Join 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)在核对两侧有序 Hash 合同后，以实际编译会话复核共同的字符串域。窗口也复核继承的 Hash。消费端重新按 SQL 值比较的 VARCHAR 不能借用其他算子的分组准备证明。未经证明的直接路由须在规划时另选合法路径或拒绝。完整单分区 Join 不需要分桶证明。Hash 聚合的合并能力、状态布局、代表值仍按原合同校验。
 

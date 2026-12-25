@@ -101,6 +101,28 @@ TEST(NativeQueryDialectContract, SparkArithmeticHasOneVersionAndOneOwner) {
         "postgres_17_4_v1"), false), std::invalid_argument);
 }
 
+TEST(NativeQueryDialectContract, RtrimUsesAnIndependentVersionedSparkProfile) {
+    auto query = test::layered_project_set_query_fixture(false, LogicalType{LogicalTypeId::Integer});
+    query.dialect = NativeQueryDialect::Spark401V1;
+    query.spark_ansi = false;
+    const auto standard = encode_native_query(query);
+    query.dialect = NativeQueryDialect::Spark401RtrimV1;
+    const auto wire = encode_native_query(query);
+    EXPECT_NE(standard, wire);
+    const auto decoded = decode_native_query(wire);
+    EXPECT_EQ(decoded.dialect, NativeQueryDialect::Spark401RtrimV1);
+    EXPECT_EQ(decoded.division_policy(), DivisionPolicy::Null);
+    EXPECT_EQ(encode_native_query(decoded), wire);
+    query.native_analysis_only = true;
+    EXPECT_EQ(decode_native_analysis(encode_native_analysis({query})).query.dialect, decoded.dialect);
+    auto composition = encode_native_composition(query);
+    const std::string marker = "dialect spark_4_0_1_rtrim_v1";
+    const auto at = composition.find(marker);
+    ASSERT_NE(at, std::string::npos);
+    composition.replace(at, marker.size(), "dialect spark_4_0_1_rtrim_v2");
+    EXPECT_THROW(decode_native_composition(composition, true), std::invalid_argument);
+}
+
 TEST(NativeQueryDialectContract, PostgresMarkerRoundTripsAndRejectsUnknownVersions) {
     auto query = test::layered_project_set_query_fixture(false, LogicalType{LogicalTypeId::Integer});
     query.dialect = NativeQueryDialect::Postgres174V1;

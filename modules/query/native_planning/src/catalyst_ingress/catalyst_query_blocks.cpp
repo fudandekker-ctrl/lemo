@@ -5,6 +5,8 @@
 #include <cstring>
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
+#include "lemo/duckdb/semantic.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
@@ -849,6 +851,12 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
                     missing|=!selected;
                 } else { ordering=expression;missing=true; }
             }
+            // The existing computed-sort preparation projects this binary
+            // key once for range sampling, local ordering and TopK. Sort
+            // the original alias's key while returning its unmodified value.
+            if (native_dialect_transforms_key(*connection_.context, ordering->data_type()))
+                ordering = bind_native_collation_key(connection_,
+                    c::NodeFactory<c::CollationKey>::make(access, ordering));
             order.push_back(c::NodeFactory<c::SortOrder>::make(access, ordering,
                 key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                 key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));

@@ -200,6 +200,7 @@ struct SessionOptions {
     std::string current_namespace{default_namespace};
     std::optional<bool> variable_substitute;
     std::optional<bool> ansi_enabled;
+    std::optional<bool> rtrim_enabled;
     std::optional<bool> double_quoted_identifiers;
     std::optional<bool> order_by_ordinal;
     std::optional<bool> group_by_ordinal;
@@ -291,6 +292,6 @@ struct BoundQuery {
 };
 
 BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings,
-    std::optional<bool> ansi_enabled = std::nullopt);
+    std::optional<bool> ansi_enabled = std::nullopt, bool rtrim_enabled = false);
 StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQuery &insert);
 }

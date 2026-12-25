@@ -343,6 +343,7 @@ struct SessionSetting {
 
 constexpr SessionSetting session_settings[] = {
     {"spark.sql.ansi.enabled", &SessionOptions::ansi_enabled, true},
+    {"lemo.sql.rtrim.enabled", &SessionOptions::rtrim_enabled, false},
     {"spark.sql.variable.substitute", &SessionOptions::variable_substitute, true},
     {"spark.sql.ansi.doubleQuotedIdentifiers", &SessionOptions::double_quoted_identifiers, false},
     {"spark.sql.groupByAliases", &SessionOptions::group_by_aliases, true},
@@ -7208,10 +7209,10 @@ std::vector<std::string> normalize_projection_names(NativeQueryBlock &block) {
 } // namespace
 
 BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings,
-        std::optional<bool> ansi_enabled) {
+        std::optional<bool> ansi_enabled, bool rtrim_enabled) {
     BoundQuery result;
     auto &query = result.query;
-    query.dialect = NativeQueryDialect::Spark401V1;
+    query.dialect = rtrim_enabled ? NativeQueryDialect::Spark401RtrimV1 : NativeQueryDialect::Spark401V1;
     query.spark_ansi = ansi_enabled;
     query.relational.emplace();
     std::optional<std::string> query_timestamp;

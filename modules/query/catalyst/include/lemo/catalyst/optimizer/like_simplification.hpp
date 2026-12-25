@@ -46,6 +46,8 @@ struct LikeSimplificationBindings {
     PlanningClosure<PlanningBorrow<const Length>(const PlanningBorrow<const Length> &)> bind_length;
     PlanningClosure<PlanningBorrow<const BinaryComparison>(const PlanningBorrow<const BinaryComparison> &)> bind_comparison;
     PlanningClosure<PlanningBorrow<const MultiLikeBase>(const PlanningBorrow<const MultiLikeBase> &)> bind_multi;
+    // Exact LIKE is a raw string match even when SQL equality transforms keys.
+    bool exact_like_is_equality = true;
 };
 class LikeSimplificationBindingsStored {
     friend struct FieldCodec<LikeSimplificationBindings>;
@@ -55,8 +57,8 @@ class LikeSimplificationBindingsStored {
     using S2 = typename FieldCodec<decltype(LikeSimplificationBindings::bind_length)>::Stored;
     using S3 = typename FieldCodec<decltype(LikeSimplificationBindings::bind_comparison)>::Stored;
     using S4 = typename FieldCodec<decltype(LikeSimplificationBindings::bind_multi)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4>;
-    explicit LikeSimplificationBindingsStored(std::tuple<S0, S1, S2, S3, S4> &&values) noexcept : fields_(std::move(values)) {}
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, bool>;
+    explicit LikeSimplificationBindingsStored(std::tuple<S0, S1, S2, S3, S4, bool> &&values) noexcept : fields_(std::move(values)) {}
 public:
     LikeSimplificationBindingsStored(LikeSimplificationBindingsStored &&) noexcept = default;
     LikeSimplificationBindingsStored(const LikeSimplificationBindingsStored &) = default;
@@ -77,7 +79,8 @@ template<> struct FieldCodec<LikeSimplificationBindings> {
             FieldCodec<decltype(LikeSimplificationBindings::bind_string_predicate)>::store(access, std::move(value.bind_string_predicate)),
             FieldCodec<decltype(LikeSimplificationBindings::bind_length)>::store(access, std::move(value.bind_length)),
             FieldCodec<decltype(LikeSimplificationBindings::bind_comparison)>::store(access, std::move(value.bind_comparison)),
-            FieldCodec<decltype(LikeSimplificationBindings::bind_multi)>::store(access, std::move(value.bind_multi))});
+            FieldCodec<decltype(LikeSimplificationBindings::bind_multi)>::store(access, std::move(value.bind_multi)),
+            value.exact_like_is_equality});
     }
 };
 template<> struct FieldRead<LikeSimplificationBindingsStored> {
@@ -88,7 +91,8 @@ template<> struct FieldRead<LikeSimplificationBindingsStored> {
             FieldRead<typename FieldCodec<decltype(LikeSimplificationBindings::bind_string_predicate)>::Stored>::read(access, value.fields_.get<1>()),
             FieldRead<typename FieldCodec<decltype(LikeSimplificationBindings::bind_length)>::Stored>::read(access, value.fields_.get<2>()),
             FieldRead<typename FieldCodec<decltype(LikeSimplificationBindings::bind_comparison)>::Stored>::read(access, value.fields_.get<3>()),
-            FieldRead<typename FieldCodec<decltype(LikeSimplificationBindings::bind_multi)>::Stored>::read(access, value.fields_.get<4>())};
+            FieldRead<typename FieldCodec<decltype(LikeSimplificationBindings::bind_multi)>::Stored>::read(access, value.fields_.get<4>()),
+            value.fields_.get<5>()};
     }
 };
 

@@ -312,8 +312,8 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             if (phase!=c::OptimizerReadPhase::Before)
                 unsupported("native read DISTINCT must be lowered by the original Replace Operators batch");
             enqueue_children(pending,node,[&,distinct] {
-                if (!native_direct_grouping_key_attributes(connection, distinct->child()->output()))
-                    unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple");
+                if (!native_distinct_grouping_key_attributes(connection, distinct->child()->output()))
+                    unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple or a prepared dialect key");
             });
             return; // Structural analysis only; the source optimizer owns lowering.
         }

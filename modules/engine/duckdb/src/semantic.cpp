@@ -1,5 +1,6 @@
 #include "lemo/duckdb/semantic.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
+#include <core_functions/scalar/string_functions.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -333,15 +334,32 @@ d::unique_ptr<d::Expression> bind_native_cast(d::Connection &connection,
     });
     return result;
 }
+bool native_dialect_transforms_key(d::ClientContext &context, const d::LogicalType &type) {
+    return type.id() == d::LogicalTypeId::VARCHAR && d::StringType::GetCollation(type).empty() &&
+        dialect_profile(binding_dialect(context)).keys == ComparisonKeyPolicy::RtrimSpace;
+}
+namespace {
+// Spark 4.0.1 UTF8String::trimRight skips only U+0020. The unary DuckDB
+// overload removes all Unicode space separators. Bind the fixed binary
+// overload and leave the SQL value in its original slot for projection.
+bool apply_dialect_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key) {
+    if (!native_dialect_transforms_key(context, key->GetReturnType())) return false;
+    auto function = *d::RtrimFun::GetFunctions().GetFunctionByOffset(1);
+    function.SetName("rtrim");
+    d::vector<d::unique_ptr<d::Expression>> arguments;
+    arguments.push_back(std::move(key));
+    arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(" ")));
+    d::FunctionBinder binder(context);
+    key = binder.BindScalarFunction(function, std::move(arguments), false);
+    return true;
+}
+} // namespace
 bool apply_native_comparison_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key) {
     require(key && key->GetReturnType().IsComplete(), "native comparison key is missing or incomplete");
     // Keep the type alive when the binder replaces the input expression.
     const auto type = key->GetReturnType();
-    switch (dialect_profile(binding_dialect(context)).keys) {
-    case ComparisonKeyPolicy::NativeCollation:
-        return d::ExpressionBinder::PushCollation(context, key, type);
-    }
-    throw std::invalid_argument("unsupported dialect comparison key policy");
+    const bool transformed = apply_dialect_key(context, key);
+    return d::ExpressionBinder::PushCollation(context, key, type) || transformed;
 }
 d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d::unique_ptr<d::Expression> left,
     d::unique_ptr<d::Expression> right, d::ExpressionType operation) {
@@ -372,6 +390,8 @@ d::unique_ptr<d::Expression> bind_native_in(d::Connection &connection,
     connection.context->RunFunctionInTransaction([&] {
         auto binder = d::Binder::CreateBinder(*connection.context);
         NativeInBinder in_binder(*binder, *connection.context);
+        // ResolveOperatorType already pushes DuckDB collation for IN.
+        for (auto &child : children) apply_dialect_key(*connection.context, child);
         const auto result_type = in_binder.prepare(children);
         auto in = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::COMPARE_IN, result_type);
         in->GetChildrenMutable() = std::move(children);

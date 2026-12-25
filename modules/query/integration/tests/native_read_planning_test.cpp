@@ -2062,6 +2062,7 @@ void division_result_recipe_contract() {
         });
     };
     restore(NativeQueryDialect::Spark401V1, false, true);
+    restore(NativeQueryDialect::Spark401RtrimV1, false, false);
     restore(NativeQueryDialect::Spark401V1, true, false);
     restore(NativeQueryDialect::Spark401V1, std::nullopt, false);
     restore(NativeQueryDialect::Postgres174V1, std::nullopt, false);

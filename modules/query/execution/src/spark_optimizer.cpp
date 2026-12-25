@@ -159,7 +159,8 @@ SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
     return Batch{"Pushdown Filters from PartitionPruning", optimizer_fixed_point(),
-        {catalyst::NodeFactory<catalyst::PushDownPredicates>::make(access, service_context()->predicate_comparisons())}};
+        {catalyst::NodeFactory<catalyst::PushDownPredicates>::make(access, service_context()->predicate_comparisons(),
+            service_context()->finish_analysis().collation_join)}};
 }
 SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
@@ -178,7 +179,8 @@ SparkOptimizer::Batch SparkOptimizer::extract_native_scalar_udfs_batch() const {
         catalyst::NodeFactory<native_scalar::ExtractNativeScalarUDFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, service_context()->column_pruning()),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
-        catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons()),
+        catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons(),
+            service_context()->finish_analysis().collation_join),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
 }

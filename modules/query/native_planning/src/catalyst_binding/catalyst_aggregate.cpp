@@ -16,6 +16,7 @@
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
@@ -1142,9 +1143,16 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
             return item.original->semantic_equals(*group);
         });
         if (found != replacements.end()) { groups.push_back(found->key); continue; }
-        const auto callable = bind_native_grouping_callable(connection,c::AnnotatedType(group->data_type(),group->type_annotations()));
-        if (!callable) { groups.push_back(group); continue; }
-        auto key = c::NodeFactory<c::ApplyFunctionExpression>::make(access, *callable,c::Expression::Children{group});
+        c::Expression::Ptr key;
+        if (native_dialect_transforms_key(*connection.context, group->data_type())) {
+            // Carry the same binary domain as Join through Partial, Hash
+            // Exchange and Final. Only First below consumes the original value.
+            key = bind_native_collation_key(connection, c::NodeFactory<c::CollationKey>::make(access, group));
+        } else {
+            const auto callable = bind_native_grouping_callable(connection,c::AnnotatedType(group->data_type(),group->type_annotations()));
+            if (!callable) { groups.push_back(group); continue; }
+            key = c::NodeFactory<c::ApplyFunctionExpression>::make(access, *callable,c::Expression::Children{group});
+        }
         c::Expression::Ptr representative = bind_native_first(connection,group,false)->to_aggregate_expression();
         // A keyed group is nonempty. First's general empty-global contract
         // remains nullable; only this group-reference result inherits its input.

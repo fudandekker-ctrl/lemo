@@ -464,6 +464,63 @@ def cte_shadowing(binary, root, settings):
             check_cli_failure(binary, settings, statement, [], 'unsupported Spark SQL session setting')
 
 
+def rtrim_session_policy(binary, root, settings):
+    key = 'lemo.sql.rtrim.enabled'
+    probe = "SELECT 'a' = 'a  ', ' a' = 'a', 'a' = 'A ', 'a  ' IN ('b','a'), LENGTH('a  ')"
+    normal = 'false\tfalse\tfalse\tfalse\t3'
+    trimmed = 'true\tfalse\tfalse\ttrue\t3'
+    check_cli_success(binary, settings,
+        f"SET {key}; {probe}; SET {key}=true; {probe}; SET {key}=false; {probe}; "
+        f"SET {key}=true; SET spark.sql.ansi.enabled=false; SELECT ' ' = '', 7 / 0; RESET {key}; {probe}",
+        [key + '\tfalse', normal, key + '\ttrue', trimmed, key + '\tfalse', normal, key + '\ttrue',
+         'spark.sql.ansi.enabled\tfalse', 'true\t' + r'\N', normal])
+    check_cli_failure(binary, settings, f"SET {key}=maybe", [], 'true or false')
+
+
+def rtrim_like(binary, root, settings):
+    check_cli_success(binary, settings,
+        "SET lemo.sql.rtrim.enabled=true; "
+        "SELECT k='a', k LIKE 'a', k LIKE p, k LIKE ANY ('a','z%') "
+        "FROM VALUES (1,'a ','a'),(2,'a','a'),(3,'z ','a') AS t(id,k,p) ORDER BY id",
+        ['lemo.sql.rtrim.enabled\ttrue', 'true\tfalse\tfalse\tfalse', 'true\ttrue\ttrue\ttrue',
+         'false\tfalse\tfalse\ttrue'])
+
+
+def rtrim_ordering(binary, root, settings):
+    # A trailing space would put id 1 after id 2 in binary order.
+    source = "FROM VALUES (1,'a '),(2,'a'),(3,' a'),(4,NULL),(5,'A') AS t(id,k)"
+    check_cli_success(binary, settings,
+        f"SET lemo.sql.rtrim.enabled=true; SELECT id,LENGTH(k) {source} ORDER BY k NULLS LAST,id; "
+        f"SELECT id {source} ORDER BY k DESC NULLS FIRST,id LIMIT 4",
+        ['lemo.sql.rtrim.enabled\ttrue', '3\t2', '5\t1', '1\t2', '2\t1', '4\t' + r'\N', '4', '1', '2', '5'])
+
+
+def rtrim_grouping(binary, root, settings):
+    source = "FROM VALUES ('a '),('a'),(' a'),('A'),(NULL),(NULL),(''),('  ') AS t(k)"
+    check_cli_success(binary, settings,
+        f"SET lemo.sql.rtrim.enabled=true; SELECT COUNT(*) {source} GROUP BY k ORDER BY 1; "
+        f"SELECT COUNT(*) FROM (SELECT DISTINCT k {source}) AS grouped; "
+        "SELECT LENGTH(k),COUNT(*) FROM VALUES ('a '),('a ') AS t(k) GROUP BY k",
+        ['lemo.sql.rtrim.enabled\ttrue', '1', '1', '2', '2', '2', '5', '2\t2'])
+
+
+def rtrim_having(binary, root, settings):
+    # Both spellings form a single group. Regardless of its representative,
+    # a filter on the original spelling cannot turn the count into one.
+    check_cli_success(binary, settings,
+        "SET lemo.sql.rtrim.enabled=true; "
+        "SELECT k, COUNT(*) FROM VALUES ('a'),('a ') AS t(k) GROUP BY k "
+        "HAVING LENGTH(k)=1 AND COUNT(*)=1",
+        ['lemo.sql.rtrim.enabled\ttrue'])
+
+
+def rtrim_join(binary, root, settings):
+    sql = ("SELECT l.id,r.id,LENGTH(l.k) FROM VALUES (1,'a '),(2,'a'),(3,' a'),(4,NULL) AS l(id,k) "
+           "JOIN VALUES (5,'a'),(6,'a  '),(7,NULL) AS r(id,k) ON l.k=r.k ORDER BY l.id,r.id")
+    check_cli_success(binary, settings, f"SET lemo.sql.rtrim.enabled=true; {sql}; RESET lemo.sql.rtrim.enabled; {sql}",
+        ['lemo.sql.rtrim.enabled\ttrue', '1\t5\t2', '1\t6\t2', '2\t5\t1', '2\t6\t1', '2\t5\t1'])
+
+
 def arithmetic_policy(binary, root, settings):
     key = 'spark.sql.ansi.enabled'
     null = r'\N'
@@ -1899,6 +1956,12 @@ SESSION_ENTRY_CASES = {
         quoted_identifiers,
         cte_shadowing,
         list_reset_config,
+        rtrim_session_policy,
+        rtrim_like,
+        rtrim_ordering,
+        rtrim_grouping,
+        rtrim_having,
+        rtrim_join,
         arithmetic_policy,
         explain_arithmetic_policy,
         explain_window_argument,

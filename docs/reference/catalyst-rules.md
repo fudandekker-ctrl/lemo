@@ -4488,6 +4488,8 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 <a id="like-simplification-qualification"></a>
 ## LikeSimplification：原五分支、四Multi与获批原生资格
 
+[尾空格策略](planning-kernel.md#查询语义环境的固定与执行交接)开启时，精确 LIKE 仍匹配原字符串。查询绑定将 `exact_like_is_equality` 置为假，避免单模式和多模式把精确模式改成比较键相等。其他已准入模式仍按原资格检查。Spark 4.0.1 `Optimizer.scala` 的 `PushPredicateThroughNonJoin` 假设分组不丢失可区分的键值。这里同组可能含有多个不同原值，因此当分组含非二进制稳定的 VARCHAR 键时，`PushDownPredicates` 将筛选留在分组上方，避免 `HAVING LENGTH(k)` 在选择代表值之前过滤组内行。
+
 固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`optimizer/expressions.scala:751–837`和完整`LikeSimplificationSuite.scala`已实际读取；当前Like/四Multi及native接缝由[表达式owner](catalyst-expressions.md#like-family)拥有。本节拥有该规则的机制、反例、适配决定与剩余合同；**完整Rule已按获批资格实现并有真实内部消费；本节下文分别记录默认原生接线和运行证据**，不以直接构造source replacement的测试充当规则消费者。
 
 必要源合同已核：QueryPlan.transformAllExpressionsWithPruning按LIKE_FAMLIY及原RuleId遍历，跳过子查询内部计划；普通Like只匹配字符串Literal，NULL在escape检查前直接BOOLEAN NULL；非NULL先跳过含当前escapeChar的模式，再按prefix%、%suffix、prefix%suffix、%infix%、纯文字/空串五分支整串匹配。单独%、%%、_或多余%不自动变常量。Multi只在CollapseProject.isCheap(child)时分割，replacement/remaining分别保序、保重复，NULL与不可简化模式留原族；replacement为空原对象不变。四具体类按ALL/ANY、逐pattern NOT及PredicateHelper原两两自底向上balanced配对重建，非普通左折叠；残留with_new_patterns会使旧native definition失效，必须重新绑定并保具体类/输入/模式序列。

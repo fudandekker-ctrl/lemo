@@ -98,9 +98,11 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_array_item(
     duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> array,
     duckdb::unique_ptr<duckdb::Expression> ordinal,
     const std::vector<duckdb::LogicalType> &input_types, bool fail_on_error);
+// Does the dialect itself require a computed key before native collation?
+bool native_dialect_transforms_key(duckdb::ClientContext &, const duckdb::LogicalType &);
 // Within the caller's binding transaction, apply the effective comparison
-// key once. Explicit SQL collation and the session default are resolved by
-// DuckDB for all current profiles. The original value remains a separate slot.
+// key once. Explicit collation overrides the dialect default. DuckDB
+// resolves collation and computes the key separately from the original value.
 bool apply_native_comparison_key(duckdb::ClientContext &, duckdb::unique_ptr<duckdb::Expression> &);
 // Can an unprepared input slot be used directly for equality-based routing?
 // A negative result requires a materialized comparison key or another plan.

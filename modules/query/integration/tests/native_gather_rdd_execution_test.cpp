@@ -978,6 +978,19 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         check(bool(cast<NativeJoinPlanningRDD>(input)), "SMJ fixture lost the prepared Join RDD");
         // to_rdd() opens the Sort binding sessions before lowering begins.
         compiled_sessions-=before_export;
+    } else if (options_join.dialect == NativeQueryDialect::Spark401RtrimV1) {
+        // RewriteCollationJoin supplies two materialized BLOBs. Neither
+        // exchange can use a raw VARCHAR probe for this comparison domain.
+        size_t joins = 0;
+        qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if (const auto join = cast<e::joins::ShuffledHashJoinExec>(node)) {
+                ++joins;
+                for (const auto &keys : {join->left_keys(), join->right_keys()})
+                    check(keys.size() == 1 && keys[0]->data_type() == d::LogicalType::BLOB,
+                        "RTRIM Shuffle requires prepared binary keys on both sides");
+            }
+        });
+        check(joins == 1 && before_export == 0, "RTRIM Join must shuffle prepared keys");
     } else if (left.schema.at(0).type.kind == LogicalTypeId::Varchar) {
         // One comparison probe per text Hash Exchange, before lowering.
         check(before_export == 2, "text Hash Join must qualify both Shuffle routes");
@@ -1661,10 +1674,11 @@ void run_join(const Directory &directory,bool merge=false) {
         no_broadcast.merge=true;
         no_broadcast.broadcast_threshold=-1;
         const auto sort_merge=compile_join(left,right,true,no_broadcast);
-        const auto verify=[&](const Built &built,const std::string &name,const std::string &lhs,const std::string &rhs) {
+        const auto verify=[&](const Built &built,const std::string &name,const std::string &lhs,const std::string &rhs,
+                const std::string &predicate = "l.key=r.key") {
             test::RegisteredCoordinator coordinator(directory.path/name,{first.endpoint(),second.endpoint()});
             const auto output=coordinator.execute(built.execution.query);
-            const auto expected="SELECT l.value,r.value,l.key FROM "+lhs+" l JOIN "+rhs+" r ON l.key=r.key";
+            const auto expected="SELECT l.value,r.value,l.key FROM "+lhs+" l JOIN "+rhs+" r ON "+predicate;
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
                 "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
@@ -1694,6 +1708,12 @@ void run_join(const Directory &directory,bool merge=false) {
             const auto label = dialect == NativeQueryDialect::Spark401V1 ? "text-spark" : "text-pg";
             verify(candidate, label, text_l, text_r);
         }
+        JoinCase trimmed;
+        trimmed.dialect = NativeQueryDialect::Spark401RtrimV1;
+        const auto candidate = compile_join(text_left, text_right, true, trimmed);
+        // Three matching left rows and two right rows, preserving both
+        // original spellings, duplicates and ordinary NULL semantics.
+        verify(candidate, "text-rtrim", text_l, text_r, "l.value IN (1,2,5) AND r.value IN (11,12)");
     }
 }
 // Expected bags come from independent SQL, following Spark OuterJoinSuite's

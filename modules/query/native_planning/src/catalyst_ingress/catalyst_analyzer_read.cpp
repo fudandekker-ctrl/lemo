@@ -307,8 +307,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         if (const auto distinct=c::CurrentAccess::get().cast<const c::Distinct>(node)) {
             visit(distinct->child());
-            if (!native_direct_grouping_key_attributes(connection, distinct->child()->output()))
-                unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple");
+            if (!native_distinct_grouping_key_attributes(connection, distinct->child()->output()))
+                unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple or a prepared dialect key");
             return; // Structural analysis only; the source optimizer owns lowering.
         }
         const auto intersect=c::CurrentAccess::get().cast<const c::Intersect>(node);
