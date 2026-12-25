@@ -432,6 +432,7 @@ class PreparationContracts(unittest.TestCase):
     def test_preflight_resolves_the_same_independent_component_keys_and_checks_bytes(self):
         import component_package
         import native_package
+        from cache_test_fixtures import install_component
         checkout = self.root / 'checkout'; checkout.mkdir()
         self.environment.root = checkout
         cache = self.root / 'component-cache'
@@ -441,12 +442,12 @@ class PreparationContracts(unittest.TestCase):
         for name in ('duckdb', 'pg', 'grpc'):
             expected = identity(checkout, name, 'Debug')
             directory = cache / 'components-v1' / name / native_package.key_for(expected)
-            directory.mkdir(parents=True); (directory / 'lib').write_bytes(b'fixed')
+            install_component(directory, name)
             native_package.seal(directory, expected); paths[name] = directory
         with patch.object(component_package, 'identity', side_effect=identity):
             for name, directory in paths.items():
                 self.assertEqual(preflight.component_ready(self.environment, name), str(directory))
-            library = paths['pg'] / 'lib'; library.chmod(0o644); library.write_bytes(b'changed')
+            library = paths['pg'] / 'portal-build.json'; library.chmod(0o644); library.write_bytes(b'changed')
             with self.assertRaisesRegex(RuntimeError, 'modified'):
                 preflight.component_ready(self.environment, 'pg')
             self.assertEqual(preflight.component_ready(self.environment, 'duckdb'), str(paths['duckdb']))

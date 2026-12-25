@@ -25,11 +25,13 @@ class Recipe:
         self.adapter = load_module(environment.root, script)
 
     def identity(self):
-        value = {'format': 1, 'component': self.name, 'layout': 1,
+        value = {'format': 1, 'component': self.name, 'layout': 2 if self.name == 'hdfs_writer' else 1,
                  'sources': fingerprint(self.environment.root, self.adapter.SOURCES),
                  'platform': [platform.system(), platform.machine()]}
         if self.name != 'boost':
-            toolchain = dict(build_cache.identity(self.environment.root, 'Release'))
+            standard = None if self.name == 'hdfs_writer' else (23 if self.compiler else 17)
+            toolchain = dict(build_cache.identity(self.environment.root, 'Release',
+                                                  compiler=self.compiler, standard=standard))
             toolchain.pop('sources')
             value['toolchain'] = toolchain
         if self.grpc:
@@ -45,7 +47,11 @@ class Recipe:
 
     def verified(self, directory):
         if self.name == 'hdfspp':
-            return self.adapter.verified(self.environment.root, directory, self.grpc, self.compiler)
+            licenses = ('LICENSE.txt', 'NOTICE.txt', 'BOOST_LICENSE_1_0.txt')
+            return (all((directory / 'install/share/hdfspp' / name).is_file() for name in licenses)
+                    and self.adapter.verified(self.environment.root, directory, self.grpc, self.compiler))
+        if self.name == 'boost' and not (directory / 'licenses/boost/LICENSE_1_0.txt').is_file():
+            return False
         return self.adapter.verified(self.environment.root, directory)
 
     def produce(self):
@@ -85,7 +91,7 @@ class Recipe:
     def stage(self, source, target):
         outputs = {'boost': ['include', 'licenses', 'bootstrap-provenance.json'],
                    'hdfspp': ['install', 'boost/include', 'boost/lib', 'receipt.json'],
-                   'hdfs_writer': ['lib', 'bin', 'receipt.json']}[self.name]
+                   'hdfs_writer': ['lib', 'bin', 'share/hdfs-writer', 'receipt.json']}[self.name]
         for name in outputs:
             path, destination = source / name, target / name
             files = [path, *path.rglob('*')] if path.is_dir() else [path]

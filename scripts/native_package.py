@@ -34,11 +34,39 @@ def key_for(expected):
     return hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()[:24]
 
 
+PG_TOOLS = {'install/bin/' + name for name in ('pg_config', 'postgres', 'psql', 'pg_ctl', 'initdb')}
+PG_REQUIRED = PG_TOOLS | {'portal-build.json', 'install/include/postgresql/server/postgres.h',
+                          'install/include/postgresql/server/tcop/portal_engine.h'}
+
+
+def pg_outputs(directory):
+    return (all((directory / name).is_file() for name in PG_REQUIRED)
+            and all(os.access(directory / name, os.X_OK) for name in PG_TOOLS))
+
+
+def component_outputs(directory, name):
+    if name == 'pg':
+        return pg_outputs(directory)
+    if name == 'grpc':
+        return (directory / 'lemo-build-receipt.json').is_file() and build_cache.grpc_outputs(directory)
+    if name == 'duckdb':
+        library = 'libduckdb.dylib' if platform.system() == 'Darwin' else 'libduckdb.so'
+        required = ['duckdb.h', library, 'cancel-build.json', 'source/src/include/duckdb.hpp',
+                    *('source/' + path for path in DUCKDB_SOURCE_HEADERS)]
+        return all((directory / path).is_file() for path in required)
+    return True
+
+
 def verify(directory, expected):
     """Hash real bytes on every use; never trust timestamps or mere existence."""
     try:
         receipt = json.loads((directory / 'package.json').read_text())
         if receipt['identity'] != expected or not receipt['files']:
+            return False
+        if 'pins' in expected and 'grpc' in expected:
+            if not all(component_outputs(directory / name, name) for name in ('duckdb', 'pg', 'grpc')):
+                return False
+        elif not component_outputs(directory, 'duckdb' if 'core_headers' in expected else expected.get('component')):
             return False
         actual = {str(p.relative_to(directory)) for p in directory.rglob('*') if p.is_file()}
         if actual != set(receipt['files']) | {'package.json'}:

@@ -24,7 +24,9 @@ def identity(root, name, build_type):
                   'headers': kit.DUCKDB_SOURCE_HEADERS}
     elif name == 'pg':
         import bootstrap_pg
-        inputs = {'toolchain': duckdb_adapter.toolchain_identity(root),
+        toolchain = build_cache.identity(root, 'Release', standard=None)
+        toolchain.pop('sources', None)
+        inputs = {'toolchain': toolchain,
                   'archive': bootstrap_pg.SHA256,
                   'sources': fingerprint(root, ['scripts/bootstrap_pg.py',
                       'patches/postgresql/0001-portal-engine.patch'])}
@@ -59,7 +61,7 @@ def old_component_matches(root, directory, name, expected):
             names = ['scripts/bootstrap_duckdb.py', 'scripts/bootstrap_duckdb_cancel.py',
                      'scripts/bootstrap_provenance.py', 'patches/duckdb', 'patches/httpfs']
             compatible = compatible and all(pins.get(p) == fingerprint(root, [p]) for p in names)
-        if not compatible:
+        if not compatible or not kit.component_outputs(directory / name, name):
             return False
         prefix = name + '/'
         files = {p: r for p, r in receipt['files'].items() if p.startswith(prefix)}
@@ -198,7 +200,8 @@ def acquire(environment, cache, name, prepare, recipe=None):
     def reusable():
         if not directory.exists() and not directory.is_symlink():
             return False
-        if directory.is_symlink() or any(p.is_symlink() for p in directory.rglob('*')) or not kit.verify(directory, expected):
+        if (directory.is_symlink() or any(p.is_symlink() for p in directory.rglob('*'))
+                or not kit.verify(directory, expected) or (recipe and not recipe.verified(directory))):
             raise kit.PackageError('Native component modified; preserving it: ' + str(directory))
         return True
 

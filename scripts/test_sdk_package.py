@@ -113,10 +113,12 @@ class SDKPackages(unittest.TestCase):
         env = SimpleNamespace(root=root, base=root / '.deps', boost=root / '.deps/boost',
             args=SimpleNamespace(build_type='Debug', build_jobs=2, dependency_cache=base / 'cache'),
             component_package_info={})
-        outputs = {'boost': ['include/boost.hpp', 'licenses/LICENSE', 'bootstrap-provenance.json'],
+        outputs = {'boost': ['include/boost.hpp', 'licenses/boost/LICENSE_1_0.txt', 'bootstrap-provenance.json'],
                    'hdfspp': ['install/lib/libhdfspp_static.a', 'boost/include/boost.hpp',
-                              'boost/lib/libboost.a', 'receipt.json'],
-                   'hdfs_writer': ['lib/libhdfs_bridge.a', 'bin/hdfs-writer-contract', 'receipt.json']}[name]
+                              'boost/lib/libboost.a', 'receipt.json', 'install/share/hdfspp/LICENSE.txt',
+                              'install/share/hdfspp/NOTICE.txt', 'install/share/hdfspp/BOOST_LICENSE_1_0.txt'],
+                   'hdfs_writer': ['lib/libhdfs_bridge.a', 'bin/hdfs-writer-contract', 'receipt.json',
+                                   'share/hdfs-writer/LICENSE']}[name]
         def verified(root, path, *args):
             return all((path / p).is_file() and (path / p).read_bytes() == b'fixed' for p in outputs)
         adapter = SimpleNamespace(SOURCES=['recipe.txt'], verified=verified)
@@ -156,6 +158,77 @@ class SDKPackages(unittest.TestCase):
                         sdk_package.acquire(other, name, True, binding)
                     self.assertEqual(artifact.read_bytes(), b'broken')
                     self.assertEqual(other_calls, [])
+
+    def test_writer_hit_packs_without_producer_and_rejects_incomplete_evidence(self):
+        import io
+        import shutil
+        import sys
+        import tarfile
+        import bootstrap_hdfs_extension as writer
+        import deploy_cluster as deploy
+        import run_tests
+        from cache_test_fixtures import install_component, install_files
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            env, _, _, _, _ = self.environment(base, 'hdfs_writer')
+            env.root = Path(__file__).resolve().parents[1]
+            source = base / 'producer'
+            bridge = source / 'upstream/hdfs-bridge'
+            bridge.mkdir(parents=True)
+            (bridge.parent / 'LICENSE').write_bytes(b'upstream')
+            (bridge / 'Cargo.lock').write_bytes(b'locked')
+            (source / 'crates').mkdir()
+            with tarfile.open(source / 'crates/demo-1.crate', 'w:gz') as archive:
+                for filename in ('LICENSE-MIT', 'NOTICE', 'src/lib.rs'):
+                    member = tarfile.TarInfo('demo-1/' + filename)
+                    member.size = 4
+                    archive.addfile(member, io.BytesIO(b'demo'))
+            writer.stage_evidence(bridge, source, [{'name': 'demo', 'version': '1'}])
+            install_files(source, ['lib/libhdfs_bridge.a', 'bin/hdfs-writer-contract'])
+            (source / 'bin/hdfs-writer-contract').chmod(0o755)
+            (source / 'receipt.json').write_text(json.dumps({
+                'source': writer.fingerprint(env.root, writer.SOURCES), 'upstream': writer.REF,
+                'platform': [writer.platform.system(), writer.platform.machine()],
+                'outputs': writer.fingerprint(source, writer.OUTPUTS)}))
+            with patch('build_cache.identity', return_value={'sources': {}}), \
+                    patch.object(sdk_package.Recipe, 'produce', return_value=source) as build:
+                cached = sdk_package.acquire(env, 'hdfs_writer', True)
+                shutil.rmtree(source)
+                self.assertEqual(sdk_package.acquire(env, 'hdfs_writer', False), cached)
+                build.assert_called_once()
+                self.assertEqual(env.component_package_info['hdfs_writer']['status'], 'hit')
+                self.assertFalse((cached / 'crates').exists())
+                args = SimpleNamespace(source=env.root, build=base / 'build', pg_deps=base / 'pg',
+                                       duckdb_root=base / 'duckdb', without_metadata=True, output=base / 'base.tar.gz')
+                install_component(args.pg_deps, 'pg')
+                files = install_files(args.build, ['lemo', 'lemo_pg.so', 'generated/transport_pb2.py',
+                                                   'generated/values_pb2.py'])
+                (args.build / 'test-runner.json').write_text(json.dumps({
+                    'root': str(env.root), 'source_sha256': 'fixed', 'build_type': 'Release',
+                    'dependencies': {'hdfs_writer': str(cached),
+                                     'hdfs_writer_receipt': deploy.digest(cached / 'receipt.json')},
+                    'artifacts_sha256': {str(args.build / name): digest for name, digest in files.items()}}))
+                with patch.object(deploy, 'platform') as platform, patch.object(sys, 'path', list(sys.path)), \
+                        patch.object(deploy, 'verify_native_dependency', return_value=True), \
+                        patch.object(deploy, 'copy_libraries'), patch.object(deploy, 'output', return_value='fixture'), \
+                        patch.object(run_tests, 'source_fingerprint', return_value='fixed'):
+                    platform.system.return_value = 'Linux'
+                    platform.machine.return_value = 'x86_64'
+                    deploy.pack(args)
+                with tarfile.open(args.output) as bundle:
+                    prefix = 'third_party/hdfs-writer/'
+                    self.assertEqual(bundle.extractfile(prefix + 'LICENSE').read(), b'upstream')
+                    self.assertEqual(bundle.extractfile(prefix + 'Cargo.lock').read(), b'locked')
+                    self.assertEqual(bundle.extractfile(prefix + 'licenses/demo-1/NOTICE').read(), b'demo')
+                    self.assertNotIn(prefix + 'licenses/demo-1/src/lib.rs', bundle.getnames())
+                (cached / writer.EVIDENCE / 'licenses/demo-1/NOTICE').unlink()
+                expected = json.loads((cached / 'package.json').read_text())['identity']
+                (cached / 'package.json').unlink()
+                native_package.seal(cached, expected)
+                with self.assertRaisesRegex(native_package.PackageError, 'modified'):
+                    sdk_package.acquire(env, 'hdfs_writer', True)
+                build.assert_called_once()
 
     def test_concurrent_cold_worktrees_build_once(self):
         with tempfile.TemporaryDirectory() as temporary:

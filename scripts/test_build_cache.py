@@ -7,12 +7,58 @@ import unittest
 from unittest.mock import patch
 
 import build_cache
+from cache_test_fixtures import GRPC_FILES, install_component, install_files
 import dependency_reuse
 import prepare_dev
 import native_package
 
 
 class Contracts(unittest.TestCase):
+    def test_sealed_component_missing_consumed_output_is_never_a_hit(self):
+        import component_package
+        from types import SimpleNamespace
+        for name, missing in [('grpc', 'bin/grpc_cpp_plugin'), ('pg', 'install/bin/initdb'),
+                              ('duckdb', 'source/src/include/duckdb.hpp')]:
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as temp:
+                cache = Path(temp)
+                env = SimpleNamespace(root=cache, args=SimpleNamespace(build_type='Release'))
+                expected = {'component': name}
+                directory = component_package.package_directory(cache, name, expected)
+                def incomplete(env, source, target, name):
+                    install_component(target, name)
+                    (target / missing).unlink()
+                with patch.object(component_package, 'identity', return_value=expected), \
+                        patch.object(component_package, 'producer', return_value=cache), \
+                        patch.object(component_package, 'copy_component', side_effect=incomplete), \
+                        patch.object(native_package, 'preflight'):
+                    with self.assertRaisesRegex(native_package.PackageError, 'integrity'):
+                        component_package.acquire(env, cache, name, True)
+                    self.assertFalse(directory.exists())
+                    incomplete(env, cache, directory, name)
+                    native_package.seal(directory, expected)
+                    with self.assertRaisesRegex(native_package.PackageError, 'modified'):
+                        component_package.acquire(env, cache, name, False)
+
+    def test_linux_toolchain_tracks_selected_standard_library_and_abi(self):
+        root = Path(build_cache.__file__).resolve().parents[1]
+        compiler = str(root / 'scripts/build_cache.py')
+        def identity(release, abi):
+            def output(command, **kwargs):
+                if '-dM' in command:
+                    self.assertEqual(command[0], compiler)
+                    self.assertIn('-std=c++23', command)
+                    return (f'#define _GLIBCXX_RELEASE {release}\n#define __GLIBCXX__ 20250101\n'
+                            f'#define _GLIBCXX_USE_CXX11_ABI {abi}\n')
+                return 'fixed'
+            with patch.object(build_cache.platform, 'system', return_value='Linux'), \
+                    patch.object(build_cache.shutil, 'which', return_value=compiler), \
+                    patch.object(build_cache.subprocess, 'check_output', side_effect=output):
+                return build_cache.identity(root, 'Release', compiler=compiler, standard=23)
+        old = identity(13, 1)
+        self.assertNotEqual(old, identity(14, 1))
+        self.assertNotEqual(old, identity(13, 0))
+        self.assertEqual(old, identity(13, 1))
+
     def test_component_concurrent_publication_and_failed_build(self):
         import component_package as package
         from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +70,8 @@ class Contracts(unittest.TestCase):
             def environment():
                 return SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'), component_package_info={})
             def copy(env, source, target, name):
-                time.sleep(0.05); (target / 'lib.a').write_bytes(b'fixed')
+                time.sleep(0.05)
+                install_component(target, name)
             with patch.object(package, 'identity', return_value=expected), \
                     patch.object(package, 'producer', return_value=base) as producer, \
                     patch.object(package, 'copy_component', side_effect=copy), \
@@ -50,7 +97,7 @@ class Contracts(unittest.TestCase):
             (grpc / 'lib.a').write_bytes(b'old fixed binary')
             recorded = {'compiler': 'fixed'}
             (grpc / 'lemo-build-receipt.json').write_text(json.dumps({
-                'identity': recorded, 'files': {'lib.a': build_cache.sha(grpc / 'lib.a')}}))
+                'identity': recorded, 'files': {**install_files(grpc, GRPC_FILES), 'lib.a': build_cache.sha(grpc / 'lib.a')}}))
             (old / 'pg').mkdir(); (old / 'pg/unused').write_text('unrelated component')
             native_package.seal(old, {'format': 1, 'grpc': recorded})
             # Another component's corruption must not invalidate a good gRPC.
@@ -118,7 +165,8 @@ class Contracts(unittest.TestCase):
             source, target = root / 'old', root / 'new'
             (source / 'source/src/include').mkdir(parents=True)
             (source / 'source/src/include/duckdb.hpp').write_bytes(b'public header')
-            (source / 'libduckdb.so').write_bytes(b'fixed binary')
+            library = 'libduckdb.dylib' if native_package.platform.system() == 'Darwin' else 'libduckdb.so'
+            install_files(source, [library, 'duckdb.h', 'cancel-build.json'])
             header = 'extension/core_functions/include/functions.hpp'
             content = b'fixed native declaration'
             with tarfile.open(source / 'v2.0.0-source.tar.gz', 'w:gz') as bundle:
@@ -131,11 +179,11 @@ class Contracts(unittest.TestCase):
             with patch.object(native_package, 'DUCKDB_SOURCE_HEADERS', {header: hashlib.sha256(content).hexdigest()}), \
                     patch.object(native_package, 'DUCKDB_SOURCE_SHA256', build_cache.sha(source / 'v2.0.0-source.tar.gz')):
                 package.copy_component(None, source, target, 'duckdb')
-            self.assertFalse((target / 'package.json').exists())
-            native_package.seal(target, {'component': 'duckdb'})
-            self.assertTrue(native_package.verify(target, {'component': 'duckdb'}))
+                self.assertFalse((target / 'package.json').exists())
+                native_package.seal(target, {'component': 'duckdb'})
+                self.assertTrue(native_package.verify(target, {'component': 'duckdb'}))
             self.assertEqual((source / 'package.json').read_bytes(), old_manifest)
-            self.assertEqual((source / 'libduckdb.so').stat().st_mode & 0o222, 0)
+            self.assertEqual((source / library).stat().st_mode & 0o222, 0)
 
     def test_component_identities_are_independent(self):
         import component_package as package
@@ -146,7 +194,7 @@ class Contracts(unittest.TestCase):
             for name in ['scripts', 'patches', 'cmake']:
                 shutil.copytree(original / name, root / name)
             with patch.object(package.duckdb_adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
-                    patch.object(build_cache, 'identity', side_effect=lambda root, mode: {'recipe': build_cache.sha(root / 'scripts/grpc-build-recipe.json')}):
+                    patch.object(build_cache, 'identity', side_effect=lambda root, mode, **kw: {'sources': {'recipe': build_cache.sha(root / 'scripts/grpc-build-recipe.json')}}):
                 before = {n: package.identity(root, n, 'Debug') for n in ('duckdb', 'pg', 'grpc')}
                 (root / 'src').mkdir()
                 application = root / 'src/application.cpp'
@@ -175,7 +223,8 @@ class Contracts(unittest.TestCase):
             def expected(root, name, mode):
                 return {'component': name, 'version': versions[name]}
             def copy(env, source, target, name):
-                calls.append(name); (target / 'lib').write_text(name)
+                calls.append(name)
+                install_component(target, name)
             def environment(name):
                 root = base / name; root.mkdir()
                 return SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug', dependency_cache=cache),
@@ -198,7 +247,7 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(calls, ['duckdb', 'pg', 'grpc', 'pg'])
                 self.assertEqual(updated['duckdb'], paths['duckdb'])
                 self.assertEqual(updated['grpc'], paths['grpc'])
-                artifact = updated['pg'] / 'lib'; artifact.chmod(0o644); artifact.write_text('bad')
+                artifact = updated['pg'] / 'portal-build.json'; artifact.chmod(0o644); artifact.write_text('bad')
                 with self.assertRaisesRegex(native_package.PackageError, 'modified'):
                     package.acquire_all(second, True)
                 self.assertEqual(artifact.read_text(), 'bad')
@@ -630,14 +679,23 @@ class Contracts(unittest.TestCase):
             prefix = Path(tmp) / 'install'; prefix.mkdir()
             artifact = prefix / 'lib.a'; artifact.write_bytes(b'archive')
             identity = {'compiler': 'fixed'}
-            receipt = {'identity': identity, 'files': {'lib.a': build_cache.sha(artifact)}}
+            receipt = {'identity': identity, 'files': {**install_files(prefix, GRPC_FILES), 'lib.a': build_cache.sha(artifact)}}
             (prefix / 'lemo-build-receipt.json').write_text(json.dumps(receipt))
             self.assertTrue(build_cache.verified(prefix, identity))
             self.assertFalse(build_cache.verified(prefix, {'compiler': 'other'}))
+            protoc = prefix / 'bin/protoc'
+            protoc.chmod(0o644)
+            self.assertFalse(build_cache.verified(prefix, identity))
+            protoc.chmod(0o755)
+            extra = prefix / 'unrecorded.h'
+            extra.touch()
+            self.assertFalse(build_cache.verified(prefix, identity))
+            extra.unlink()
             artifact.write_bytes(b'changed')
             self.assertFalse(build_cache.verified(prefix, identity))
             outside = prefix.parent / 'outside'; outside.write_bytes(b'archive')
-            receipt['files'] = {'../outside': build_cache.sha(outside)}
+            artifact.write_bytes(b'archive')
+            receipt['files']['../outside'] = build_cache.sha(outside)
             (prefix / 'lemo-build-receipt.json').write_text(json.dumps(receipt))
             self.assertFalse(build_cache.verified(prefix, identity))
 
@@ -654,6 +712,7 @@ class Contracts(unittest.TestCase):
                 if '--target' in argv:
                     prefix = Path(argv[2]).parent / 'install'
                     prefix.mkdir()
+                    install_files(prefix, GRPC_FILES)
                     (prefix / 'lib.a').write_bytes(b'archive')
             with patch.object(build_cache, 'identity', return_value=expected):
                 first = build_cache.grpc_package(root, root, 'Debug', 2, '', command, True)
@@ -711,7 +770,7 @@ class Contracts(unittest.TestCase):
             artifact = prefix / 'lib.a'
             artifact.write_bytes(b'fixed binary')
             receipt = prefix / 'lemo-build-receipt.json'
-            receipt.write_text(json.dumps({'identity': recorded, 'files': {'lib.a': build_cache.sha(artifact)}}))
+            receipt.write_text(json.dumps({'identity': recorded, 'files': {**install_files(prefix, GRPC_FILES), 'lib.a': build_cache.sha(artifact)}}))
             receipt_bytes = receipt.read_bytes()
             with patch.object(build_cache, 'identity', return_value=expected):
                 self.assertEqual(dependency_reuse.grpc_install(root, [Path(temp)], 'Debug'), prefix.resolve())
@@ -758,7 +817,7 @@ class Contracts(unittest.TestCase):
                 patch.object(build_cache.platform, 'system', return_value='Linux'), \
                 patch.object(build_cache.shutil, 'which', return_value='/usr/bin/true'), \
                 patch.object(build_cache, 'sha', return_value='pinned'), \
-                patch.object(build_cache.subprocess, 'check_output', return_value='tool-version'), \
+                patch.object(build_cache.subprocess, 'check_output', return_value='#define __GLIBCXX__ 20250101'), \
                 patch.dict(build_cache.os.environ, {'CXXFLAGS': ''}):
             baseline = build_cache.identity(Path('/fixture'), 'Debug')
             self.assertNotEqual(baseline, build_cache.identity(Path('/fixture'), 'Release'))
@@ -790,7 +849,7 @@ class Contracts(unittest.TestCase):
                 prefix.mkdir(parents=True)
                 (prefix / 'lib.a').write_bytes(b'compiled')
                 (prefix / 'lemo-build-receipt.json').write_text(json.dumps({
-                    'identity': identity, 'files': {'lib.a': build_cache.sha(prefix / 'lib.a')}}))
+                    'identity': identity, 'files': {**install_files(prefix, GRPC_FILES), 'lib.a': build_cache.sha(prefix / 'lib.a')}}))
             with patch.object(build_cache, 'identity', return_value={'compiler': 'current'}):
                 self.assertEqual(dependency_reuse.grpc_install(root, [root], 'Debug'), second)
                 (second / 'lib.a').write_bytes(b'changed')
@@ -1106,6 +1165,9 @@ class MetadataPackages(unittest.TestCase):
         kit = root / 'kit'
         kit.mkdir()
         (kit / 'lib.a').write_bytes(b'fixed dependency')
+        import metadata_package
+        install_files(kit, GRPC_FILES | {
+            path for path in metadata_package.required_files() if not path.startswith('include/nlohmann/')})
         include = kit / 'include/nlohmann'
         include.mkdir(parents=True)
         for name in ('json.hpp', 'json_fwd.hpp'):
@@ -1117,6 +1179,17 @@ class MetadataPackages(unittest.TestCase):
         expected = {'format': 1, 'cxx_standard': 23}
         native_package.seal(kit, expected)
         return kit, external, expected
+
+    def test_metadata_rejects_incomplete_sealed_install(self):
+        import metadata_package
+        for missing in ('bin/protoc', 'include/iceberg/json_serde_internal.h',
+                        'arrow/pyarrow/include/arrow/api.h', 'lib/libiceberg.a'):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                kit, _, expected = self.fixture(Path(tmp))
+                (kit / 'package.json').unlink()
+                (kit / missing).unlink()
+                native_package.seal(kit, expected)
+                self.assertFalse(metadata_package.verify(kit, expected))
 
     def test_metadata_rejects_sealed_package_without_json_header(self):
         import metadata_package
@@ -1175,10 +1248,10 @@ class MetadataPackages(unittest.TestCase):
             compiler.write_bytes(b'compiler')
             env = SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'),
                                   metadata_configuration=lambda: {'compiler': str(compiler)})
-            with patch.object(build_cache, 'identity', return_value={'compilers': {}}), \
-                 patch.object(metadata_package, 'pinned_wheel', return_value={'platform': 'fixture'}), \
-                 patch.object(metadata_package.subprocess, 'check_output', return_value='fixture compiler'):
+            with patch.object(build_cache, 'identity', return_value={'compilers': {}}) as toolchain, \
+                 patch.object(metadata_package, 'pinned_wheel', return_value={'platform': 'fixture'}):
                 before = metadata_package.identity(env)
+                toolchain.assert_called_once_with(root, 'Debug', compiler=str(compiler), standard=23)
                 (root / 'modules/catalog/service/src').mkdir(parents=True, exist_ok=True)
                 (root / 'modules/catalog/service/src/main.cpp').write_text('changed service')
                 self.assertEqual(before, metadata_package.identity(env))

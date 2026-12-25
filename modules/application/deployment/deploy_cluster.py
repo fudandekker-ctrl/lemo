@@ -208,6 +208,12 @@ def verify_native_dependency(source, directory, name, build_type):
     return {'duckdb': verify_duckdb, 'pg': verify_pg}[name](source, directory)
 
 
+def copy_writer_evidence(writer_sdk, root):
+    evidence = root / 'third_party/hdfs-writer'
+    shutil.copytree(writer_sdk / 'share/hdfs-writer', evidence)
+    shutil.copy2(writer_sdk / 'receipt.json', evidence / 'sdk-receipt.json')
+
+
 def pack(args):
     check(platform.system() == 'Linux', 'pack must run in the Linux build environment')
     source, build, pg, duckdb = [p.resolve() for p in (args.source, args.build, args.pg_deps, args.duckdb_root)]
@@ -246,17 +252,7 @@ def pack(args):
             shutil.copytree(Path(sdk)/'install/share/hdfspp', root/'third_party/hdfspp')
             shutil.copy2(Path(sdk)/'receipt.json', root/'third_party/hdfspp/sdk-receipt.json')
         if writer_sdk:
-            evidence=root/'third_party/hdfs-writer';evidence.mkdir(parents=True)
-            shutil.copy2(Path(writer_sdk)/'receipt.json', evidence/'sdk-receipt.json')
-            upstream=Path(writer_sdk)/'duckdb-hdfs-3fb20ef426a65b78c620ba79a8c23da6d8d45bc2'
-            shutil.copy2(upstream/'LICENSE',evidence/'LICENSE')
-            shutil.copy2(upstream/'hdfs-bridge/Cargo.lock',evidence/'Cargo.lock')
-            for package in (Path(writer_sdk)/'vendor').iterdir():
-                if not package.is_dir():continue
-                for license_file in package.iterdir():
-                    if license_file.is_file() and license_file.name.upper().startswith(('LICENSE','COPYING','NOTICE')):
-                        target=evidence/'licenses'/package.name/license_file.name
-                        target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(license_file,target)
+            copy_writer_evidence(Path(writer_sdk), root)
         shutil.copy2(build / 'lemo', root / 'bin/lemo')
         shutil.copy2(build / 'lemo_pg.so', root / 'lib/lemo_pg.so')
         if metadata:

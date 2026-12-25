@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import platform
 import tempfile
 import time
 
@@ -25,14 +25,21 @@ RECIPES = ['scripts/bootstrap_iceberg.py',
 
 
 def identity(environment):
-    base = build_cache.identity(environment.root, environment.args.build_type)
     compiler = environment.metadata_configuration()['compiler']
-    base['compilers']['CXX'] = [compiler, build_cache.sha(compiler),
-                              subprocess.check_output([compiler, '--version'], text=True)]
+    base = build_cache.identity(environment.root, environment.args.build_type, compiler=compiler, standard=23)
     return {'format': 1, 'toolchain': base, 'cxx_standard': 23,
             'iceberg': [REVISION, SHA256, fingerprint(environment.root, ['modules/catalog/service/iceberg_gc_patch.py', 'modules/catalog/service/iceberg_partition_patch.py'])], 'arrow': pinned_wheel(environment.root),
             'recipe_sha256': fingerprint(environment.root, RECIPES),
             'build_recipe_sha256': hashlib.sha256(inspect.getsource(make_kit).encode()).hexdigest()}
+
+
+def required_files():
+    suffix = '.2500.dylib' if platform.system() == 'Darwin' else '.so.2500'
+    return {'include/nlohmann/json.hpp', 'include/nlohmann/json_fwd.hpp',
+            'lib/cmake/iceberg/iceberg-config.cmake', 'lib/libiceberg.a',
+            'include/iceberg/arrow/arrow_io_internal.h', 'include/iceberg/json_serde_internal.h',
+            'arrow/pyarrow/include/arrow/api.h', 'arrow/pyarrow/include/parquet/api/reader.h',
+            'arrow/pyarrow/libarrow' + suffix, 'arrow/pyarrow/libparquet' + suffix}
 
 
 def verify(directory, expected, jobs=1):
@@ -41,8 +48,7 @@ def verify(directory, expected, jobs=1):
         receipt = json.loads((directory / 'package.json').read_text())
         if receipt['identity'] != expected or not isinstance(receipt['files'], dict) or not receipt['files']:
             return False
-        required_json = {'include/nlohmann/json.hpp', 'include/nlohmann/json_fwd.hpp'}
-        if not required_json.issubset(receipt['files']):
+        if not required_files().issubset(receipt['files']) or not build_cache.grpc_outputs(directory):
             return False
         actual = {str(p.relative_to(directory)) for p in directory.rglob('*') if p.is_file()}
         if actual != set(receipt['files']) | {'package.json'}:

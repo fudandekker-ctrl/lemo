@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 
@@ -59,13 +60,43 @@ def matching_identity(recorded, expected):
         return False
 
 
-def identity(root, build_type):
+GRPC_TOOLS = {'bin/protoc', 'bin/grpc_cpp_plugin'}
+GRPC_REQUIRED = GRPC_TOOLS | {
+    'lib/cmake/protobuf/protobuf-config.cmake', 'lib/cmake/grpc/gRPCConfig.cmake',
+    'include/grpcpp/grpcpp.h', 'include/google/protobuf/message.h',
+    'lib/libgrpc++.a', 'lib/libgrpc.a'}
+
+
+def grpc_outputs(prefix):
+    return (all((prefix / name).is_file() for name in GRPC_REQUIRED)
+            and any((prefix / name).is_file() for name in ('lib/libprotobuf.a', 'lib/libprotobufd.a'))
+            and all(os.access(prefix / name, os.X_OK) for name in GRPC_TOOLS))
+
+
+def cxx_library(compiler, standard):
+    # Clang can select a different GCC installation without changing its own binary.
+    command = [str(compiler), *shlex.split(os.environ.get('CXXFLAGS', '')),
+               '-std=c++' + str(standard), '-x', 'c++', '-E', '-dM', '-include', 'version', '-']
+    try:
+        macros = subprocess.check_output(command, input='', text=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise BuildCacheError('Cannot identify C++ standard library for ' + str(compiler)) from error
+    tracked = {'__GLIBCXX__', '_GLIBCXX_RELEASE', '_GLIBCXX_USE_CXX11_ABI',
+               '_LIBCPP_VERSION', '_LIBCPP_ABI_VERSION', '__cpp_lib_ranges_to_container'}
+    library = {parts[1]: parts[2] for line in macros.splitlines()
+               if len(parts := line.split(None, 2)) == 3 and parts[1] in tracked}
+    if not library.keys() & {'__GLIBCXX__', '_LIBCPP_VERSION'}:
+        raise BuildCacheError('Unknown C++ standard library for ' + str(compiler))
+    return library
+
+
+def identity(root, build_type, *, compiler=None, standard=17):
     compilers = {}
     for name, fallback in [('CC', 'cc'), ('CXX', 'c++')]:
-        executable = shutil.which(os.environ.get(name, fallback))
+        executable = shutil.which(compiler if compiler and name == 'CXX' else os.environ.get(name, fallback))
         if not executable:
             raise BuildCacheError('Compiler unavailable: ' + name)
-        path = str(Path(executable).resolve())
+        path = str(compiler) if compiler and name == 'CXX' else str(Path(executable).resolve())
         compilers[name] = [path, sha(path), subprocess.check_output([path, '--version'], text=True)]
     environment = {k: os.environ.get(k, '') for k in (
         'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET',
@@ -73,24 +104,31 @@ def identity(root, build_type):
     sdk = ''
     if platform.system() == 'Darwin':
         sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
-    return {'version': 1, 'build_type': build_type, 'system': platform.platform(),
+    inputs = {'version': 1, 'build_type': build_type, 'system': platform.platform(),
             'machine': platform.machine(), 'compilers': compilers, 'environment': environment,
             'sdk': sdk, 'cmake': subprocess.check_output(['cmake', '--version'], text=True),
             'sources': {p: sha(root / p) for p in ('scripts/grpc-sources.json',
                 'scripts/grpc-build-recipe.json', 'cmake/GrpcSource.cmake')}}
+    if platform.system() == 'Linux' and standard:
+        inputs['cxx_library'] = cxx_library(compilers['CXX'][0], standard)
+    return inputs
 
 
 def verified(prefix, expected):
     try:
         receipt = json.loads((prefix / 'lemo-build-receipt.json').read_text())
-        if not matching_identity(receipt['identity'], expected) or not receipt['files']:
+        if (not matching_identity(receipt['identity'], expected)
+                or not isinstance(receipt['files'], dict) or not grpc_outputs(prefix)):
+            return False
+        actual = {str(path.relative_to(prefix)) for path in prefix.rglob('*') if path.is_file()}
+        if actual - {'lemo-build-receipt.json', 'package.json'} != set(receipt['files']):
             return False
         for relative, digest in receipt['files'].items():
             path = prefix / relative
             if not path.resolve().is_relative_to(prefix.resolve()) or not path.is_file() or sha(path) != digest:
                 return False
         return True
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
@@ -125,7 +163,9 @@ def grpc_package(root, source, build_type, jobs, cache_launcher, command, prepar
     command([arg.format_map(values) for arg in recipe['configure']])
     command([arg.format_map(values) for arg in recipe['build']])
     files = {str(p.relative_to(prefix)): sha(p) for p in sorted(prefix.rglob('*')) if p.is_file()}
-    if not files:
-        raise BuildCacheError('gRPC install produced no artifacts')
+    if not grpc_outputs(prefix):
+        raise BuildCacheError('gRPC install missing required libraries, headers, tools or CMake targets')
+    if identity(root, build_type) != expected:
+        raise BuildCacheError('gRPC build inputs changed during installation')
     (prefix / 'lemo-build-receipt.json').write_text(json.dumps({'identity': expected, 'files': files}, sort_keys=True))
     return prefix

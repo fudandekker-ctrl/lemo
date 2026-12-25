@@ -172,14 +172,16 @@ def verify_duckdb(root, directory):
 
 
 def verify_pg(root, directory):
+    from native_package import pg_outputs
+    if not pg_outputs(directory):
+        return False
     try:
         pin = load_module(root, 'bootstrap_pg')
         receipt = json.loads((directory / 'portal-build.json').read_text())
         version = subprocess.check_output([str(directory / 'install/bin/pg_config'), '--version'], text=True, timeout=10).strip()
         return (version == 'PostgreSQL ' + pin.VERSION
                 and receipt.get('archive_sha256') == pin.SHA256
-                and receipt.get('patch_sha256') == digest(Path(root) / 'patches/postgresql/0001-portal-engine.patch')
-                and (directory / 'install/include/postgresql/server/tcop/portal_engine.h').is_file())
+                and receipt.get('patch_sha256') == digest(Path(root) / 'patches/postgresql/0001-portal-engine.patch'))
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 

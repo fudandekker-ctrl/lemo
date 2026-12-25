@@ -25,9 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 class DeploymentContracts(unittest.TestCase):
     def test_pack_checks_component_identity_and_bytes(self):
         import native_package
+        from cache_test_fixtures import install_component
         for name in ('pg', 'duckdb'):
             with self.subTest(component=name), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
+                install_component(directory, name)
                 binary = directory / 'library.so'
                 binary.write_bytes(b'original')
                 expected = {'format': 1, 'component': name, 'layout': 1,

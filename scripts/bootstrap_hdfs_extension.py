@@ -89,11 +89,53 @@ def extract(archive, parent):
             if not target.is_relative_to(parent.resolve()):raise RuntimeError('unsafe archive member')
         source.extractall(parent)
 
+EVIDENCE = 'share/hdfs-writer'
+OUTPUTS = ['lib/libhdfs_bridge.a', 'bin/hdfs-writer-contract', EVIDENCE]
+
+
+def stage_evidence(source, destination, packages):
+    # Read only top-level notices from the exact archives verified by download().
+    # A reused vendor tree may contain other versions or incomplete extractions.
+    evidence = destination / EVIDENCE
+    if evidence.parent.is_symlink() or evidence.is_symlink():
+        raise RuntimeError('HDFS writer evidence path uses a symlink')
+    if evidence.exists():
+        shutil.rmtree(evidence)
+    evidence.mkdir(parents=True)
+    shutil.copy2(source.parent / 'LICENSE', evidence / 'LICENSE')
+    shutil.copy2(source / 'Cargo.lock', evidence / 'Cargo.lock')
+    for package in packages:
+        name = package['name'] + '-' + package['version']
+        with tarfile.open(destination / 'crates' / (name + '.crate')) as archive:
+            for member in archive:
+                path = Path(member.name)
+                if (member.isfile() and path.parent == Path(name)
+                        and path.name.upper().startswith(('LICENSE', 'COPYING', 'NOTICE'))):
+                    target = evidence / 'licenses' / name / path.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(member) as src, target.open('wb') as out:
+                        shutil.copyfileobj(src, out)
+    if not (evidence / 'licenses').is_dir():
+        raise RuntimeError('HDFS writer dependency licenses missing')
+
+
 def verified(root, destination):
     try:
-        receipt=json.loads((destination/'receipt.json').read_text())
-        return receipt['source']==fingerprint(root,SOURCES) and receipt['upstream']==REF and receipt['platform']==[platform.system(),platform.machine()] and receipt['outputs']==fingerprint(destination,['lib/libhdfs_bridge.a','bin/hdfs-writer-contract'])
-    except (OSError,KeyError,ValueError):return False
+        receipt = json.loads((destination / 'receipt.json').read_text())
+        evidence = destination / EVIDENCE
+        return (receipt['source'] == fingerprint(root, SOURCES) and receipt['upstream'] == REF
+                and receipt['platform'] == [platform.system(), platform.machine()]
+                and (evidence / 'LICENSE').is_file() and (evidence / 'Cargo.lock').is_file()
+                and any(p.is_file() for p in (evidence / 'licenses').glob('*/*'))
+                and not evidence.parent.is_symlink() and not evidence.is_symlink()
+                and not any(p.is_symlink() for p in evidence.rglob('*'))
+                and (destination / 'lib/libhdfs_bridge.a').is_file()
+                and (destination / 'bin/hdfs-writer-contract').is_file()
+                and os.access(destination / 'bin/hdfs-writer-contract', os.X_OK)
+                and receipt['outputs'] == fingerprint(destination, OUTPUTS))
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
 
 def vendor_registry(source, destination, jobs):
     # Cargo's TLS/index transport can stall on the supported macOS host. Use
@@ -116,6 +158,7 @@ def vendor_registry(source, destination, jobs):
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for i,_ in enumerate(pool.map(prepare,packages),1):
             if i%32==0 or i==len(packages):print('Verified registry archives',i,'/',len(packages),flush=True)
+    stage_evidence(source, destination, packages)
     cargo_home=destination/'cargo-home';cargo_home.mkdir(exist_ok=True)
     (cargo_home/'config.toml').write_text('[source.crates-io]\nreplace-with = "pinned-vendor"\n[source.pinned-vendor]\ndirectory = '+json.dumps(str(vendor))+'\n')
 
@@ -247,5 +290,5 @@ def main():
     executable=next(m['executable'] for m in tests if m.get('reason')=='compiler-artifact' and m.get('profile',{}).get('test') and m.get('executable'))
     (d/'bin').mkdir(exist_ok=True);shutil.copy2(executable,d/'bin/hdfs-writer-contract')
     (d/'lib').mkdir(exist_ok=True);shutil.copy2(d/'target/release/libhdfs_bridge.a',d/'lib/libhdfs_bridge.a')
-    (d/'receipt.json').write_text(json.dumps({'source':recipe,'upstream':REF,'platform':[platform.system(),platform.machine()],'outputs':fingerprint(d,['lib/libhdfs_bridge.a','bin/hdfs-writer-contract']),'rust':RUST_VERSION,'create_replay':False,'proxy_sha256':proxy_sha,'native_drain_patch':fingerprint(root,['patches/hdfs-extension/native-drain.patch']),'hdfs_native':'8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72'},indent=2))
+    (d/'receipt.json').write_text(json.dumps({'source':recipe,'upstream':REF,'platform':[platform.system(),platform.machine()],'outputs':fingerprint(d,OUTPUTS),'rust':RUST_VERSION,'create_replay':False,'proxy_sha256':proxy_sha,'native_drain_patch':fingerprint(root,['patches/hdfs-extension/native-drain.patch']),'hdfs_native':'8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72'},indent=2))
 if __name__=='__main__':main()
