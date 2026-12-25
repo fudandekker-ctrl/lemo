@@ -19,6 +19,7 @@
 #include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <algorithm>
 #include <unordered_set>
 #include <cmath>
@@ -104,6 +105,68 @@ bool unestimated_branch(const LogicalPlan::Ptr &before, const LogicalPlan::Ptr &
         return unestimated_branch(before, left, options) || unestimated_branch(before, right, options);
     return (attached_later(before, left, right) || attached_later(before, right, left)) &&
         !JoinEstimation::has_key_evidence(*join, options);
+}
+
+// Only reason about a chain of simple lookups. A selective dimension or an
+// estimated edge may pay for the extra columns by reducing the input rows.
+bool unfiltered_lookups(const LogicalPlan::Ptr &branch, const LogicalPlan::Ptr &input,
+        const StarSchemaDetectionOptions &options) {
+    if (branch == input) return true;
+    const auto *join = region_join(branch);
+    if (!join || JoinEstimation::has_key_evidence(*join, options.statistics)) return false;
+    auto spine = join->left(), lookup = join->right();
+    if (lookup == input || region_join(lookup)) std::swap(spine, lookup);
+    if (region_join(lookup)) return false;
+    auto access = CurrentAccess::get();
+    const auto operation = NodeFactory<PhysicalOperation>::make(access, options.collapse_project)->unapply(lookup);
+    if (!operation || !access.cast<const LeafNode>(operation->child)) return false;
+    for (const auto &filter : operation->filters)
+        if (!access.cast<const IsNotNull>(filter)) return false;
+    return unfiltered_lookups(spine, input, options);
+}
+
+// Without key evidence the product of input row counts can dominate DP's
+// byte cost. At the original cardinality, does the added payload outweigh
+// even the entire opposite input? This is an estimate, not a bound.
+bool excessive_width(const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &branch,
+        const LogicalPlan::Ptr &opposite, const StarSchemaDetectionOptions &options) {
+    const auto added = branch->output_set().difference(input->output_set());
+    if (added.empty()) return false;
+    const auto removed = input->output_set().difference(branch->output_set());
+    const auto base = input->stats(options.statistics);
+    const auto other = opposite->stats(options.statistics);
+    if (*base.row_count == 0 || *other.row_count == 0) return false;
+    const BigInt growth = EstimationUtils::get_size_per_row(added.iterator(), branch->stats(options.statistics).attribute_stats)
+        - EstimationUtils::get_size_per_row(removed.iterator(), base.attribute_stats);
+    return growth > 0 && growth * *base.row_count >
+        EstimationUtils::get_output_size(opposite->output(), *other.row_count, other.attribute_stats) &&
+        unfiltered_lookups(branch, input, options);
+}
+
+// Find the point where two previously adjacent inputs meet again. Both
+// sides must now be compound; ordinary chains and stars stay eligible.
+bool widened_pair(const Join &original, const LogicalPlan::Ptr &after,
+        const StarSchemaDetectionOptions &options) {
+    const auto *join = region_join(after);
+    if (!join) return false;
+    const auto left = join->left(), right = join->right();
+    auto a = original.left(), b = original.right();
+    if (left == a || left == b || right == a || right == b) return false;
+    const bool a_left = attachment(left, a), b_left = attachment(left, b);
+    if (a_left == b_left) return widened_pair(original, a_left ? left : right, options);
+    if (!a_left) std::swap(a, b);
+    return !JoinEstimation::has_key_evidence(original, options.statistics) &&
+        (excessive_width(a, left, b, options) || excessive_width(b, right, a, options));
+}
+
+bool wide_unestimated_branch(const LogicalPlan::Ptr &before, const LogicalPlan::Ptr &after,
+        const StarSchemaDetectionOptions &options) {
+    const auto *join = region_join(before);
+    if (!join) return false;
+    if (!region_join(join->left()) && !region_join(join->right()))
+        return widened_pair(*join, after, options);
+    return wide_unestimated_branch(join->left(), after, options) ||
+        wide_unestimated_branch(join->right(), after, options);
 }
 // DP retains the original item pointers. Compare ordered binary trees, ignoring
 // the attribute projections inserted to prune columns or restore output order.
@@ -440,6 +503,10 @@ LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPla
     if (unestimated_branch(plan, selected, options.star_schema.statistics)) {
         if (trace.observer) trace.observe_result(extracted.second, plan, plan);
         return skip("unestimated_branch");
+    }
+    if (options.cardinality_weight < 1 && wide_unestimated_branch(plan, selected, options.star_schema)) {
+        if (trace.observer) trace.observe_result(extracted.second, plan, plan);
+        return skip("wide_unestimated_branch");
     }
     if (trace.observer) trace.observe_result(extracted.second, plan, selected);
     auto result = replace_with_ordered_join(selected);

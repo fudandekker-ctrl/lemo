@@ -5,6 +5,7 @@
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <algorithm>
@@ -402,6 +403,76 @@ TEST(CatalystCostBasedJoinReorder, ProtectIndependentAttachmentsWithoutKeyStats)
             const auto kept = rule->apply(existing);
             check(top_join(kept)->right() == trunk && std::string(last.outcome) == "performed",
                 "a pre-existing pair is not a new branch");
+        }
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, WeighProjectedPayloadBeforeSeparatingAnUnestimatedPair) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto a = attr("a"), b = attr("b"), ax = attr("ax"), by = attr("by");
+        const auto x = attr("x"), y = attr("y"), p = attr("p"), q = attr("q");
+        const auto ab = f.eq(a, b), lookup_x = f.eq(ax, x), lookup_y = f.eq(by, y);
+        const auto dim = source(10, 200, {{x, {}}, {p, {}}, {q, {}}});
+        const auto other = source(1000, 16000, {{b, {}}, {by, {}}});
+        const auto small = source(20, 240, {{y, {}}});
+        const auto exercise = [&](int rows, const Plan &lookup, bool wide, bool protect, bool reverse = false,
+                bool only_rows = false) {
+            const auto main = source(rows, rows * 16, {{a, {}}, {ax, {}}});
+            const auto pair = reverse ? join(other, main, ab) : join(main, other, ab);
+            c::LogicalPlan::Attributes output{a, p};
+            if (wide) output.push_back(q);
+            const auto original = project(output, join(join(pair, lookup, lookup_x), small, lookup_y));
+            auto options = enabled();
+            if (only_rows) options.cardinality_weight = 1;
+            const auto winner = c::JoinReorderDP::search(options,
+                {pair->left(), pair->right(), lookup, small}, c::ExpressionSet({ab, lookup_x, lookup_y}), output);
+            const auto *root = top_join(winner);
+            ASSERT_TRUE(root && top_join(root->left()) && top_join(root->right()));
+            static thread_local c::JoinReorderTrace last;
+            c::JoinReorderTrace::Scope trace([](const auto &record) noexcept { last = record; });
+            const auto result = planning_node<c::CostBasedJoinReorder>(options)->apply(original);
+            assert_closed(result, {ab, lookup_x, lookup_y}, output);
+            EXPECT_TRUE(result->fast_equals(*(protect ? Plan(original) : winner)));
+            EXPECT_EQ(std::string(last.outcome), protect ? "wide_unestimated_branch" : "performed");
+            EXPECT_EQ(last.join_order_changed, !protect);
+        };
+        // After pruning, two 4-byte values replace one 4-byte key. At 4000
+        // rows the extra bytes exactly equal the other input (1000 x 16).
+        exercise(4000, dim, true, false);
+        exercise(4001, dim, true, true);
+        exercise(4001, dim, true, true, true);
+        exercise(4001, dim, false, false);
+        exercise(4001, dim, true, false, false, true);
+        exercise(4001, planning_node<c::Filter>(planning_node<c::IsNotNull>(x), dim), true, true);
+        exercise(4001, planning_node<c::Filter>(f.eq(p, q), dim), true, false);
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, WideBranchRespectsKeyEvidenceOnTheRelevantEdge) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto a = attr("a"), b = attr("b"), ax = attr("ax"), by = attr("by");
+        const auto x = attr("x"), y = attr("y"), p = attr("p"), q = attr("q");
+        const auto ab = f.eq(a, b), lookup_x = f.eq(ax, x), lookup_y = f.eq(by, y);
+        const auto options = enabled();
+        const auto rule = planning_node<c::CostBasedJoinReorder>(options);
+        // NDV 1 keeps the product estimate, so the evidence check alone
+        // determines whether to accept the same bushy DP plan.
+        for (int edge = 0; edge < 3; ++edge) {
+            const auto key = [&](int id) { return id == edge ? column(1) : c::ColumnStat{}; };
+            const auto main = source(10000, 160000, {{a, key(0)}, {ax, key(1)}});
+            const auto other = source(1000, 16000, {{b, key(0)}, {by, key(2)}});
+            const auto dim = source(10, 200, {{x, key(1)}, {p, {}}, {q, {}}});
+            const auto small = source(20, 240, {{y, key(2)}});
+            const auto original = project({a, p, q}, join(join(join(main, other, ab), dim, lookup_x), small, lookup_y));
+            const auto winner = c::JoinReorderDP::search(options, {main, other, dim, small},
+                c::ExpressionSet({ab, lookup_x, lookup_y}), {a, p, q});
+            const auto *root = top_join(winner);
+            ASSERT_TRUE(root && top_join(root->left()) && top_join(root->right()));
+            const auto result = rule->apply(original);
+            assert_closed(result, {ab, lookup_x, lookup_y}, {a, p, q});
+            EXPECT_TRUE(result->fast_equals(*(edge == 2 ? Plan(original) : winner))) << edge;
         }
     });
 }
