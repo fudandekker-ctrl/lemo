@@ -37,7 +37,9 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。`scalar_registry_<名称>` 和 `spark_scalar_registry_<名称>` 分别使用未标记查询和 `Spark401V1` 查询。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 
-`spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 交叉检查两种方言、IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。跨 Worker 重试和独立 Spark 引擎对照仍需各自的验证。
+`spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 交叉检查两种方言、IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。
+
+[跨 Worker 用例](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) `native_udf_retry` 从 `bind_native_scalar_function` 核对逻辑名、物理入口及内核，经 `compile_native_scalar_eval` 生成原生片段。规划连接销毁后，测试驱动只改变 Attempt 编号，将相同片段发给另一 Worker 进程。用例覆盖 Spark 模式 BIGINT 取余的 NULL 与报错、默认模式 DOUBLE 除法的 IEEE 与 NULL、启动前取消及原进程完成后未下载即退出。一个区域内混用方言或除零策略时，两个 Worker 都必须拒绝恢复且不发布结果。这些用例检查 Worker 的可观察行为，未覆盖调度器自动重派或独立 Spark 引擎对照。
 
 例如，`LENGTH` 对 BLOB 绑定 `octet_length`，普通文本绑定 `length`。两条候选都可供默认和 Spark 模式使用。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 

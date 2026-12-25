@@ -804,6 +804,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 | 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 宽整数和 STRUCT 的值、缓冲区与拒绝合同归 `native_fragment_input_contract`。Parquet 损坏页、元数据与过滤投影归 `native_batch_execution`。其余由 `native_batch_execution`、`native_range_rdd_execution`、`native_window_rdd_execution`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
 | Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | 按下方 Worker 场景所有权分配；计时回复使用当前 typed Worker RPC，不保留文本协议夹具 |
 | 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `modules/cluster/worker/tests/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
+| 物理 UDF 的跨进程恢复 | [native_udf_retry](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) 与 `native_fragment_network` 复用进程夹具，每例独立启动两个 Worker。测试驱动重发已编译的 Task，核对结果类型、值、错误与失败后无可下载产物。自动重派策略另由调度测试覆盖 |
 | 服务消费/固定来源分区 | 生产查询通过 Spark 规划应用固定来源并编译。旧 `plan_service` 和依赖旧全查询规划器的分区、消费测试已删除，历史报告只证明对应基线；当前行为以仍注册的 Spark、调度及结果消费测试和最终制品报告为准。 |
 | Buffered Writer 类型专项 | `partitioned_output_types` 名称和命令参数不变，改由 `worker_execution_test` 提供 |
 
