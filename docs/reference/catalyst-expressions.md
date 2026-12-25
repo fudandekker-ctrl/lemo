@@ -709,7 +709,9 @@ PG bound LIKE 的完整 escape 表达式也使用同一标准节点，但 read �
 
 数值 TRUNC 复用同一标准节点及私有固定 DuckDB 定义，保 DECIMAL 缓存精度/bind data 与 primitive 运行时精度；它不等同 Spark TruncDate，类型/NULL/改写资格、源码与未运行边界见 [LP-BOUND-77](planning-kernel.md#bound-numeric-trunc)。
 
-[ApplyFunctionExpression](../../modules/query/catalyst/include/lemo/catalyst/expressions/apply_function_expression.hpp)及[实现](../../modules/query/catalyst/src/expressions/apply_function_expression.cpp)按固定 Spark 4.0.1 `ApplyFunctionExpression.scala` 移植规划节点。function 声明输入类型序列、结果类型/NULL 性、名称及确定性；节点保留源 UserDefinedExpression / ImplicitCastInputTypes 角色，供 PullOutNondeterministic、EliminateSorts 及类型规则实际识别；deterministic 合并所有 children，foldable 为 deterministic 且所有孩子 foldable，不因 throwable 自动取消折叠。复制保留 function 定义身份并替换完整 children，覆盖零参数及多参数的长期描述。实际读取 `DataSourceV2FunctionSuite.scala` 的 SPARK-37957/44930：函数或任一参数非确定性向外传播，确定性 strlen('abc') 可折叠；上游 suite 未运行。
+[ApplyFunctionExpression](../../modules/query/catalyst/include/lemo/catalyst/expressions/apply_function_expression.hpp)及[实现](../../modules/query/catalyst/src/expressions/apply_function_expression.cpp)按固定 Spark 4.0.1 `ApplyFunctionExpression.scala` 移植规划节点。function 声明输入类型序列、结果类型/NULL 性、名称及确定性；节点保留源 UserDefinedExpression / ImplicitCastInputTypes 角色，供 PullOutNondeterministic、EliminateSorts 及类型规则实际识别；deterministic 合并定义及全部子项的确定性。foldable 还要求定义允许常量折叠并且所有子项可折叠，可能抛错本身不会取消折叠资格。复制保留 function 定义身份并替换完整 children，覆盖零参数及多参数的长期描述。实际读取 `DataSourceV2FunctionSuite.scala` 的 SPARK-37957/44930：函数或任一参数非确定性向外传播，确定性 strlen('abc') 可折叠；上游 suite 未运行。
+
+定义通过 `propagates_null_arguments()` 声明是否有任一参数为 NULL 就返回 NULL 的保证，通过 `allows_constant_folding()` 声明是否允许对常量输入尝试折叠。默认不提供严格 NULL 保证，保留原有折叠规则。已绑定的 TRIM 系列、StringInstr、StringRepeat 和通过 Apply 调用的 HEX 消费[物理重载的声明](planning-kernel.md#scalar-behavior)。NULL 传播不等同于返回值非空证明，也不能跳过可能抛错的参数。
 
 [NativeScalarFunction / NativeScalarCallable](../../modules/query/catalyst/include/lemo/catalyst/expressions/native_callable.hpp)提供后端定义元信息，无 Connection、函数指针、行状态或求值方法。已有 unary callable 为通用接口的特化，保留对象节点调用合同；不同定义不凭同名/同签名当作相等。Apply 节点检查完整参数序列、精确原生类型及嵌套 annotations；类型/数量改写不符时未解析，等待分析阶段明确原生重绑/转换，而非自行计算或静默改类型。完整 ImplicitCastInputTypes 分析批次仍未迁入。
 

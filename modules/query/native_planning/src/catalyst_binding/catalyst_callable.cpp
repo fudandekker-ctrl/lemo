@@ -1,5 +1,6 @@
 #include "udf_context.hpp"
 #include "scalar_arguments.hpp"
+#include "scalar_behavior.hpp"
 #include "../shared/scalar_signature.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
@@ -194,6 +195,7 @@ duckdb::ScalarFunctionSet instr_family() {
 struct MappedScalar {
     decltype(&duckdb::TrimFun::GetFunctions) family;
     ScalarSignature signature;
+    binding_detail::ScalarBehavior behavior;
     ScalarArgumentMap arguments = {};
     bool require_empty_collation = false;
 
@@ -234,10 +236,11 @@ struct MappedScalar {
         // Actual arguments can trigger DuckDB's strict NULL folding. The
         // placeholder template must always retain its authenticated slots.
         const auto *constant = dynamic_cast<const duckdb::BoundConstantExpression *>(&expression);
-        if (!is_template && constant && constant->GetValue().IsNull()) return;
+        if (!is_template && behavior.propagates_nulls() && constant && constant->GetValue().IsNull()) return;
         const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
         if (!function || function->GetChildren().size() != count || function->BindInfo())
             throw std::invalid_argument("mapped scalar root changed");
+        behavior.qualify(*function);
         if (is_template && !arguments.matches(function->GetChildren(), arity))
             throw std::invalid_argument("mapped scalar input slot or literal changed");
         const auto &actual = function->Function();
@@ -782,7 +785,7 @@ struct ScalarProvider {
         if (!name || !*name) return false;
         if (const auto *overloads = std::get_if<MappedOverloads>(&binder)) {
             for (const auto &entry : *overloads)
-                if (!entry.family) return false;
+                if (!entry.family || !entry.behavior.valid()) return false;
             return overloads->distinct_targets();
         }
         if (auto fn = std::get_if<TemplateBinder>(&binder)) return *fn != nullptr;
@@ -825,22 +828,30 @@ using Param = ScalarParameter;
 constexpr ScalarSignature unary_text{{Param::PlainText}, ScalarResult::PlainText};
 constexpr ScalarSignature binary_text{{Param::PlainText, Param::PlainText}, ScalarResult::PlainText};
 constexpr binding_detail::ScalarArgument space_trim[] = {binding_detail::InputSlot{0}, binding_detail::FixedText{" "}};
-constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text}};
+constexpr binding_detail::ScalarBehavior strict_text{
+    duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
+    duckdb::FunctionErrors::CANNOT_ERROR, binding_detail::ScalarFolding::ConstantInputs};
+constexpr binding_detail::ScalarBehavior strict_repeat{
+    duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
+    duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs};
+constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text, strict_text}};
 constexpr MappedScalar trim_space[] = {
-    {duckdb::TrimFun::GetFunctions, unary_text, ScalarArgumentMap::from<space_trim>()}};
-constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text}};
+    {duckdb::TrimFun::GetFunctions, unary_text, strict_text, ScalarArgumentMap::from<space_trim>()}};
+constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text, strict_text}};
 constexpr MappedScalar ltrim_overloads[] = {
-    {duckdb::LtrimFun::GetFunctions, unary_text}, {duckdb::LtrimFun::GetFunctions, binary_text}};
+    {duckdb::LtrimFun::GetFunctions, unary_text, strict_text},
+    {duckdb::LtrimFun::GetFunctions, binary_text, strict_text}};
 constexpr MappedScalar rtrim_overloads[] = {
-    {duckdb::RtrimFun::GetFunctions, unary_text}, {duckdb::RtrimFun::GetFunctions, binary_text}};
+    {duckdb::RtrimFun::GetFunctions, unary_text, strict_text},
+    {duckdb::RtrimFun::GetFunctions, binary_text, strict_text}};
 constexpr MappedScalar repeat_overloads[] = {
-    {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}}};
+    {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}, strict_repeat}};
 constexpr MappedScalar instr_overloads[] = {
-    {instr_family, binding_detail::position_signature, {}, true}};
+    {instr_family, binding_detail::position_signature, strict_text, {}, true}};
 constexpr MappedScalar hex_overloads[] = {
-    {duckdb::HexFun::GetFunctions, unary_text},
-    {duckdb::HexFun::GetFunctions, {{Param::PlainBlob}, ScalarResult::PlainText}},
-    {duckdb::HexFun::GetFunctions, {{Param::PlainBigInt}, ScalarResult::PlainText}},
+    {duckdb::HexFun::GetFunctions, unary_text, strict_text},
+    {duckdb::HexFun::GetFunctions, {{Param::PlainBlob}, ScalarResult::PlainText}, strict_text},
+    {duckdb::HexFun::GetFunctions, {{Param::PlainBigInt}, ScalarResult::PlainText}, strict_text},
 };
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", like_template}},
@@ -953,6 +964,9 @@ struct BoundScalar {
     std::string name;
     const MappedScalar *mapped = nullptr;
     const char *catalog_name = nullptr;
+
+    bool propagates_nulls() const { return mapped && mapped->behavior.propagates_nulls(); }
+    bool allows_folding() const { return !mapped || mapped->behavior.allows_folding(); }
 };
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
@@ -1005,18 +1019,20 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
 class NativeExpressionFunction final : public catalyst::NativeStringSliceDefinition {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string,
         catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>,
-        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarId, NativeScalarKernel>;
+        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarId, NativeScalarKernel, bool, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
     static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name,
             std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot,
             ScalarId implementation = ScalarId::Snapshot,
-            NativeScalarKernel kernel = NativeScalarKernel::Template) {
+            NativeScalarKernel kernel = NativeScalarKernel::Template,
+            bool propagates_nulls = false, bool allows_folding = true) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), implementation, kernel))};
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot),
+            implementation, kernel, propagates_nulls, allows_folding))};
     }
 public:
     NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeStringSliceDefinition(access), fields_(std::move(args.fields)) {}
@@ -1024,6 +1040,10 @@ public:
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
     const std::string &debug_name() const override { return fields_.get<1>(); }
+    // Determinism and errors already live in the authenticated snapshot.
+    // Keep only the two additional permissions, never a provider pointer.
+    bool propagates_null_arguments() const override { return fields_.get<7>(); }
+    bool allows_constant_folding() const override { return fields_.get<8>(); }
     NativeScalarKernel kernel() const { return fields_.get<6>(); }
     ScalarId implementation() const { return fields_.get<5>(); }
     std::optional<catalyst::NativeStringSliceKind> slice_kind() const override {
@@ -1035,7 +1055,9 @@ public:
     bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && kernel() == native->kernel() && implementation() == native->implementation() && fields_.get<0>() == native->fields_.get<0>() &&
+        return native && kernel() == native->kernel() && implementation() == native->implementation() &&
+            propagates_null_arguments() == native->propagates_null_arguments() &&
+            allows_constant_folding() == native->allows_constant_folding() && fields_.get<0>() == native->fields_.get<0>() &&
             debug_name() == native->debug_name() && fields_.get<2>().get() == native->fields_.get<2>().get() &&
             result_type() == native->result_type() && binding_detail::same_snapshot(snapshot(), native->snapshot());
     }
@@ -1053,6 +1075,8 @@ BoundScalar reselect_scalar(duckdb::Connection &connection, const NativeExpressi
         const std::vector<catalyst::AnnotatedType> &types) {
     auto selected = resolve_scalar(connection, function.implementation(), types);
     if (selected.kernel != function.kernel() || selected.name != function.debug_name() ||
+            selected.propagates_nulls() != function.propagates_null_arguments() ||
+            selected.allows_folding() != function.allows_constant_folding() ||
             !binding_detail::same_snapshot(snapshot_native_expression(connection, *selected.expression), function.snapshot()))
         throw std::invalid_argument(std::string(logical_udf(function.implementation()).name) +
             " callable binding environment changed");
@@ -1090,7 +1114,8 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_intrinsic(du
     auto snapshot = snapshot_native_expression(connection, *selected.expression);
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionFunction>::make(access, std::move(selected.name),
-        std::move(arguments), std::move(snapshot), implementation, selected.kernel);
+        std::move(arguments), std::move(snapshot), implementation, selected.kernel,
+        selected.propagates_nulls(), selected.allows_folding());
 }
 class TruncDefinition final : public catalyst::NativeScalarFunction {
     using Fields=catalyst::PlanningFields<catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>,cppgc::Member<const catalyst::Expression>,catalyst::QualifiedNative<duckdb::Value>>;

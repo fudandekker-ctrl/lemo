@@ -56,6 +56,7 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
 | [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM、REPEAT、INSTR 和 HEX 的 `MappedScalar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
 | [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。适用于当前一到两个逻辑输入、无额外绑定数据的固定重载。 |
+| [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
@@ -70,6 +71,16 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 例如 `repeat('X', strpos('a花', '花'))`，内部 INSTR 计算 BIGINT 位置，STRPOS 对外为 INTEGER，REPEAT 将次数转回 BIGINT。两个转换都保留在逻辑计划中。`scalar_type_adaptation_restore` 在另一连接核对原生签名和结果，`scalar_type_adaptation_rejections` 检查跳过转换时的拒绝行为。
 
 这里沿用 DuckDB 2.0.0 的 `BoundReferenceExpression`、`BoundConstantExpression` 和 `FunctionBinder::BindScalarFunction`，保留原生重载解析与严格 NULL 折叠。映射只描述实参位置，不引入 SQL 命名参数或宏展开。
+
+<a id="scalar-behavior"></a>
+
+**函数行为和优化资格**
+
+[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的 TRIM、LTRIM、RTRIM、INSTR、HEX 和 REPEAT 均采用严格 NULL 处理、稳定计算并允许在输入全为常量时尝试折叠。REPEAT 由 DuckDB 标为可能抛出运行时错误，例如生成的字符串超过容量。其余五项的内核声明为 `CANNOT_ERROR`，实际参数中的 Cast 等表达式仍可能抛错。
+
+对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义只另存 NULL 传播和折叠许可，重选候选时核对两项许可。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
+
+[表达式合同](catalyst-expressions.md#apply-function-expression)将定义属性与实参合并。Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ApplyFunctionExpression.scala`、`stringExpressions.scala`、`optimizer/expressions.scala` 和 `ConstantFoldingSuite` 的 SPARK-39106 是组合和分支错误处理的依据。Lemo 的 NullPropagation 还要求整个表达式确定且不会抛错。ConstantFolding 经原生编译和实际可折叠性检查后才求值，必经表达式的运行时错误向外抛出，条件分支中保留原表达式及失败标记。绑定或恢复失败不能转为该标记。用例见 `scalar_behavior_qualification`、`scalar_behavior_null_propagation` 和 `scalar_behavior_constant_folding`。
 
 查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
 
@@ -1988,7 +1999,7 @@ lpad_lp_ingress 断言源码覆盖 codec、默认第三项、独立值/原生对
 未编译、未执行测试；RPAD 接线另见 LP-BOUND-70，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-rtrim"></a>
-### RTRIM / StringTrimRight（LP-BOUND-68，源码已接，运行未验）
+### RTRIM / StringTrimRight（LP-BOUND-68）
 
 本项补已有 rtrim 一/二参白名单，Builder 接标准 StringTrimRight，保 srcStr、
 可选 trimStr、TRAILING 方向、真实子项身份和 TRIM(TRAILING characters FROM source)
@@ -2021,10 +2032,10 @@ rtrim_lp_ingress 断言源码覆盖 codec、一/二参、独立值与原生对�
 左侧保留反例、显式字符集合/空串/NULL、双向 NULL/错误、实际列、IN/LEAST、
 含标量子查询的类型探针、开头 NUL、SQL 显示、复制/绑定失效、generic 与两种错误
 方向 provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的原值匹配。
-未编译、未执行测试；完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+本地限定用例为 `type_rtrim_lp_ingress`。完整类型、环境、组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-ltrim"></a>
-### LTRIM / StringTrimLeft（LP-BOUND-67，源码已接，运行未验）
+### LTRIM / StringTrimLeft（LP-BOUND-67）
 
 本项补已有 ltrim 一/二参白名单，Builder 使用标准 StringTrimLeft，保 srcStr 与
 可选 trimStr、LEADING 方向和真实子项身份。省略字符集不补字面量，显式空串/NULL
@@ -2059,7 +2070,7 @@ ltrim_lp_ingress 断言源码覆盖 codec、一/二参及独立值/原生对照�
 保留反例、显式字符集合/空串/NULL、双向 NULL/错误、实际一/二列、IN/LEAST、
 含标量子查询的类型探针、尾部 NUL、SQL 显示、复制/绑定失效、generic 与错误方向
 provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的原值匹配。
-未编译、未执行测试；rtrim 接线见 LP-BOUND-68，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+本地限定用例为 `type_ltrim_lp_ingress`。RTRIM 见 LP-BOUND-68，完整类型、环境、组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-trim"></a>
 ### BTRIM / StringTrim（LP-BOUND-66）
@@ -4426,8 +4437,8 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-71 | 已接线；LEFT 标准 Left/RuntimeReplaceable，运行未验 | 双参数/默认 Substring 结构，绑定为专用原生 replacement 保 BIGINT/负长度，旧 replacement 规则后仍认证；不扩协议/PP | codec/独立值/负数/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询及伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-70 | 已接线；RPAD 标准 StringRPad，运行未验 | 三元/默认空格，原生 INTEGER 资格与固定右填充/NULL 裁剪/错误；不扩协议/PP | codec/独立值/Unicode/长度资格/空 pad与容量错误/列/组合/子查询及错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-69 | 已接线；LPAD 标准 StringLPad，运行未验 | 三元/默认空格与原生 INTEGER 字面量资格，固定左填充内核/NULL 裁剪/错误；不扩协议/PP | codec/独立值/Unicode/类型资格/空 pad与容量错误/列/组合/子查询及资格拒绝断言源码已补；RPAD 接线见 LP-BOUND-70，完整类型/环境/执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-68 | 已接线；RTRIM 标准 StringTrimRight，运行未验 | 可选字符集与 TRAILING，固定右侧内核保开头，NULL 裁剪与统一资格；不扩协议/PP | codec/独立值/开头反例/NULL/错误/列/组合/子查询及两种错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-67 | 已接线；LTRIM 标准 StringTrimLeft，运行未验 | 可选字符集与 LEADING，固定左侧内核保尾部，实际参数 NULL 裁剪和统一资格；不扩协议/PP | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 接线见 LP-BOUND-68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-68 | [RTRIM / StringTrimRight](#bound-rtrim) | 可选字符集与 TRAILING，固定右侧内核保开头，NULL 裁剪与统一资格；不扩协议/PP | codec/独立值/开头反例/NULL/错误/列/组合/子查询及两种错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-67 | [LTRIM / StringTrimLeft](#bound-ltrim) | 可选字符集与 LEADING，固定左侧内核保尾部，实际参数 NULL 裁剪和统一资格；不扩协议/PP | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 接线见 LP-BOUND-68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-66 | [BTRIM / StringTrim](#bound-trim)，已通过本地限定回归 | 单参按方言策略选择，显式字符集共享双参重载，保留 NULL 裁剪和类型探针 | 已核对四种身份的绑定及恢复、PG 列输入和 Spark CLI。LTRIM、RTRIM 另见 LP-BOUND-67/68，完整类型、环境及组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-64 | [STRPOS / StringInstr](#bound-instr) | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |

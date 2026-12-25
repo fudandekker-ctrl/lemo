@@ -38,6 +38,7 @@ public:
     duckdb::LogicalType data_type() const override { return function()->result_type().native_type; }
     TypeAnnotationsPtr type_annotations() const override { return function()->result_type().annotations; }
     bool nullable() const override { return function()->result_nullable(); }
+    bool null_intolerant() const override { return function()->propagates_null_arguments() && resolved(); }
     bool deterministic() const override;
     bool foldable() const override;
     bool throwable() const override { return function()->throwable() || Expression::throwable(); }

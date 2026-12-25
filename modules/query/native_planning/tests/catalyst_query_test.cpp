@@ -1,6 +1,10 @@
 #include "gtest_runner.hpp"
 #include "scalar_contract_cases.hpp"
 #include "../src/catalyst_binding/scalar_arguments.hpp"
+#include "../src/catalyst_binding/scalar_behavior.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/null_propagation.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include "../src/shared/scalar_signature.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
@@ -9302,6 +9306,108 @@ void register_scalar_contract_cases() {
             rejects([&] { (void)ScalarArgumentMap::from<swapped>().apply(arguments()); },
                 "cannot reorder observable scalar arguments");
             EXPECT_EQ(ScalarArgumentMap{}.apply(arguments()).size(), 2u);
+        });
+    });
+    register_ingress("scalar_behavior_qualification", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using namespace lemo::binding_detail;
+            using Nulls = d::FunctionNullHandling;
+            using Stability = d::FunctionStability;
+            using Errors = d::FunctionErrors;
+            constexpr ScalarBehavior strict{Nulls::DEFAULT_NULL_HANDLING, Stability::CONSISTENT,
+                Errors::CANNOT_ERROR, ScalarFolding::ConstantInputs};
+            constexpr ScalarBehavior unsafe{Nulls::DEFAULT_NULL_HANDLING, Stability::VOLATILE,
+                Errors::CANNOT_ERROR, ScalarFolding::ConstantInputs};
+            static_assert(strict.valid() && !unsafe.valid());
+            d::Connection connection(fixture.database);
+            auto definition = bind_native_trim_function(connection, {{d::LogicalType::VARCHAR}});
+            auto restored = restore_native_scalar_function(connection, *definition);
+            const auto &function = restored->Cast<d::BoundFunctionExpression>();
+            strict.qualify(function);
+            EXPECT_TRUE(!function.IsFoldable());
+            EXPECT_TRUE(definition->allows_constant_folding() && definition->propagates_null_arguments());
+            const auto reject = [&](ScalarBehavior changed) {
+                rejects([&] { changed.qualify(function); }, "behavior differs");
+            };
+            auto changed = strict;
+            changed.nulls = Nulls::SPECIAL_HANDLING;
+            reject(changed);
+            changed = strict;
+            changed.errors = Errors::CAN_THROW_RUNTIME_ERROR;
+            reject(changed);
+            changed = strict;
+            changed.stability = Stability::VOLATILE;
+            changed.folding = ScalarFolding::Disabled;
+            ASSERT_TRUE(changed.valid());
+            reject(changed);
+        });
+    });
+    register_ingress("scalar_behavior_null_propagation", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto project = [&](const Expression &value) {
+                return admitted_scalar_query(connection, scalar_constant_query(value));
+            };
+            const auto output = [](const c::LogicalPlan::Ptr &plan) {
+                const auto p = planning_cast<const c::Project>(plan);
+                return planning_cast<const c::Alias>(p->project_list()[0])->child();
+            };
+            auto rule = planning_node<c::NullPropagation>();
+            auto hex = project(cases::call("hex", {null_expression(text)}, text));
+            ASSERT_TRUE(output(hex)->null_intolerant() && output(hex)->deterministic() && !output(hex)->throwable());
+            auto literal = planning_cast<const c::Literal>(output(rule->apply(hex)));
+            ASSERT_TRUE(literal && literal->value().IsNull());
+            EXPECT_EQ(literal->data_type(), d::LogicalType::VARCHAR);
+            auto repeat = project(cases::call("repeat", {null_expression(text), integer_expression(2)}, text));
+            ASSERT_TRUE(output(repeat)->null_intolerant() && output(repeat)->throwable());
+            EXPECT_TRUE(planning_cast<const c::StringRepeat>(output(rule->apply(repeat))));
+            const auto bad = cast_expression(cast_expression(cases::text("bad"), {LogicalTypeId::Date}), text);
+            auto trim = project(cases::call("btrim", {bad, null_expression(text)}, text));
+            const auto node = planning_cast<const c::StringTrim>(output(trim));
+            ASSERT_TRUE(node && !node->function()->throwable() && node->throwable());
+            EXPECT_TRUE(planning_cast<const c::StringTrim>(output(rule->apply(trim))));
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+            EXPECT_TRUE(compiler.evaluate_constant(node).IsNull());
+        });
+    });
+    register_ingress("scalar_behavior_constant_folding", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &access) {
+            const auto owner = NativePlanningConnection::create(std::make_unique<d::Connection>(fixture.database));
+            using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+            auto evaluator = c::ConstantEvaluator::make(access, Captures{c::qualify_native(owner)},
+                [](Access &, const Captures &fields, const c::Expression::Ptr &input) {
+                    return CatalystExpressionCompiler(*std::get<0>(fields).get().get(), c::AttributeSeq({}))
+                        .evaluate_for_folding(input);
+                });
+            auto rule = planning_node<c::ConstantFolding>(evaluator);
+            const auto call = [&](int64_t count) {
+                const auto query = scalar_constant_query(cases::call("repeat",
+                    {cases::text("0123456789abcdef"), integer_expression(count)}, {LogicalTypeId::Varchar}));
+                return admitted_scalar_query(*owner.get(), query);
+            };
+            const auto output = [](const c::LogicalPlan::Ptr &plan) {
+                const auto project = planning_cast<const c::Project>(plan);
+                return planning_cast<const c::Alias>(project->project_list()[0])->child();
+            };
+            auto plan = call(2);
+            auto valid = output(plan);
+            ASSERT_TRUE(valid->deterministic() && valid->throwable() && valid->foldable());
+            auto folded = planning_cast<const c::Literal>(output(rule->apply(plan)));
+            ASSERT_TRUE(folded);
+            EXPECT_EQ(folded->value(), d::Value("0123456789abcdef0123456789abcdef"));
+            auto overflow = call(std::numeric_limits<int64_t>::max());
+            rejects([&] { (void)rule->apply(overflow); }, "Cannot create a string");
+
+            auto flag = planning_node<c::AttributeReference>("flag", d::LogicalType::BOOLEAN, false);
+            auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{flag});
+            auto conditional = output(call(std::numeric_limits<int64_t>::max()));
+            auto branch = planning_node<c::If>(flag, conditional, planning_node<c::Literal>(d::Value("safe")));
+            auto project = planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(branch, "v")}, input);
+            ASSERT_TRUE(project->resolved() && !branch->foldable());
+            auto retained = planning_cast<const c::If>(output(rule->apply(project)));
+            ASSERT_TRUE(retained && retained->true_value() == conditional);
+            EXPECT_TRUE(conditional->get_tag_value(c::ConstantFolding::FAILED_TO_EVALUATE).has_value());
         });
     });
     register_ingress("scalar_overload_priority", [](IngressFixture &) {

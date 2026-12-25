@@ -13,14 +13,14 @@ void check(bool value,const char *message){if(!value)throw std::runtime_error(me
 // Function metadata only; no callable computation/evaluator is implemented.
 class MetadataFunction final : public c::NativeScalarFunction {
     using ArgumentTypes=std::vector<c::QualifiedNative<c::AnnotatedType>>;
-    using Fields=c::PlanningFields<ArgumentTypes,c::QualifiedNative<c::AnnotatedType>,std::string,bool,bool>;
+    using Fields=c::PlanningFields<ArgumentTypes,c::QualifiedNative<c::AnnotatedType>,std::string,bool,bool,bool>;
     struct GCArgs { Fields fields; };
     friend struct lemo::catalyst::NodeFactory<MetadataFunction>;
-    static GCArgs prepare(Access &,size_t arity,bool deterministic=true,bool nullable=false) {
+    static GCArgs prepare(Access &,size_t arity,bool deterministic=true,bool nullable=false,bool allows_folding=true) {
         ArgumentTypes arguments;arguments.reserve(arity);
         for(size_t i=0;i<arity;++i) arguments.push_back(c::qualify_native(c::AnnotatedType(d::LogicalType::INTEGER)));
         auto result=c::qualify_native(c::AnnotatedType(d::LogicalType::INTEGER));
-        return {Fields(std::make_tuple(std::move(arguments),std::move(result),std::string("metadata_function"),deterministic,nullable))};
+        return {Fields(std::make_tuple(std::move(arguments),std::move(result),std::string("metadata_function"),deterministic,nullable,allows_folding))};
     }
 public:
     MetadataFunction(Access &access,GCArgs &&args) noexcept : NativeScalarFunction(access),fields_(std::move(args.fields)) {}
@@ -34,6 +34,7 @@ public:
     bool result_nullable() const override{return fields_.get<4>();}
     bool deterministic() const override{return fields_.get<3>();}
     bool throwable() const override{return true;}
+    bool allows_constant_folding() const override{return fields_.get<5>();}
     bool equals(const c::NativeScalarFunction &other) const override{return this==&other;}
     size_t hash_code() const override{return std::hash<const void *>{}(this);}
     void Trace(cppgc::Visitor *visitor) const override { NativeScalarFunction::Trace(visitor);fields_.Trace(visitor); }
@@ -63,6 +64,22 @@ void run(){
     auto wrong=planning_node<c::ApplyFunctionExpression>(binary,c::Expression::Children{literal});
     check(!wrong->resolved(),"arity change requires binding again");
 }
+}
+
+TEST(CatalystApplyFunction, DefinitionCanDisableConstantFolding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        auto literal = planning_node<c::Literal>(d::Value::INTEGER(1));
+        auto function = planning_node<MetadataFunction>(1, true, false, false);
+        auto expression = planning_node<c::ApplyFunctionExpression>(function, c::Expression::Children{literal});
+        ASSERT_TRUE(expression->resolved() && expression->deterministic());
+        EXPECT_TRUE(!expression->foldable() && !expression->null_intolerant());
+        EXPECT_TRUE(!expression->clone()->foldable());
+        auto parent = planning_node<c::ApplyFunctionExpression>(planning_node<MetadataFunction>(1),
+            c::Expression::Children{expression});
+        EXPECT_TRUE(parent->deterministic() && !parent->foldable());
+    });
+    host.close();
 }
 
 TEST(CatalystApplyFunction, SourceBodyAndNativeEvaluation) {

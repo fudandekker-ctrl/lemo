@@ -31,6 +31,10 @@ public:
     virtual const AnnotatedType &result_type() const = 0;
     virtual const std::string &debug_name() const = 0;
     virtual bool result_nullable() const { return true; }
+    // Function-level permissions. A call must also qualify its actual
+    // arguments. Existing definitions retain their prior folding rule.
+    virtual bool propagates_null_arguments() const { return false; }
+    virtual bool allows_constant_folding() const { return true; }
     virtual bool deterministic() const = 0;
     virtual bool throwable() const = 0;
     bool equals(const NativeFunctionDefinition &other) const final {

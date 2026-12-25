@@ -37,7 +37,8 @@ ExpectsInputTypes::InputTypes ApplyFunctionExpression::input_types() const {
 }
 bool ApplyFunctionExpression::deterministic() const { return this->function()->deterministic() && Expression::deterministic(); }
 bool ApplyFunctionExpression::foldable() const {
-    return deterministic() && std::all_of(this->children().begin(),this->children().end(),[](const auto &child){return child->foldable();});
+    return function()->allows_constant_folding() && deterministic() &&
+        std::all_of(children().begin(), children().end(), [](const auto &child) { return child->foldable(); });
 }
 TypeCheckResult ApplyFunctionExpression::check_input_data_types() const {
     const auto types = this->function()->input_types();
