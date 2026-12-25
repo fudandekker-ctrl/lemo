@@ -127,6 +127,8 @@ struct MetadataRead {
     std::optional<uint64_t> selected_file_rows = {};
     // Empty when unavailable, otherwise one manifest size per file occurrence.
     std::vector<uint64_t> file_bytes = {};
+    // Acquisition-time hint for planning only. False includes unknown.
+    bool whole_table_ndv_absent = false;
 };
 namespace metadata {
 // Per attempt, at most one full column. The caller supplies observed demand.

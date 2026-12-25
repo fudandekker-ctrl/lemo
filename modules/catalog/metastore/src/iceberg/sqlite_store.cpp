@@ -1945,6 +1945,22 @@ SqliteStore::NdvProbe lookup_current(sqlite3 *db, std::string_view catalog, cons
 }
 } // namespace
 
+bool SqliteStore::whole_table_ndv_absent(std::string_view table_id) {
+    std::lock_guard lock(mutex_);
+    if (transaction_ || !valid(table_id)) return false;
+    try {
+        // Probe the primary-key prefix. Any row, even from another engine
+        // version, leaves validation to the normal per-column lookup.
+        Statement q(db_, "SELECT 1 FROM ice_ndv WHERE catalog=? AND table_id=? LIMIT 1");
+        q.bind(1, catalog_);
+        q.bind(2, table_id);
+        return !q.next();
+    } catch (const SqlError &) {
+        // A missing hint must not fail acquisition of an otherwise valid read.
+        return false;
+    }
+}
+
 Result<SqliteStore::NdvProbe> SqliteStore::probe_ndv(const NdvKey &key) {
     std::lock_guard lock(mutex_);
     if (transaction_) return InvalidArgument("NDV lookup requires committed state");

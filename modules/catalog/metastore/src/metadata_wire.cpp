@@ -182,6 +182,16 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
     for (const auto &field : value.storage_schema) *result.add_storage_schema() = table_field_to_wire(field);
     return result;
 }
+wire::MetadataRead begin_read_reply(const MetadataRead &value) {
+    auto result = to_wire(value);
+    if (value.whole_table_ndv_absent) {
+        // Leave transport framing headroom untouched. An optional hint must
+        // never push an otherwise deliverable file list over the limit.
+        result.set_whole_table_ndv_absent(true);
+        if (result.ByteSizeLong() > 8 * 1024 * 1024) result.clear_whole_table_ndv_absent();
+    }
+    return result;
+}
 MetadataRead from_wire(const wire::MetadataRead &value) {
     MetadataRead result;
     result.table=from_wire(value.table());

@@ -423,6 +423,7 @@ std::map<std::string, FileGroupObservation> lookup_planning_ndv(
         std::vector<uint32_t> join_keys;
         std::vector<std::string> names;
         bool ambiguous = false;
+        bool all_absent = true;
     };
     std::map<Key, Batch> batches;
     for (const auto &[name, read] : reads) {
@@ -430,6 +431,7 @@ std::map<std::string, FileGroupObservation> lookup_planning_ndv(
         bindings.emplace(name, read.table);
         auto &batch = batches[{read.table.catalog, read.table_id, read.metadata}];
         if (batch.read && batch.read->files != read.files) batch.ambiguous = true;
+        batch.all_absent = batch.all_absent && read.whole_table_ndv_absent;
         batch.read = &read;
         batch.names.push_back(name);
     }
@@ -460,6 +462,8 @@ std::map<std::string, FileGroupObservation> lookup_planning_ndv(
     for (const auto &[key, batch] : batches) {
         if (batch.fields.empty()) continue;
         cancel();
+        // Observation also needs file samples and publications since acquisition.
+        if (!observe && batch.all_absent) continue;
         const auto &read = *batch.read;
         std::optional<MetadataClient::NdvBatch> values;
         MetadataClient::FileNdvBatch files{group_key.value_or(0)};

@@ -143,6 +143,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
         std::optional<NdvCounts> counts;
     };
     iceberg::Result<NdvProbe> probe_ndv(const NdvKey &);
+    bool whole_table_ndv_absent(std::string_view table_id);
     iceberg::Status publish_ndv(const NdvKey &, NdvCounts);
     iceberg::Result<std::optional<NdvCounts>> lookup_ndv(const NdvKey &);
 

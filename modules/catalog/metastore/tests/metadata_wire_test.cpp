@@ -194,6 +194,31 @@ TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdenti
     }
     EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).deleted_rows);
 }
+TEST(MetadataWire, EmptyNdvHintNeverDisplacesTheReadFileList) {
+    MetadataRead read;
+    read.selected_file_rows = 1;
+    EXPECT_FALSE(codec::begin_read_reply(read).whole_table_ndv_absent());
+    read.whole_table_ndv_absent = true;
+    EXPECT_TRUE(codec::begin_read_reply(read).whole_table_ndv_absent());
+    EXPECT_FALSE(codec::to_wire(read).whole_table_ndv_absent());
+
+    constexpr size_t payload = 8 * 1024 * 1024;
+    constexpr size_t limit = payload + 1024;
+    read.files.emplace_back(limit, 'a');
+    const auto overhead = codec::to_wire(read).ByteSizeLong() - limit;
+    for (const auto size : {limit, limit - 1}) {
+        read.files.front().resize(size - overhead);
+        const auto reply = codec::begin_read_reply(read);
+        EXPECT_FALSE(reply.whole_table_ndv_absent());
+        EXPECT_EQ(reply.ByteSizeLong(), size);
+        ASSERT_EQ(reply.files_size(), 1);
+        EXPECT_EQ(reply.files(0), read.files.front());
+    }
+    read.files.front().resize(payload - overhead - 2);
+    const auto reply = codec::begin_read_reply(read);
+    EXPECT_TRUE(reply.whole_table_ndv_absent());
+    EXPECT_EQ(reply.ByteSizeLong(), payload);
+}
 TEST(MetadataWire, SelectedFileRowsPreservesUnknownEmptyAndLargeCounts) {
     MetadataRead read;
     EXPECT_FALSE(codec::to_wire(read).has_selected_file_rows());

@@ -316,7 +316,10 @@ MetadataRead Operations<Rpc>::begin_read_transaction(const MetadataTable &t,cons
         q.mutable_integer_equality()->set_value(equality->value);
     }
     if (snapshot_only) q.set_snapshot_only(true);
-    auto r=exchange<wire::MetadataRead>(rpc_,endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction,300000,cancelled);return protobuf::from_wire(r);
+    auto r=exchange<wire::MetadataRead>(rpc_,endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction,300000,cancelled);
+    auto read = protobuf::from_wire(r);
+    read.whole_table_ndv_absent = r.whole_table_ndv_absent();
+    return read;
 }
 template<class Rpc>
 void Operations<Rpc>::commit_read_transaction(const MetadataTable &t,const std::string &id,

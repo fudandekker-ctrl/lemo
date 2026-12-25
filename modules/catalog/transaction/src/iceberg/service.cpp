@@ -1058,6 +1058,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
             check(); // Last cancellation point before the persistent acquisition.
             const auto location = take(s->begin_read_transaction(id, t.ns, t.name, revision, call.expected_id));
             response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);
+            // Stats can be published without changing the file plan or snapshot.
+            if (response.read.selected_file_rows)
+                response.read.whole_table_ndv_absent = s->whole_table_ndv_absent(response.read.table_id);
             return_read_store(acquisition, std::move(catalog_id), std::move(s));
             return response;
         }
@@ -2814,7 +2817,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto value=execute(call,[context] {
                 if(context->IsCancelled())
                     throw RpcStatusError({grpc::StatusCode::CANCELLED,"metadata read acquisition cancelled before start"});
-            });*response=protobuf::to_wire(value.read);
+            });*response=protobuf::begin_read_reply(value.read);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {

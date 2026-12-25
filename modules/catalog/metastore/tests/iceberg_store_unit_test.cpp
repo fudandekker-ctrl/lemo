@@ -85,12 +85,14 @@ TEST_F(IcebergStoreUnit, NdvUncommittedRowsAndInvalidValuesRemainInvisible) {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, sqlite3_close);
     ASSERT_EQ(sqlite3_exec(raw, "BEGIN IMMEDIATE; INSERT INTO ice_ndv VALUES"
         "('catalog','table-id','/metadata/v1',101,0,1,'v2.0.0',100,10,42)", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_TRUE(store->whole_table_ndv_absent(key.table_id));
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     ASSERT_EQ(sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     require_ok(store->publish_ndv(key, {10, 42}));
     EXPECT_TRUE(take(store->probe_ndv(key)).counts);
     sql("UPDATE ice_ndv SET ndv=42.5");
+    EXPECT_FALSE(store->whole_table_ndv_absent(key.table_id));
     const auto invalid = take(store->probe_ndv(key));
     EXPECT_TRUE(invalid.current);
     EXPECT_TRUE(invalid.occupied);
@@ -98,6 +100,8 @@ TEST_F(IcebergStoreUnit, NdvUncommittedRowsAndInvalidValuesRemainInvisible) {
     EXPECT_FALSE(take(store->lookup_ndv(key)));
     sql("PRAGMA ignore_check_constraints=ON; UPDATE ice_ndv SET ndv=101");
     EXPECT_FALSE(take(store->lookup_ndv(key)));
+    sql("DROP TABLE ice_ndv");
+    EXPECT_FALSE(store->whole_table_ndv_absent(key.table_id));
 }
 TEST_F(IcebergStoreUnit, NdvReopensUnderNewPinButNeverCrossesIdentityOrVersion) {
     create();
@@ -107,7 +111,9 @@ TEST_F(IcebergStoreUnit, NdvReopensUnderNewPinButNeverCrossesIdentityOrVersion) 
     require_ok(store->publish_ndv(file, {0, 7}));
     EXPECT_FALSE(store->publish_ndv(file, {0, 8}));
     EXPECT_FALSE(take(store->lookup_ndv(first)));
+    EXPECT_TRUE(store->whole_table_ndv_absent(first.table_id));
     require_ok(store->publish_ndv(first, {10, 42}));
+    EXPECT_FALSE(store->whole_table_ndv_absent(first.table_id));
     require_ok(store->finish_read_transaction("first", "analytics", "orders", true));
     EXPECT_FALSE(take(store->lookup_ndv(first)));
     EXPECT_FALSE(store->publish_ndv(first, {10, 42}));
@@ -201,10 +207,12 @@ TEST_F(IcebergStoreUnit, NdvRetirementRollsBackWithReceiptAndFencesLatePublish) 
                                                                  old.metadata, old.metadata); };
     sql("CREATE TRIGGER fail_receipt BEFORE INSERT ON ice_commits BEGIN SELECT RAISE(ABORT,'receipt fault'); END");
     EXPECT_FALSE(advance());
+    EXPECT_FALSE(store->whole_table_ndv_absent(old.table_id));
     EXPECT_TRUE(take(store->lookup_ndv(old)));
     EXPECT_TRUE(take(store->lookup_ndv(file)));
     sql("DROP TRIGGER fail_receipt");
     EXPECT_EQ(take(advance()), 1);
+    EXPECT_TRUE(store->whole_table_ndv_absent(old.table_id));
     EXPECT_FALSE(take(store->lookup_ndv(old)));
     EXPECT_FALSE(store->publish_ndv(old, {10, 42}));
     EXPECT_FALSE(store->publish_ndv(file, {0, 7}));

@@ -182,6 +182,8 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 [Master 的 CBO 开关](../guides/deployment/cluster.md#cbo-controls)默认开启。即使关闭规划观测和成本重排，Master 仍可向 Metadata 查询已有的[整表缓存](metadata-service.md#managed-ndv)。仅对已授权、由 Metadata 枚举文件的受管前台读取生效。直接 BIGINT 列间的普通等号连接可使用已缓存的非空 NDV 估计和 NULL 行数。表达式键、NULL 安全等号、单独的分组键和其他类型不产生这类需求。CBO 不触发采集，采集关闭或刚导入的表可能没有缓存。
 
+仅为 CBO 查询时，若同一版本的所有读取都在获取时提示[整表 NDV 缓存为空](metadata-service.md#managed-ndv)，Master 跳过该批 `LookupNdv`。这次规划可能看不到获取后才发布的统计，新读取会重新检查。任一别名提示未知或开启观测时仍按原流程查询。Master 不跨查询缓存未命中结果。
+
 [批量读取](../../modules/query/integration/src/ndv_maintenance.cpp)与 N07 共用活动读取和预算，同一版本的列合并请求，优先保留连接键。只有观测开启时才输出观测日志或请求分组文件样本。未命中、输入范围不明、服务错误和超时保留原估算，查询取消继续传播。[查询准备](../../modules/query/integration/src/query_preparation.cpp)向本次规划传递缓存命中值，不为带估计的查询复用或保存旧计划模板。
 
 [固定扫描](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)优先采用已有表统计。只有缺少表统计、清单行数可用且表 ID、修订、元数据路径、快照、文件顺序及重数一致时，才按字段 ID、类型、覆盖范围、算法和引擎版本复核计数。NDV 必须为正且不超过非空行数。全 NULL 列不提供这组估计，避免两个零 NDV 进入比值计算。运行时裁剪后不继承整表估计。近似值只进入 Catalyst 的规划统计，不写回 `TableStatistics`，不决定扫描范围、结果或任务输出上界。

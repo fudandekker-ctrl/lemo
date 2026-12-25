@@ -38,6 +38,8 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 [Metadata 协议](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)在内部控制通道提供四个 NDV 调用。各自传递原 `MetadataRead`，包含完整有序文件列表，请求上限 8 MiB。超限失败，不截断文件，不能拆成多次局部发布。调用方负责维护读事务和退出时的参与者排空，四个调用都不创建或结束 pin。
 
+`BeginReadTransaction` 的内部响应可用 `MetadataRead.whole_table_ndv_absent`（字段 15）提示整表 NDV 缓存为空。服务在取得文件和行数后按目录和表 ID 探测 `ice_ndv` 主键前缀，文件计划复用时也重新探测。仅当没有整表记录且带提示的响应不超过 8 MiB 时返回真。超出时只省略提示，保留完整文件列表。存在任意版本或损坏记录、无法探测、旧响应缺字段时均沿用正常查询。提示不随文件计划缓存，不进入回执、后续请求或持久化身份。它不证明文件级缓存为空，也不影响采集和发布。
+
 - `LookupNdv` 按算法版本与 1–64 个不重复 BIGINT 字段 ID 批量读取。一次重建完整输入，逐列复查活动事务、当前表头和字段证据。读取失效时整批返回 `current=false`，不保留部分命中。有效输入仅返回命中列的非空数和估计值，显式零与缺失分开。未命中、版本不匹配或损坏不返回该列。客户端拒绝身份越界、重复列、缺失计数和不一致计数。该调用只读。
 - `LookupNdv.file_field` 可指定本批的一个字段，额外返回按清单顺序排列的逐文件行数、可选非空数与估计值，或占键不可用标记。文件模式限定 1–64 个不重复文件。服务从当前 Iceberg 快照重建完整列表，绕过不含逐文件行数的文件计划缓存。客户端核对文件数量、行数总和和各项计数。旧服务缺少明细时本次观测回退。
 - `LookupNdv` 与 `PublishFileNdv` 的文件项使用可选 `hll_p10`，最多 64 份各 1,024 字节的寄存器。[SQLite](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 启动时为旧表增加可空的 BLOB 和 SHA-256 摘要列。采集端用同一份状态计算标量。Metadata 不加载 DuckDB，只校验形状、空值语义、摘要和原始计数。消费端重新计算并核对标量，不一致时回退且不覆盖冲突记录。状态缺失或摘要校验失败只撤销合并资格，标量仍可用于单文件。支持状态的服务用 `refill_hll_p10` 标记需补采的旧值，旧服务未标记时不反复扫描。按需补采与原值的计数必须相同，状态冲突拒绝，补写和版本校验共用原事务。算法与回退见 [N10](optimizer-statistics.md#ndv-packed)。

@@ -118,6 +118,8 @@ message MetadataRead {
   // Optional sum of record counts for exactly the returned file occurrences.
   optional uint64 selected_file_rows = 13;
   repeated uint64 file_bytes = 14;
+  // BeginReadTransaction reply only. False or absent requires normal lookup.
+  bool whole_table_ndv_absent = 15;
 }
 // Trusted whole-table BIGINT approx_count_distinct on a pinned managed read.
 message MetadataNdvPlan {

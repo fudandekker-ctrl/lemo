@@ -172,6 +172,7 @@ TEST_F(MetadataClientUnit, ReadWithExplicitIdentityForwardsEqualitySnapshotOnlyA
     rpc.reply<wire::MetadataRead>().set_transaction_id("reply-tx");
     const auto result = client.begin_read_transaction(table, "tx", 4294967301LL, "expected-id", MetadataIntegerEquality{9, 0}, true, cancelled);
     EXPECT_EQ(result.transaction_id, "reply-tx"); EXPECT_EQ(checks, 1); EXPECT_EQ(rpc.calls, 1);
+    EXPECT_FALSE(result.whole_table_ndv_absent);
 }
 TEST_F(MetadataClientUnit, MissingReadIdentityDescribesOnceAndOnlyKnownAbsenceUsesUnresolved) {
     rpc.expected_method = "DescribeTable";
@@ -182,12 +183,16 @@ TEST_F(MetadataClientUnit, MissingReadIdentityDescribesOnceAndOnlyKnownAbsenceUs
         } else {
             const auto *value = dynamic_cast<const wire::MetadataBeginReadTransactionRequest *>(&message); ASSERT_NE(value, nullptr);
             EXPECT_EQ(value->expected_table_id(), "described-id"); EXPECT_FALSE(value->has_integer_equality()); EXPECT_FALSE(value->snapshot_only());
-            rpc.reply<wire::MetadataRead>().set_transaction_id("tx");
+            auto &reply = rpc.reply<wire::MetadataRead>();
+            reply.set_transaction_id("tx");
+            reply.set_whole_table_ndv_absent(true);
         }
         // Configure the following invocation only after this one's route check.
         rpc.expected_method = "BeginReadTransaction";
     };
-    EXPECT_EQ(client.begin_read_transaction(table, "tx").transaction_id, "tx"); EXPECT_EQ(rpc.calls, 2);
+    const auto read = client.begin_read_transaction(table, "tx");
+    EXPECT_EQ(read.transaction_id, "tx"); EXPECT_EQ(rpc.calls, 2);
+    EXPECT_TRUE(read.whole_table_ndv_absent);
     for (auto code : {MetadataErrorCode::NotFound, MetadataErrorCode::Unsupported}) {
         rpc.calls = 0; rpc.expected_method = "DescribeTable"; rpc.response.reset();
         rpc.inspect = [&](const auto &message) {

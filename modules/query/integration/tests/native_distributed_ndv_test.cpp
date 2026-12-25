@@ -797,6 +797,7 @@ TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
     DuckDBExecutor oracle((directory.path / "oracle").string());
     const auto head = seed_table(client, table, oracle);
     const auto read = client.begin_read_transaction(table, "cbo-sample", 0, head.table_id);
+    ASSERT_TRUE(read.whole_table_ndv_absent);
     ASSERT_EQ(read.files.size(), 2u);
     const auto from = "read_parquet([" + sql_string(read.files.at(0)) + "," + sql_string(read.files.at(1)) + "])";
     ASSERT_EQ(oracle.query("SELECT count(*) FROM " + from +
@@ -836,7 +837,7 @@ TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
         ASSERT_NO_FATAL_FAILURE(verify_read(frontend, address, query, name, directory.path / (name + ".parquet"),
             oracle, expected, 30, plan, id));
     }
-    // With observation also enabled, aliases still share one column result.
+    // Observation must see a later publication even on the original cold read.
     const TableCatalog fixed{{"data", fixed_metadata_source(read)}};
     FixedCostCatalog costs;
     const auto groups = lookup_planning_ndv(endpoint, query, fixed, {{"data", read}}, {"data"}, {}, true, &costs);
@@ -847,14 +848,28 @@ TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
     EXPECT_EQ(columns.at(2).ndv.value, 9u);
     EXPECT_EQ(columns.at(2).nulls, 4u);
 
+    // A reply without a hint must keep normal lookup, even alongside an
+    // older acquisition of the same table that reported an empty cache.
+    auto unknown = read;
+    unknown.whole_table_ndv_absent = false;
+    FixedCostCatalog mixed;
+    lookup_planning_ndv(endpoint, query, {{"data", fixed.at("data")}, {"alias", fixed.at("data")}},
+                        {{"data", read}, {"alias", unknown}}, {"data", "alias"}, {}, false, &mixed);
+    ASSERT_EQ(mixed.size(), 2u);
+    EXPECT_EQ(mixed.at("data").columns.at(2).ndv.value, 9u);
+
     workers.stop_heartbeats();
     ASSERT_TRUE(master.stop());
     std::ifstream logs(log);
     std::vector<std::string> regions;
+    std::vector<std::string> lookups;
     for (std::string line; std::getline(logs, line);) {
         EXPECT_EQ(line.find("\"event\":\"ndv_observation\""), line.npos);
         if (line.find("\"event\":\"cbo_join_reorder\"") != line.npos) regions.push_back(line);
+        if (line.find("\"method\":\"/lemo.wire.Metadata/LookupNdv\"") != line.npos) lookups.push_back(line);
     }
+    ASSERT_EQ(lookups.size(), 1u);
+    EXPECT_NE(lookups.front().find(std::string(32, 'b')), std::string::npos);
     ASSERT_EQ(regions.size(), 2u);
     for (size_t i = 0; i < regions.size(); ++i) {
         EXPECT_NE(regions[i].find(std::string(32, i ? 'b' : 'a')), std::string::npos);
