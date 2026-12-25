@@ -505,6 +505,49 @@ TEST_F(MetadataAlgorithmsFiles, LocalParquetValidationBindsFingerprintRowsStable
     auto bad = file; bad.sha256.assign(64, 'b'); EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
     bad = file; bad.rows = 3; EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
 }
+TEST_F(MetadataAlgorithmsFiles, UnpartitionedDateMetricsRequireCompleteFiniteRowGroupBounds) {
+    const LogicalSchema dates{{9, "day", {LogicalTypeId::Date}, true}};
+    const auto field = arrow::field("day", arrow::date32(), true,
+        arrow::key_value_metadata({"PARQUET:field_id"}, {"9"}));
+    const auto read_metrics = [&](std::vector<std::optional<int32_t>> days, bool statistics = true) {
+        arrow::Date32Builder builder;
+        for (const auto day : days) {
+            const auto status = day ? builder.Append(*day) : builder.AppendNull();
+            if (!status.ok()) throw std::runtime_error(status.ToString());
+        }
+        auto array = builder.Finish();
+        if (!array.ok()) throw std::runtime_error(array.status().ToString());
+        auto table = arrow::Table::Make(arrow::schema({field}), {*array});
+        const auto path = root / "dates.parquet";
+        auto output = arrow::io::FileOutputStream::Open(path.string());
+        if (!output.ok()) throw std::runtime_error(output.status().ToString());
+        ::parquet::WriterProperties::Builder properties;
+        if (!statistics) properties.disable_statistics();
+        auto status = ::parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *output, 2, properties.build());
+        if (!status.ok()) throw std::runtime_error(status.ToString());
+        status = (*output)->Close();
+        if (!status.ok()) throw std::runtime_error(status.ToString());
+        const auto digest = fingerprint_local_file(path);
+        file.path = path.string();
+        file.rows = days.size();
+        file.bytes = digest.bytes;
+        file.sha256 = digest.sha256;
+        return algorithm::validate_parquet(file.path, file, dates, *iceberg::PartitionSpec::Unpartitioned());
+    };
+    const auto complete = read_metrics({2, 9, {}, {}, -7, 1});
+    algorithm::ManifestColumns columns(dates);
+    columns.add(*complete);
+    const auto summary = columns.finish();
+    ASSERT_EQ(summary.size(), 1u);
+    EXPECT_EQ(summary[0].minimum, -7);
+    EXPECT_EQ(summary[0].maximum, 9);
+    EXPECT_EQ(summary[0].null_count, 2u);
+    for (const auto &missing : {read_metrics({{}, {}}), read_metrics({1, 2}, false),
+             read_metrics({1, 2, INT32_MAX}), read_metrics({1, 2, -INT32_MAX})}) {
+        EXPECT_EQ(missing->lower_bounds.count(9), 0u);
+        EXPECT_EQ(missing->upper_bounds.count(9), 0u);
+    }
+}
 TEST_F(MetadataAlgorithmsFiles, WrongParquetFieldIdentityAndRequiredNullsAreRejected) {
     parquet(false, false, 10); EXPECT_THROW(algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
     parquet(true, true, 9); EXPECT_THROW(algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);

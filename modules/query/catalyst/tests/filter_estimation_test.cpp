@@ -253,6 +253,49 @@ TEST(CatalystFilterEstimation, HistogramsAndCounts) {
     });
 }
 
+TEST(CatalystFilterEstimation, FiniteDateRangeWithoutNdvUsesDaysAndPreservesUnknownCounts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        const auto date = attr("day", d::LogicalType::DATE);
+        const auto day = [](int32_t value) { return d::Value::DATE(d::date_t(value)); };
+        c::ColumnStat stats;
+        stats.min = day(-4);
+        stats.max = day(3);
+        stats.null_count = 8;
+        const auto lower = f.cmp(1, literal(day(-3)), date);
+        const auto upper = f.cmp(2, date, literal(day(1)));
+        // Eight days, two non-null rows per day, four days in (-3, 1].
+        for (const auto &condition : {both(lower, upper), both(upper, lower)}) {
+            const auto result = f.estimate(condition, {{date, stats}}, 24);
+            ASSERT_EQ(result.row_count, 8);
+            const auto selected = result.attribute_stats.get(*date);
+            ASSERT_TRUE(selected);
+            EXPECT_EQ(selected->min, day(-2));
+            EXPECT_EQ(selected->max, day(1));
+            EXPECT_EQ(selected->null_count, 0);
+            EXPECT_FALSE(selected->distinct_count);
+        }
+        stats.null_count.reset();
+        EXPECT_EQ(f.estimate(f.cmp(4, date, literal(day(3))), {{date, stats}}, 16).row_count, 2);
+        EXPECT_EQ(f.estimate(f.cmp(1, date, literal(day(-4))), {{date, stats}}).row_count, 0);
+        EXPECT_EQ(f.estimate(both(lower, f.cmp(1, date, literal(day(-2)))), {{date, stats}}).row_count, 0);
+        stats.max = stats.min;
+        EXPECT_EQ(f.estimate(upper, {{date, stats}}).row_count, 10);
+        EXPECT_EQ(f.estimate(lower, {{date, stats}}).row_count, 0);
+        stats.max = day(INT32_MAX);
+        EXPECT_EQ(f.estimate(upper, {{date, stats}}).row_count, 10);
+        stats.max = day(-5);
+        EXPECT_EQ(f.estimate(upper, {{date, stats}}).row_count, 10);
+        stats.max.reset();
+        EXPECT_EQ(f.estimate(upper, {{date, stats}}).row_count, 10);
+        const auto integer = attr("id");
+        auto partial = column();
+        partial.distinct_count.reset();
+        EXPECT_EQ(f.estimate(f.cmp(1, integer, number(3)), {{integer, partial}}).row_count, 10);
+    });
+}
+
 TEST(CatalystFilterEstimation, NativeTypedStatistics) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](lemo::execution::PlanningOwnerAccess &) {

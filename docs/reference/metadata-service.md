@@ -20,6 +20,8 @@
 
 [文件枚举](../../modules/catalog/transaction/src/iceberg/service.cpp)沿用 Iceberg C++ `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `IncludeColumnStats` 和 `PlanFilesStream`。该版本的 `PlanFiles` 对同一流调用 `ToVector`。这里逐个消费任务，在原有格式及删除文件检查后折叠已有指标，不另读数据页。Schema 超过 64 列不请求全列统计。单次折叠超过 65,536 个文件与列的组合时放弃全部列汇总。内部 NDV 身份校验可复用已有文件计划，未命中时不请求清单列统计，也不登记不含统计的替代计划。此预算限制汇总工作量，无法中途撤回已提交给 Iceberg 的清单投影。即使 Master 关闭 CBO，原请求也不携带该设置，Metadata 仍可能解码和回传指标。
 
+[受管文件校验](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)沿用写入时已读的 Parquet 页脚，把非分区 DATE 的有限日期范围写入 Iceberg 文件指标。与 iceberg-cpp 同版本的 `parquet_metrics.cc` 一样，按日期类型合并行组端点。这里要求覆盖每个可能有值的行组，跳过空行组和已知全 NULL 的行组。没有有效端点、部分缺失、倒置或含非有限日期时，省略该列的两个端点。日期分区仍须通过原有单值与有限性校验。旧清单不回填，读取时不补扫文件。
+
 [汇总](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)对每个非空文件要求该字段的 value count 与记录数相同。NULL 数完整才求和。各文件须提供类型、长度和次序合法的成对端点，确认全 NULL 的文件可跳过端点。部分文件缺失 NULL 数或范围时分别撤销该项。类型提升后宽度不符的端点保持未知。空集不生成列汇总。文件计划缓存优先保留文件列表，在原 512 KiB 准入预算内保留整组列统计，空间不足时命中只能返回原有信息。
 
 启用 `LEMO_METADATA_IO_TRACE_ENABLED=1` 时，按 `operation_id` 对照 `manifest_columns` 的列数 `columns`、Protobuf 增量 `column_bytes` 和总大小 `response_bytes`，以及 `metadata_phase` 中的 `plan_files`。登记时的 `manifest_column_cache_bytes` 只计汇总向量的元素容量，零也可能表示计划未登记。重复登记量不代表常驻内存，响应大小不含传输帧。

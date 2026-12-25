@@ -230,10 +230,51 @@ private:
         const double probability = next_ndv.convert_to<double>() / ndv.convert_to<double>();
         return std::isnan(probability) ? probability : std::min(probability, 1.0);
     }
+    // Unlike Spark's NDV-based interpolation, a DATE interval can be
+    // weighted by its inclusive day count without inferring distinct keys.
+    Probability date_range(Comparison op, const AttributePtr &attribute, const Literal &literal,
+            ColumnStat column, bool update) {
+        const auto finite_date = [](const duckdb::Value &value) {
+            if (value.IsNull() || value.type().id() != duckdb::LogicalTypeId::DATE) return false;
+            const auto day = duckdb::DateValue::Get(value).days;
+            return day > -INT32_MAX && day < INT32_MAX;
+        };
+        if (!finite_date(*column.min) || !finite_date(*column.max) || !finite_date(literal.value())) return {};
+        const int64_t lo = duckdb::DateValue::Get(*column.min).days;
+        const int64_t hi = duckdb::DateValue::Get(*column.max).days;
+        const int64_t day = duckdb::DateValue::Get(literal.value()).days;
+        if (lo > hi) return {};
+        auto first = lo, last = hi;
+        switch (op) {
+        case Comparison::Less: last = std::min(hi, day - 1); break;
+        case Comparison::LessEqual: last = std::min(hi, day); break;
+        case Comparison::Greater: first = std::max(lo, day + 1); break;
+        case Comparison::GreaterEqual: first = std::max(lo, day); break;
+        default: return {};
+        }
+        if (first > last) return 0.0;
+        double probability = static_cast<double>(last - first + 1) / (hi - lo + 1);
+        if (column.null_count && *column.null_count > 0) {
+            const auto &rows = *child_.row_count;
+            if (*column.null_count > rows) return {};
+            probability *= EstimationUtils::decimal_ratio_to_double(rows - *column.null_count, rows);
+        }
+        if (update) {
+            column.min = duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(first)));
+            column.max = duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(last)));
+            column.null_count = 0;
+            columns_.update(attribute, std::move(column));
+        }
+        return probability;
+    }
     Probability binary(Comparison op, const AttributePtr &attribute, const Literal &literal, bool update) {
         if (!columns_.contains(*attribute) || !numeric_type(attribute->data_type())) return {};
-        if (!columns_.has_min_max_stats(*attribute) || !columns_.has_distinct_count(*attribute)) return {};
+        if (!columns_.has_min_max_stats(*attribute)) return {};
         const auto column = columns_.at(*attribute);
+        if (!column.distinct_count) {
+            if (attribute->data_type().id() != duckdb::LogicalTypeId::DATE) return {};
+            return date_range(op, attribute, literal, column, update);
+        }
         const double minimum = EstimationUtils::to_double(*column.min, attribute->data_type());
         const double maximum = EstimationUtils::to_double(*column.max, attribute->data_type());
         const double ndv = column.distinct_count->convert_to<double>();

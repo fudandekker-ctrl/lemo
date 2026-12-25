@@ -1274,8 +1274,10 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 | 133–224、361–368：谓词分派 | Literal、Attribute/Literal 等值/范围双方向、Literal-only In、InSet、leaf 的 NULL check、双列比较；不在统计模块计算任意 foldable 或解释 SQL 字符串 |
 | 224–349：NULL/等值 | NULL 只对 LeafNode 孩子的直接 Attribute 估算；异常 nullCount 按源裁剪；等值先更新 overlay，再检查原 NDV/histogram，返回 None 也不撤销更新 |
 | 383–441：IN | 数值先按 ValueInterval 筛选非 NULL，缺 min/max 为0；按源先 maxBy 再 minBy；String/Binary 直接使用原始 hset.size，保留其中 NULL 与 collation-equivalent 原值的计数，不拿运行时集合大小替代 |
-| 454–637：数值范围/直方图 | no/complete overlap 不更新；partial 才更新边界、NDV/nullCount；开闭比较保存 Literal 本身，不±1；直方图先算当前整个有效范围，再算 datum/子范围，消费已迁入 numBinsHoldingRange |
+| 454–637：已有 NDV 的数值范围/直方图 | no/complete overlap 不更新；partial 才更新边界、NDV/nullCount；开闭比较保存 Literal 本身，不±1；直方图先算当前整个有效范围，再算 datum/子范围，消费已迁入 numBinsHoldingRange |
 | 653–856：两列 | count/minmax 门禁、NULL 限制 complete overlap、NULL-safe 特殊不相交条件；partial 固定1/3，保留 nullCount，先更新左再更新右；不把经验值重设计为另一套相关性模型 |
+
+**缺少 NDV 的 DATE 范围。** Spark 4.0.1 的 `evaluateBinaryForNumeric` 同时要求范围和 NDV。Lemo 仅对有限 DATE 列与同类型有限常量的 `<`、`<=`、`>`、`>=` 增加回退。上下界完整且有序时，假设非空行按日均匀分布，用交集天数除以原区间天数。两端都计入，严格比较向内移一天。已知 NULL 比例时只计非空行，连续 AND 依次收窄区间并清零 NULL 数。缺少有效范围时选择率仍未知。该估计只用于规划，日期稀疏或分布倾斜时可能偏差较大，不能据此推断 NDV、唯一性或裁剪数据。
 
 数值资格适配到 DuckDB numeric/Boolean/Date/Timestamp 各精度，转换继续使用既有 to_double 与原生类型规则；VARCHAR/BLOB 的区间/范围限制保留。未资格的额外原生类型不虚构数值选择率；已有数值资格中的真实转换错误不吞成 None。Like/Contains/StartsWith/EndsWith 属于原 unsupported 分支。源码依赖优化前置条件，例如 NULL-safe literal NULL 应由前序规则变成 IsNull；这里不冒充已接入完整默认规则批次/Analyzer。
 

@@ -1100,7 +1100,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
         require(type, "Parquet physical/logical type mismatch");
         int64_t nulls = 0, values = 0, size = 0;
         bool known = true;
-        const bool date_partition = partition_id == field.id && field.type.kind == StorageTypeId::Date;
+        const bool date_column = field.type.kind == StorageTypeId::Date;
         const bool uuid_partition = partition_id == field.id && field.type.kind == StorageTypeId::Uuid;
         const bool time_column = field.type.kind == StorageTypeId::Time;
         const bool int32_partition = partition_id == field.id && field.type.kind == StorageTypeId::Integer;
@@ -1114,10 +1114,10 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
         std::optional<ice::Literal> float_value;
         const bool boolean_partition = partition_id == field.id && field.type.kind == StorageTypeId::Boolean;
         const bool decimal_partition = partition_id == field.id && field.type.kind == StorageTypeId::Decimal;
-        bool complete_bounds = extended_time || adapted_integer || field.type.kind == StorageTypeId::BigInt || date_partition || int32_partition ||
+        bool complete_bounds = extended_time || adapted_integer || field.type.kind == StorageTypeId::BigInt || date_column || int32_partition ||
             boolean_partition || decimal_partition || timestamp_partition || time_column;
         const auto literal = [&](ice::int128_t value) {
-            if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
+            if (date_column) return ice::Literal::Date(static_cast<int32_t>(value));
             if (int32_partition) return ice::Literal::Int(static_cast<int32_t>(value));
             if (time_column) return ice::Literal::Time(static_cast<int64_t>(value));
             if (boolean_partition) return ice::Literal::Boolean(value != 0);
@@ -1193,7 +1193,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 const auto &boolean = static_cast<const ::parquet::BoolStatistics &>(*stats);
                 min_value = boolean.min();
                 max_value = boolean.max();
-            } else if (date_partition || int32_partition || (adapted_integer && field.type.kind == StorageTypeId::Integer)) {
+            } else if (date_column || int32_partition || (adapted_integer && field.type.kind == StorageTypeId::Integer)) {
                 const auto &integer = static_cast<const ::parquet::Int32Statistics &>(*stats);
                 min_value = integer.min();
                 max_value = integer.max();
@@ -1206,7 +1206,10 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
                 require(min_value >= 0 && max_value <= 86400000000LL, "managed TIME microseconds exceed [00:00,24:00]");
             if (time_column)
                 require(min_value >= 0 && max_value < 86400000000LL, "Iceberg TIME requires a value within [00:00,24:00)");
-            if (min_value > max_value) {
+            // Non-partition DATE metrics are optional. Never publish a partial
+            // range if a row group includes a DuckDB infinity sentinel.
+            if (min_value > max_value || (date_column && field.id != partition_id &&
+                    (min_value <= -INT32_MAX || max_value >= INT32_MAX))) {
                 complete_bounds = false;
                 continue;
             }
@@ -1265,7 +1268,7 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
             } else {
                 require(nulls == 0 && complete_bounds && lower && upper && *lower == *upper,
                         "partition file must contain one identity value");
-                require(!date_partition || (*lower > -INT32_MAX && *upper < INT32_MAX),
+                require(!date_column || (*lower > -INT32_MAX && *upper < INT32_MAX),
                         "DATE partition requires a finite date");
                 require(!timestamp_partition || (*lower > -INT64_MAX && *upper < INT64_MAX),
                         "Iceberg timestamp partition requires a finite timestamp");

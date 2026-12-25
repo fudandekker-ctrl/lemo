@@ -503,7 +503,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 [查询准备](../../modules/query/integration/src/query_preparation.cpp)直接复用读事务响应。`EXPLAIN` 读取清单列汇总无需作业执行器，也不额外查询或采集 NDV。需要预执行子查询时，按[只规划解释](protocols/frontend-master.md#planning-only-explain)展示当前物理树。执行规划可合并同一输入的缓存 NDV，NULL 数冲突时舍弃该列 NDV。因此两条路径共享清单估计，但缓存命中或 AQE 调整后计划仍可能不同。
 
-沿用 Spark 4.0.1 的 `DataSourceV2Relation.transformV2Stats` 和 `FilterEstimation` 的可选列指标模型。叶节点 `IS NULL` 和 `IS NOT NULL` 可单独使用 NULL 数，等值常量在范围外可估为零。只有 NULL 数时，除可确认全 NULL 与非空常量比较外，等值选择率保持未知。普通范围比较仍需 NDV。与 Spark 对完整统计的处理相比，VARCHAR/BLOB 原本没有 NDV 时，`IS NULL` 过滤后仍保留未知，以免两侧字符串区间默认相交时连接估算用两个零 NDV 做除法。扫描报告有列指标不表示每个过滤或连接都能据此估算。
+沿用 Spark 4.0.1 的 `DataSourceV2Relation.transformV2Stats` 和 `FilterEstimation` 的可选列指标模型。叶节点 `IS NULL` 和 `IS NOT NULL` 可单独使用 NULL 数，等值常量在范围外可估为零。只有 NULL 数时，除可确认全 NULL 与非空常量比较外，等值选择率保持未知。除 [DATE 按天估算](catalyst-logical-plan.md#filter-estimation)外，普通范围比较仍需 NDV。与 Spark 对完整统计的处理相比，VARCHAR/BLOB 原本没有 NDV 时，`IS NULL` 过滤后仍保留未知，以免两侧字符串区间默认相交时连接估算用两个零 NDV 做除法。扫描报告有列指标不表示每个过滤或连接都能据此估算。
 
 实际消费继续是原 LogicalPlanStats 缓存/两种 visitor、Project 的 Alias/输出统计映射、FilterEstimation 的计数/范围选择率、AggregateEstimation 的分组 NDV 和 JoinEstimation/CostBasedJoinReorder。没有第二份统计表或新 CBO 开关；原未知回退和禁用策略保持。每个 Scan 的报告只描述实际 read shape；本固定 Scan 尚未声明过滤/聚合下推，不能把它的整袋事实移给另一个改变行域的 Scan。原 clone/newInstance/改写后的实际输出重建 AttributeMap；缓存仍保留首次查询配置的结果，显式 invalidate 后重读，AQE reOptimize 仍用原失效入口及 runtime Stage 统计，不把静态报告标成 isRuntime。统计不证明 Hash/排序/输入域、权限或快照保留。
 
