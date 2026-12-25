@@ -159,7 +159,7 @@ INTERSECT ALL 和 EXCEPT ALL 支持对输出列执行全局排序，沿用原生
 集合运算按列位置匹配分支，支持同类型列、有符号整数列拓宽，以及精度可保留的整数与 DECIMAL 合并。括号可限定分支，
 INTERSECT 优先于 UNION、EXCEPT 和 MINUS；后三者同级并按左结合解析。旧优先级配置 `spark.sql.legacy.setopsPrecedence.enabled` 已移除，SQLConf 不再注册，CLI 的 SET 和 RESET 不再接受该键。投影可用带反引号的列名、`*`、有符号整数字面量或布尔字面量。整数后缀 `Y`、`S` 和 `L` 指定 TINYINT、SMALLINT 和 BIGINT。
 `/` 支持整数、浮点数和数值字符串，按 DOUBLE 执行并返回 DOUBLE。字符串与整数成对时先转为 BIGINT，有浮点或字符串操作数时也可混用 DECIMAL。精确 DECIMAL 除法尚未接入。
-`SET lemo.sql.rtrim.enabled=true` 是 Lemo 的 Spark CLI 选项，默认关闭。`RESET lemo.sql.rtrim.enabled` 恢复默认。开启时，普通 VARCHAR 的比较、等值 Join、分组、SELECT DISTINCT 和 ORDER BY 键忽略末尾连续的普通空格（U+0020）。前导空格、制表符和不换行空格仍有意义。原值和 LENGTH 保持不变。比如 `SELECT 'a' = 'a ', LENGTH('a ')` 返回 true 和 2。这个选项与 ANSI 开关独立，使用前需同步更新前端、Master 和 Worker。
+`SET lemo.sql.rtrim.enabled=true` 是 Lemo 的 Spark CLI 选项，默认关闭。`RESET lemo.sql.rtrim.enabled` 恢复默认。开启时，普通 VARCHAR 的比较、等值 Join、分组、SELECT DISTINCT、查询 ORDER BY 以及窗口 PARTITION BY 和 ORDER BY 键忽略末尾连续的普通空格（U+0020）。前导空格、制表符和不换行空格仍有意义。原值和 LENGTH 保持不变。比如 `SELECT 'a' = 'a ', LENGTH('a ')` 返回 true 和 2。这个选项与 ANSI 开关独立，使用前需同步更新前端、Master 和 Worker。
 
 `spark.sql.ansi.enabled` 在 CLI 默认为 true，本阶段只接入除法和取余的除零处理。`/`、`DIV`、`%`、`MOD` 在非 NULL 输入上除零默认报错，`SET spark.sql.ansi.enabled=false` 后返回 NULL。`RESET spark.sql.ansi.enabled` 恢复默认行为。`TRY_DIVIDE` 和 `TRY_MOD` 仍保留自己的零值分支。该设置不切换类型转换、溢出及其余 ANSI 规则。
 CAST 支持有符号整数之间、整数到 DECIMAL、DECIMAL 间的精度和小数位转换（减少小数位时使用 HALF_UP）及 `CAST(NULL AS type)`。DECIMAL 转 FLOAT 时按原始十进制值舍入。DECIMAL 字面量支持小数点、BD 后缀和带 BD 后缀的指数形式，最大精度为 38。

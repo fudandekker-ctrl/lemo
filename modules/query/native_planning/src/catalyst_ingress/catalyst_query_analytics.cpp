@@ -1,5 +1,6 @@
 #include "catalyst_query_builder.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/optimizer/optimizer.hpp>
@@ -405,7 +406,12 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         // Foldable keys remain ordinary standard literals, as in Spark.
         const auto key_attribute=[&](const Expression &key) {
             require(bool(key),"Catalyst ingress Window key is missing");
-            return extract_argument(scalar(key,input));
+            auto value = scalar(key, input);
+            // Prepare once before partition distribution, SortOrder and
+            // RankLike capture their slots. Payloads still use the source.
+            if (native_dialect_transforms_key(*connection_.context, value->data_type()))
+                value = bind_native_collation_key(connection_, c::NodeFactory<c::CollationKey>::make(access, value));
+            return extract_argument(value);
         };
         c::Expression::Children partitions;
         for (const auto &key:call.partitions) partitions.push_back(key_attribute(key));

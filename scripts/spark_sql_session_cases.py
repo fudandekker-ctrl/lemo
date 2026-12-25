@@ -514,6 +514,42 @@ def rtrim_having(binary, root, settings):
         ['lemo.sql.rtrim.enabled\ttrue'])
 
 
+def rtrim_window_ranking(binary, root, settings):
+    # The first two rows are peers only if both the partition key and
+    # the order key use RTRIM. Keep the original lengths in the result.
+    sql = ("SELECT id,LENGTH(p),LENGTH(k),RANK() OVER w,DENSE_RANK() OVER w "
+           "FROM VALUES (1,'p','a '),(2,'p ','a'),(3,'p ','b'),(4,' p','a'),"
+           "(5,'p',NULL),(6,'p ',NULL) AS t(id,p,k) "
+           "WINDOW w AS (PARTITION BY p ORDER BY k NULLS LAST) ORDER BY id")
+    check_cli_success(binary, settings,
+        f"SET lemo.sql.rtrim.enabled=true; {sql}; RESET lemo.sql.rtrim.enabled; {sql}",
+        ['lemo.sql.rtrim.enabled\ttrue',
+         '1\t1\t2\t1\t1', '2\t2\t1\t1\t1', '3\t2\t1\t3\t2', '4\t2\t1\t1\t1',
+         '5\t1\t' + r'\N' + '\t4\t3', '6\t2\t' + r'\N' + '\t4\t3',
+         '1\t1\t2\t1\t1', '2\t2\t1\t1\t1', '3\t2\t1\t2\t2', '4\t2\t1\t1\t1',
+         '5\t1\t' + r'\N' + '\t2\t2', '6\t2\t' + r'\N' + '\t3\t3'])
+
+
+def rtrim_window_order_tuple(binary, root, settings):
+    # Peers must agree on the full tuple, even in a global window.
+    check_cli_success(binary, settings,
+        "SET lemo.sql.rtrim.enabled=true; "
+        "SELECT id,RANK() OVER w,DENSE_RANK() OVER w FROM VALUES "
+        "(1,'a ',2),(2,'a',1),(3,'a  ',1),(4,'b',1),(5,NULL,1) AS t(id,k,n) "
+        "WINDOW w AS (ORDER BY k DESC NULLS FIRST,n) ORDER BY id",
+        ['lemo.sql.rtrim.enabled\ttrue', '1\t5\t4', '2\t3\t3', '3\t3\t3', '4\t2\t2', '5\t1\t1'])
+
+
+def rtrim_window_partition_filter(binary, root, settings):
+    # Applying the raw spelling filter below Window would change both counts.
+    check_cli_success(binary, settings,
+        "SET lemo.sql.rtrim.enabled=true; "
+        "SELECT id,n FROM (SELECT id,p,COUNT(*) OVER (PARTITION BY p) AS n "
+        "FROM VALUES (1,'a '),(2,'a'),(3,''),(4,' ') AS t(id,p)) AS w "
+        "WHERE LENGTH(p)=1 ORDER BY id",
+        ['lemo.sql.rtrim.enabled\ttrue', '2\t2', '4\t2'])
+
+
 def rtrim_join(binary, root, settings):
     sql = ("SELECT l.id,r.id,LENGTH(l.k) FROM VALUES (1,'a '),(2,'a'),(3,' a'),(4,NULL) AS l(id,k) "
            "JOIN VALUES (5,'a'),(6,'a  '),(7,NULL) AS r(id,k) ON l.k=r.k ORDER BY l.id,r.id")
@@ -1962,6 +1998,9 @@ SESSION_ENTRY_CASES = {
         rtrim_grouping,
         rtrim_having,
         rtrim_join,
+        rtrim_window_ranking,
+        rtrim_window_order_tuple,
+        rtrim_window_partition_filter,
         arithmetic_policy,
         explain_arithmetic_policy,
         explain_window_argument,

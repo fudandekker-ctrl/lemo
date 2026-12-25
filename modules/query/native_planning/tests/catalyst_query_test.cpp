@@ -38,6 +38,7 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/expressions/collation_key.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
@@ -3295,6 +3296,53 @@ void window_scope_lp_ingress(d::Connection &connection) {
     check(build_catalyst_query(connection,prefix)->resolved(),"unordered ROWS aggregate prefix remains expressible in standard LP");
     aggregate.windows[0].frame_unit=NativeWindowFrameUnit::Range;
     check(build_catalyst_query(connection,prefix)->resolved(),"unordered RANGE aggregate retains its whole-peer-partition semantics");
+}
+void rtrim_window_key_ingress(d::Connection &owner) {
+    auto query = test::scan_query_fixture("window_text", TableDefinition({}, {{7,"k",{LogicalTypeId::Varchar},true}}));
+    const auto key = test::query_column(query, 1, "k");
+    for (const auto name : {"rank", "dense_rank"}) {
+        NativeQueryWindow call;
+        call.function = name;
+        call.type = {LogicalTypeId::BigInt};
+        call.partitions = {key};
+        call.order = {{key,true,false}};
+        query.native_blocks[0].windows.push_back(std::move(call));
+    }
+    test::query_outputs(query, {{"k",key},{"r",window_slot(1)},{"d",window_slot(2)}});
+    query.dialect = NativeQueryDialect::Spark401RtrimV1;
+    d::Connection session(*owner.context->db);
+    configure_native_query_dialect(session, query);
+    freeze_native_binding_environment(session);
+    const auto plan = build_catalyst_query(session, query);
+    check(plan->resolved() && plan->output().size() == 3 && plan->output()[0]->data_type() == d::LogicalType::VARCHAR,
+        "Window exposed an internal comparison key instead of the original text");
+    size_t windows = 0;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        const auto window = planning_cast<const c::Window>(node);
+        if (!window) return;
+        ++windows;
+        const auto project = planning_cast<const c::Project>(window->child());
+        check(project && project->output().size() == 2 && window->window_expressions().size() == 2,
+            "equal partition and order expressions must share one projected key across ranking functions");
+        const auto alias = planning_cast<const c::Alias>(project->project_list()[1]);
+        check(bool(alias), "expected a named Window comparison key");
+        const auto prepared = planning_cast<const c::CollationKey>(alias->child());
+        const auto slot = project->output()[1];
+        check(prepared && prepared->binding_matches_input() && slot->data_type() == d::LogicalType::BLOB &&
+                prepared->child()->fast_equals(*project->output()[0]) &&
+                window->partition_spec().at(0)->fast_equals(*slot) && window->order_spec().at(0)->child()->fast_equals(*slot),
+            "Window lost the authenticated binary key or reused the original text slot");
+        for (const auto &named : window->window_expressions()) {
+            const auto output = planning_cast<const c::Alias>(named);
+            check(bool(output), "expected a named ranking expression");
+            const auto expression = planning_cast<const c::WindowExpression>(output->child());
+            check(bool(expression), "expected a WindowExpression for each ranking output");
+            const auto inputs = expression->window_function()->children();
+            check(inputs.size() == 1 && inputs[0]->fast_equals(*slot),
+                "RankLike internal ORDER must use the prepared Window key");
+        }
+    });
+    check(windows == 1, "matching RTRIM window specifications must be grouped");
 }
 void partitioned_ranking_window_ingress(d::Connection &connection) {
     const LogicalSchema schema{{7,"k",{LogicalTypeId::BigInt},true},{31,"v",{LogicalTypeId::BigInt},true},
@@ -9386,6 +9434,7 @@ void register_ingress_cases() {
     register_ingress("calendar_range_window_lp_ingress", run_on_owner<calendar_range_window_lp_ingress>);
     register_ingress("null_range_window_lp_ingress", run_on_owner<null_range_window_lp_ingress>);
     register_ingress("window_scope_lp_ingress", run_on_owner<window_scope_lp_ingress>);
+    register_ingress("rtrim_window_key_ingress", run_on_owner<rtrim_window_key_ingress>);
     register_ingress("partitioned_ranking_window_ingress", run_on_owner<partitioned_ranking_window_ingress>);
     register_ingress("expression_subquery_ingress", run_on_owner<expression_subquery_ingress>);
     register_ingress("native_subquery_output_types", run_on_owner<native_subquery_output_types>);
