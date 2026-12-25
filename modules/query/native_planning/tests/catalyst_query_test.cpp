@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "scalar_contract_cases.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
@@ -9017,9 +9018,9 @@ struct IngressFixture {
 
 class CatalystIngressCase : public testing::Test {
 public:
-    using Scenario = void (*)(IngressFixture &);
+    using Scenario = std::function<void(IngressFixture &)>;
 
-    explicit CatalystIngressCase(Scenario scenario) : scenario_(scenario) {}
+    explicit CatalystIngressCase(Scenario scenario) : scenario_(std::move(scenario)) {}
 
     static void SetUpTestSuite() {
         sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
@@ -9052,7 +9053,49 @@ void run_on_owner(IngressFixture &fixture) {
     fixture.host.invoke([&](Access &) { Scenario(fixture.connection); });
 }
 
+void register_scalar_sample(const std::string &name, test::scalar_cases::Sample sample) {
+    namespace cases = lemo::test::scalar_cases;
+    register_ingress(name.c_str(), [sample = std::move(sample)](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const auto value = cases::call(sample.name, sample.arguments, encode_duckdb_type(sample.expected.type()));
+            NativeQuery query;
+            query.native_root = 1;
+            query.relational = LogicalPlan{};
+            query.native_blocks.emplace_back();
+            test::query_outputs(query, {{"v", value}});
+            auto plan = admitted_scalar_query(fixture.connection, decode_native_query(encode_native_query(query)));
+            const auto project = planning_cast<const c::Project>(plan);
+            ASSERT_TRUE(project && project->project_list().size() == 1);
+            const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+            ASSERT_TRUE(alias);
+            const auto expression = alias->child();
+            sample.inspect(*expression);
+            CatalystExpressionCompiler compiler(fixture.connection, c::AttributeSeq({}));
+            auto actual = compiler.evaluate_constant(expression);
+            EXPECT_EQ(actual.type(), sample.expected.type());
+            EXPECT_TRUE(d::Value::NotDistinctFrom(actual, sample.expected))
+                << "expected " << sample.expected.ToString() << ", got " << actual.ToString();
+        });
+    });
+}
+
+void register_scalar_contract_cases() {
+    namespace cases = lemo::test::scalar_cases;
+    register_ingress("scalar_registry_coverage", [](IngressFixture &) { cases::check_coverage(); });
+    for (const auto &sample : cases::samples())
+        register_scalar_sample(std::string("scalar_registry_") + sample.name, sample);
+    // The unary LOG alias and fixed-point example alone cannot distinguish
+    // the binary logarithm or a floating-point regex accepting exponents.
+    register_scalar_sample("scalar_registry_binary_log", {"log", cases::Scope::Common,
+        {cases::real("2"), cases::real("2")}, d::Value::DOUBLE(1),
+        cases::bound<c::Logarithm>("LOGARITHM", "main.log")});
+    register_scalar_sample("scalar_registry_fixed_rejects_exponent", {"is_fixed_point_text", cases::Scope::NativeOnly,
+        {cases::text("2e3")}, d::Value::BOOLEAN(false),
+        cases::bound<c::ApplyFunctionExpression>("REGEXP_FULL_MATCH", "main.regexp_full_match")});
+}
+
 void register_ingress_cases() {
+    register_scalar_contract_cases();
     register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);

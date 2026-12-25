@@ -943,6 +943,12 @@ struct ScalarProvider {
     const char *name;
     std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder> binder;
     K kernel = K::Template;
+    constexpr bool valid_for(Id) const {
+        if (!name || !*name) return false;
+        if (auto fn = std::get_if<TemplateBinder>(&binder)) return *fn != nullptr;
+        if (auto fn = std::get_if<ExpressionBinder>(&binder)) return *fn != nullptr;
+        return true;
+    }
 };
 constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Like, "LIKE", 3, 3},

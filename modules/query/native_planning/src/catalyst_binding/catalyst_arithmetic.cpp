@@ -137,6 +137,10 @@ struct BinaryProvider {
     const char *name;
     // Bitwise families are fetched from the system catalog.
     decltype(&d::OperatorAddFun::GetFunctions) functions;
+    constexpr bool valid_for(BinaryOp op) const {
+        const bool catalog = op == BinaryOp::BitwiseAnd || op == BinaryOp::BitwiseOr || op == BinaryOp::BitwiseXor;
+        return name && *name && (catalog == (functions == nullptr));
+    }
 };
 constexpr udf::LogicalUdf<BinaryOp> binary_ops[] = {
     {BinaryOp::Add, "ADD", 2, 2},

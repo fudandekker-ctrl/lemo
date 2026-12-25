@@ -188,11 +188,23 @@ TEST(FoundationEncoding, TextReaderRefusesMalformedAndTrailingFieldsWithSuccessC
     std::istringstream trailing("extra");
     EXPECT_THROW(wire_text::finish(trailing), std::runtime_error);
 }
+TEST(FoundationExpression, ScalarAliasesPreserveCanonicalMetadata) {
+    const auto verify = [](const char *alias, const char *canonical, ScalarFamily family, size_t arity) {
+        for (const auto *name : {alias, canonical}) {
+            SCOPED_TRACE(name);
+            const auto entry = scalar_contract(name);
+            EXPECT_STREQ(entry.name, name);
+            EXPECT_STREQ(entry.native_name, canonical);
+            EXPECT_EQ(entry.family, family);
+            EXPECT_EQ(entry.min_args, arity);
+            EXPECT_EQ(entry.max_args, arity);
+        }
+    };
+    verify("ceiling", "ceil", ScalarFamily::NumericIntegral, 1);
+    verify("power", "pow", ScalarFamily::NumericBinary, 2);
+    verify("char_length", "length", ScalarFamily::TextMeasure, 1);
+}
 TEST(FoundationExpression, ScalarWhitelistPreservesAliasesArityAndFamilies) {
-    const auto ceiling = scalar_contract("ceiling");
-    EXPECT_STREQ(ceiling.native_name, "ceil");
-    EXPECT_EQ(ceiling.family, ScalarFamily::NumericIntegral);
-    EXPECT_EQ(ceiling.min_args, 1u); EXPECT_EQ(ceiling.max_args, 1u);
     const auto substring = scalar_contract("substring");
     EXPECT_EQ(substring.family, ScalarFamily::Substring);
     EXPECT_EQ(substring.min_args, 2u); EXPECT_EQ(substring.max_args, 3u);

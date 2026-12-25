@@ -105,6 +105,7 @@ enum class PatternOp { Like, NotLike };
 struct PatternProvider {
     const char *name;
     decltype(&d::LikeEscapeFun::GetFunction) prototype;
+    constexpr bool valid_for(PatternOp) const { return name && *name && prototype; }
 };
 constexpr udf::LogicalUdf<PatternOp> pattern_ops[] = {
     {PatternOp::Like, "LIKE", 3, 3},

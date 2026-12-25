@@ -2,6 +2,7 @@
 #include "../../../../tests/expression_builders.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/plan/native_analysis.hpp"
+#include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/common/integer_series.hpp"
 #include <functional>
@@ -23,6 +24,24 @@ void check_rejected(const std::function<void()> &action, int line) {
     throw std::runtime_error("invalid native query accepted at line " + std::to_string(line));
 }
 #define rejects(...) check_rejected((__VA_ARGS__), __LINE__)
+}
+
+TEST(NativeQueryScalarContract, RegistrationRejectsAmbiguousAndPrivateSpellings) {
+    using scalar_detail::valid_native_additions;
+    constexpr auto sample = scalar_detail::native_only_contracts[0];
+    constexpr ScalarContract single[] = {sample};
+    constexpr ScalarContract duplicate[] = {sample, sample};
+    constexpr ScalarContract shadow[] = {scalar_detail::common_contracts[0]};
+    constexpr ScalarContract marker[] = {{"__lemo_private", "abs", 1, 1, ScalarFamily::Absolute}};
+    constexpr ScalarContract inverted[] = {{sample.name, sample.native_name, 2, 1, sample.family}};
+    static_assert(valid_native_additions(single));
+    static_assert(!valid_native_additions(duplicate));
+    static_assert(!valid_native_additions(shadow));
+    static_assert(!valid_native_additions(marker));
+    static_assert(!valid_native_additions(inverted));
+    EXPECT_THROW(native_scalar_contract("__lemo_private", 1), std::invalid_argument);
+    EXPECT_THROW(scalar_contract(sample.name), std::invalid_argument);
+    EXPECT_STREQ(native_scalar_contract(sample.name, sample.min_args).name, sample.name);
 }
 
 TEST(NativeQueryDialectContract, SharedAnalysisAndExecutionMarkerPreservesUnmarkedQueries) {

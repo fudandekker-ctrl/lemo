@@ -163,6 +163,29 @@ TEST(NativeLeafContract, ScalarUdfRestoresTheSelectedRemainderPolicy) {
     });
 }
 
+TEST(NativeLeafContract, EmptyProviderCannotSatisfyCoverage) {
+    namespace u = lemo::udf;
+    enum class Op { Unary };
+    constexpr u::LogicalUdf<Op> ops[] = {{Op::Unary, "unary", 1, 1}};
+    constexpr u::PhysicalUdf<Op, const char *> empty[] = {{Op::Unary, ""}};
+    constexpr u::PhysicalUdf<Op, const char *> missing[] = {{Op::Unary, nullptr}};
+    constexpr u::PhysicalUdf<Op, void (*)()> no_factory[] = {{Op::Unary, nullptr}};
+    struct Provider {
+        const char *name;
+        void (*factory)();
+        constexpr bool valid_for(Op) const { return name && *name && factory; }
+    };
+    constexpr u::PhysicalUdf<Op, Provider> incomplete[] = {{Op::Unary, {"abs", nullptr}}};
+    static_assert(!u::complete(ops, incomplete));
+    static_assert(!u::complete(ops, empty));
+    static_assert(!u::complete(ops, missing));
+    static_assert(!u::complete(ops, no_factory));
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Spark}, incomplete), std::invalid_argument);
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Default}, empty), std::invalid_argument);
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Spark}, missing), std::invalid_argument);
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Default}, no_factory), std::invalid_argument);
+}
+
 TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
     namespace u = lemo::udf;
     enum class Op { Sample, Missing };

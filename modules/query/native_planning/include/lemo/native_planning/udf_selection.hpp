@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace lemo::udf {
 // Profiles are the two modes supported by the pinned engine. Unmarked
@@ -56,6 +57,15 @@ struct PhysicalUdf {
     Id logical;
     Provider provider;
     Conditions when = {};
+
+    // Compound providers declare which fields are required. For example,
+    // a system catalog lookup may deliberately have no factory pointer.
+    constexpr bool has_provider() const {
+        if constexpr (std::is_same_v<Provider, const char *>) return provider && *provider;
+        if constexpr (std::is_pointer_v<Provider>) return provider != nullptr;
+        if constexpr (std::is_class_v<Provider>) return provider.valid_for(logical);
+        return true;
+    }
 };
 
 // No registration-order tie breaking. DuckDB still owns overload costs,
@@ -72,6 +82,7 @@ constexpr const Provider &select(const LogicalUdf<Id> &logical, size_t arity, Fa
     const Provider *selected = nullptr;
     for (const auto &candidate : candidates) {
         if (candidate.logical != logical.id || !candidate.when.matches(facts)) continue;
+        if (!candidate.has_provider()) throw std::invalid_argument(std::string(logical.name) + " missing physical UDF provider");
         if (selected) throw std::invalid_argument(std::string(logical.name) + " ambiguous physical UDF");
         selected = &candidate.provider;
     }
@@ -87,12 +98,12 @@ constexpr bool complete(const LogicalUdf<Id> (&logical)[N], const PhysicalUdf<Id
         if (!entry.name || !*entry.name || entry.min_args > entry.max_args) return false;
         for (const auto &other : logical) {
             if (&entry == &other) continue;
-            if (entry.id == other.id || std::string_view(entry.name) == other.name) return false;
+            if (!other.name || entry.id == other.id || std::string_view(entry.name) == other.name) return false;
         }
         unsigned covered = 0;
         for (const auto &candidate : physical) {
             if (candidate.logical != entry.id) continue;
-            if (!domains(candidate.when.domain)) return false;
+            if (!candidate.has_provider() || !domains(candidate.when.domain)) return false;
             bool reachable = false;
             covered |= domains(candidate.when.domain);
             for (unsigned bits = 0; bits < 8; ++bits) {

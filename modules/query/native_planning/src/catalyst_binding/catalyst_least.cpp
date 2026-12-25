@@ -18,6 +18,7 @@ enum class Extremum { Least, Greatest };
 struct ExtremumProvider {
     const char *name;
     decltype(&d::LeastFun::GetFunctions) functions;
+    constexpr bool valid_for(Extremum) const { return name && *name && functions; }
 };
 constexpr udf::LogicalUdf<Extremum> extrema[] = {
     {Extremum::Least, "LEAST", 2, SIZE_MAX},

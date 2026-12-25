@@ -69,6 +69,7 @@ enum class LocalOp { Base64, LastDay };
 struct LocalProvider {
     const char *name;
     bool chunked = false;
+    constexpr bool valid_for(LocalOp op) const { return name && *name && (!chunked || op == LocalOp::Base64); }
 };
 constexpr udf::LogicalUdf<LocalOp> local_ops[] = {
     {LocalOp::Base64, "BASE64", 1, 1, udf::domains(udf::Domain::Standard, udf::Domain::Chunked)},
@@ -85,6 +86,7 @@ enum class SetOp { FindInSet };
 struct SetProvider {
     decltype(&d::StringSplitFun::GetFunction) split;
     decltype(&d::ListPositionFun::GetFunction) position;
+    constexpr bool valid_for(SetOp) const { return split && position; }
 };
 constexpr udf::LogicalUdf<SetOp> set_ops[] = {{SetOp::FindInSet, "FIND_IN_SET", 2, 2}};
 constexpr udf::PhysicalUdf<SetOp, SetProvider> set_providers[] = {
