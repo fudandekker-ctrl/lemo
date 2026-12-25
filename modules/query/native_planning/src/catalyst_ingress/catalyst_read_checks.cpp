@@ -644,7 +644,7 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
             c::Length, c::OctetLength, c::BitLength, c::Ascii, c::Chr, c::CaseConversionExpression,
             c::StringPredicate, c::UnaryMathExpression, c::BinaryMathExpression, c::RoundBase,
             c::Concat, c::ConcatWs, c::Left, c::Right, c::StringLPad, c::StringRPad, c::StringTrim,
-            c::StringTrimLeft, c::StringTrimRight, c::Reverse>(*expression, *summary_);
+            c::StringTrimLeft, c::StringTrimRight, c::StringInstr, c::StringRepeat, c::Reverse>(*expression, *summary_);
     auto access=c::CurrentAccess::get();
     const auto compile_in_scope = [&](const Expr &value) {
         // A lambda body uses its own slots; only its enclosing complete HOF

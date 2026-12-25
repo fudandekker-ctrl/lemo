@@ -1,6 +1,7 @@
 #include "../shared/native_query_expression.hpp"
 #include "../shared/native_sample.hpp"
 #include "../shared/numeric_text_validation.hpp"
+#include "../shared/scalar_signature.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/uuid.hpp>
 #include <cmath>
@@ -242,6 +243,8 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         if(binder_types) {
             // These public aliases retain their established INTEGER result ABI;
             // polymorphic value functions use their actual native return type.
+            if (value->name == "strpos")
+                return d::make_uniq<d::CastExpression>(binding_detail::position_signature.exposed_result(), std::move(result));
             if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)
                 return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
             return result;

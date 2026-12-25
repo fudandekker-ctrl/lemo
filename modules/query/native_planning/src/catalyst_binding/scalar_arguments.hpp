@@ -43,6 +43,11 @@ public:
 
     constexpr size_t physical_arity(size_t arity) const { return positions_ ? size_ : arity; }
 
+    ScalarArgument source_at(size_t index) const {
+        if (positions_ && index >= size_) throw std::out_of_range("physical scalar argument index");
+        return positions_ ? positions_[index] : ScalarArgument{InputSlot{index}};
+    }
+
     ScalarInputs apply(ScalarInputs inputs) const {
         if (!valid_for(inputs.size())) throw std::invalid_argument("invalid scalar argument mapping");
         for (const auto &input : inputs)
@@ -77,7 +82,7 @@ public:
     bool matches(const ScalarInputs &children, size_t arity) const {
         if (!valid_for(arity) || children.size() != physical_arity(arity)) return false;
         for (size_t i = 0; i < children.size(); ++i) {
-            const auto source = positions_ ? positions_[i] : ScalarArgument{InputSlot{i}};
+            const auto source = source_at(i);
             if (const auto *slot = std::get_if<InputSlot>(&source)) {
                 const auto *ref = dynamic_cast<const duckdb::BoundReferenceExpression *>(children[i].get());
                 if (!ref || ref->Index() != slot->index) return false;

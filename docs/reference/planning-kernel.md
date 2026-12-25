@@ -54,11 +54,16 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
-| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM 的 `MappedVarchar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
+| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM、REPEAT 和 INSTR 的 `MappedScalar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
+| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。适用于当前一到两个逻辑输入、无额外绑定数据的固定重载。 |
 | `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
+
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)用逻辑身份、参数个数和冻结方言查候选。输入规则 `PlainText` 要求普通 VARCHAR，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 保持 VARCHAR，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+
+例如 `repeat('X', strpos('a花', '花'))`，内部 INSTR 计算 BIGINT 位置，STRPOS 对外为 INTEGER，REPEAT 将次数转回 BIGINT。两个转换都保留在逻辑计划中。`scalar_type_adaptation_restore` 在另一连接核对原生签名和结果，`scalar_type_adaptation_rejections` 检查跳过转换时的拒绝行为。
 
 这里沿用 DuckDB 2.0.0 的 `BoundReferenceExpression`、`BoundConstantExpression` 和 `FunctionBinder::BindScalarFunction`，保留原生重载解析与严格 NULL 折叠。映射只描述实参位置，不引入 SQL 命名参数或宏展开。
 
@@ -2146,7 +2151,7 @@ IN/LEAST 组合和含标量子查询的类型探针、复制/失效绑定、gene
 未编译、未执行测试；真实 PG、完整类型/环境/组合与执行验收仍归 LP-BOUND-07/10。
 
 <a id="bound-instr"></a>
-### STRPOS / StringInstr（LP-BOUND-64，源码已接，运行未验）
+### STRPOS / StringInstr（LP-BOUND-64）
 
 本项补已有 strpos 白名单，PG 内置 FuncExpr/Scalar 不改描述版本。
 永久 LP 使用 Spark StringInstr(str,substr) 二元节点；专用 provider 绑定固定 DuckDB
@@ -2155,7 +2160,7 @@ system.main.strpos（InstrFun 的 alias）原生 VARCHAR/VARCHAR -> BIGINT 内�
 实现查找，不把 UTF-8 字节偏移或 grapheme 序号当结果。未绑定节点保留 Spark
 INTEGER 描述而不声明 resolved；绑定后保留原生 BIGINT。
 
-PG 的 TextPosition alias 在现有 query.cpp Binder 已有 INTEGER 返回 ABI，Builder
+TextPosition 的 STRPOS 在 native_query_expression.cpp 使用 position_signature 的 INTEGER 返回类型，Builder
 按同一边界显式包绑定 Cast(StringInstr AS INTEGER)。不把内核改为 32 位；
 换子、引用、nullable/foldable/throwable 与计算类型随实际表达式和专用定义保留。
 复用上项已导出的固定 core_functions/scalar/string_functions.hpp，不新增 SDK 出口。
@@ -2186,10 +2191,10 @@ instr_lp_ingress 断言源码覆盖 codec、二元标准节点及外层 Cast、�
 中文/补充平面/组合字符、空 needle/未命中/首匹配、NULL/错误、NUL 原生字段、
 实际列与 IN/LEAST/GREATEST 组合、含标量子查询的类型探针、失效绑定与 generic
 伪造在编译/两 read 拒绝、arity/类型/default-collation 变化拒绝。
-未编译、未执行测试；真实 PG、完整环境/类型/组合及执行验收仍归 LP-BOUND-07/10。
+PG 列级嵌套调用见下节。完整环境、类型、组合及执行验收仍归 LP-BOUND-07/10。
 
 <a id="bound-repeat"></a>
-### REPEAT 文本（LP-BOUND-63，源码已接，运行未验）
+### REPEAT 文本（LP-BOUND-63）
 
 本项承接 LP-BOUND-07 已有 repeat 白名单：PG 内置文本 repeat 已导出 Scalar，
 Builder 补接标准 StringRepeat(str,times) 二元节点。输入为 plain VARCHAR 与整型计数；
@@ -2220,7 +2225,9 @@ StringExpressionsSuite.scala 的 repeat 案例、UTF8String.java::repeat；DuckD
 test/sql/function/string/test_repeat.test，以及 function_binder.cpp 的
 DEFAULT_NULL_HANDLING/HasNullConstantArgument。采用 Spark 标准二元节点；
 计数位宽、容量限制、常量 NULL 裁剪和实际错误采用 DuckDB，保留上述明确差异。
-本项只接 PG 文本入口；DuckDB 额外 BLOB/LIST overload 不属于该已声明入口。
+这里仅绑定 DuckDB 的文本重载，BLOB 和 LIST 重载不在范围内。
+[Spark 前端](../../modules/frontend/spark_sql/src/adapter.cpp)先将 REPEAT 和 SPACE 的次数按 Spark 规则处理为 INTEGER，
+再与 PG 共用下游的 VARCHAR、BIGINT 签名。原生入口不会将已是 BIGINT 的次数先缩窄。
 正式 SDK 的现有 checksum staging 表增加 core_functions/scalar/string_functions.hpp，
 固定归档 SHA256 为 762fdcb0da6c7fe2f9f1fb064984f0b6633338f729ea4fa7d7e3fbc520484454；
 SDK 导出覆盖断言源码已补，不更换引擎版本、不修改旧只读 SDK，也未执行包准备。
@@ -2228,7 +2235,8 @@ SDK 导出覆盖断言源码已补，不更换引擎版本、不修改旧只读 
 repeat_lp_ingress 断言源码覆盖 codec、标准节点、Unicode/组合字符、零/负数/
 空串配 BIGINT 极值、NULL/错误裁剪、溢出前拒绝、实际列与显式计数 Cast、
 换子/失效绑定、IN/LEAST 组合与标量子查询类型探针、generic 同名伪造在编译/两 read 入口拒绝、非法 arity/类型。
-未编译、未执行测试；真实 PG、优化后执行、完整环境/类型/组合验收仍归 LP-BOUND-07/10。
+PG 的 scalar_type_adaptation 用例核对列输入下 STRPOS 和 REPEAT 的 EXPLAIN 签名、
+位置列的 int4 类型、嵌套结果和 NULL。完整环境、类型及组合验收仍归 LP-BOUND-07/10。
 
 <a id="bound-in-list"></a>
 ### IN / NOT IN 列表（LP-BOUND-62，部分接线，运行未验）
@@ -4418,8 +4426,8 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-67 | 已接线；LTRIM 标准 StringTrimLeft，运行未验 | 可选字符集与 LEADING，固定左侧内核保尾部，实际参数 NULL 裁剪和统一资格；不扩协议/PP | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 接线见 LP-BOUND-68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-66 | [BTRIM / StringTrim](#bound-trim)，已通过本地限定回归 | 单参按方言策略选择，显式字符集共享双参重载，保留 NULL 裁剪和类型探针 | 已核对四种身份的绑定及恢复、PG 列输入和 Spark CLI。LTRIM、RTRIM 另见 LP-BOUND-67/68，完整类型、环境及组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-64 | 已接线；STRPOS 标准 StringInstr，运行未验 | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-63 | 已接线；文本 REPEAT 标准 StringRepeat，运行未验 | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-64 | [STRPOS / StringInstr](#bound-instr) | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-63 | [文本 REPEAT / StringRepeat](#bound-repeat) | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-62 | 部分接线；IN/NOT IN 列表，运行未验 | 标准 In/Not、列表原生共同类型和 Cast；仅 total/deterministic 候选保 DuckDB eager 求值，不扩协议/PP | codec/节点/真值/类型/实际槽及候选错误拒绝断言源码已补；风险候选和完整类型/组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-61 | 部分接线；固定日历 RANGE，运行未验 | 标准 Literal(INTERVAL) 保月份/天/微秒与 NULL，逐端算术资格；复用既有 consumer，NULL 下游仍拒绝 | ABI/codec/类型/方向/双端/边界/混合端点/月末反例及拒绝断言源码已补；混合符号、一般树/初始化、完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-60 | 已接线；安全整数 Cast 的 RANGE 端点，运行未验 | 逐层范围证明与真实原生 Cast 结果认证，保两端实际类型/符号和原算术资格；无协议/PP 扩展 | ABI/codec/参数签名/窄化宽化嵌套/极值/双端方向及拒绝断言源码已补；一般初始化和完整执行仍归 LP-BOUND-09/10 |

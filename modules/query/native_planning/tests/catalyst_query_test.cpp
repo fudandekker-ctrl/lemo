@@ -9303,6 +9303,65 @@ void register_scalar_contract_cases() {
             EXPECT_EQ(ScalarArgumentMap{}.apply(arguments()).size(), 2u);
         });
     });
+    register_ingress("scalar_type_adaptation_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const auto position = cases::call("strpos", {cases::text("a花"), cases::text("花")}, {LogicalTypeId::Integer});
+            const auto repeat = cases::call("repeat", {cases::text("X"), position}, {LogicalTypeId::Varchar});
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                auto query = scalar_constant_query(repeat);
+                query.dialect = dialect;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                const auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                const auto outer = planning_cast<const c::StringRepeat>(alias->child());
+                ASSERT_TRUE(outer && outer->binding_matches_input());
+                const auto count = planning_cast<const c::Cast>(outer->right());
+                ASSERT_TRUE(count && count->binding_matches_input());
+                EXPECT_EQ(count->data_type(), d::LogicalType::BIGINT);
+                const auto exposed = planning_cast<const c::Cast>(count->child());
+                ASSERT_TRUE(exposed && exposed->binding_matches_input());
+                EXPECT_EQ(exposed->data_type(), d::LogicalType::INTEGER);
+                const auto inner = planning_cast<const c::StringInstr>(exposed->child());
+                ASSERT_TRUE(inner && inner->binding_matches_input());
+                auto restored = restore_native_scalar_function(recovered, *inner->function());
+                EXPECT_EQ(restored->GetReturnType(), d::LogicalType::BIGINT);
+                restored = restore_native_scalar_function(recovered, *outer->function());
+                const auto &inputs = restored->Cast<d::BoundFunctionExpression>().GetChildren();
+                ASSERT_EQ(inputs.size(), 2u);
+                EXPECT_EQ(inputs[0]->GetReturnType(), d::LogicalType::VARCHAR);
+                EXPECT_EQ(inputs[1]->GetReturnType(), d::LogicalType::BIGINT);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                EXPECT_EQ(compiler.evaluate_constant(alias->child()), d::Value("XX"));
+            }
+        });
+    });
+    register_ingress("scalar_type_adaptation_rejections", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            // Only ingress may introduce a conversion. Restoring or compiling
+            // a physical definition with an unadapted slot must fail.
+            rejects([&] { (void)bind_native_repeat_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::INTEGER}}); }, "plain BIGINT");
+            rejects([&] { (void)bind_native_instr_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::BLOB}}); }, "plain VARCHAR");
+            auto repeat = bind_native_repeat_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::BIGINT}});
+            std::vector<d::unique_ptr<d::Expression>> inputs;
+            inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("x")));
+            inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(2)));
+            rejects([&] { (void)compile_native_repeat_function(connection, *repeat, std::move(inputs)); },
+                "argument type changed");
+            auto restored = restore_native_scalar_function(connection, *repeat);
+            EXPECT_EQ(restored->GetReturnType(), d::LogicalType::VARCHAR);
+        });
+    });
     register_ingress("trim_dialect_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using Dialect = NativeQueryDialect;

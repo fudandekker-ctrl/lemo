@@ -73,6 +73,21 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         actual = Counter(map(tuple, query(sql)))
         assert actual == expected, (actual, expected)
 
+    def check_scalar_type_adaptation():
+        source = "CASE WHEN amount IS NULL THEN NULL::TEXT ELSE 'a花'::TEXT END"
+        position = f"strpos({source}, '花')"
+        sql = f"SELECT {position} AS pos, repeat('X', {position}) AS repeated FROM business.native_values"
+        plan = [row[0] for row in query("EXPLAIN " + sql)]
+        lines = '\n'.join(plan).splitlines()
+        assert 'udf logical=INSTR physical=main.strpos kernel=Template inputs=VARCHAR,VARCHAR' in lines, lines
+        assert 'udf logical=REPEAT physical=main.repeat kernel=Template inputs=VARCHAR,BIGINT' in lines, lines
+        rows, errors, description, _ = client.query(sql)
+        assert not errors, errors
+        assert Counter(map(tuple, rows)) == Counter({('2', 'XX'): 5, (None, None): 1}), rows
+        assert struct.unpack_from('!H', description)[0] == 2
+        first_field = description.index(b'\0', 2) + 1
+        assert struct.unpack_from('!I', description, first_field + 6)[0] == 23  # PG int4
+
     def check_distributed_scalar_families():
         scalar_text="CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' AbCxy '::TEXT END"
         scalar_date="CASE WHEN amount IS NULL THEN NULL::DATE ELSE DATE '2024-02-29' END"
@@ -170,6 +185,7 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         'text_case_conversion': check_text_case_conversion,
         'floating_round_to_even': check_floating_round_to_even,
         'btrim_dialect': check_btrim_dialect,
+        'scalar_type_adaptation': check_scalar_type_adaptation,
         'distributed_scalar_families': check_distributed_scalar_families,
         'prepared_scalar_parameters': check_prepared_scalar_parameters,
         'numeric_overflow_and_session_recovery': check_numeric_overflow_and_session_recovery,

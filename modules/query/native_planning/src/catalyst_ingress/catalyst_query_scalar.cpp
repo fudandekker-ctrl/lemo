@@ -2,6 +2,7 @@
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "../shared/numeric_text_validation.hpp"
+#include "../shared/scalar_signature.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -459,6 +460,17 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         return bound;
     }
     throw std::logic_error("unexpected common scalar expression kind");
+}
+
+static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression &value) {
+    using Id = binding_detail::ScalarId;
+    if (value->kind != ExpressionKind::Scalar) return {};
+    if (value->name == "repeat") return Id::Repeat;
+    if (value->name == "strpos") return Id::Instr;
+    if (value->name == "btrim") return Id::Trim;
+    if (value->name == "ltrim") return Id::Ltrim;
+    if (value->name == "rtrim") return Id::Rtrim;
+    return {};
 }
 
 c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible) {
@@ -958,44 +970,61 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             {children[2]->data_type(),children[2]->type_annotations()}});
         return c::NodeFactory<c::StringRPad>::make(access,children[0],children[1],children[2],std::move(definition));
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="btrim") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress BTRIM arity");
+    if (const auto id = mapped_scalar_id(value)) {
+        using Id = binding_detail::ScalarId;
+        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, value->children.size());
+        const auto adapt = [&](c::Expression::Ptr input, const d::LogicalType &target) -> c::Expression::Ptr {
+            if (input->data_type().EqualsIncludingCollation(target)) return input;
+            consume_entries(1);
+            return CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access, input, target));
+        };
+
         c::Expression::Children children;
         std::vector<c::AnnotatedType> types;
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-                "Catalyst ingress BTRIM requires plain VARCHAR inputs");
-            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(std::move(child));
+        for (size_t index = 0; index < value->children.size(); ++index) {
+            auto child = scalar(value->children[index], visible);
+            const auto target = signature.input_type(index);
+            switch (signature.parameters.at(index)) {
+            case binding_detail::ScalarParameter::PlainText:
+                require(!child->type_annotations() && child->data_type().EqualsIncludingCollation(target),
+                    "Catalyst ingress requires plain VARCHAR input");
+                break;
+            case binding_detail::ScalarParameter::IntegralAsBigInt:
+                require(!child->type_annotations() && child->data_type().IsIntegral(),
+                    "Catalyst ingress requires integral count");
+                child = adapt(child, target);
+                break;
+            }
+            types.emplace_back(child->data_type(), child->type_annotations());
+            children.push_back(std::move(child));
         }
-        auto definition=bind_native_trim_function(connection_,std::move(types));
-        return c::NodeFactory<c::StringTrim>::make(access,std::move(children),std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="ltrim") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress LTRIM arity");
-        c::Expression::Children children;
-        std::vector<c::AnnotatedType> types;
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-                "Catalyst ingress LTRIM requires plain VARCHAR inputs");
-            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(std::move(child));
-        }
-        auto definition=bind_native_ltrim_function(connection_,std::move(types));
-        return c::NodeFactory<c::StringTrimLeft>::make(access,std::move(children),std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="rtrim") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress RTRIM arity");
-        c::Expression::Children children;
-        std::vector<c::AnnotatedType> types;
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-                "Catalyst ingress RTRIM requires plain VARCHAR inputs");
-            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(std::move(child));
-        }
-        auto definition=bind_native_rtrim_function(connection_,std::move(types));
-        return c::NodeFactory<c::StringTrimRight>::make(access,std::move(children),std::move(definition));
+
+        // Keep the actual native result on the specialized node. An alias
+        // conversion belongs outside it, including for nested expressions.
+        const auto result = [&]() -> c::Expression::Ptr {
+            switch (*id) {
+            case Id::Repeat:
+                return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1],
+                    bind_native_repeat_function(connection_, std::move(types)));
+            case Id::Instr:
+                return c::NodeFactory<c::StringInstr>::make(access, children[0], children[1],
+                    bind_native_instr_function(connection_, std::move(types)));
+            case Id::Trim:
+                return c::NodeFactory<c::StringTrim>::make(access, std::move(children),
+                    bind_native_trim_function(connection_, std::move(types)));
+            case Id::Ltrim:
+                return c::NodeFactory<c::StringTrimLeft>::make(access, std::move(children),
+                    bind_native_ltrim_function(connection_, std::move(types)));
+            case Id::Rtrim:
+                return c::NodeFactory<c::StringTrimRight>::make(access, std::move(children),
+                    bind_native_rtrim_function(connection_, std::move(types)));
+            default: throw std::invalid_argument("missing mapped scalar node");
+            }
+        }();
+        require(result->data_type().EqualsIncludingCollation(signature.native_result()),
+            "Catalyst ingress mapped scalar native result changed");
+        return adapt(result, signature.exposed_result());
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="replace") {
         require(value->children.size()==3,"Catalyst ingress REPLACE arity");
@@ -1009,36 +1038,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         }
         auto definition=bind_native_replace_function(connection_,std::move(types));
         return c::NodeFactory<c::StringReplace>::make(access,children[0],children[1],children[2],std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="strpos") {
-        require(value->children.size()==2,"Catalyst ingress STRPOS arity");
-        auto str=scalar(value->children[0],visible),substr=scalar(value->children[1],visible);
-        for(const auto &child:{str,substr})
-            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-                "Catalyst ingress STRPOS requires plain VARCHAR inputs");
-        auto definition=bind_native_instr_function(connection_,{
-            {str->data_type(),str->type_annotations()},{substr->data_type(),substr->type_annotations()}});
-        auto result=c::NodeFactory<c::StringInstr>::make(access,str,substr,std::move(definition));
-        // Match the established TextPosition alias in the native analysis Binder.
-        consume_entries(1);
-        return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access,result,d::LogicalType::INTEGER));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="repeat") {
-        require(value->children.size()==2,"Catalyst ingress REPEAT arity");
-        auto str=scalar(value->children[0],visible),times=scalar(value->children[1],visible);
-        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
-            "Catalyst ingress REPEAT requires plain VARCHAR input");
-        require(times->data_type().IsIntegral() && !times->type_annotations(),
-            "Catalyst ingress REPEAT requires integral count");
-        if(!times->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
-            consume_entries(1);
-            times=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,times,d::LogicalType::BIGINT));
-        }
-        auto definition=bind_native_repeat_function(connection_,{
-            {str->data_type(),str->type_annotations()},{times->data_type(),times->type_annotations()}});
-        return c::NodeFactory<c::StringRepeat>::make(access,str,times,std::move(definition));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="substring") {
         require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress SUBSTRING arity");
