@@ -54,14 +54,18 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
-| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM、REPEAT 和 INSTR 的 `MappedScalar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
+| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM、REPEAT、INSTR 和 HEX 的 `MappedScalar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
 | [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。适用于当前一到两个逻辑输入、无额外绑定数据的固定重载。 |
-| `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
+| `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)用逻辑身份、参数个数和冻结方言查候选。输入规则 `PlainText` 要求普通 VARCHAR，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 保持 VARCHAR，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 保持 VARCHAR，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+
+[签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的整型到 BIGINT 转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
+
+例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
 
 例如 `repeat('X', strpos('a花', '花'))`，内部 INSTR 计算 BIGINT 位置，STRPOS 对外为 INTEGER，REPEAT 将次数转回 BIGINT。两个转换都保留在逻辑计划中。`scalar_type_adaptation_restore` 在另一连接核对原生签名和结果，`scalar_type_adaptation_rejections` 检查跳过转换时的拒绝行为。
 

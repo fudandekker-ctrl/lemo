@@ -772,13 +772,19 @@ using Type = duckdb::LogicalTypeId;
 using TemplateBinder = decltype(&round_template);
 using ExpressionBinder = decltype(&codepoint_reverse_template);
 struct CatalogResult { Type type; };
+using MappedOverloads = binding_detail::ScalarOverloads<MappedScalar>;
+using binding_detail::ScalarMatch;
 struct ScalarProvider {
     const char *name;
-    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder, MappedScalar> binder;
+    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder, MappedOverloads> binder;
     K kernel = K::Template;
     constexpr bool valid_for(Id) const {
         if (!name || !*name) return false;
-        if (auto mapped = std::get_if<MappedScalar>(&binder)) return mapped->family != nullptr;
+        if (const auto *overloads = std::get_if<MappedOverloads>(&binder)) {
+            for (const auto &entry : *overloads)
+                if (!entry.family) return false;
+            return overloads->distinct_targets();
+        }
         if (auto fn = std::get_if<TemplateBinder>(&binder)) return *fn != nullptr;
         if (auto fn = std::get_if<ExpressionBinder>(&binder)) return *fn != nullptr;
         return true;
@@ -806,7 +812,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::LambdaIndex, "LAMBDA_INDEX", 1, 1, udf::domains(Domain::Int64, Domain::ZeroBasedIndex)},
     {Id::EncodeUtf8, "ENCODE_UTF8", 1, 1, udf::domains(Domain::Text)},
     {Id::DecodeUtf8, "DECODE_UTF8", 1, 1, udf::domains(Domain::Binary)},
-    {Id::Hex, "HEX", 1, 1, udf::domains(Domain::Text, Domain::Binary, Domain::Int64)},
+    {Id::Hex, "HEX", 1, 1},
     {Id::Bin, "BIN", 1, 1, udf::domains(Domain::Int64)},
     {Id::MakeDate, "MAKE_DATE", 3, 3, udf::domains(Domain::Int64)},
     {Id::Unhex, "UNHEX", 1, 1, udf::domains(Domain::Text)},
@@ -815,26 +821,41 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
     {Id::FormatDate, "FORMAT_SPARK_DATE", 1, 1},
 };
-constexpr ScalarSignature trim_signature{
-    {ScalarParameter::PlainText, ScalarParameter::PlainText}, ScalarResult::PlainText};
-constexpr ScalarSignature repeat_signature{
-    {ScalarParameter::PlainText, ScalarParameter::IntegralAsBigInt}, ScalarResult::PlainText};
+using Param = ScalarParameter;
+constexpr ScalarSignature unary_text{{Param::PlainText}, ScalarResult::PlainText};
+constexpr ScalarSignature binary_text{{Param::PlainText, Param::PlainText}, ScalarResult::PlainText};
 constexpr binding_detail::ScalarArgument space_trim[] = {binding_detail::InputSlot{0}, binding_detail::FixedText{" "}};
+constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text}};
+constexpr MappedScalar trim_space[] = {
+    {duckdb::TrimFun::GetFunctions, unary_text, ScalarArgumentMap::from<space_trim>()}};
+constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text}};
+constexpr MappedScalar ltrim_overloads[] = {
+    {duckdb::LtrimFun::GetFunctions, unary_text}, {duckdb::LtrimFun::GetFunctions, binary_text}};
+constexpr MappedScalar rtrim_overloads[] = {
+    {duckdb::RtrimFun::GetFunctions, unary_text}, {duckdb::RtrimFun::GetFunctions, binary_text}};
+constexpr MappedScalar repeat_overloads[] = {
+    {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}}};
+constexpr MappedScalar instr_overloads[] = {
+    {instr_family, binding_detail::position_signature, {}, true}};
+constexpr MappedScalar hex_overloads[] = {
+    {duckdb::HexFun::GetFunctions, unary_text},
+    {duckdb::HexFun::GetFunctions, {{Param::PlainBlob}, ScalarResult::PlainText}},
+    {duckdb::HexFun::GetFunctions, {{Param::PlainBigInt}, ScalarResult::PlainText}},
+};
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", like_template}},
     {Id::Substring, {"substring", substring_template}},
     {Id::Round, {"round", round_template, K::RuntimePrecision}},
-    {Id::Repeat, {"repeat", MappedScalar{duckdb::RepeatFun::GetFunctions, repeat_signature}}},
-    {Id::Instr, {"strpos", MappedScalar{instr_family, binding_detail::position_signature, {}, true}}},
+    {Id::Repeat, {"repeat", MappedOverloads{repeat_overloads}}},
+    {Id::Instr, {"strpos", MappedOverloads{instr_overloads}}},
     {Id::Replace, {"replace", replace_template}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, trim_signature}}, {Domain::Standard,
+    {Id::Trim, {"trim", MappedOverloads{trim_default}}, {Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::UnicodeSpaceSeparator; })}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, trim_signature, ScalarArgumentMap::from<space_trim>()},
-        K::Expression}, {Domain::Standard,
+    {Id::Trim, {"trim", MappedOverloads{trim_space}, K::Expression}, {Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::AsciiSpace; })}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, trim_signature}}, {Domain::ExplicitTrimSet}},
-    {Id::Ltrim, {"ltrim", MappedScalar{duckdb::LtrimFun::GetFunctions, trim_signature}}},
-    {Id::Rtrim, {"rtrim", MappedScalar{duckdb::RtrimFun::GetFunctions, trim_signature}}},
+    {Id::Trim, {"trim", MappedOverloads{trim_explicit}}, {Domain::ExplicitTrimSet}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_overloads}}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_overloads}}},
     {Id::Lpad, {"lpad", lpad_template}},
     {Id::Rpad, {"rpad", rpad_template}},
     {Id::Left, {"left", left_template}},
@@ -849,9 +870,7 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
         {Domain::Int64}},
     {Id::EncodeUtf8, {"encode", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
     {Id::DecodeUtf8, {"decode", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
-    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Text}},
-    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
-    {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Int64}},
+    {Id::Hex, {"hex", MappedOverloads{hex_overloads}, K::Catalog}},
     {Id::Bin, {"bin", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Int64}},
     {Id::MakeDate, {"make_date", CatalogResult{Type::DATE}, K::Catalog}, {Domain::Int64}},
     {Id::Unhex, {"unhex", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
@@ -870,9 +889,16 @@ const udf::LogicalUdf<Id> &logical_udf(Id id) {
 constexpr Domain scalar_arity_domain(Id id, size_t arity) {
     return id == Id::Trim && arity == 2 ? Domain::ExplicitTrimSet : Domain::Standard;
 }
+const ScalarProvider &select_scalar_provider(duckdb::Connection &connection, const udf::LogicalUdf<Id> &logical,
+        size_t arity, Domain domain) {
+    const udf::Facts facts{binding_detail::udf_dialect(connection), domain,
+        duckdb::Settings::Get<duckdb::IeeeFloatingPointOpsSetting>(*connection.context),
+        duckdb::Settings::Get<duckdb::ErrorOnDivisionByZeroSetting>(*connection.context)};
+    return udf::select(logical, arity, facts, physical_udfs);
+}
 Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
     switch (id) {
-    case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Hex: case Id::Bin:
+    case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Bin:
     case Id::MakeDate: case Id::Unhex: case Id::FullMatch: case Id::LambdaIndex:
         if (!types.empty()) {
             const auto &first = types.front().native_type;
@@ -890,17 +916,22 @@ Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
 }
 constexpr bool valid_argument_maps() {
     for (const auto &candidate : physical_udfs) {
-        const auto *mapped = std::get_if<MappedScalar>(&candidate.provider.binder);
-        if (!mapped) continue;
+        const auto *overloads = std::get_if<MappedOverloads>(&candidate.provider.binder);
+        if (!overloads) continue;
         const auto &logical = udf::lookup(logical_udfs, candidate.logical);
-        if (!logical.min_args || logical.max_args > mapped->signature.parameters.size()) return false;
-        bool covered = false;
+        if (!logical.min_args || logical.max_args > 2) return false;
+        for (const auto &entry : *overloads) {
+            const auto arity = entry.signature.arity();
+            if (arity < logical.min_args || arity > logical.max_args ||
+                    scalar_arity_domain(logical.id, arity) != candidate.when.domain ||
+                    !entry.arguments.valid_for(arity) || entry.arguments.physical_arity(arity) > 2) return false;
+        }
         for (size_t arity = logical.min_args; arity <= logical.max_args; ++arity) {
             if (scalar_arity_domain(logical.id, arity) != candidate.when.domain) continue;
-            covered = true;
-            if (!mapped->arguments.valid_for(arity) || mapped->arguments.physical_arity(arity) > 2) return false;
+            bool covered = false;
+            for (const auto &entry : *overloads) covered |= entry.signature.arity() == arity;
+            if (!covered) return false;
         }
-        if (!covered) return false;
     }
     return true;
 }
@@ -920,7 +951,8 @@ struct BoundScalar {
     duckdb::unique_ptr<duckdb::Expression> expression;
     NativeScalarKernel kernel;
     std::string name;
-    const ScalarProvider *mapped = nullptr;
+    const MappedScalar *mapped = nullptr;
+    const char *catalog_name = nullptr;
 };
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
@@ -933,8 +965,7 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         index = resolve_native_zero_based_lambda_index(connection, 0);
         if (index->adapter == LambdaIndexAdapter::Direct) domain = Domain::ZeroBasedIndex;
     }
-    const auto &provider = udf::select(logical, arguments.size(),
-        {binding_detail::udf_dialect(connection), domain}, physical_udfs);
+    const auto &provider = select_scalar_provider(connection, logical, arguments.size(), domain);
     if (auto *adapter = std::get_if<LambdaIndexAdapter>(&provider.binder)) {
         if (!index || index->adapter != *adapter) throw std::invalid_argument("native lambda adapter changed during binding");
         return {std::move(index->expression), provider.kernel, provider.name};
@@ -943,18 +974,11 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         return {(*bind)(connection), provider.kernel, provider.name};
     const auto *name = id == Id::Mod ? "mod" : provider.name;
     const auto qualified = std::string("main.") + name;
-    if (const auto *mapped = std::get_if<MappedScalar>(&provider.binder)) {
-        for (size_t i = 0; i < arguments.size(); ++i) {
-            const auto &type = arguments[i].native_type;
-            const auto expected = mapped->signature.input_type(i);
-            if (arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
-                    !type.EqualsIncludingCollation(expected))
-                throw std::invalid_argument(std::string(logical.name) + " callable requires plain " +
-                    expected.ToString() + " at input " + std::to_string(i));
-        }
-        auto expression = mapped->bind(connection, name, scalar_inputs(arguments));
-        mapped->qualify(*expression, arguments.size(), true);
-        return {std::move(expression), provider.kernel, qualified, &provider};
+    if (const auto *overloads = std::get_if<MappedOverloads>(&provider.binder)) {
+        const auto &mapped = overloads->select(logical.name, arguments, ScalarMatch::Exact);
+        auto expression = mapped.bind(connection, name, scalar_inputs(arguments));
+        mapped.qualify(*expression, arguments.size(), true);
+        return {std::move(expression), provider.kernel, qualified, &mapped, name};
     }
     if (auto *bind = std::get_if<TemplateBinder>(&provider.binder))
         return {(*bind)(connection, arguments), provider.kernel, qualified};
@@ -1034,7 +1058,7 @@ BoundScalar reselect_scalar(duckdb::Connection &connection, const NativeExpressi
             " callable binding environment changed");
     if (selected.mapped) {
         selected.expression = restore_native_expression(connection, function.snapshot());
-        std::get<MappedScalar>(selected.mapped->binder).qualify(*selected.expression, types.size(), true);
+        selected.mapped->qualify(*selected.expression, types.size(), true);
     }
     return selected;
 }
@@ -1055,9 +1079,8 @@ duckdb::unique_ptr<duckdb::Expression> compile_mapped_scalar(duckdb::Connection 
     }
     const auto selected = reselect_scalar(connection, *native, types);
     if (!selected.mapped) throw std::invalid_argument("missing scalar argument mapping");
-    const auto &provider = std::get<MappedScalar>(selected.mapped->binder);
-    auto result = provider.bind(connection, selected.mapped->name, std::move(inputs));
-    provider.qualify(*result, types.size(), false);
+    auto result = selected.mapped->bind(connection, selected.catalog_name, std::move(inputs));
+    selected.mapped->qualify(*result, types.size(), false);
     return result;
 }
 
@@ -1185,15 +1208,15 @@ private:
 };
 }
 const binding_detail::ScalarSignature &binding_detail::mapped_scalar_signature(
-        duckdb::Connection &connection, ScalarId id, size_t arity) {
+        duckdb::Connection &connection, ScalarId id, const std::vector<catalyst::AnnotatedType> &inputs) {
+    const auto arity = inputs.size();
     const auto &logical = logical_udf(id);
     if (arity < logical.min_args || arity > logical.max_args)
         throw std::invalid_argument(std::string(logical.name) + " invalid UDF arity");
-    const auto &provider = udf::select(logical, arity,
-        {udf_dialect(connection), scalar_arity_domain(id, arity)}, physical_udfs);
-    const auto *mapped = std::get_if<MappedScalar>(&provider.binder);
-    if (!mapped) throw std::invalid_argument("scalar provider has no parameter signature");
-    return mapped->signature;
+    const auto &provider = select_scalar_provider(connection, logical, arity, scalar_arity_domain(id, arity));
+    const auto *overloads = std::get_if<MappedOverloads>(&provider.binder);
+    if (!overloads) throw std::invalid_argument("scalar provider has no parameter signature");
+    return overloads->select(logical.name, inputs, ScalarMatch::AllowDeclaredCasts).signature;
 }
 
 catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection, const std::string &schema,
@@ -1254,7 +1277,7 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_query
     for (const auto &logical : logical_udfs) {
         if (logical_name != logical.name) continue;
         for (const auto &entry : physical_udfs)
-            if (entry.logical == logical.id && std::holds_alternative<CatalogResult>(entry.provider.binder))
+            if (entry.logical == logical.id && entry.provider.kernel == K::Catalog)
                 return bind_intrinsic(connection, logical.id, std::move(arguments));
     }
     throw std::invalid_argument("unknown query scalar UDF");
@@ -1279,11 +1302,9 @@ bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
     if (!native || native->implementation() != ScalarId::Hex ||
         !(native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR))) return false;
     const auto types = native->input_types();
-    if (types.size() != 1) return false;
-    const auto &input = types.front();
-    return input == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR) ||
-        input == catalyst::AnnotatedType(duckdb::LogicalType::BLOB) ||
-        input == catalyst::AnnotatedType(duckdb::LogicalType::BIGINT);
+    for (const auto &entry : hex_overloads)
+        if (entry.signature.cost(types, ScalarMatch::Exact)) return true;
+    return false;
 }
 
 bool is_native_bin_function(const catalyst::NativeScalarFunction &function) {
@@ -1790,7 +1811,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Snapshot:
         case ScalarId::Count:
             throw std::invalid_argument("invalid persisted scalar UDF identity");
-        case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8: case ScalarId::Hex:
+        case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8:
         case ScalarId::Bin: case ScalarId::MakeDate: case ScalarId::Unhex: case ScalarId::FullMatch:
         case ScalarId::ReverseCodepoints: case ScalarId::NormalizeDate: case ScalarId::FormatDate:
             // Rebuilt from the typed provider and compared with the complete
@@ -1808,7 +1829,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Substring: qualify_substring_template(*restored); break;
         case ScalarId::Round: qualify_round_template(*restored, types); break;
         case ScalarId::Replace: qualify_replace_template(*restored); break;
-        case ScalarId::Repeat: case ScalarId::Instr:
+        case ScalarId::Repeat: case ScalarId::Instr: case ScalarId::Hex:
         case ScalarId::Trim: case ScalarId::Ltrim: case ScalarId::Rtrim:
             throw std::invalid_argument("missing scalar argument mapping");
         case ScalarId::Lpad: qualify_lpad_template(*restored); break;

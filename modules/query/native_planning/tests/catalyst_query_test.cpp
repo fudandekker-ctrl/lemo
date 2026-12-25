@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "scalar_contract_cases.hpp"
 #include "../src/catalyst_binding/scalar_arguments.hpp"
+#include "../src/shared/scalar_signature.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -9301,6 +9302,83 @@ void register_scalar_contract_cases() {
             rejects([&] { (void)ScalarArgumentMap::from<swapped>().apply(arguments()); },
                 "cannot reorder observable scalar arguments");
             EXPECT_EQ(ScalarArgumentMap{}.apply(arguments()).size(), 2u);
+        });
+    });
+    register_ingress("scalar_overload_priority", [](IngressFixture &) {
+        using namespace lemo::binding_detail;
+        using P = ScalarParameter;
+        struct Choice { ScalarSignature signature; int id; };
+        constexpr auto text = ScalarResult::PlainText;
+        constexpr Choice left{{{P::IntegralAsBigInt, P::PlainInteger}, text}, 1};
+        constexpr Choice right{{{P::PlainInteger, P::IntegralAsBigInt}, text}, 2};
+        constexpr Choice both{{{P::IntegralAsBigInt, P::IntegralAsBigInt}, text}, 3};
+        constexpr Choice exact{{{P::PlainInteger, P::PlainInteger}, text}, 4};
+        static constexpr Choice forward[] = {both, left, right, exact};
+        static constexpr Choice reverse[] = {exact, right, left, both};
+        static_assert(ScalarOverloads<Choice>{forward}.distinct_targets());
+        const c::AnnotatedType integer{d::LogicalType::INTEGER}, small{d::LogicalType::SMALLINT};
+        for (auto candidates : {ScalarOverloads<Choice>{forward}, ScalarOverloads<Choice>{reverse}}) {
+            const auto mode = ScalarMatch::AllowDeclaredCasts;
+            // Two equally good partial matches must not mask a later exact match.
+            EXPECT_EQ(candidates.select("probe", {integer, integer}, mode).id, 4);
+            EXPECT_EQ(candidates.select("probe", {small, integer}, mode).id, 1);
+            EXPECT_EQ(candidates.select("probe", {integer, small}, mode).id, 2);
+            EXPECT_EQ(candidates.select("probe", {small, small}, mode).id, 3);
+            EXPECT_EQ(candidates.select("probe", {{d::LogicalType::BIGINT}, integer}, ScalarMatch::Exact).id, 1);
+        }
+    });
+    register_ingress("scalar_overload_conflicts", [](IngressFixture &) {
+        using namespace lemo::binding_detail;
+        using P = ScalarParameter;
+        struct Choice { ScalarSignature signature; };
+        constexpr auto text = ScalarResult::PlainText;
+        static constexpr Choice duplicates[] = {
+            {{{P::IntegralAsBigInt}, text}}, {{{P::PlainBigInt}, text}}};
+        static_assert(!ScalarOverloads<Choice>{duplicates}.distinct_targets());
+        static constexpr Choice entries[] = {
+            {{{P::IntegralAsBigInt, P::PlainInteger}, text}},
+            {{{P::PlainInteger, P::IntegralAsBigInt}, text}}};
+        const ScalarOverloads<Choice> candidates{entries};
+        const c::AnnotatedType integer{d::LogicalType::INTEGER};
+        const auto mode = ScalarMatch::AllowDeclaredCasts;
+        rejects([&] { (void)candidates.select("probe", {integer, integer}, mode); },
+            "ambiguous physical UDF for (INTEGER, INTEGER)");
+        rejects([&] { (void)candidates.select("probe", {integer, integer}, ScalarMatch::Exact); },
+            "no compatible physical UDF");
+        rejects([&] { (void)candidates.select("probe", {integer, {d::LogicalType::DOUBLE}}, mode); },
+            "no compatible physical UDF");
+        rejects([&] { (void)candidates.select("probe", {integer}, mode); }, "no compatible physical UDF");
+    });
+    register_ingress("scalar_hex_overload_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection origin(fixture.database), recovered(fixture.database);
+            freeze_native_binding_environment(origin);
+            adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+            const auto verify = [&](Expression input, const d::LogicalType &type, const char *expected) {
+                auto query = scalar_constant_query(cases::call("hex", {input}, {LogicalTypeId::Varchar}));
+                const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                const auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                const auto hex = planning_cast<const c::ApplyFunctionExpression>(alias->child());
+                ASSERT_TRUE(hex && is_native_hex_function(*hex->function()));
+                cases::bound<c::ApplyFunctionExpression>("HEX", "main.hex", NativeScalarKernel::Catalog)(*hex);
+                auto restored = restore_native_scalar_function(recovered, *hex->function());
+                const auto &inputs = restored->Cast<d::BoundFunctionExpression>().GetChildren();
+                ASSERT_EQ(inputs.size(), 1u);
+                EXPECT_EQ(inputs[0]->GetReturnType(), type);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                const auto value = compiler.evaluate_constant(alias->child());
+                ASSERT_EQ(value.IsNull(), expected == nullptr);
+                if (expected) EXPECT_EQ(value.GetValue<std::string>(), expected);
+            };
+            verify(cases::text("17"), d::LogicalType::VARCHAR, "3137");
+            verify(cases::call("encode_utf8", {cases::text("é")}, {LogicalTypeId::Blob}), d::LogicalType::BLOB, "C3A9");
+            verify(null_expression({LogicalTypeId::Blob}), d::LogicalType::BLOB, nullptr);
+            rejects([&] { (void)bind_native_query_builtin(origin, "HEX", {{d::LogicalType::INTEGER}}); },
+                "HEX no compatible physical UDF for (INTEGER)");
+            verify(integer_expression(17), d::LogicalType::BIGINT, "11");
         });
     });
     register_ingress("scalar_type_adaptation_restore", [](IngressFixture &fixture) {

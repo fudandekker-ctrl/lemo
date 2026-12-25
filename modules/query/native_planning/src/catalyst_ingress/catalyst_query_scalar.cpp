@@ -467,6 +467,7 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->kind != ExpressionKind::Scalar) return {};
     if (value->name == "repeat") return Id::Repeat;
     if (value->name == "strpos") return Id::Instr;
+    if (value->name == "hex") return Id::Hex;
     if (value->name == "btrim") return Id::Trim;
     if (value->name == "ltrim") return Id::Ltrim;
     if (value->name == "rtrim") return Id::Rtrim;
@@ -972,7 +973,14 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
     }
     if (const auto id = mapped_scalar_id(value)) {
         using Id = binding_detail::ScalarId;
-        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, value->children.size());
+        c::Expression::Children children;
+        std::vector<c::AnnotatedType> types;
+        for (const auto &descriptor : value->children) {
+            auto child = scalar(descriptor, visible);
+            types.emplace_back(child->data_type(), child->type_annotations());
+            children.push_back(std::move(child));
+        }
+        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types);
         const auto adapt = [&](c::Expression::Ptr input, const d::LogicalType &target) -> c::Expression::Ptr {
             if (input->data_type().EqualsIncludingCollation(target)) return input;
             consume_entries(1);
@@ -980,30 +988,23 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 c::NodeFactory<c::Cast>::make(access, input, target));
         };
 
-        c::Expression::Children children;
-        std::vector<c::AnnotatedType> types;
-        for (size_t index = 0; index < value->children.size(); ++index) {
-            auto child = scalar(value->children[index], visible);
-            const auto target = signature.input_type(index);
-            switch (signature.parameters.at(index)) {
-            case binding_detail::ScalarParameter::PlainText:
-                require(!child->type_annotations() && child->data_type().EqualsIncludingCollation(target),
-                    "Catalyst ingress requires plain VARCHAR input");
-                break;
-            case binding_detail::ScalarParameter::IntegralAsBigInt:
-                require(!child->type_annotations() && child->data_type().IsIntegral(),
-                    "Catalyst ingress requires integral count");
-                child = adapt(child, target);
-                break;
-            }
-            types.emplace_back(child->data_type(), child->type_annotations());
-            children.push_back(std::move(child));
+        // Only the winning signature may insert casts. Binding below sees
+        // the final slot types and requires an exact match.
+        types.clear();
+        for (size_t i = 0; i < children.size(); ++i) {
+            children[i] = adapt(children[i], signature.input_type(i));
+            types.emplace_back(children[i]->data_type(), children[i]->type_annotations());
         }
 
         // Keep the actual native result on the specialized node. An alias
         // conversion belongs outside it, including for nested expressions.
         const auto result = [&]() -> c::Expression::Ptr {
             switch (*id) {
+            case Id::Hex: {
+                auto definition = bind_native_query_builtin(connection_, "HEX", std::move(types));
+                require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
+                return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
+            }
             case Id::Repeat:
                 return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1],
                     bind_native_repeat_function(connection_, std::move(types)));
@@ -1183,17 +1184,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             {c::AnnotatedType(source)});
         require(encode ? is_native_utf8_encoding_function(*definition) : is_native_utf8_decoding_function(*definition),
             "Catalyst ingress UTF-8 conversion requires its native signature");
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
-    }
-    if (value->kind == ExpressionKind::Scalar && value->name == "hex") {
-        require(value->children.size() == 1, "Catalyst ingress HEX requires one operand");
-        auto child = scalar(value->children[0], visible);
-        const auto type = child->data_type();
-        require(!child->type_annotations() && (type.EqualsIncludingCollation(d::LogicalType::VARCHAR) ||
-            type.EqualsIncludingCollation(d::LogicalType::BLOB) || type.EqualsIncludingCollation(d::LogicalType::BIGINT)),
-            "Catalyst ingress HEX requires plain VARCHAR, BLOB or BIGINT");
-        auto definition = bind_native_query_builtin(connection_, "HEX", {c::AnnotatedType(type)});
-        require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
     }
     if (value->kind == ExpressionKind::Scalar && value->name == "bin") {
