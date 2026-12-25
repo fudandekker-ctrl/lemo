@@ -537,6 +537,22 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     auto access = execution::CurrentAccess::get();
     const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
     d::unique_ptr<d::Expression> result;
+    // Restore the qualified slots before compiling children. Rebinding on
+    // real constants could prune a throwing child or replace native bind data.
+    const auto fill_text_template = [&](const c::NativeScalarFunction &definition) {
+        auto bound = restore_native_scalar_function(connection_, definition);
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : expression->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(bound,
+            [&](const auto &reference, auto &node) {
+                const auto index = reference.Index();
+                if (index >= arguments.size() ||
+                        !reference.GetReturnType().EqualsIncludingCollation(arguments[index]->GetReturnType()))
+                    throw std::invalid_argument("mapped text function slot/type mismatch");
+                node = arguments[index]->Copy();
+            });
+        return bound;
+    };
     // Resolve inputs and output names before dispatching to function families.
     // A matched outer reference leaves result empty for compile_bound to capture.
     if (auto literal = access.cast<const c::Literal>(expression)) {
@@ -822,14 +838,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     } else if (auto concat = access.cast<const c::ConcatWs>(expression)) {
         if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
             throw std::invalid_argument("ConcatWs requires its qualified native definition");
-        result=restore_native_scalar_function(connection_,*concat->function());
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:concat->children())arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
-            if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::logic_error("Native ConcatWs argument layout differs");
-            node=arguments[reference.Index()]->Copy();
-        });
+        result = fill_text_template(*concat->function());
     } else if (auto right = access.cast<const c::Right>(expression)) {
         if(!right->binding_matches_input() || !is_native_right_function(*right->function()))
             throw std::invalid_argument("Right requires its qualified native definition");
@@ -837,16 +846,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");
-        result=restore_native_scalar_function(connection_,*substring->function());
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:substring->children())arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
-            [&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node) {
-                if(reference.Index()>=arguments.size() ||
-                    !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                    throw std::invalid_argument("Native Substring slot/type mismatch");
-                node=arguments[reference.Index()]->Copy();
-            });
+        result = fill_text_template(*substring->function());
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
         if(is_native_trunc_function(*apply->function()))qualify_native_trunc_application(connection_,*apply);

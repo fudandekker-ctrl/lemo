@@ -54,17 +54,19 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
-| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的固定重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
-| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。支持一至三个连续逻辑槽位，编译期拒绝中间缺项的签名。当前只支持无额外绑定数据的固定重载。 |
+| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
+| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。固定签名支持一至三个连续逻辑槽位，编译期拒绝中间缺项。另支持 CONCAT_WS 的可变参数签名和原生绑定数据校验。 |
 | [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 保持 VARCHAR，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 和 `PlainBoolean` 分别保持 VARCHAR 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
 
 LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
+
+SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原生 BIGINT 默认值。CONCAT_WS 声明首项为 `PlainText`，之后的 `ScalarTextValues` 至少出现一次，可重复。该签名只允许单一候选和原序传参，非文本标量值先转为 VARCHAR。恢复时以实际参数数目核对所有槽位及原生绑定数据。详见 [SUBSTRING](#bound-substring) 和 [CONCAT_WS](#bound-concat-ws)。
 
 [签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的参数转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
 
@@ -78,16 +80,18 @@ LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明�
 
 **函数行为和优化资格**
 
-[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用严格 NULL 处理、稳定计算并允许在输入全为常量时尝试折叠。实际参数中的 Cast 等表达式仍可能抛错。
+[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用稳定计算并允许在输入全为常量时尝试折叠。除 CONCAT_WS 外均采用严格 NULL 处理。实际参数中的 Cast 等表达式仍可能抛错。
 
 | DuckDB 内核错误模式 | 逻辑函数 |
 |---|---|
-| `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、REVERSE、REPLACE |
-| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD |
+| `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、REVERSE、REPLACE、CONCAT_WS、LIKE、NOT LIKE |
+| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD、SUBSTRING |
+
+DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`，执行时可能因非法转义报错。物理行为通过 `ScalarErrorGuard::MayThrow` 保守标记该风险，禁止优化器因另一个参数为 NULL 提前消除整个调用。该保护只能增加错误约束。见 [LIKE](#bound-like) 和 `scalar_pattern_behavior`。
 
 固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 检查候选筛选、转换代价和歧义，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
 
-对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义只另存 NULL 传播和折叠许可，重选候选时核对两项许可。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
+对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义另存 NULL 传播、折叠许可和额外的错误保护，重选候选时逐项核对。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
 
 [表达式合同](catalyst-expressions.md#apply-function-expression)将定义属性与实参合并。Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ApplyFunctionExpression.scala`、`stringExpressions.scala`、`optimizer/expressions.scala` 和 `ConstantFoldingSuite` 的 SPARK-39106 是组合和分支错误处理的依据。Lemo 的 NullPropagation 还要求整个表达式确定且不会抛错。ConstantFolding 经原生编译和实际可折叠性检查后才求值，必经表达式的运行时错误向外抛出，条件分支中保留原表达式及失败标记。绑定或恢复失败不能转为该标记。用例见 `scalar_behavior_qualification`、`scalar_behavior_null_propagation` 和 `scalar_behavior_constant_folding`。
 
@@ -1774,7 +1778,7 @@ ReplaceExpressions 及错误构造/arity 拒绝断言源码。未编译、未执
 其余类型/环境/组合与运行仍属 LP-BOUND-07/10，不据节点存在关闭父问题。
 
 <a id="bound-concat-ws"></a>
-### CONCAT_WS / ConcatWs（LP-BOUND-74，源码已接，运行未验）
+### CONCAT_WS / ConcatWs（LP-BOUND-74）
 
 本项补已有 concat_ws 白名单，新增标准 ConcatWs/Expression/ImplicitCastInputTypes，
 保 separator 在首、可变参数次序、child 类型/annotations 输出、仅 separator nullable，
@@ -1784,16 +1788,17 @@ ReplaceExpressions 及错误构造/arity 拒绝断言源码。未编译、未执
 分隔符与文本参数要求 plain VARCHAR，普通标量 value 按固定 DuckDB
 BindConcatWSFunction 显式转 VARCHAR，复用现有 Cast 绑定/编译，不在 LP 格式化值。
 
-固定 DuckDB 要求至少 separator+一个 value，Spark 则允许 separator-only 返回空串；
-PG 入口按 DuckDB 拒绝零/一参，标准单 separator 描述仍可构造但不声明已绑定。
+托管 PG 和 Spark 均支持只传分隔符的 `CONCAT_WS`，零参数调用会被拒绝。
+DuckDB 至少需要一个分隔符和一个值，查询入口为单参数调用补一个 VARCHAR NULL。
+分隔符不为 NULL 时结果为空串，分隔符为 NULL 时结果为 NULL。
 跳过 NULL values，空字符串仍占一个值，非空 separator 配全 NULL values 返回空串；
 NULL separator 令函数结果 NULL，但函数执行器仍先求参数，不能用全参数 NULL 传播
 消掉其它参数错误。字符串拼接、容量、求值和错误全交原生内核，不扩 PP/协议。
 
-专用 provider 核 system.main.concat_ws internal 单 overload、固定 ConcatWsFun
+`MappedScalar` 校验 system.main.concat_ws 的内部单重载、固定 ConcatWsFun
 callbacks/properties/variadic signature、所有 VARCHAR 槽和返回类型。其非空
 ConcatWSBindData 记录各 value 是否为 list；当前入口全为标量，保原生 bind data，
-不把它误判为无 bind info 的简单函数。恢复前重绑模板比较 build/dialect/payload，
+显式声明 `ScalarBindData::CompareNative`。恢复前重绑模板比较 build/dialect/payload，
 恢复后复核内核/各槽并对照原生 FunctionData::Equals；固定 FunctionSerializer 在无
 专属 serialization callback 时重绑恢复，不增加自有 bind-data codec。
 compiler、两 read 与共同类型探针统一认证，探针只用计算 VARCHAR slot，含真实
@@ -1806,10 +1811,11 @@ ConcatWSFunction/ConcatWSBindData/ConcatWsFun、test_concat_ws.test、string_fun
 function.hpp/function_binder.cpp、bound_function_expression.cpp、function_serialization.hpp、
 execute_function.cpp。采用 Spark 节点结构，原生参数下限/转换/执行按 DuckDB 适配。
 
-concat_ws_lp_ingress 断言源码覆盖 codec、独立值/原生对照、NULL/空值/Unicode、标量
+concat_ws_lp_ingress 覆盖 codec、独立值/原生对照、NULL/空值/Unicode、标量
 Cast、native bind data/行槽/nullable、换子/NUL/arity 失效、IN/LEAST、含真实标量
-子查询的探针与 generic 门禁、NULL separator 不吞转换错误及输入拒绝。未编译、
-未执行测试；数组 adapter、全类型/环境/组合及执行仍归 LP-BOUND-07/10。
+子查询的探针与 generic 门禁、NULL separator 不吞转换错误及输入拒绝。
+`scalar_variadic_signature` 和 `scalar_variadic_restore` 覆盖长参数列表、跨连接恢复和嵌套的 SUBSTRING。
+数组 adapter、全类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-reverse"></a>
 ### REVERSE / Reverse（LP-BOUND-73）
@@ -4126,7 +4132,7 @@ SubstringFunction/SubstringBind/SubstringFun`：零起点占一个位置、负�
 `StringExpressionsSuite::Substring` 与 DuckDB `test_substring.test`、
 `test_substring_utf8.test`、`test_substring_oob.cpp`，不以概念近似代替源码。
 
-原 callable owner 提供专用私有证明，核对 system.main 内部 family、全
+物理重载声明要求空默认排序规则，核对 system.main 内部 family、全
 callbacks/properties/signatures 和 VARCHAR/BIGINT/BIGINT 槽；恢复重绑比较
 快照，再核原生根形状。标准节点和两处 read/compiler 均要求该证明，同名
 通用 callable 不获资格。仅 plain VARCHAR、无 annotations/alias/collation、
@@ -4135,8 +4141,7 @@ callbacks/properties/signatures 和 VARCHAR/BIGINT/BIGINT 槽；恢复重绑比�
 
 断言源码包含 codec、标准节点、int4/int2 显式 Cast、二参默认、零/负/Unicode/
 NULL/边界错误、动态列编译及替换、原生 SQL 对照、同名伪造拒绝和环境变化；
-analysis 断言保 VARCHAR 元信息。依用户要求未编译/运行测试/真实 PG 或 PP
-执行；复用既有 scalar compiler，无 PP 改动。全集函数/类型与执行认证继续
+analysis 断言保 VARCHAR 元信息。编译时填入已验证模板的三个真实参数，保留原有求值顺序。全集函数/类型与执行认证继续
 留 LP-BOUND-07/10，父目标未关闭。
 
 <a id="bound-like"></a>
@@ -4149,8 +4154,8 @@ LP-BOUND-34 接既有 `like` / `not_like` 的二/三参数 bound 描述。缺省
 仅绑定固定 DuckDB `like_escape` builtin，再由同一 Not 表达否定。没有新增
 LP 类、wire 字段/版本、regex 内核、PP 或通用 UDF 准入。
 
-三参数工厂位于已有 callable provider：内部私有类别标记只能由专用工厂发布，
-不是 debug_name 资格。绑定及恢复核对 system.main 内部目录、完整 builtin
+固定 ESCAPE、动态 ESCAPE 和 MultiLike 的单项匹配都经同一张物理表选择内核。MultiLike 的否定匹配使用 `not_like_escape`；普通 NOT LIKE 仍使用外层 Not。
+动态 ESCAPE 的内部私有类别标记只能由专用工厂发布。绑定及恢复核对 system.main 内部目录、完整 builtin
 callback/properties/signature、BOOLEAN 结果和三个 VARCHAR 原始槽；两处
 read validator 只接受该私有证明。原通用 scalar factory 即使绑定同名函数也
 不获此 read 准入。原 generic callable 的其它绑定/恢复路径不变。
@@ -4169,7 +4174,7 @@ FALSE，不能预先扫描模式统一抛错，也不沿用 Spark Java regex 限
 断言源码含默认/ASCII 标准 Like、空/NULL/动态三参、UTF-8、非法 escape/
 尾模式/提前失配、NOT、行输入替换后的 NUL/空 escape 独立 SQL 对照、
 BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境变更。
-依用户要求未编译/运行测试或实际 PG/PP 执行；ILIKE/RLIKE、完整 collation/
+ILIKE/RLIKE、完整 collation/
 函数/类型及运行认证继续留 LP-BOUND-07/10，不据此关闭整个 regex 家族。
 
 #### LP 描述的单一当前布局（源码已修正，未运行）

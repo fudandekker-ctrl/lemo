@@ -465,6 +465,8 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
 static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression &value) {
     using Id = binding_detail::ScalarId;
     if (value->kind != ExpressionKind::Scalar) return {};
+    if (value->name == "substring") return Id::Substring;
+    if (value->name == "concat_ws") return Id::ConcatWs;
     if (value->name == "left") return Id::Left;
     if (value->name == "right") return Id::Right;
     if (value->name == "reverse") return Id::Reverse;
@@ -866,33 +868,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         }
         return result;
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="concat_ws") {
-        require(!value->children.empty(),"Catalyst ingress CONCAT_WS requires a separator");
-        c::Expression::Children children;std::vector<c::AnnotatedType> types;
-        for(const auto &input:value->children) {
-            auto child=scalar(input,visible);
-            const auto type=child->data_type();
-            require(!child->type_annotations() && type.IsComplete() && !type.HasAlias() && !type.HasExtensionInfo() && !type.IsNested(),
-                "Catalyst ingress CONCAT_WS requires plain scalar inputs; array values require their own adapter");
-            if(children.empty() || type.id()==d::LogicalTypeId::VARCHAR) {
-                require(type.EqualsIncludingCollation(d::LogicalType::VARCHAR),
-                    "Catalyst ingress CONCAT_WS requires plain VARCHAR separator/text inputs");
-            } else {
-                // DuckDB BindConcatWSFunction explicitly casts non-list values to VARCHAR.
-                consume_entries(1);child=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                    c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
-            }
-            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(child);
-        }
-        if (children.size()==1) {
-            // DuckDB skips a NULL value but still evaluates the separator.
-            consume_entries(1);
-            children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value(d::LogicalType::VARCHAR)));
-            types.emplace_back(d::LogicalType::VARCHAR,nullptr);
-        }
-        auto definition=bind_native_concat_ws_function(connection_,std::move(types));
-        return c::NodeFactory<c::ConcatWs>::make(access,std::move(children),std::move(definition));
-    }
     if (value->kind == ExpressionKind::Scalar && value->name == "reverse_codepoints") {
         require(value->children.size() == 1, "Catalyst ingress REVERSE requires one operand");
         auto child = scalar(value->children.front(), visible);
@@ -910,12 +885,19 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             types.emplace_back(child->data_type(), child->type_annotations());
             children.push_back(std::move(child));
         }
-        // PAD has three logical children even when the SQL call omits its fill string.
-        if ((*id == Id::Lpad || *id == Id::Rpad) && children.size() == 2) {
+        // These defaults are visible logical children and count towards
+        // the plan budget. DuckDB skips a NULL value, not the separator.
+        const auto append_literal = [&](d::Value literal) {
             consume_entries(1);
-            children.push_back(c::NodeFactory<c::Literal>::make(access, d::Value(" ")));
-            types.emplace_back(d::LogicalType::VARCHAR, nullptr);
-        }
+            types.emplace_back(literal.type(), nullptr);
+            children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(literal)));
+        };
+        if ((*id == Id::Lpad || *id == Id::Rpad) && children.size() == 2)
+            append_literal(d::Value(" "));
+        if (*id == Id::Substring && children.size() == 2)
+            append_literal(d::Value::BIGINT(std::numeric_limits<uint32_t>::max()));
+        if (*id == Id::ConcatWs && children.size() == 1)
+            append_literal(d::Value(d::LogicalType::VARCHAR));
         const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
             [&](size_t slot, const d::LogicalType &target) {
                 return can_implicitly_cast_native_operand(connection_, children[slot], target);
@@ -944,6 +926,12 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
                 return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
             }
+            case Id::Substring:
+                return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2],
+                    bind_native_substring_function(connection_, std::move(types)));
+            case Id::ConcatWs:
+                return c::NodeFactory<c::ConcatWs>::make(access, std::move(children),
+                    bind_native_concat_ws_function(connection_, std::move(types)));
             case Id::Left:
                 consume_entries(1); // RuntimeReplaceable body
                 return c::NodeFactory<c::Left>::make(access, children[0], children[1],
@@ -985,26 +973,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(result->data_type().EqualsIncludingCollation(signature.native_result()),
             "Catalyst ingress mapped scalar native result changed");
         return adapt(result, signature.exposed_result());
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="substring") {
-        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress SUBSTRING arity");
-        c::Expression::Children children;for(const auto &child:value->children)children.push_back(scalar(child,visible));
-        require(children[0]->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !children[0]->type_annotations(),
-            "Catalyst ingress SUBSTRING requires plain VARCHAR input");
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-        for(size_t i=1;i<children.size();++i) {
-            require(children[i]->data_type().IsIntegral() && !children[i]->type_annotations(),
-                "Catalyst ingress SUBSTRING requires integral counts");
-            if(!children[i]->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
-                consume_entries(1);children[i]=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,children[i],d::LogicalType::BIGINT));
-            }
-        }
-        if(children.size()==2) {
-            // Fixed DuckDB SubstringFunction uses UINT32_MAX for omitted length.
-            consume_entries(1);children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(std::numeric_limits<uint32_t>::max())));
-        }
-        std::vector<c::AnnotatedType> types;for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
-        return c::NodeFactory<c::Substring>::make(access,children[0],children[1],children[2],bind_native_substring_function(connection_,std::move(types)));
     }
     if(value->kind==ExpressionKind::Coalesce) {
         require(!value->children.empty(),"Catalyst ingress COALESCE requires at least one operand");

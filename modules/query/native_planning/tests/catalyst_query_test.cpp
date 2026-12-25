@@ -9455,6 +9455,104 @@ void register_scalar_contract_cases() {
             "no compatible physical UDF");
         rejects([&] { (void)candidates.select("probe", {integer}, mode); }, "no compatible physical UDF");
     });
+    register_ingress("scalar_variadic_signature", [](IngressFixture &) {
+        using namespace lemo::binding_detail;
+        using P = ScalarParameter;
+        constexpr ScalarSignature values{{P::PlainText, P::ScalarTextValues}, ScalarResult::PlainText};
+        constexpr ScalarSignature invalid{{P::PlainText, P::ScalarTextValues, P::PlainText}, ScalarResult::PlainText};
+        static_assert(values.valid() && !invalid.valid());
+        static_assert(!values.accepts_arity(1) && values.accepts_arity(2) && values.accepts_arity(64));
+        struct Choice { ScalarSignature signature; };
+        static constexpr Choice overlapping[] = {{values}, {{{P::PlainText, P::PlainText}, ScalarResult::PlainText}}};
+        static_assert(!ScalarOverloads<Choice>{overlapping}.distinct_targets());
+        const c::AnnotatedType text{d::LogicalType::VARCHAR}, number{d::LogicalType::BIGINT};
+        std::vector<c::AnnotatedType> inputs(64, text);
+        EXPECT_EQ(values.cost(inputs, ScalarMatch::Exact), 0u);
+        inputs.pop_back();
+        inputs.push_back(number);
+        EXPECT_EQ(values.cost(inputs, ScalarMatch::AllowDeclaredCasts), 1u);
+        EXPECT_FALSE(values.cost(inputs, ScalarMatch::Exact));
+        inputs.pop_back();
+        inputs.emplace_back(d::LogicalType::LIST(d::LogicalType::VARCHAR));
+        EXPECT_FALSE(values.cost(inputs, ScalarMatch::AllowDeclaredCasts));
+        EXPECT_FALSE(values.cost({number, text}, ScalarMatch::AllowDeclaredCasts));
+    });
+    register_ingress("scalar_variadic_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto start = cast_expression(integer_expression(2), {LogicalTypeId::Integer});
+            const auto substring = cases::call("substring", {cases::text("abc"), start}, text);
+            const auto joined = cases::call("concat_ws", {cases::text("|"), substring,
+                null_expression(text), integer_expression(42), cases::text(""), cases::text("tail")}, text);
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                auto query = scalar_constant_query(joined);
+                query.dialect = dialect;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                auto project = planning_cast<const c::Project>(plan);
+                auto root = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                auto concat = planning_cast<const c::ConcatWs>(root);
+                ASSERT_TRUE(concat && concat->foldable() && !concat->null_intolerant() && !concat->nullable());
+                ASSERT_EQ(concat->children().size(), 6u);
+                auto slice = planning_cast<const c::Substring>(concat->children()[1]);
+                ASSERT_TRUE(slice && slice->null_intolerant() && slice->function()->throwable());
+                EXPECT_EQ(slice->second()->data_type(), d::LogicalType::BIGINT);
+                auto length = planning_cast<const c::Literal>(slice->third());
+                ASSERT_TRUE(length);
+                EXPECT_EQ(length->value(), d::Value::BIGINT(std::numeric_limits<uint32_t>::max()));
+                EXPECT_TRUE(planning_cast<const c::Cast>(concat->children()[3]));
+                auto original = restore_native_scalar_function(origin, *concat->function());
+                auto restored = restore_native_scalar_function(recovered, *concat->function());
+                const auto &a = original->Cast<d::BoundFunctionExpression>();
+                const auto &b = restored->Cast<d::BoundFunctionExpression>();
+                ASSERT_TRUE(a.BindInfo() && b.BindInfo() && a.BindInfo()->Equals(*b.BindInfo()));
+                ASSERT_EQ(b.GetChildren().size(), 6u);
+                for (const auto &child : b.GetChildren()) EXPECT_EQ(child->GetReturnType(), d::LogicalType::VARCHAR);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                EXPECT_EQ(compiler.evaluate_constant(root), d::Value("bc|42||tail"));
+                rejects([&] { (void)bind_native_concat_ws_function(recovered,
+                    {{d::LogicalType::VARCHAR}, {d::LogicalType::VARCHAR}, {d::LogicalType::VARCHAR}, {d::LogicalType::BIGINT}});
+                }, "plain VARCHAR");
+            }
+        });
+    });
+    register_ingress("scalar_pattern_behavior", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection origin(fixture.database), recovered(fixture.database);
+            freeze_native_binding_environment(origin);
+            adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto like = [&](Expression subject, Expression escape) {
+                auto query = scalar_constant_query(cases::call("like",
+                    {subject, cases::text("a!_b"), escape}, {LogicalTypeId::Boolean}));
+                return admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+            };
+            const auto output = [](const c::LogicalPlan::Ptr &plan) {
+                auto project = planning_cast<const c::Project>(plan);
+                return planning_cast<const c::Alias>(project->project_list()[0])->child();
+            };
+            auto escape = cases::call("substring", {cases::text("x!"), integer_expression(2)}, text);
+            auto fixed = planning_cast<const c::Like>(output(like(cases::text("a_b"), cases::text("!"))));
+            auto dynamic = planning_cast<const c::ApplyFunctionExpression>(output(like(cases::text("a_b"), escape)));
+            ASSERT_TRUE(fixed && dynamic);
+            EXPECT_TRUE(fixed->null_intolerant() && fixed->function()->throwable() && fixed->foldable());
+            EXPECT_TRUE(dynamic->null_intolerant() && dynamic->function()->throwable() && dynamic->foldable());
+            auto restored = restore_native_scalar_function(recovered, *dynamic->function());
+            EXPECT_EQ(restored->GetReturnType(), d::LogicalType::BOOLEAN);
+            CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+            EXPECT_EQ(compiler.evaluate_constant(fixed), d::Value::BOOLEAN(true));
+            EXPECT_EQ(compiler.evaluate_constant(dynamic), d::Value::BOOLEAN(true));
+            auto invalid = output(like(cases::text("a_b"), cases::text("**")));
+            rejects([&] { (void)compiler.evaluate_constant(invalid); }, "escape");
+            auto nullable = like(null_expression(text), cases::text(""));
+            auto rule = planning_node<c::NullPropagation>();
+            EXPECT_TRUE(planning_cast<const c::ApplyFunctionExpression>(output(rule->apply(nullable))));
+        });
+    });
     register_ingress("scalar_native_length_selection", [](IngressFixture &) {
         using namespace lemo::binding_detail;
         using P = ScalarParameter;

@@ -68,6 +68,9 @@ public:
     Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
     bool binding_matches_input() const;
     execution::PlanningBorrow<const Like> with_native_definition(Definition) const;
+    bool null_intolerant() const override {
+        return !function() || (binding_matches_input() && function()->propagates_null_arguments());
+    }
     bool nullable() const override;
     bool deterministic() const override;
     bool foldable() const override;

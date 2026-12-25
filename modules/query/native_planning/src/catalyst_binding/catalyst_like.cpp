@@ -1,4 +1,5 @@
-#include "udf_context.hpp"
+#include "scalar_arguments.hpp"
+#include "scalar_behavior.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -11,7 +12,6 @@
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/function/lambda_functions.hpp>
-#include <duckdb/function/scalar/string_functions.hpp>
 #include <duckdb/function/scalar/list_functions.hpp>
 #include <core_functions/scalar/list_functions.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -90,8 +90,6 @@ Native builtin(d::Connection &connection, const char *name, Arguments arguments)
             if (entry.functions.Size() != 1)
                 throw std::invalid_argument("Like native builtin overload family changed");
             if (function_name == "list_transform") check_function(d::ListTransformFun::GetFunction(), 0);
-            else if (function_name == "like_escape") check_function(d::LikeEscapeFun::GetFunction(), 0);
-            else if (function_name == "not_like_escape") check_function(d::NotLikeEscapeFun::GetFunction(), 0);
             else throw std::logic_error("Unknown Like native primitive");
         }
         d::FunctionBinder binder(*connection.context);
@@ -101,40 +99,13 @@ Native builtin(d::Connection &connection, const char *name, Arguments arguments)
     });
     return result;
 }
-enum class PatternOp { Like, NotLike };
-struct PatternProvider {
-    const char *name;
-    decltype(&d::LikeEscapeFun::GetFunction) prototype;
-    constexpr bool valid_for(PatternOp) const { return name && *name && prototype; }
-};
-constexpr udf::LogicalUdf<PatternOp> pattern_ops[] = {
-    {PatternOp::Like, "LIKE", 3, 3},
-    {PatternOp::NotLike, "NOT LIKE", 3, 3},
-};
-constexpr udf::PhysicalUdf<PatternOp, PatternProvider> pattern_providers[] = {
-    {PatternOp::Like, {"like_escape", d::LikeEscapeFun::GetFunction}},
-    {PatternOp::NotLike, {"not_like_escape", d::NotLikeEscapeFun::GetFunction}},
-};
-static_assert(udf::complete(pattern_ops, pattern_providers));
 Native like_call(d::Connection &connection, Native input, Native pattern, char16_t escape, bool negated = false) {
     if (escape > 0x7f) throw std::invalid_argument("Like native escape qualification currently requires ASCII");
     Arguments arguments;
     arguments.push_back(std::move(input));
     arguments.push_back(std::move(pattern));
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(std::string(1, static_cast<char>(escape)))));
-    // Pin this kernel before executing a catalog bind callback. Its native
-    // value/error semantics are intentionally DuckDB's, not Java regex eval.
-    const auto &op = udf::lookup(pattern_ops, negated ? PatternOp::NotLike : PatternOp::Like);
-    const auto &provider = udf::select(op, arguments.size(), {binding_detail::udf_dialect(connection)}, pattern_providers);
-    const auto expected = provider.prototype();
-    auto result = builtin(connection, provider.name, std::move(arguments));
-    const auto *function = dynamic_cast<const d::BoundFunctionExpression *>(result.get());
-    if (!function || function->GetChildren().size() != 3 ||
-        !result->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN) ||
-        !(function->Function().GetCallbacks() == expected.GetCallbacks()) ||
-        !(function->Function().GetProperties() == expected.GetProperties()))
-        throw std::invalid_argument("Like native kernel differs from fixed builtin");
-    return result;
+    return binding_detail::bind_pattern_kernel(connection, std::move(arguments), negated);
 }
 Native single_template(d::Connection &connection, const Types &types, char16_t escape) {
     require_plain(connection, types);
@@ -210,9 +181,12 @@ public:
     const std::string &debug_name() const override { return stored_name(); }
     bool result_nullable() const override { return false; }
     bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
-    // Fixed like_escape can throw for malformed dynamic patterns even when
-    // the builtin's metadata does not mark that path fallible.
-    bool throwable() const override { return true; }
+    bool propagates_null_arguments() const override { return binding_detail::pattern_behavior.propagates_nulls(); }
+    bool allows_constant_folding() const override { return binding_detail::pattern_behavior.allows_folding(); }
+    bool throwable() const override {
+        return stored_snapshot().properties.can_throw ||
+            binding_detail::pattern_behavior.guard == binding_detail::ScalarErrorGuard::MayThrow;
+    }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const LikeDefinition *>(&other);
         return definition && stored_escape() == definition->stored_escape() && stored_arguments() == definition->stored_arguments() &&

@@ -179,9 +179,14 @@ public:
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override { return first()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return first()->type_annotations(); }
-    bool null_intolerant() const override { return true; }
+    bool null_intolerant() const override {
+        return binding_matches_input() && function()->propagates_null_arguments();
+    }
     bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
-    bool foldable() const override { return deterministic() && TernaryExpression::foldable(); }
+    bool foldable() const override {
+        return deterministic() && function()->allows_constant_folding() &&
+            TernaryExpression::foldable();
+    }
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "Substring"; }
     std::string pretty_name() const override { return "substring"; }
@@ -621,8 +626,14 @@ public:
     duckdb::LogicalType data_type() const override { return children()[0]->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return children()[0]->type_annotations(); }
     bool nullable() const override { return children()[0]->nullable(); }
+    bool null_intolerant() const override {
+        return binding_matches_input() && function()->propagates_null_arguments();
+    }
     bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
-    bool foldable() const override { return deterministic() && std::all_of(children().begin(),children().end(),[](const auto &child){return child->foldable();}); }
+    bool foldable() const override {
+        return deterministic() && function()->allows_constant_folding() &&
+            std::all_of(children().begin(), children().end(), [](const auto &child) { return child->foldable(); });
+    }
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "ConcatWs"; }
     std::string pretty_name() const override { return "concat_ws"; }

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <variant>
 
+namespace duckdb { class Connection; }
 namespace lemo::binding_detail {
 // An empty map forwards all logical arguments. Explicit maps are immutable
 // registry data. Each input is moved exactly once, including nullable inputs.
@@ -15,6 +16,10 @@ struct InputSlot { size_t index; };
 struct FixedText { std::string_view value; };
 using ScalarArgument = std::variant<InputSlot, FixedText>;
 using ScalarInputs = duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>;
+
+// Used by the fixed-escape Like and MultiLike nodes. All pattern
+// primitives select from the same physical registry as expression ESCAPE.
+duckdb::unique_ptr<duckdb::Expression> bind_pattern_kernel(duckdb::Connection &, ScalarInputs, bool negated);
 
 class ScalarArgumentMap {
 public:
@@ -25,6 +30,7 @@ public:
         return ScalarArgumentMap(Positions, std::size(Positions));
     }
 
+    constexpr bool identity() const { return !positions_; }
     constexpr bool valid_for(size_t arity) const {
         if (!positions_) return true;
         size_t inputs = 0;

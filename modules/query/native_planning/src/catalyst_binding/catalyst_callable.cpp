@@ -49,89 +49,6 @@ void qualify_native_scalar_udf(const catalyst::NativeScalarUDF &udf) {
     }
 }
 namespace {
-void qualify_like_template(const duckdb::Expression &expression) {
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::LikeEscapeFun::GetFunction();
-    if(!function || function->GetChildren().size()!=3 || function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) ||
-        !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected.GetProperties()))
-        throw std::invalid_argument("LIKE callable differs from the fixed native builtin");
-    for(size_t i=0;i<3;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("LIKE callable argument slot/type changed");
-    }
-}
-duckdb::unique_ptr<duckdb::Expression> like_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()!=3)throw std::invalid_argument("LIKE callable requires three inputs");
-    for(const auto &argument:arguments)
-        if(argument.annotations || !argument.native_type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("LIKE callable requires plain VARCHAR inputs");
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        if(!duckdb::Settings::Get<duckdb::DefaultCollationSetting>(*connection.context).empty())
-            throw std::invalid_argument("LIKE callable requires an empty default collation");
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("like_escape")));
-        const auto expected=duckdb::LikeEscapeFun::GetFunction();
-        if(!entry.internal || entry.functions.Size()!=1)throw std::invalid_argument("LIKE callable builtin family changed");
-        const auto &actual=entry.functions.GetFunctionByOffset(0);
-        if(!(actual->GetCallbacks()==expected.GetCallbacks()) || !(actual->GetProperties()==expected.GetProperties()) ||
-            !actual->GetSignature().IsSameOverload(expected.GetSignature()))
-            throw std::invalid_argument("LIKE callable requires the fixed native builtin");
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-        for(size_t i=0;i<3;++i)slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(arguments[i].native_type,i));
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(slots),error);if(!expression)error.Throw();
-    });
-    qualify_like_template(*expression);return expression;
-}
-void qualify_substring_template(const duckdb::Expression &expression) {
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::SubstringFun::GetFunctions().GetFunctionByOffset(0);
-    if(!function || function->GetChildren().size()!=3 || function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-        !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
-        throw std::invalid_argument("Substring callable differs from the fixed native builtin");
-    for(size_t i=0;i<3;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        const auto type=i==0?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT;
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
-            throw std::invalid_argument("Substring callable argument slot/type changed");
-    }
-}
-duckdb::unique_ptr<duckdb::Expression> substring_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()!=3)throw std::invalid_argument("Substring callable requires three inputs");
-    for(size_t i=0;i<3;++i)
-        if(arguments[i].annotations || !arguments[i].native_type.EqualsIncludingCollation(
-                i==0?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT))
-            throw std::invalid_argument("Substring callable requires plain VARCHAR/BIGINT/BIGINT inputs");
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        if(!duckdb::Settings::Get<duckdb::DefaultCollationSetting>(*connection.context).empty())
-            throw std::invalid_argument("Substring callable requires an empty default collation");
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("substring")));
-        const auto expected=duckdb::SubstringFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("Substring callable builtin family changed");
-        for(size_t i=0;i<expected.functions.size();++i) {
-            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
-            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
-                !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                throw std::invalid_argument("Substring callable requires the fixed native builtin");
-        }
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-        for(size_t i=0;i<3;++i)slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(arguments[i].native_type,i));
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(slots),error);if(!expression)error.Throw();
-    });
-    qualify_substring_template(*expression);return expression;
-}
 using binding_detail::ScalarArgumentMap;
 using binding_detail::ScalarInputs;
 
@@ -144,14 +61,16 @@ duckdb::ScalarFunctionSet single_function_family() {
     return duckdb::ScalarFunctionSet(Factory());
 }
 
-// Only fixed system overloads without bind data. All conversions are
-// explicit in the logical plan before the template is constructed.
+// Type conversions stay visible in the plan. Only CONCAT_WS has native
+// bind data here. Its variadic slots must all be materialized as VARCHAR.
+enum class ScalarBindData { None, CompareNative };
 struct MappedScalar {
     decltype(&duckdb::TrimFun::GetFunctions) family;
     ScalarSignature signature;
     binding_detail::ScalarBehavior behavior;
     ScalarArgumentMap arguments = {};
     bool require_empty_collation = false;
+    ScalarBindData bind_data = ScalarBindData::None;
 
     duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &connection, const char *name,
             ScalarInputs inputs) const {
@@ -185,28 +104,31 @@ struct MappedScalar {
     void qualify(const duckdb::Expression &expression, size_t arity, bool is_template) const {
         const auto count = arguments.physical_arity(arity);
         const auto expected = family();
-        if (!count || !expression.GetReturnType().EqualsIncludingCollation(signature.native_result()))
+        if (!signature.accepts_arity(arity) || !count || !expression.GetReturnType().EqualsIncludingCollation(signature.native_result()))
             throw std::invalid_argument("mapped scalar result type or arity changed");
         // Actual arguments can trigger DuckDB's strict NULL folding. The
         // placeholder template must always retain its authenticated slots.
         const auto *constant = dynamic_cast<const duckdb::BoundConstantExpression *>(&expression);
         if (!is_template && behavior.propagates_nulls() && constant && constant->GetValue().IsNull()) return;
         const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-        if (!function || function->GetChildren().size() != count || function->BindInfo())
+        if (!function || function->GetChildren().size() != count ||
+                bool(function->BindInfo()) != (bind_data == ScalarBindData::CompareNative))
             throw std::invalid_argument("mapped scalar root changed");
         behavior.qualify(*function);
         if (is_template && !arguments.matches(function->GetChildren(), arity))
             throw std::invalid_argument("mapped scalar input slot or literal changed");
         const auto &actual = function->Function();
         const auto &overload = actual.GetDefinition()->GetSignature();
-        if (overload.GetPositionalParameterCount() != count ||
+        if ((!signature.variadic() && overload.GetPositionalParameterCount() != count) ||
                 !overload.GetReturnType().EqualsIncludingCollation(signature.native_result()))
             throw std::invalid_argument("mapped scalar overload shape changed");
         for (size_t i = 0; i < count; ++i) {
             const auto source = arguments.source_at(i);
             const auto *slot = std::get_if<binding_detail::InputSlot>(&source);
             const auto type = slot ? signature.input_type(slot->index) : duckdb::LogicalType::VARCHAR;
-            if (!overload.GetParameter(i).GetType().EqualsIncludingCollation(type) ||
+            // CONCAT_WS declares ANY for the value and tail. Check the full
+            // catalog signature below and the actual post-bind slot here.
+            if ((!signature.variadic() && !overload.GetParameter(i).GetType().EqualsIncludingCollation(type)) ||
                     !function->GetChildren()[i]->GetReturnType().EqualsIncludingCollation(type))
                 throw std::invalid_argument("mapped scalar input type changed");
         }
@@ -220,53 +142,6 @@ struct MappedScalar {
     }
 };
 
-void qualify_concat_ws_template(const duckdb::Expression &expression, size_t arity) {
-    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-    const auto expected=duckdb::ConcatWsFun::GetFunction();
-    if(!function || function->GetChildren().size()!=arity || !function->BindInfo() ||
-        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
-        !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
-        !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
-        throw std::invalid_argument("ConcatWs callable differs from the fixed native builtin");
-    for(size_t i=0;i<arity;++i) {
-        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
-        const auto type=duckdb::LogicalType::VARCHAR;
-        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
-            throw std::invalid_argument("ConcatWs callable argument slot/type changed");
-    }
-}
-duckdb::unique_ptr<duckdb::Expression> bind_concat_ws_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("concat_ws")));
-        const auto expected=duckdb::ConcatWsFun::GetFunction();
-        if(!entry.internal || entry.functions.Size()!=1)throw std::invalid_argument("CONCAT_WS callable builtin family changed");
-        const auto &actual=entry.functions.GetFunctionByOffset(0);
-        if(!(actual->GetCallbacks()==expected.GetCallbacks()) || !(actual->GetProperties()==expected.GetProperties()) ||
-                !actual->GetSignature().IsSameOverload(expected.GetSignature()))
-            throw std::invalid_argument("CONCAT_WS callable requires the fixed native builtin");
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
-    });
-    return expression;
-}
-duckdb::unique_ptr<duckdb::Expression> concat_ws_template(duckdb::Connection &connection,
-        const std::vector<catalyst::AnnotatedType> &arguments) {
-    if(arguments.size()<2)throw std::invalid_argument("CONCAT_WS callable requires separator and at least one value");
-    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
-    for(size_t i=0;i<arguments.size();++i) {
-        const auto &type=arguments[i].native_type;
-        if(arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
-                !type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
-            throw std::invalid_argument("CONCAT_WS callable requires plain VARCHAR input");
-        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
-    }
-    auto expression=bind_concat_ws_arguments(connection,std::move(slots));
-    qualify_concat_ws_template(*expression,arguments.size());return expression;
-}
 enum class ExtractOp { DatePart };
 constexpr udf::LogicalUdf<ExtractOp> extract_ops[] = {{ExtractOp::DatePart, "DATE_EXTRACT", 2, 2}};
 constexpr udf::PhysicalUdf<ExtractOp, const char *> extract_providers[] = {{ExtractOp::DatePart, "date_part"}};
@@ -542,6 +417,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::ReverseCodepoints, "REVERSE_CODEPOINTS", 1, 1},
     {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
     {Id::FormatDate, "FORMAT_SPARK_DATE", 1, 1},
+    {Id::NotLike, "NOT LIKE", 3, 3},
 };
 using Param = ScalarParameter;
 constexpr ScalarSignature unary_text{{Param::PlainText}, ScalarResult::PlainText};
@@ -553,6 +429,22 @@ constexpr binding_detail::ScalarBehavior strict_text{
 constexpr binding_detail::ScalarBehavior fallible_text{
     duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
     duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs};
+constexpr ScalarSignature pattern_signature{
+    {Param::PlainText, Param::PlainText, Param::PlainText}, ScalarResult::PlainBoolean};
+constexpr MappedScalar like_overloads[] = {
+    {single_function_family<duckdb::LikeEscapeFun::GetFunction>, pattern_signature, binding_detail::pattern_behavior, {}, true}};
+constexpr MappedScalar not_like_overloads[] = {
+    {single_function_family<duckdb::NotLikeEscapeFun::GetFunction>, pattern_signature, binding_detail::pattern_behavior, {}, true}};
+constexpr MappedScalar substring_overloads[] = {
+    {duckdb::SubstringFun::GetFunctions,
+        {{Param::PlainText, Param::IntegralAsBigInt, Param::IntegralAsBigInt}, ScalarResult::PlainText},
+        fallible_text, {}, true}};
+constexpr MappedScalar concat_ws_overloads[] = {
+    {single_function_family<duckdb::ConcatWsFun::GetFunction>,
+        {{Param::PlainText, Param::ScalarTextValues}, ScalarResult::PlainText},
+        {duckdb::FunctionNullHandling::SPECIAL_HANDLING, duckdb::FunctionStability::CONSISTENT,
+            duckdb::FunctionErrors::CANNOT_ERROR, binding_detail::ScalarFolding::ConstantInputs},
+        {}, false, ScalarBindData::CompareNative}};
 constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text, strict_text}};
 constexpr MappedScalar trim_space[] = {
     {duckdb::TrimFun::GetFunctions, unary_text, strict_text, ScalarArgumentMap::from<space_trim>()}};
@@ -588,8 +480,9 @@ constexpr MappedScalar hex_overloads[] = {
     {duckdb::HexFun::GetFunctions, {{Param::PlainBigInt}, ScalarResult::PlainText}, strict_text},
 };
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
-    {Id::Like, {"like_escape", like_template}},
-    {Id::Substring, {"substring", substring_template}},
+    {Id::Like, {"like_escape", MappedOverloads{like_overloads}}},
+    {Id::NotLike, {"not_like_escape", MappedOverloads{not_like_overloads}}},
+    {Id::Substring, {"substring", MappedOverloads{substring_overloads}}},
     {Id::Round, {"round", round_template, K::RuntimePrecision}},
     {Id::Repeat, {"repeat", MappedOverloads{repeat_overloads}}},
     {Id::Instr, {"strpos", MappedOverloads{instr_overloads}}},
@@ -606,7 +499,7 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Left, {"left", MappedOverloads{left_overloads}}},
     {Id::Right, {"right", MappedOverloads{right_overloads}}},
     {Id::Reverse, {"reverse", MappedOverloads{reverse_overloads}}},
-    {Id::ConcatWs, {"concat_ws", concat_ws_template}},
+    {Id::ConcatWs, {"concat_ws", MappedOverloads{concat_ws_overloads}}},
     {Id::Remainder, {"%", catalyst::BinaryArithmeticKind::Remainder}},
     {Id::Divide, {"/", catalyst::BinaryArithmeticKind::Divide}},
     {Id::IntegralDivide, {"//", catalyst::BinaryArithmeticKind::IntegralDivide}},
@@ -664,6 +557,16 @@ constexpr bool valid_argument_maps() {
         const auto *overloads = std::get_if<MappedOverloads>(&candidate.provider.binder);
         if (!overloads) continue;
         const auto &logical = udf::lookup(logical_udfs, candidate.logical);
+        // Only the native CONCAT_WS binder authenticates a variable number
+        // of scalar slots. No fixed map or overlapping overload can hide one.
+        const auto &first = *overloads->begin();
+        if (first.signature.variadic()) {
+            if (candidate.logical != Id::ConcatWs || logical.min_args != first.signature.arity() ||
+                    logical.max_args != SIZE_MAX || candidate.when.domain != Domain::Standard ||
+                    !first.arguments.identity() || first.behavior.propagates_nulls() ||
+                    first.bind_data != ScalarBindData::CompareNative) return false;
+            continue;
+        }
         if (!logical.min_args || logical.max_args > ScalarSignature::max_arity) return false;
         for (const auto &entry : *overloads) {
             const auto arity = entry.signature.arity();
@@ -701,6 +604,9 @@ struct BoundScalar {
 
     bool propagates_nulls() const { return mapped && mapped->behavior.propagates_nulls(); }
     bool allows_folding() const { return !mapped || mapped->behavior.allows_folding(); }
+    bool guard_errors() const {
+        return mapped && mapped->behavior.guard == binding_detail::ScalarErrorGuard::MayThrow;
+    }
 };
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
@@ -753,20 +659,20 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
 class NativeExpressionFunction final : public catalyst::NativeStringSliceDefinition {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string,
         catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>,
-        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarId, NativeScalarKernel, bool, bool>;
+        catalyst::QualifiedNative<NativeExpressionSnapshot>, ScalarId, NativeScalarKernel, bool, bool, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
     static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name,
             std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot,
             ScalarId implementation = ScalarId::Snapshot,
             NativeScalarKernel kernel = NativeScalarKernel::Template,
-            bool propagates_nulls = false, bool allows_folding = true) {
+            bool propagates_nulls = false, bool allows_folding = true, bool guard_errors = false) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
         return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot),
-            implementation, kernel, propagates_nulls, allows_folding))};
+            implementation, kernel, propagates_nulls, allows_folding, guard_errors))};
     }
 public:
     NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeStringSliceDefinition(access), fields_(std::move(args.fields)) {}
@@ -774,8 +680,8 @@ public:
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
     const std::string &debug_name() const override { return fields_.get<1>(); }
-    // Determinism and errors already live in the authenticated snapshot.
-    // Keep only the two additional permissions, never a provider pointer.
+    // Keep only optimizer decisions beyond the native snapshot. Never
+    // retain a provider pointer or weaken a native error declaration.
     bool propagates_null_arguments() const override { return fields_.get<7>(); }
     bool allows_constant_folding() const override { return fields_.get<8>(); }
     NativeScalarKernel kernel() const { return fields_.get<6>(); }
@@ -786,11 +692,12 @@ public:
         return std::nullopt;
     }
     bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
-    bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
+    bool guard_errors() const { return fields_.get<9>(); }
+    bool throwable() const override { return guard_errors() || snapshot().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
         return native && kernel() == native->kernel() && implementation() == native->implementation() &&
-            propagates_null_arguments() == native->propagates_null_arguments() &&
+            guard_errors() == native->guard_errors() && propagates_null_arguments() == native->propagates_null_arguments() &&
             allows_constant_folding() == native->allows_constant_folding() && fields_.get<0>() == native->fields_.get<0>() &&
             debug_name() == native->debug_name() && fields_.get<2>().get() == native->fields_.get<2>().get() &&
             result_type() == native->result_type() && binding_detail::same_snapshot(snapshot(), native->snapshot());
@@ -810,13 +717,20 @@ BoundScalar reselect_scalar(duckdb::Connection &connection, const NativeExpressi
     auto selected = resolve_scalar(connection, function.implementation(), types);
     if (selected.kernel != function.kernel() || selected.name != function.debug_name() ||
             selected.propagates_nulls() != function.propagates_null_arguments() ||
-            selected.allows_folding() != function.allows_constant_folding() ||
+            selected.allows_folding() != function.allows_constant_folding() || selected.guard_errors() != function.guard_errors() ||
             !binding_detail::same_snapshot(snapshot_native_expression(connection, *selected.expression), function.snapshot()))
         throw std::invalid_argument(std::string(logical_udf(function.implementation()).name) +
             " callable binding environment changed");
     if (selected.mapped) {
-        selected.expression = restore_native_expression(connection, function.snapshot());
-        selected.mapped->qualify(*selected.expression, types.size(), true);
+        auto restored = restore_native_expression(connection, function.snapshot());
+        selected.mapped->qualify(*restored, types.size(), true);
+        if (selected.mapped->bind_data == ScalarBindData::CompareNative) {
+            const auto &current = selected.expression->Cast<duckdb::BoundFunctionExpression>();
+            const auto &saved = restored->Cast<duckdb::BoundFunctionExpression>();
+            if (!current.BindInfo()->Equals(*saved.BindInfo()))
+                throw std::invalid_argument("mapped scalar native bind data changed");
+        }
+        selected.expression = std::move(restored);
     }
     return selected;
 }
@@ -849,7 +763,7 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_intrinsic(du
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionFunction>::make(access, std::move(selected.name),
         std::move(arguments), std::move(snapshot), implementation, selected.kernel,
-        selected.propagates_nulls(), selected.allows_folding());
+        selected.propagates_nulls(), selected.allows_folding(), selected.guard_errors());
 }
 class TruncDefinition final : public catalyst::NativeScalarFunction {
     using Fields=catalyst::PlanningFields<catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>,cppgc::Member<const catalyst::Expression>,catalyst::QualifiedNative<duckdb::Value>>;
@@ -966,6 +880,24 @@ private:
     const Fields fields_;
 };
 }
+duckdb::unique_ptr<duckdb::Expression> binding_detail::bind_pattern_kernel(
+        duckdb::Connection &connection, ScalarInputs arguments, bool negated) {
+    const auto id = negated ? ScalarId::NotLike : ScalarId::Like;
+    const auto &logical = logical_udf(id);
+    const auto &provider = select_scalar_provider(connection, logical, arguments.size(), Domain::Standard);
+    std::vector<catalyst::AnnotatedType> types;
+    for (const auto &argument : arguments) {
+        if (!argument) throw std::invalid_argument("missing pattern argument");
+        types.emplace_back(argument->GetReturnType());
+    }
+    const auto &mapped = std::get<MappedOverloads>(provider.binder).select(logical.name, types, ScalarMatch::Exact);
+    auto result = mapped.bind(connection, provider.name, std::move(arguments));
+    mapped.qualify(*result, types.size(), false);
+    if (!dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get()))
+        throw std::invalid_argument("Like native kernel differs from fixed builtin");
+    return result;
+}
+
 const binding_detail::ScalarSignature &binding_detail::mapped_scalar_signature(
         duckdb::Connection &connection, ScalarId id, const std::vector<catalyst::AnnotatedType> &inputs,
         const ScalarCastProbe &probe) {
@@ -1464,21 +1396,13 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::IntegralDivide:
             binding_detail::check_numeric_kernel(*current, *restored, selected.kernel);
             break;
-        case ScalarId::Like: qualify_like_template(*restored); break;
-        case ScalarId::Substring: qualify_substring_template(*restored); break;
         case ScalarId::Round: qualify_round_template(*restored, types); break;
+        case ScalarId::Like: case ScalarId::NotLike: case ScalarId::Substring: case ScalarId::ConcatWs:
         case ScalarId::Left: case ScalarId::Right: case ScalarId::Reverse:
         case ScalarId::Lpad: case ScalarId::Rpad: case ScalarId::Replace:
         case ScalarId::Repeat: case ScalarId::Instr: case ScalarId::Hex:
         case ScalarId::Trim: case ScalarId::Ltrim: case ScalarId::Rtrim:
             throw std::invalid_argument("missing scalar argument mapping");
-        case ScalarId::ConcatWs: {
-            qualify_concat_ws_template(*restored, types.size());
-            const auto &a = static_cast<const duckdb::BoundFunctionExpression &>(*current);
-            const auto &b = static_cast<const duckdb::BoundFunctionExpression &>(*restored);
-            if (!a.BindInfo()->Equals(*b.BindInfo())) throw std::invalid_argument("CONCAT_WS callable bind data changed");
-            break;
-        }
         }
         return restored;
     }

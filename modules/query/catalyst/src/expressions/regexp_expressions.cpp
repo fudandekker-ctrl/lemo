@@ -66,7 +66,9 @@ bool Like::nullable() const {
 bool Like::deterministic() const {
     return StringRegexExpression::deterministic() && (!this->function() || (binding_matches_input() && this->function()->deterministic()));
 }
-bool Like::foldable() const { return deterministic() && left()->foldable() && right()->foldable(); }
+bool Like::foldable() const {
+    return deterministic() && (!function() || function()->allows_constant_folding()) && left()->foldable() && right()->foldable();
+}
 bool Like::throwable() const {
     return !binding_matches_input() || this->function()->throwable() || left()->throwable() || right()->throwable();
 }

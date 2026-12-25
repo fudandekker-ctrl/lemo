@@ -19,7 +19,7 @@ enum class ScalarId {
     Ltrim, Rtrim, Lpad, Rpad, Left, Right, Reverse,
     ConcatWs, Remainder, Divide, IntegralDivide, LambdaIndex, EncodeUtf8, DecodeUtf8,
     Hex, Bin, MakeDate, Unhex, FullMatch, ReverseCodepoints, NormalizeDate,
-    FormatDate,
+    FormatDate, NotLike,
     Count, Mod, Snapshot
 };
 
@@ -27,13 +27,13 @@ enum class ScalarId {
 // permutation or literal insertion. Casts stay visible to Catalyst.
 enum class ScalarParameter {
     Absent, PlainText, PlainBlob, PlainInteger, PlainBigInt, IntegralAsBigInt,
-    ImplicitInteger, ImplicitBigInt
+    ImplicitInteger, ImplicitBigInt, ScalarTextValues
 };
 // A literal and a column of the same type can have different native cast
 // eligibility. The probe is local to selection, never stored in a definition.
 using ScalarCastProbe = std::function<bool(size_t, const duckdb::LogicalType &)>;
 enum class ScalarMatch { AllowDeclaredCasts, Exact };
-enum class ScalarResult { PlainText, BigIntAsInteger };
+enum class ScalarResult { PlainText, PlainBoolean, BigIntAsInteger };
 struct ScalarSignature {
     static constexpr size_t max_arity = 3;
     std::array<ScalarParameter, max_arity> parameters;
@@ -44,15 +44,29 @@ struct ScalarSignature {
         while (count < max_arity && parameters[count] != ScalarParameter::Absent) ++count;
         return count;
     }
+    // CONCAT_WS takes a separator and one or more scalar values. The
+    // final rule repeats without expanding the registry for each arity.
+    constexpr bool variadic() const { return parameters[1] == ScalarParameter::ScalarTextValues; }
+    constexpr bool accepts_arity(size_t count) const {
+        return variadic() ? count >= arity() : count == arity();
+    }
+    constexpr ScalarParameter parameter(size_t slot) const {
+        return variadic() && slot >= 1 ? ScalarParameter::ScalarTextValues : parameters.at(slot);
+    }
     constexpr bool valid() const {
         const auto count = arity();
+        if (variadic()) return count == 2 && parameters[0] == ScalarParameter::PlainText &&
+            result == ScalarResult::PlainText;
+        for (const auto rule : parameters)
+            if (rule == ScalarParameter::ScalarTextValues) return false;
         for (size_t i = count; i < max_arity; ++i)
             if (parameters[i] != ScalarParameter::Absent) return false;
         return count > 0;
     }
     constexpr duckdb::LogicalTypeId input_id(size_t slot) const {
         using Type = duckdb::LogicalTypeId;
-        switch (parameters.at(slot)) {
+        switch (parameter(slot)) {
+        case ScalarParameter::ScalarTextValues:
         case ScalarParameter::PlainText: return Type::VARCHAR;
         case ScalarParameter::PlainBlob: return Type::BLOB;
         case ScalarParameter::PlainInteger:
@@ -75,25 +89,31 @@ struct ScalarSignature {
     }
 
     constexpr bool requires_probe(size_t slot) const {
-        return parameters.at(slot) == ScalarParameter::ImplicitInteger ||
-            parameters.at(slot) == ScalarParameter::ImplicitBigInt;
+        return parameter(slot) == ScalarParameter::ImplicitInteger ||
+            parameter(slot) == ScalarParameter::ImplicitBigInt;
     }
 
     // Only ingress can insert an approved Cast. Each such conversion has
     // unit cost. Native implicit rules must qualify the actual expression.
     std::optional<size_t> cost(const std::vector<catalyst::AnnotatedType> &inputs, ScalarMatch mode,
             const ScalarCastProbe &probe = {}) const {
-        if (inputs.size() != arity()) return {};
+        if (!accepts_arity(inputs.size())) return {};
         size_t casts = 0;
-        for (size_t i = 0; i < arity(); ++i) {
+        for (size_t i = 0; i < inputs.size(); ++i) {
             const auto &type = inputs[i].native_type;
             if (inputs[i].annotations || type.HasAlias() || type.HasExtensionInfo()) return {};
             const auto target = input_type(i);
             const bool exact = type.EqualsIncludingCollation(target);
-            if (mode == ScalarMatch::AllowDeclaredCasts && requires_probe(i)) {
+            if (mode == ScalarMatch::Exact) {
+                if (!exact) return {};
+            } else if (requires_probe(i)) {
                 if (!probe || !probe(i, target)) return {};
-            } else if (!exact && (mode == ScalarMatch::Exact ||
-                    parameters[i] != ScalarParameter::IntegralAsBigInt || !type.IsIntegral())) return {};
+            } else if (parameter(i) == ScalarParameter::ScalarTextValues) {
+                // The native value binder explicitly casts non-list scalars.
+                // A collated string must not lose its annotation via a Cast.
+                if (!type.IsComplete() || type.IsNested() || (!exact && type.id() == duckdb::LogicalTypeId::VARCHAR))
+                    return {};
+            } else if (!exact && (parameter(i) != ScalarParameter::IntegralAsBigInt || !type.IsIntegral())) return {};
             if (!exact) ++casts;
         }
         return casts;
@@ -104,7 +124,9 @@ struct ScalarSignature {
         for (size_t i = 0; i < arity(); ++i) {
             if (i) text += ", ";
             if (parameters[i] == ScalarParameter::IntegralAsBigInt && mode == ScalarMatch::AllowDeclaredCasts)
-                text += "integral count as BIGINT";
+                text += "integral counts as BIGINT";
+            else if (parameters[i] == ScalarParameter::ScalarTextValues)
+                text += mode == ScalarMatch::Exact ? "plain VARCHAR..." : "scalar values as VARCHAR...";
             else if (mode == ScalarMatch::AllowDeclaredCasts && requires_probe(i))
                 text += "native implicit " + input_type(i).ToString() + " binding";
             else
@@ -113,6 +135,7 @@ struct ScalarSignature {
         return text + ")";
     }
     duckdb::LogicalType native_result() const {
+        if (result == ScalarResult::PlainBoolean) return duckdb::LogicalType::BOOLEAN;
         return result == ScalarResult::BigIntAsInteger ? duckdb::LogicalType::BIGINT : duckdb::LogicalType::VARCHAR;
     }
     duckdb::LogicalType exposed_result() const {
@@ -137,7 +160,7 @@ public:
     constexpr bool distinct_targets() const {
         for (size_t i = 0; i < count_; ++i) {
             const auto &signature = entries_[i].signature;
-            if (!signature.valid()) return false;
+            if (!signature.valid() || (signature.variadic() && count_ != 1)) return false;
             for (size_t j = 0; j < i; ++j)
                 if (signature.same_targets(entries_[j].signature)) return false;
         }
