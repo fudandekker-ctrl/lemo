@@ -113,6 +113,13 @@ void metadata_namespace(std::ostream &, const MetadataNamespace &);
 MetadataNamespace metadata_namespace(std::istream &);
 void metadata_table_info(std::ostream &, const MetadataTableInfo &);
 MetadataTableInfo metadata_table_info(std::istream &);
+// Optional planning metrics for exactly the returned file occurrences.
+struct MetadataColumnSummary {
+    uint32_t field_id;
+    std::optional<uint64_t> null_count = {};
+    std::optional<int64_t> minimum = {}, maximum = {};
+};
+inline constexpr size_t max_manifest_columns = 64;
 struct MetadataRead {
     MetadataTable table;
     std::string transaction_id, table_id, metadata;
@@ -129,6 +136,7 @@ struct MetadataRead {
     std::vector<uint64_t> file_bytes = {};
     // Acquisition-time hint for planning only. False includes unknown.
     bool whole_table_ndv_absent = false;
+    std::vector<MetadataColumnSummary> manifest_columns = {};
 };
 namespace metadata {
 // Per attempt, at most one full column. The caller supplies observed demand.

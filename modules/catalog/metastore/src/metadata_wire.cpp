@@ -1,7 +1,9 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "metadata_wire.hpp"
 #include "lemo/catalog/managed_types.hpp"
+#include "lemo/common/statistics.hpp"
 #include <algorithm>
+#include <set>
 namespace lemo::protobuf {
 template <typename Type>
 static wire::ColumnField table_field_to_wire(const TypedField<Type> &field) {
@@ -182,7 +184,7 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
     for (const auto &field : value.storage_schema) *result.add_storage_schema() = table_field_to_wire(field);
     return result;
 }
-wire::MetadataRead begin_read_reply(const MetadataRead &value) {
+wire::MetadataRead begin_read_reply(const MetadataRead &value, size_t *column_bytes) {
     auto result = to_wire(value);
     if (value.whole_table_ndv_absent) {
         // Leave transport framing headroom untouched. An optional hint must
@@ -190,7 +192,52 @@ wire::MetadataRead begin_read_reply(const MetadataRead &value) {
         result.set_whole_table_ndv_absent(true);
         if (result.ByteSizeLong() > 8 * 1024 * 1024) result.clear_whole_table_ndv_absent();
     }
+    if (column_bytes) *column_bytes = 0;
+    if (value.selected_file_rows && !value.files.empty() && !value.manifest_columns.empty() &&
+            value.manifest_columns.size() <= max_manifest_columns) {
+        const auto before = column_bytes ? result.ByteSizeLong() : 0;
+        for (const auto &column : value.manifest_columns) {
+            auto *item = result.add_manifest_columns();
+            item->set_field_id(column.field_id);
+            if (column.null_count) item->set_null_count(*column.null_count);
+            if (column.minimum && column.maximum) {
+                item->set_minimum(*column.minimum);
+                item->set_maximum(*column.maximum);
+            }
+        }
+        const auto after = result.ByteSizeLong();
+        if (after > 8 * 1024 * 1024) result.clear_manifest_columns();
+        else if (column_bytes) *column_bytes = after - before;
+    }
     return result;
+}
+MetadataRead read_acquisition(const wire::MetadataRead &value) {
+    auto read = from_wire(value);
+    read.whole_table_ndv_absent = value.whole_table_ndv_absent();
+    if (!read.selected_file_rows || !*read.selected_file_rows || read.files.empty() ||
+            !read.pinned_iceberg_uuid.empty() || read.schema.size() > max_manifest_columns ||
+            size_t(value.manifest_columns_size()) > read.schema.size()) return read;
+    std::set<uint32_t> seen;
+    for (const auto &item : value.manifest_columns()) {
+        const auto field = std::find_if(read.schema.begin(), read.schema.end(),
+            [&](const auto &f) { return f.id == item.field_id(); });
+        if (!item.field_id() || field == read.schema.end() || !seen.insert(item.field_id()).second) {
+            read.manifest_columns.clear();
+            return read;
+        }
+        MetadataColumnSummary column{field->id};
+        if (item.has_null_count()) {
+            if (item.null_count() > *read.selected_file_rows || (!field->nullable && item.null_count())) continue;
+            column.null_count = item.null_count();
+        }
+        if (item.has_minimum() && item.has_maximum() && column.null_count != read.selected_file_rows &&
+                statistics_valid_range(field->type, item.minimum(), item.maximum())) {
+            column.minimum = item.minimum();
+            column.maximum = item.maximum();
+        }
+        if (column.null_count || column.minimum) read.manifest_columns.push_back(column);
+    }
+    return read;
 }
 MetadataRead from_wire(const wire::MetadataRead &value) {
     MetadataRead result;

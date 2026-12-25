@@ -88,6 +88,58 @@ TEST(IcebergFileRows, InvalidOrOverflowingCountsStayUnknown) {
     algorithm::add_file_rows(total, 0);
     EXPECT_FALSE(total);
 }
+TEST(ManifestColumns, FoldFileOccurrencesAndDropIncompleteMetricsIndependently) {
+    const LogicalSchema schema{{7, "key", {LogicalTypeId::BigInt}, true}, {3, "day", {LogicalTypeId::Date}, true}};
+    algorithm::ManifestColumns columns(schema);
+    iceberg::DataFile file;
+    file.record_count = 4;
+    file.value_counts = {{7, 4}, {3, 4}};
+    file.null_value_counts = {{7, 1}, {3, 4}};
+    file.lower_bounds[7] = algorithm::take(iceberg::Literal::Long(-8).Serialize());
+    file.upper_bounds[7] = algorithm::take(iceberg::Literal::Long(5).Serialize());
+    columns.add(file);
+    columns.add(file);
+    file.null_value_counts = {{7, 0}};
+    file.upper_bounds[7] = algorithm::take(iceberg::Literal::Long(20).Serialize());
+    file.lower_bounds[3] = algorithm::take(iceberg::Literal::Date(-1).Serialize());
+    file.upper_bounds[3] = algorithm::take(iceberg::Literal::Date(7).Serialize());
+    columns.add(file);
+    const auto summary = columns.finish();
+    ASSERT_EQ(summary.size(), 2u);
+    EXPECT_EQ(summary[0].null_count, 2u);
+    EXPECT_EQ(summary[0].minimum, -8);
+    EXPECT_EQ(summary[0].maximum, 20);
+    EXPECT_FALSE(summary[1].null_count);
+    EXPECT_EQ(summary[1].minimum, -1);
+    EXPECT_EQ(summary[1].maximum, 7);
+    file.lower_bounds[7] = {42};
+    file.value_counts.erase(3);
+    columns.add(file);
+    const auto incomplete = columns.finish();
+    ASSERT_EQ(incomplete.size(), 1u);
+    EXPECT_EQ(incomplete[0].field_id, 7u);
+    EXPECT_EQ(incomplete[0].null_count, 2u);
+    EXPECT_FALSE(incomplete[0].minimum);
+    EXPECT_FALSE(incomplete[0].maximum);
+}
+
+TEST(ManifestColumns, ExceedingEitherBudgetNeverPublishesAPrefix) {
+    LogicalSchema schema(max_manifest_columns + 1, LogicalField{1, "col", {LogicalTypeId::Integer}, true});
+    EXPECT_FALSE(algorithm::ManifestColumns(schema).enabled());
+    schema.resize(1);
+    algorithm::ManifestColumns columns(schema);
+    iceberg::DataFile file;
+    file.record_count = 1;
+    file.value_counts[1] = file.null_value_counts[1] = 1;
+    for (unsigned i = 0; i < 65536; ++i) columns.add(file);
+    const auto full = columns.finish();
+    ASSERT_EQ(full.size(), 1u);
+    EXPECT_EQ(full.front().null_count, 65536u);
+    EXPECT_FALSE(full.front().minimum);
+    columns.add(file);
+    EXPECT_TRUE(columns.finish().empty());
+}
+
 class IcebergFilePlanTest : public ::testing::Test {
 protected:
     std::shared_ptr<test::IcebergMemoryIO> io = std::make_shared<test::IcebergMemoryIO>();
@@ -115,10 +167,30 @@ protected:
     }
 };
 
-TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate) {
+TEST_F(IcebergFilePlanTest, NdvValidationReusesFilesWithoutConsumingOrRemovingColumnSummaries) {
     read.selected_file_rows = 17;
+    read.manifest_columns = {{7, 3, -5, 14}};
     plan();
     auto current = read;
+    current.files.clear();
+    current.selected_file_rows.reset();
+    algorithm::PlanInputs inputs(io);
+    algorithm::take(inputs.ReadFile(current.metadata, {}));
+    ASSERT_TRUE(cache.reuse(inputs, current, filter, algorithm::FilePlanUse::NdvValidation));
+    EXPECT_EQ(current.files, read.files);
+    EXPECT_EQ(current.selected_file_rows, 17u);
+    EXPECT_TRUE(current.manifest_columns.empty());
+    ASSERT_TRUE(reuse(current, filter));
+    ASSERT_EQ(current.manifest_columns.size(), 1u);
+    EXPECT_EQ(current.manifest_columns.front().maximum, 14);
+}
+
+TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate) {
+    read.selected_file_rows = 17;
+    read.manifest_columns = {{7, 3, -5, 14}};
+    plan();
+    auto current = read;
+    current.manifest_columns.clear();
     current.selected_file_rows.reset();
     current.transaction_id = "another-reader";
     current.files.clear();
@@ -137,10 +209,14 @@ TEST_F(IcebergFilePlanTest, ReusesOnlyFilesForTheSameIdentityVersionAndPredicate
     EXPECT_EQ(current.transaction_id, "another-reader");
     EXPECT_EQ(current.files, read.files);
     EXPECT_EQ(current.selected_file_rows, 17u);
+    ASSERT_EQ(current.manifest_columns.size(), 1u);
+    EXPECT_EQ(current.manifest_columns.front().minimum, -5);
+    read.manifest_columns.clear();
     read.selected_file_rows.reset();
     plan();
     ASSERT_TRUE(reuse(current, filter));
     EXPECT_FALSE(current.selected_file_rows);
+    EXPECT_TRUE(current.manifest_columns.empty());
     read.selected_file_rows = 0;
     read.files.clear();
     plan();

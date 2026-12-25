@@ -6,6 +6,8 @@
 
 | 要确认的事实 | 查阅位置 | 关联字段 |
 |---|---|---|
+| 清单列统计增加了多少响应和缓存字节 | Metadata 的 [manifest_columns 和 metadata_phase](metadata-service.md#manifest-column-costs) | `operation_id` |
+| 固定扫描向 Catalyst 提供了哪些统计、为何回退 | Master 查询跟踪的 [source_statistics 和 fixed_scan_statistics](optimizer-statistics.md#fixed-scan-statistics) | `trace_parent`、`source` |
 | 前台读是否命中 NDV 缓存、[单键分组估计](optimizer-statistics.md#ndv-single-group)是多少 | Master 标准错误的 [ndv_lookup、ndv_observation](optimizer-statistics.md#ndv-observation) 和 [ndv_file_observation](optimizer-statistics.md#ndv-files)，后台采集另见 [ndv_decision](optimizer-statistics.md#ndv-maintenance) | 前台用 `master_session`、`request_id`，列用 `table_id`、`revision`、`field_id` |
 | 查询终态及释放记录 | 原 Master 仍在线时先查 `cluster-status`；历史记录见 `logs/query-history.log` 及 `.1`，失败摘要见 `logs/failures/` | `master_session`、`request_id` |
 | 已排队的任务是否取得预留 | Master 的 `logs/scheduling.log`；仍在运行时可结合 `cluster-diagnostics` | `request_id`、实际 Stage/Task/Attempt |

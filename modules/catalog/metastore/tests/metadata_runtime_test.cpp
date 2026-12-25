@@ -1419,6 +1419,14 @@ void partition_overwrite_contract(const fs::path &root) {
             base.table_id, MetadataIntegerEquality{current.schema.front().id, 1});
         check(filtered.files == std::vector<std::string>{replacement} && filtered.selected_file_rows == 1,
               "record count must describe only the files selected by the partition predicate");
+        const auto bounds = [&](const MetadataRead &input, int64_t lo, int64_t hi) {
+            check(input.manifest_columns.size() == 1 && input.manifest_columns.front().field_id == input.schema.front().id &&
+                  input.manifest_columns.front().null_count == 0 && input.manifest_columns.front().minimum == lo &&
+                  input.manifest_columns.front().maximum == hi, "manifest summary differs from pinned files");
+        };
+        bounds(original, 1, 1);
+        bounds(current, 1, 2);
+        bounds(filtered, 1, 1);
         const auto candidate = ndv_candidate(current, 2);
         using metadata::NdvReason;
         const metadata::NdvPolicy policy{true, 2, 2, {current.schema.front().id}, {}};

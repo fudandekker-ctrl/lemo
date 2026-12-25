@@ -18,6 +18,32 @@
 
 namespace lemo {
 namespace {
+// Bind to the enumerated read, not to a reconstructed whole-table snapshot.
+// A warm NDV sample may already own the exact same file bag.
+void attach_manifest_costs(const std::map<std::string, MetadataRead> &reads, const TableCatalog &fixed,
+                           FixedCostCatalog &costs) {
+    for (const auto &[name, read] : reads) {
+        if (read.manifest_columns.empty() || !read.selected_file_rows || read.files.empty()) continue;
+        const auto source = fixed.find(name);
+        if (source == fixed.end() || source->second.statistics || source->second.schema != read.schema) continue;
+        auto [it, inserted] = costs.try_emplace(name);
+        auto &input = it->second;
+        if (inserted) {
+            input.snapshot = {read.table_id, read.revision, read.metadata, read.snapshot};
+            input.rows = *read.selected_file_rows;
+            input.files = read.files;
+        } else if (input.snapshot.table_id != read.table_id || input.snapshot.catalog_revision != read.revision ||
+                   input.snapshot.metadata_uri != read.metadata || input.snapshot.snapshot_id != read.snapshot ||
+                   input.files != read.files || input.rows != *read.selected_file_rows) continue;
+        for (const auto &column : read.manifest_columns) {
+            const auto field = std::find_if(read.schema.begin(), read.schema.end(),
+                [&](const auto &f) { return f.id == column.field_id; });
+            if (field != read.schema.end())
+                input.manifest.push_back({field->id, field->type, column.null_count, column.minimum, column.maximum});
+        }
+    }
+}
+
 // One cache belongs to one compiler with frozen application options. Match
 // full value inputs after authorization and pinning, including the ordered
 // file bag. Path equality must not normalize repeated separators.
@@ -26,6 +52,8 @@ struct ReadKey {
     uint32_t partitions;
     sql::internal::SQLConf::Entries settings;
     TableCatalog tables;
+    // Ordered like TableCatalog. Empty vectors preserve sources without evidence.
+    std::vector<std::vector<FixedColumnCosts::ManifestColumn>> manifest;
     static bool stats(const TableStatistics &a, const TableStatistics &b) {
         return a.rows == b.rows && a.data_bytes == b.data_bytes &&
             a.rows_known == b.rows_known && a.data_bytes_known == b.data_bytes_known &&
@@ -35,7 +63,7 @@ struct ReadKey {
     }
     bool matches(const ReadKey &b) const {
         if (principal != b.principal || partitions != b.partitions || encoded != b.encoded ||
-                settings != b.settings || tables.size() != b.tables.size()) return false;
+                settings != b.settings || tables.size() != b.tables.size() || manifest != b.manifest) return false;
         for (const auto &[name, l] : tables) {
             auto i = b.tables.find(name);
             if (i == b.tables.end()) return false;
@@ -68,7 +96,8 @@ struct ReadKey {
         return true;
     }
     static std::optional<ReadKey> capture(const NativeQuery &plan, const TableCatalog &fixed,
-            const std::string &principal, uint32_t partitions, const sql::internal::SQLConf &conf) {
+            const std::string &principal, uint32_t partitions, const sql::internal::SQLConf &conf,
+            const FixedCostCatalog &costs) {
         if (principal.size() > 1024 || partitions > 64) return {};
         if (!plan.relational || fixed.empty() || fixed.size() > 32 || plan.native_blocks.size() > 32) return {};
         for (const auto &b : plan.native_blocks) {
@@ -93,6 +122,7 @@ struct ReadKey {
                 !budget.charge(fixed.size(), sizeof(TableCatalog::value_type))) return {};
         for (const auto &[name, value] : settings)
             if (!budget.charge(name.size()) || !budget.charge(value.size())) return {};
+        decltype(manifest) summaries;
         for (const auto &[name, source] : fixed) {
             const auto &snapshot = source.snapshot;
             if (!snapshot || snapshot->table_id.empty() || snapshot->metadata_uri.empty() ||
@@ -111,6 +141,15 @@ struct ReadKey {
                 if (!budget.charge(uri.size())) return {};
             for (const auto &[path, statistics] : source.file_statistics)
                 if (!statistics.columns.empty() || !budget.charge(path.size())) return {};
+            if (!costs.empty()) {
+                if (!budget.charge(sizeof(decltype(summaries)::value_type))) return {};
+                summaries.emplace_back();
+                const auto found = costs.find(name);
+                if (found == costs.end()) continue;
+                const auto &cost = found->second;
+                if (!cost.columns.empty() || !matches_cost_input(source, cost) || !budget.array(cost.manifest)) return {};
+                summaries.back() = cost.manifest;
+            }
         }
         std::string encoded;
         try {
@@ -120,7 +159,7 @@ struct ReadKey {
             return {};
         }
         if (encoded.size() > 64 * 1024) return {};
-        return ReadKey{principal, std::move(encoded), partitions, std::move(settings), fixed};
+        return ReadKey{principal, std::move(encoded), partitions, std::move(settings), fixed, std::move(summaries)};
     }
 };
 
@@ -374,6 +413,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         check_cancelled();
                         costs.clear();
                     }
+                    if (native_optimizer.cbo_enabled) attach_manifest_costs(reads, fixed, costs);
                     reads.clear();
                     check_cancelled();
                 }
@@ -428,9 +468,16 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     std::optional<ReadKey> key;
                     std::shared_ptr<const NativeResultRecipe> recipe;
                     const auto conf = preparation.conf;
-                    // An earlier cold-cache recipe has no column estimates in its
-                    // key. Never reuse or publish a recipe for a cost-bearing read.
+                    // Only stable manifest summaries participate in the key.
+                    // A published NDV can change independently of the snapshot.
                     const bool use_costs = !costs.empty() && conf->cbo_enabled();
+                    if (read_plans && !table_write && !master_scan && !delete_equality &&
+                            rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
+                            !fallback_sources && fixed_jobs && scope && selectors.empty()) {
+                        key = ReadKey::capture(plan, fixed, principal, partitions, *conf, costs);
+                        if (key) recipe = read_plans->find(*key);
+                        check_cancelled();
+                    }
                     if (use_costs) {
                         preparation.configure = [configure = std::move(preparation.configure),
                                 costs = std::move(costs)](execution::PlanningOwnerAccess &access) mutable {
@@ -438,13 +485,6 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             configuration.fixed_costs = std::move(costs);
                             return configuration;
                         };
-                    }
-                    if (read_plans && !use_costs && !table_write && !master_scan && !delete_equality &&
-                            rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
-                            !fallback_sources && fixed_jobs && scope && selectors.empty()) {
-                        key = ReadKey::capture(plan, fixed, principal, partitions, *conf);
-                        if (key) recipe = read_plans->find(*key);
-                        check_cancelled();
                     }
                     // These single-source diagnostics must not enter the reusable read key.
                     if (!file_groups.empty() && fixed.size() == 1)

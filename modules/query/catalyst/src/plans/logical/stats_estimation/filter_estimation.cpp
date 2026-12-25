@@ -158,8 +158,13 @@ private:
         const double fraction = rows == 0 ? 0.0 : *column->null_count > rows ? 1.0 : EstimationUtils::decimal_ratio_to_double(*column->null_count, rows);
         if (update) {
             auto next = *column;
-            if (is_null) { next.distinct_count = 0; next.min.reset(); next.max.reset(); }
-            else next.null_count = 0;
+            if (is_null) {
+                // String intervals always overlap. Turning two unknown NDVs
+                // into zeros would give the join estimator a zero divisor.
+                if (next.distinct_count || !string_type(attribute->data_type())) next.distinct_count = 0;
+                next.min.reset();
+                next.max.reset();
+            } else next.null_count = 0;
             columns_.update(attribute, std::move(next));
         }
         return is_null ? fraction : 1.0 - fraction;
@@ -167,6 +172,12 @@ private:
     Probability equal(const AttributePtr &attribute, const Literal &literal, bool update) {
         if (!columns_.contains(*attribute)) return {};
         const auto column = columns_.at(*attribute);
+        // Iceberg may report just a NULL count. Absent endpoints alone
+        // cannot establish that the non-null domain is empty.
+        if (column.null_count && !column.distinct_count && !column.min && !column.max) {
+            if (!literal.value().IsNull() && *column.null_count == *child_.row_count) return 0.0;
+            return {};
+        }
         const auto interval = ValueInterval::for_estimation(column, attribute->data_type());
         if (!interval->contains(literal)) return 0.0;
         if (update) {

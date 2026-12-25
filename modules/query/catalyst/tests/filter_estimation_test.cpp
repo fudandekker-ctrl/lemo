@@ -220,6 +220,23 @@ TEST(CatalystFilterEstimation, InAndMissing) {
     });
 }
 
+TEST(CatalystFilterEstimation, NullCountAloneDoesNotProveEmptyEquality) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        const auto key = attr("key");
+        c::ColumnStat stats;
+        stats.null_count = 3;
+        const auto eq = f.cmp(0, key, number(2));
+        const auto result = f.estimate(eq, {{key, stats}});
+        EXPECT_EQ(result.row_count, c::BigInt(10));
+        EXPECT_EQ(result.attribute_stats.get(*key), stats);
+        EXPECT_EQ(f.estimate(make_node<c::IsNull>(key), {{key, stats}}).row_count, c::BigInt(3));
+        stats.null_count = 10;
+        EXPECT_EQ(f.estimate(eq, {{key, stats}}).row_count, c::BigInt(0));
+    });
+}
+
 TEST(CatalystFilterEstimation, NullsAndTwoColumns) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](lemo::execution::PlanningOwnerAccess &) {

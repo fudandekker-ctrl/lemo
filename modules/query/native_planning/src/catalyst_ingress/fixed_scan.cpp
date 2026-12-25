@@ -1,4 +1,5 @@
 #include "lemo/common/ndv.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
@@ -72,38 +73,61 @@ private:
     Fields fields_;
 };
 namespace {
-// Match the complete enumerated input. A subset with the same row count
-// (e.g. after dropping an empty file) must not inherit whole-table costs.
-static bool matches_cost_input(const TableDefinition &source, const FixedColumnCosts &costs) {
-    const auto &s = *source.snapshot;
-    const auto &p = costs.snapshot;
-    if (s.table_id != p.table_id || s.catalog_revision != p.catalog_revision ||
-        s.snapshot_id != p.snapshot_id || s.metadata_uri != p.metadata_uri ||
-        source.selected_file_rows != costs.rows || costs.files.empty()) return false;
-    if (source.files.empty()) return source.object_uris == costs.files;
-    return source.object_uris.empty() && source.files.size() == costs.files.size() &&
-        std::equal(source.files.begin(), source.files.end(), costs.files.begin(),
-            [](const auto &path, const auto &location) { return path.native() == location; });
+static void set_range(c::ScanColumnStatistics &report, LogicalType type, int64_t low, int64_t high) {
+    const auto native = decode_duckdb_type(type);
+    const auto endpoint = [&](int64_t value) {
+        return type.kind == LogicalTypeId::Date ?
+            duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(value))) :
+            duckdb::Value::Numeric(native, value);
+    };
+    report.min = endpoint(low);
+    report.max = endpoint(high);
 }
 
-static void add_column_costs(c::ScanStatistics &result, const NativeFixedInput &input) {
+// Preserve the first rejection for diagnostics, even if another key succeeds.
+static const char *add_column_costs(c::ScanStatistics &result, const NativeFixedInput &input) {
     const auto *costs = input.catalog_value().costs(input.table_name());
     const auto &source = input.definition();
-    if (!costs || !matches_cost_input(source, *costs)) return;
+    if (!costs) return "no-column-costs";
+    if (!matches_cost_input(source, *costs)) return "cost-input-mismatch";
+    const char *reason = nullptr;
+    for (const auto &item : costs->manifest) {
+        const auto field = std::find_if(source.schema.begin(), source.schema.end(),
+            [&](const auto &f) { return f.id == item.field_id && f.type == item.type; });
+        if (field == source.schema.end() || (item.nulls && *item.nulls > costs->rows)) {
+            if (!reason) reason = "invalid-manifest-column";
+            continue;
+        }
+        c::ScanColumnStatistics report;
+        if (item.nulls) report.null_count = static_cast<int64_t>(*item.nulls);
+        if (item.minimum && item.maximum && item.nulls != costs->rows &&
+                statistics_valid_range(field->type, *item.minimum, *item.maximum))
+            set_range(report, field->type, *item.minimum, *item.maximum);
+        if (report.null_count || report.min)
+            result.column_stats.emplace(std::vector<std::string>{field->name}, std::move(report));
+    }
     for (const auto &field : source.schema) {
         const auto it = costs->columns.find(field.id);
         if (it == costs->columns.end() || field.type != LogicalType{LogicalTypeId::BigInt}) continue;
         const auto &sample = it->second;
         const NdvIdentity expected{source.snapshot->table_id, source.snapshot->metadata_uri, "whole-table",
             field.id, field.type, "approx_count_distinct", duckdb::DuckDB::LibraryVersion()};
-        const auto ndv = Ndv::estimate(sample.ndv, expected, costs->rows, sample.nulls).for_cost();
+        const auto estimate = Ndv::estimate(sample.ndv, expected, costs->rows, sample.nulls);
+        const auto ndv = estimate.for_cost();
         // Two zero NDVs cannot supply the denominator for join estimation.
-        if (!ndv || !*ndv) continue;
-        c::ScanColumnStatistics report;
+        if (!ndv || !*ndv) {
+            if (!reason) reason = ndv ? "zero-cost-ndv" : statistics_unavailable_name(estimate.evidence().unavailable);
+            continue;
+        }
+        auto &report = result.column_stats[{field.name}];
+        if (report.null_count && uint64_t(*report.null_count) != sample.nulls) {
+            if (!reason) reason = "conflicting-null-counts";
+            continue;
+        }
         report.distinct_count = static_cast<int64_t>(*ndv);
         report.null_count = static_cast<int64_t>(sample.nulls);
-        result.column_stats.emplace(std::vector<std::string>{field.name}, std::move(report));
     }
+    return !reason && result.column_stats.empty() ? "no-matching-key" : reason;
 }
 
 class NativeFixedScan final : public c::SupportsRuntimeV2Filtering, public c::SupportsReportStatistics {
@@ -191,14 +215,21 @@ public:
     }
     c::ScanStatistics estimate_statistics() const override {
         c::ScanStatistics result;
+        const auto unavailable = [&](const char *reason) { trace_statistics(result, reason, reason, reason); };
         // Runtime pruning owns a different file bag. Do not transfer whole-source
         // facts to it, even when the pinned snapshot itself is unchanged.
-        if (selected_input_) return result;
+        if (selected_input_) {
+            unavailable("runtime-pruned");
+            return result;
+        }
         const auto &source = input()->definition();
         const auto &statistics = source.statistics;
         if (!statistics && source.snapshot && source.selected_file_rows) {
             const auto rows = *source.selected_file_rows;
-            if (rows > uint64_t(INT64_MAX) || (source.empty_source && rows != 0)) return result;
+            if (rows > uint64_t(INT64_MAX) || (source.empty_source && rows != 0)) {
+                unavailable(rows > uint64_t(INT64_MAX) ? "row-count-overflow" : "inconsistent-empty-source");
+                return result;
+            }
             result.num_rows = static_cast<int64_t>(rows);
             // Iceberg SparkSchemaUtil.estimateSize with the same native widths
             // and row header as Catalyst EstimationUtils::get_size_per_row.
@@ -206,17 +237,26 @@ public:
             for (const auto &field : fields_.get<1>().get().fields) {
                 duckdb::TupleDataLayout layout;
                 layout.Initialize({field.data_type}, duckdb::TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-                if (layout.GetDataWidth() > uint64_t(INT64_MAX) - width) return result;
+                if (layout.GetDataWidth() > uint64_t(INT64_MAX) - width) {
+                    trace_statistics(result, nullptr, "width-overflow", "width-overflow");
+                    return result;
+                }
                 width += layout.GetDataWidth();
             }
             if (rows <= uint64_t(INT64_MAX) / width)
                 result.size_in_bytes = static_cast<int64_t>(rows * width);
-            add_column_costs(result, *input());
+            const auto reason = add_column_costs(result, *input());
+            trace_statistics(result, nullptr, "size-overflow", reason);
             return result;
         }
         result.num_rows = runtime_filter_cost_row_count();
         // Stored file bytes are not Spark FileScan size estimates.
-        if (!statistics) return result;
+        if (!statistics) {
+            unavailable(source.snapshot ? "missing-file-rows" : "missing-snapshot");
+            return result;
+        }
+        const bool tracing = lemo_query_trace_enabled();
+        ColumnDiagnostic rejected, missing;
         const auto count = [&](const std::optional<uint64_t> &value, const StatisticsEvidence &evidence)
                 -> std::optional<int64_t> {
             if (!value || !statistics_value_known(evidence) || *value > uint64_t(std::numeric_limits<int64_t>::max()) ||
@@ -225,21 +265,21 @@ public:
         };
         for (const auto &field : input()->definition().schema) {
             const auto found = statistics->columns.find(field.id);
-            if (found == statistics->columns.end() || found->second.type != field.type) continue;
+            if (found == statistics->columns.end()) continue;
+            if (found->second.type != field.type) {
+                if (tracing && !rejected.reason) rejected.reason = "type-mismatch";
+                continue;
+            }
             const auto &column = found->second;
             c::ScanColumnStatistics report;
-            const auto ndv = Ndv::source(*statistics, field).exact();
+            const auto distinct = Ndv::source(*statistics, field);
+            const auto ndv = distinct.exact();
             if (ndv && *ndv <= uint64_t(INT64_MAX)) report.distinct_count = static_cast<int64_t>(*ndv);
             report.null_count = count(column.null_count, column.null_evidence);
-            if (statistics_has_exact_range(column, field.type)) {
-                const auto type = decode_duckdb_type(field.type);
-                const auto endpoint = [&](int64_t value) {
-                    return field.type.kind == LogicalTypeId::Date ?
-                        duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(value))) :
-                        duckdb::Value::Numeric(type, value);
-                };
-                report.min = endpoint(*column.minimum); report.max = endpoint(*column.maximum);
-            }
+            if (statistics_has_exact_range(column, field.type))
+                set_range(report, field.type, *column.minimum, *column.maximum);
+            if (tracing && !rejected.reason)
+                diagnose_column(column, distinct, report, rejected, missing);
             if ((field.type.kind == LogicalTypeId::Varchar || field.type.kind == LogicalTypeId::Blob) &&
                     column.average_width && *column.average_width >= 0 && statistics_value_known(column.width_evidence)) {
                 const auto width = std::ceil(*column.average_width);
@@ -249,6 +289,15 @@ public:
             if (report.distinct_count || report.null_count || report.min || report.max || report.avg_len)
                 result.column_stats.emplace(std::vector<std::string>{field.name}, std::move(report));
         }
+        if (tracing) {
+            auto issue = rejected.reason ? rejected : missing;
+            if (!issue.reason && result.column_stats.empty()) {
+                const auto why = statistics->column_evidence.unavailable;
+                issue.reason = why == StatisticsUnavailable::None ? "no-usable-columns" : statistics_unavailable_name(why);
+            }
+            trace_statistics(result, statistics->rows_known ? "row-count-overflow" : "unknown-table-rows",
+                             "no-logical-size", issue.reason, issue.metric);
+        }
         return result;
     }
     void Trace(cppgc::Visitor *visitor) const override {
@@ -257,6 +306,62 @@ public:
         visitor->Trace(selected_batch_);
     }
 private:
+    struct ColumnDiagnostic {
+        const char *metric = nullptr;
+        const char *reason = nullptr;
+    };
+    // A missing statistic can have a concrete cause even when its siblings
+    // are usable. Prefer the first rejected value over any missing value.
+    static void diagnose_column(const ColumnStatistics &column, const Ndv &distinct,
+            const c::ScanColumnStatistics &report, ColumnDiagnostic &rejected, ColumnDiagnostic &missing) noexcept {
+        if (column.distinct_count && !report.distinct_count)
+            rejected = {"ndv", distinct.exact() ? "ndv-overflow" : statistics_unavailable_name(distinct.evidence().unavailable)};
+        else if (column.null_count && !report.null_count)
+            rejected = {"null-count", "invalid-null-count"};
+        else if ((column.minimum || column.maximum) && !report.min)
+            rejected = {"min-max", "no-exact-range"};
+        if (rejected.reason || missing.reason) return;
+        const auto absent = [&](const char *metric, StatisticsUnavailable why) {
+            if (!missing.reason && why != StatisticsUnavailable::None && why != StatisticsUnavailable::NotCollected &&
+                    why != StatisticsUnavailable::NotApplicable)
+                missing = {metric, statistics_unavailable_name(why)};
+        };
+        if (!column.distinct_count) absent("ndv", distinct.evidence().unavailable);
+        if (!column.null_count) absent("null-count", column.null_evidence.unavailable);
+        if (!column.minimum && !column.maximum) absent("min-max", column.range_evidence.unavailable);
+    }
+    void trace_statistics(const c::ScanStatistics &result, const char *rows_reason,
+                          const char *bytes_reason, const char *column_reason, const char *metric = nullptr) const noexcept {
+        log_planning_decision("planning", "fixed_scan_statistics", [&](LogRecord &record) {
+            const auto fixed = input();
+            const bool table = fixed->definition().statistics.has_value();
+            record.field("source", fixed->table_name());
+            if (result.num_rows) {
+                record.field("rows", uint64_t(*result.num_rows))
+                    .field("rows_source", table ? "table-statistics" : "selected-file-rows");
+            } else record.field("rows_reason", rows_reason);
+            if (result.size_in_bytes) {
+                record.field("logical_bytes", uint64_t(*result.size_in_bytes))
+                    .field("bytes_source", "rows-times-read-width");
+            } else record.field("bytes_source", "default").field("bytes_reason", bytes_reason);
+            uint64_t nulls = 0, ranges = 0, ndvs = 0;
+            for (const auto &entry : result.column_stats) {
+                const auto &column = entry.second;
+                nulls += column.null_count.has_value();
+                ranges += column.min && column.max;
+                ndvs += column.distinct_count.has_value();
+            }
+            record.field("null_count_columns", nulls).field("min_max_columns", ranges).field("ndv_columns", ndvs);
+            if (!result.column_stats.empty()) {
+                const auto *costs = fixed->catalog_value().costs(fixed->table_name());
+                const bool manifest = costs && !costs->manifest.empty();
+                record.field("columns_source", table ? "table-statistics" : !manifest ? "whole-table-costs" :
+                    ndvs ? "manifest-and-ndv" : "manifest");
+            }
+            if (column_reason) record.field("column_reason", column_reason);
+            if (metric) record.field("column_metric", metric);
+        });
+    }
     const LogicalField *pruning_field() const {
         const auto base = execution::CurrentAccess::get().local(fields_.get<0>());
         const auto &definition = base->definition();

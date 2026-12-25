@@ -15,6 +15,15 @@
 
 文件列表响应的可选字段 `MetadataRead.selected_file_rows` 为本次 `PlanFiles` 选中的数据文件按出现次数累计的记录数，未扣除残余过滤。枚举时沿用原有格式及删除文件检查。命中文件计划缓存时，文件列表和记录数使用同一版本、谓词及校验后的输入。已知空集返回零，负数、累加溢出、仅固定快照、未枚举文件的版本描述和旧服务响应均保持未知。该字段不进入写回执或事务持久化身份。规划侧的使用范围见[固定扫描统计](optimizer-statistics.md#catalyst-v2-source-statistics)。
 
+<a id="manifest-column-costs"></a>
+**已选文件的列统计。** 只有 `BeginReadTransaction` 响应使用 `MetadataRead.manifest_columns`（字段 16）。按字段 ID 返回选中文件合计的 NULL 数及可用的包含下界和上界。旧客户端可忽略，旧服务缺省时保持未知。客户端核对 Schema、行数、字段唯一性和类型范围。序列化后的响应超过 8 MiB 时撤去整组列统计，保留原文件列表和已有字段。请求、普通描述、写回执和持久事务记录均不依赖该字段。
+
+[文件枚举](../../modules/catalog/transaction/src/iceberg/service.cpp)沿用 Iceberg C++ `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `IncludeColumnStats` 和 `PlanFilesStream`。该版本的 `PlanFiles` 对同一流调用 `ToVector`。这里逐个消费任务，在原有格式及删除文件检查后折叠已有指标，不另读数据页。Schema 超过 64 列不请求全列统计。单次折叠超过 65,536 个文件与列的组合时放弃全部列汇总。内部 NDV 身份校验可复用已有文件计划，未命中时不请求清单列统计，也不登记不含统计的替代计划。此预算限制汇总工作量，无法中途撤回已提交给 Iceberg 的清单投影。即使 Master 关闭 CBO，原请求也不携带该设置，Metadata 仍可能解码和回传指标。
+
+[汇总](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)对每个非空文件要求该字段的 value count 与记录数相同。NULL 数完整才求和。各文件须提供类型、长度和次序合法的成对端点，确认全 NULL 的文件可跳过端点。部分文件缺失 NULL 数或范围时分别撤销该项。类型提升后宽度不符的端点保持未知。空集不生成列汇总。文件计划缓存优先保留文件列表，在原 512 KiB 准入预算内保留整组列统计，空间不足时命中只能返回原有信息。
+
+启用 `LEMO_METADATA_IO_TRACE_ENABLED=1` 时，按 `operation_id` 对照 `manifest_columns` 的列数 `columns`、Protobuf 增量 `column_bytes` 和总大小 `response_bytes`，以及 `metadata_phase` 中的 `plan_files`。登记时的 `manifest_column_cache_bytes` 只计汇总向量的元素容量，零也可能表示计划未登记。重复登记量不代表常驻内存，响应大小不含传输帧。
+
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
 Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内核对活动作用域和磁盘日志，预留唯一身份。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。从未成功保存的作用域在结束时直接从内存回收，即使日志目录持续不可写也不反复尝试写空日志。执行身份绑定、参与 Worker 登记和远端退出确认仍分别保存。本地退出和结束意图按[读取作用域的收尾顺序](../design/managed-tables.md)保存。重启时继续处理已有日志，包括旧版空日志。

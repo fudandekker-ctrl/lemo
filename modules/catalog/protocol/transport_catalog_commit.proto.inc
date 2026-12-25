@@ -101,6 +101,12 @@ message MetadataTableDescription {
   MetadataLayout layout = 4;
   repeated string capabilities = 5;
 }
+message MetadataColumnSummary {
+  uint32 field_id = 1;
+  optional uint64 null_count = 2;
+  optional sint64 minimum = 3;
+  optional sint64 maximum = 4;
+}
 message MetadataRead {
   MetadataTable table = 1;
   string transaction_id = 2;
@@ -120,6 +126,8 @@ message MetadataRead {
   repeated uint64 file_bytes = 14;
   // BeginReadTransaction reply only. False or absent requires normal lookup.
   bool whole_table_ndv_absent = 15;
+  // BeginReadTransaction reply only. Absent means unknown.
+  repeated MetadataColumnSummary manifest_columns = 16;
 }
 // Trusted whole-table BIGINT approx_count_distinct on a pinned managed read.
 message MetadataNdvPlan {

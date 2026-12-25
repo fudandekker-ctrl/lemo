@@ -26,6 +26,18 @@
 | 平均有效载荷宽度 | 非 NULL VARCHAR 的 UTF-8 / BLOB 字节平均值 | 默认未知，不以压缩列块大小除行数代替 |
 | 单列常见值频率 | 已有来源统计提供的有符号整数精确频率；每列最多 16 项、每来源最多 16 列，NULL 另计 | 缺失保持未知，不主动扫描补齐 |
 
+<a id="fixed-scan-statistics"></a>
+### 固定扫描的规划跟踪
+
+开启查询跟踪后，按 `trace_parent` 和 `source` 对照两个事件。[来源解析](../../modules/query/integration/src/sql_execution.cpp)的 `source_statistics` 只检查 `TableStatistics`，因此 `missing-table-statistics` 仍可能对应已知行数。[固定扫描](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)每次实际调用 `estimate_statistics()` 时用 `fixed_scan_statistics` 记录交给 Catalyst 的结果。统计缓存命中时可能没有新事件，同一来源也可能多次估算。该事件不能证明某条 CBO 规则使用了这些值或改变了计划。
+
+| 字段 | 读法 |
+|---|---|
+| `rows`、`rows_source` | 行数来自表统计 `table-statistics` 或已选文件合计 `selected-file-rows`。已知零行保留 0，未知时仅给出 `rows_reason`，例如 `missing-file-rows`、`row-count-overflow` 或 `runtime-pruned` |
+| `logical_bytes`、`bytes_source` | `rows-times-read-width` 表示行数乘以含行头的读取宽度。扫描未提供逻辑大小时省略数值，标记 `default` 并给出 `bytes_reason`，例如 `no-logical-size` 或 `size-overflow`。[Catalyst 转换](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)随后使用规划默认值，压缩文件大小不参与替代 |
+| `null_count_columns`、`min_max_columns`、`ndv_columns` | 分别统计通过校验并上报 NULL 数、完整范围、NDV 的列数。各项独立计数，允许同一列同时贡献多项。计数为 0 表示没有上报该指标 |
+| `columns_source`、`column_reason` | 来源包括表统计 `table-statistics`、清单 `manifest`、整表估计 `whole-table-costs` 及两者合并的 `manifest-and-ndv`。整表 NDV 为估计值。缺失时可见 `no-column-costs`、`no-usable-columns` 等原因。优先记录首个被拒绝的值对应的原因，其次记录首个有具体缺失证据的原因，能定位到指标时用 `column_metric` 标明。例如多行组只有 NULL 数和范围时仍可看到 `ndv` 和 `requires-scan`。已通过校验的指标仍计入。整表成本与输入不匹配时记录 `cost-input-mismatch` |
+
 ## 实际消费者
 
 | 消费层 | 当前使用的信息 | 边界 |
@@ -184,7 +196,7 @@ N02 只涉及统计语义和验证。新增公共字段、持久化格式、执�
 
 仅为 CBO 查询时，若同一版本的所有读取都在获取时提示[整表 NDV 缓存为空](metadata-service.md#managed-ndv)，Master 跳过该批 `LookupNdv`。这次规划可能看不到获取后才发布的统计，新读取会重新检查。任一别名提示未知或开启观测时仍按原流程查询。Master 不跨查询缓存未命中结果。
 
-[批量读取](../../modules/query/integration/src/ndv_maintenance.cpp)与 N07 共用活动读取和预算，同一版本的列合并请求，优先保留连接键。只有观测开启时才输出观测日志或请求分组文件样本。未命中、输入范围不明、服务错误和超时保留原估算，查询取消继续传播。[查询准备](../../modules/query/integration/src/query_preparation.cpp)向本次规划传递缓存命中值，不为带估计的查询复用或保存旧计划模板。
+[批量读取](../../modules/query/integration/src/ndv_maintenance.cpp)与 N07 共用活动读取和预算，同一版本的列合并请求，优先保留连接键。只有观测开启时才输出观测日志或请求分组文件样本。未命中、输入范围不明、服务错误和超时保留原估算，查询取消继续传播。[查询准备](../../modules/query/integration/src/query_preparation.cpp)向本次规划传递缓存命中值，不为带缓存 NDV 估计的查询复用或保存旧计划模板。
 
 [固定扫描](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)优先采用已有表统计。只有缺少表统计、清单行数可用且表 ID、修订、元数据路径、快照、文件顺序及重数一致时，才按字段 ID、类型、覆盖范围、算法和引擎版本复核计数。NDV 必须为正且不超过非空行数。全 NULL 列不提供这组估计，避免两个零 NDV 进入比值计算。运行时裁剪后不继承整表估计。近似值只进入 Catalyst 的规划统计，不写回 `TableStatistics`，不决定扫描范围、结果或任务输出上界。
 
@@ -466,6 +478,10 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 [NativeFixedScan](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)只从本查询不可变固定来源袋读取已有事实，以 schema 字段 ID 和完整 `LogicalType` 对应 ColumnStatistics。现有可用证据的 NDV/NULL count 在 Long 域及已知 rows 内独立上报；矛盾 NDV 不裁成虚假精确数。整数/DATE 范围复用 `statistics_has_exact_range` 的原证据门槛，生成同原生类型的端点；VARCHAR/BLOB 已知非负有限的平均 payload bytes 向上取整交 Long avgLen，不把它当 maxLen。缺失/非法/溢出或类型不合格的单项保持未知。未使用数据页扫描、MCV 合成 histogram 或 NDV 袋相加；maxLen/histogram/更广端点的 native producer 仍待相应真实事实。原 stored bytes 继续不写入 Catalyst sizeInBytes。
 
 受管 Iceberg 的[文件列表响应](metadata-service.md#单表只读事务协议)可以单独提供所选文件的记录数。在没有既有表统计且固定版本与文件集合未变时，NativeFixedScan 将其作为静态 numRows，以读取 Schema 的行宽乘记录数估算 sizeInBytes。行宽采用 Catalyst `EstimationUtils::get_size_per_row` 的 8 字节行头与各列 DuckDB TupleDataLayout 数据宽度。参考 Iceberg 1.10.0 的 SparkScan.estimateStatistics、SparkSchemaUtil.estimateSize 和 TestSparkScan、TestSparkSchemaUtil，适配 Lemo 的本地类型布局。行数超出有符号 Long 时两项均未知，仅乘积溢出时保留行数，大小回退到原默认值。重写输入缩减时丢弃该计数，运行时裁剪改变文件集合后不报告原集合统计。估算仅供原有规划规则使用，不代表过滤结果、实际内存或实测字节数。初始阈值、禁用策略和 AQE 运行时统计的优先级不变。
+
+默认由 Metadata 枚举文件时，Master 在 CBO 开启的普通只读作业中将[清单列汇总](metadata-service.md#manifest-column-costs)交给固定扫描。只绑定相同表身份、版本、快照、元信息 URI、按顺序保留重复项的文件列表和行数。按字段 ID 和类型接收 NULL 数、支持的整数及有限 DATE 的包含范围。它们仅供成本估算，不写入 `TableStatistics`，不作为精确极值、裁剪证明或 NDV。存在同一输入的缓存 NDV 时逐列合并，NULL 数冲突时舍弃该列 NDV。仅固定快照、运行时改选文件或缺失汇总时保持原有回退。
+
+沿用 Spark 4.0.1 的 `DataSourceV2Relation.transformV2Stats` 和 `FilterEstimation` 的可选列指标模型。叶节点 `IS NULL` 和 `IS NOT NULL` 可单独使用 NULL 数，等值常量在范围外可估为零。只有 NULL 数时，除可确认全 NULL 与非空常量比较外，等值选择率保持未知。普通范围比较仍需 NDV。与 Spark 对完整统计的处理相比，VARCHAR/BLOB 原本没有 NDV 时，`IS NULL` 过滤后仍保留未知，以免两侧字符串区间默认相交时连接估算用两个零 NDV 做除法。扫描报告有列指标不表示每个过滤或连接都能据此估算。
 
 实际消费继续是原 LogicalPlanStats 缓存/两种 visitor、Project 的 Alias/输出统计映射、FilterEstimation 的计数/范围选择率、AggregateEstimation 的分组 NDV 和 JoinEstimation/CostBasedJoinReorder。没有第二份统计表或新 CBO 开关；原未知回退和禁用策略保持。每个 Scan 的报告只描述实际 read shape；本固定 Scan 尚未声明过滤/聚合下推，不能把它的整袋事实移给另一个改变行域的 Scan。原 clone/newInstance/改写后的实际输出重建 AttributeMap；缓存仍保留首次查询配置的结果，显式 invalidate 后重读，AQE reOptimize 仍用原失效入口及 runtime Stage 统计，不把静态报告标成 isRuntime。统计不证明 Hash/排序/输入域、权限或快照保留。
 

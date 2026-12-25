@@ -194,6 +194,35 @@ TEST(MetadataWire, ReadOptionalDeletedCountKeepsAbsentZeroMaximumAndPinnedIdenti
     }
     EXPECT_FALSE(codec::from_wire(wire::MetadataRead{}).deleted_rows);
 }
+TEST(MetadataWire, ColumnSummaryIsBoundedAndAcquisitionOnly) {
+    MetadataRead read;
+    read.schema = {{7, "key", {LogicalTypeId::BigInt}, true}, {4, "text", {LogicalTypeId::Varchar}, true}};
+    read.files = {"a"};
+    read.selected_file_rows = 10;
+    read.manifest_columns = {{7, 0, -10, 0}, {4, 10}};
+    const auto plain = codec::to_wire(read);
+    EXPECT_TRUE(codec::read_acquisition(plain).manifest_columns.empty());
+    size_t bytes = 0;
+    auto reply = codec::begin_read_reply(read, &bytes);
+    EXPECT_GT(bytes, 0u);
+    EXPECT_EQ(bytes, reply.ByteSizeLong() - plain.ByteSizeLong());
+    const auto received = codec::read_acquisition(reply);
+    ASSERT_EQ(received.manifest_columns.size(), 2u);
+    EXPECT_EQ(received.manifest_columns[0].null_count, 0);
+    EXPECT_EQ(received.manifest_columns[0].minimum, -10);
+    EXPECT_EQ(received.manifest_columns[0].maximum, 0);
+    EXPECT_EQ(received.manifest_columns[1].null_count, 10);
+    EXPECT_TRUE(codec::from_wire(reply).manifest_columns.empty());
+    EXPECT_EQ(codec::to_wire(received).manifest_columns_size(), 0);
+    reply.mutable_manifest_columns(0)->set_minimum(99);
+    reply.mutable_manifest_columns(1)->set_null_count(11);
+    const auto invalid = codec::read_acquisition(reply);
+    ASSERT_EQ(invalid.manifest_columns.size(), 1u);
+    EXPECT_FALSE(invalid.manifest_columns.front().minimum);
+    EXPECT_EQ(invalid.manifest_columns.front().null_count, 0);
+    reply.mutable_manifest_columns(1)->set_field_id(7);
+    EXPECT_TRUE(codec::read_acquisition(reply).manifest_columns.empty());
+}
 TEST(MetadataWire, EmptyNdvHintNeverDisplacesTheReadFileList) {
     MetadataRead read;
     read.selected_file_rows = 1;
@@ -215,8 +244,10 @@ TEST(MetadataWire, EmptyNdvHintNeverDisplacesTheReadFileList) {
         EXPECT_EQ(reply.files(0), read.files.front());
     }
     read.files.front().resize(payload - overhead - 2);
+    read.manifest_columns = {{1, 0, -1, 1}};
     const auto reply = codec::begin_read_reply(read);
     EXPECT_TRUE(reply.whole_table_ndv_absent());
+    EXPECT_EQ(reply.manifest_columns_size(), 0);
     EXPECT_EQ(reply.ByteSizeLong(), payload);
 }
 TEST(MetadataWire, SelectedFileRowsPreservesUnknownEmptyAndLargeCounts) {

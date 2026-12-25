@@ -284,7 +284,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                           std::shared_ptr<SqliteStore> s, std::shared_ptr<ice::Table> table = {},
                           std::shared_ptr<Warehouse> storage = {},
                           std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
-                          std::vector<int64_t> *file_rows = nullptr) {
+                          FilePlanUse use = FilePlanUse::Acquisition, std::vector<int64_t> *file_rows = nullptr) {
         std::shared_ptr<PlanInputs> inputs;
         if(table)require(table->metadata_file_location()==location,"commit result differs from receipt");
         else {
@@ -316,12 +316,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (!transaction_id.empty()) r.selected_file_rows = 0;
         if (!transaction_id.empty() && r.snapshot != 0) {
             MetadataPhase phase("plan_files",transaction_id);
-            if (inputs && file_plans.reuse(*inputs, r, equality)) {
+            if (inputs && file_plans.reuse(*inputs, r, equality, use)) {
                 phase.mark_reused();
                 return r;
             }
             auto builder = take(table->NewScan());
             builder->UseSnapshot(r.snapshot).Project(take(table->schema()));
+            std::optional<ManifestColumns> columns;
+            if (use == FilePlanUse::Acquisition) {
+                columns.emplace(r.schema);
+                if (columns->enabled()) builder->IncludeColumnStats();
+            }
             if (equality) {
                 const auto snapshot = take(md->SnapshotById(r.snapshot));
                 const auto scan_schema = iceberg_schemas(*take(md->SchemaById(
@@ -337,7 +342,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 }
             }
             auto scan = take(builder->Build());
-            for (auto &task : take(scan->PlanFiles())) {
+            // PlanFiles() materializes all tasks. Consume the same stream so
+            // per-file metric maps can be released as each task is folded.
+            auto tasks = take(scan->PlanFilesStream());
+            while (auto next = take(tasks->Next())) {
+                const auto &task = *next;
                 require(task->delete_files().empty(),
                         "delete files require a scan implementation; refusing direct Parquet read");
                 require(task->data_file()->file_format == ice::FileFormatType::kParquet,
@@ -347,9 +356,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 else r.file_bytes.clear();
                 r.files.push_back(task->data_file()->file_path);
                 add_file_rows(r.selected_file_rows, task->data_file()->record_count);
+                if (columns && r.selected_file_rows && columns->enabled()) columns->add(*task->data_file());
                 if (file_rows) file_rows->push_back(task->data_file()->record_count);
             }
-            if (inputs) file_plans.remember(*inputs, r, equality);
+            // Validation may reuse a read plan, but must never replace it
+            // with a plan that did not request manifest statistics.
+            if (columns) {
+                if (r.selected_file_rows && *r.selected_file_rows) r.manifest_columns = columns->finish();
+                if (inputs) phase.cache_columns(file_plans.remember(*inputs, r, equality));
+            }
         }
         return r;
     }
@@ -377,7 +392,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // Never trust the caller's paths as authority. A predicate may prune
         // files without changing either the pinned snapshot or the Schema.
         const auto full = describe(table, *head, read.transaction_id, s, {}, warehouse->independent_reader(),
-                                   {}, false, file_rows);
+                                   {}, false, FilePlanUse::NdvValidation, file_rows);
         if (file_rows) {
             std::set<std::string> unique;
             for (const auto &file : full.files)
@@ -2817,7 +2832,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto value=execute(call,[context] {
                 if(context->IsCancelled())
                     throw RpcStatusError({grpc::StatusCode::CANCELLED,"metadata read acquisition cancelled before start"});
-            });*response=protobuf::begin_read_reply(value.read);
+            });
+            const bool trace = lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED");
+            size_t bytes = 0;
+            *response = protobuf::begin_read_reply(value.read, trace ? &bytes : nullptr);
+            if (trace) capture_log([&] {
+                LogRecord record("metadata", "iceberg", "INFO", "manifest_columns");
+                record.field("operation_id", value.read.transaction_id).field("column_bytes", bytes)
+                    .field("response_bytes", response->ByteSizeLong()).field("columns", response->manifest_columns_size());
+                emit_log(std::cout, std::move(record));
+            });
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {

@@ -111,6 +111,8 @@ public:
     }
 };
 
+enum class FilePlanUse { Acquisition, NdvValidation };
+
 // Each service owns a bounded LRU of completed plans. Never retain an IO,
 // transaction, catalog or Iceberg object across requests.
 class FilePlanCache {
@@ -123,6 +125,7 @@ class FilePlanCache {
         std::vector<std::string> files;
         std::optional<uint64_t> selected_file_rows;
         std::vector<uint64_t> file_bytes;
+        std::vector<MetadataColumnSummary> manifest_columns;
         bool matches(const MetadataRead &r, Predicate p) const {
             return table_id == r.table_id && revision == r.revision && snapshot == r.snapshot &&
                    predicate == p && inputs.front().first == r.metadata;
@@ -147,7 +150,8 @@ class FilePlanCache {
     }
 
 public:
-    bool reuse(PlanInputs &io, MetadataRead &r, std::optional<MetadataIntegerEquality> filter) {
+    bool reuse(PlanInputs &io, MetadataRead &r, std::optional<MetadataIntegerEquality> filter,
+               FilePlanUse use = FilePlanUse::Acquisition) {
         if (!io.available_ || io.inputs_.size() != 1 || !io.inputs_[0]->complete() ||
             io.inputs_[0]->uri != r.metadata) return false;
         std::shared_ptr<const Entry> plan;
@@ -168,25 +172,30 @@ public:
         r.files = plan->files;
         r.selected_file_rows = plan->selected_file_rows;
         r.file_bytes = plan->file_bytes;
+        if (use == FilePlanUse::Acquisition) r.manifest_columns = plan->manifest_columns;
+        else r.manifest_columns.clear();
         return true;
     }
 
-    void remember(const PlanInputs &io, const MetadataRead &r, std::optional<MetadataIntegerEquality> filter) {
+    size_t remember(const PlanInputs &io, const MetadataRead &r, std::optional<MetadataIntegerEquality> filter) {
         // PlanFiles has joined all readers. Incomplete, oversized, nonsequential
         // or multiply opened inputs must never produce a reusable plan.
-        if (!io.available_ || io.inputs_.size() < 2 || io.inputs_.front()->uri != r.metadata) return;
+        if (!io.available_ || io.inputs_.size() < 2 || io.inputs_.front()->uri != r.metadata) return 0;
         size_t remaining = io.available_;
-        if (r.table_id.size() > remaining) return;
+        if (r.table_id.size() > remaining) return 0;
         remaining -= r.table_id.size();
-        if (r.file_bytes.size() > remaining / sizeof(uint64_t)) return;
+        if (r.file_bytes.size() > remaining / sizeof(uint64_t)) return 0;
         remaining -= r.file_bytes.size() * sizeof(uint64_t);
         for (auto &path : r.files) {
-            if (remaining < sizeof(path) || path.size() > remaining - sizeof(path)) return;
+            if (remaining < sizeof(path) || path.size() > remaining - sizeof(path)) return 0;
             remaining -= path.size() + sizeof(path);
         }
-        auto plan = std::make_shared<Entry>(Entry{r.table_id, r.revision, r.snapshot, predicate(filter), {}, {}, r.selected_file_rows, r.file_bytes});
+        auto plan = std::make_shared<Entry>(Entry{r.table_id, r.revision, r.snapshot, predicate(filter), {}, {}, r.selected_file_rows, r.file_bytes, {}});
+        if (r.manifest_columns.size() <= remaining / sizeof(MetadataColumnSummary))
+            plan->manifest_columns = r.manifest_columns;
+        const auto charged = plan->manifest_columns.capacity() * sizeof(MetadataColumnSummary);
         for (const auto &file : io.inputs_) {
-            if (!file->complete()) return;
+            if (!file->complete()) return 0;
             plan->inputs.emplace_back(file->uri, file->bytes);
         }
         plan->files = r.files;
@@ -194,6 +203,7 @@ public:
         plans_.remove_if([&](auto &p) { return p->matches(r, plan->predicate); });
         plans_.push_front(std::move(plan));
         if (plans_.size() > 16) plans_.pop_back();
+        return charged;
     }
 };
 } // namespace lemo::metadata::service_algorithms

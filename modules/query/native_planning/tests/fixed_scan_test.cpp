@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/query_trace.h"
 #include <duckdb/main/database.hpp>
 #include <unistd.h>
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -40,6 +42,7 @@
 #include <limits>
 #include <cstdlib>
 #include <iostream>
+#include <sstream>
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 
 // Exact test-only weak field: cppgc 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
@@ -384,6 +387,174 @@ FixedColumnCosts key_costs(const TableDefinition &source) {
     return costs;
 }
 
+struct ScanTraceScope {
+    int previous;
+    explicit ScanTraceScope(bool enabled) : previous(lemo_query_trace_exchange(enabled)) {}
+    ~ScanTraceScope() { lemo_query_trace_exchange(previous); }
+};
+
+// Drain outside the planning owner, including on assertion failure.
+struct ScanLog {
+    std::ostringstream output;
+    std::streambuf *previous;
+    ScanLog() { drain_logging(); previous = std::clog.rdbuf(output.rdbuf()); }
+    ~ScanLog() { drain_logging(); std::clog.rdbuf(previous); }
+    std::vector<std::string> records() const {
+        drain_logging();
+        std::vector<std::string> result;
+        std::istringstream lines(output.str());
+        for (std::string line; std::getline(lines, line);)
+            if (line.find(R"("event":"fixed_scan_statistics")") != line.npos) result.push_back(line);
+        return result;
+    }
+};
+
+TEST(FixedScan, TraceManifestStatisticsAndRejectMismatchedCosts) {
+    ScanLog log;
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        const auto splits = make<Counter>();
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.schema.front().nullable = true;
+        table.selected_file_rows = 16;
+        auto costs = key_costs(table);
+        const auto scan = statistics_scan(table, splits, {{"orders", costs}});
+        c::StatisticsOptions options;
+        options.cbo_enabled = true;
+        for (const bool enabled : {false, true}) {
+            ScanTraceScope trace(enabled);
+            const auto stats = scan->compute_stats(options);
+            EXPECT_EQ(stats.row_count, c::BigInt(16));
+            EXPECT_EQ(stats.size_in_bytes, c::BigInt(16 * c::EstimationUtils::get_size_per_row(scan->output())));
+            const auto counts = stats.attribute_stats.get(*scan->output().front());
+            ASSERT_TRUE(counts);
+            EXPECT_EQ(counts->distinct_count, c::BigInt(9));
+            EXPECT_EQ(counts->null_count, c::BigInt(4));
+        }
+        ScanTraceScope trace(true);
+        ++costs.snapshot.catalog_revision;
+        const auto rejected = statistics_scan(table, splits, {{"orders", costs}})->compute_stats(options);
+        EXPECT_EQ(rejected.row_count, c::BigInt(16));
+        EXPECT_EQ(rejected.attribute_stats.size(), 0u);
+        EXPECT_EQ(splits->value(), 0u);
+    });
+    const auto records = log.records();
+    ASSERT_EQ(records.size(), 2u);
+    for (const auto fragment : {R"("source":"orders")", R"("rows":16,)", R"("rows_source":"selected-file-rows")",
+            R"("bytes_source":"rows-times-read-width")", R"("columns_source":"whole-table-costs")",
+            R"("null_count_columns":1)", R"("min_max_columns":0)", R"("ndv_columns":1)"})
+        EXPECT_NE(records[0].find(fragment), std::string::npos) << records[0];
+    EXPECT_EQ(records[0].find("column_reason"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("column_reason":"cost-input-mismatch")"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("ndv_columns":0)"), std::string::npos);
+}
+
+TEST(FixedScan, TraceOnlyAcceptedTableFacts) {
+    ScanLog log;
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        ScanTraceScope trace(true);
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.statistics = TableStatistics{5, 98765};
+        auto &column = table.statistics->columns[23];
+        column.type = table.schema.front().type;
+        column.null_count = 0;
+        column.minimum = 51234;
+        column.maximum = 51237;
+        column.distinct_count = 5; // Four possible values. Reject only this metric.
+        column.ndv_evidence = column.null_evidence = column.range_evidence =
+            {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+        c::StatisticsOptions options;
+        options.default_size_in_bytes = 321;
+        const auto scan = statistics_scan(table);
+        const auto stats = scan->compute_stats(options);
+        EXPECT_EQ(stats.row_count, c::BigInt(5));
+        EXPECT_EQ(stats.size_in_bytes, c::BigInt(321));
+        const auto counts = stats.attribute_stats.get(*scan->output().front());
+        ASSERT_TRUE(counts);
+        EXPECT_FALSE(counts->distinct_count);
+        EXPECT_EQ(counts->null_count, c::BigInt(0));
+        EXPECT_TRUE(counts->has_min_max_stats());
+    });
+    const auto records = log.records();
+    ASSERT_EQ(records.size(), 1u);
+    for (const auto fragment : {R"("rows_source":"table-statistics")", R"("bytes_source":"default")",
+            R"("bytes_reason":"no-logical-size")", R"("column_reason":"invalid-metadata")",
+            R"("null_count_columns":1)", R"("min_max_columns":1)", R"("ndv_columns":0)"})
+        EXPECT_NE(records[0].find(fragment), std::string::npos) << records[0];
+    for (const auto fragment : {"logical_bytes", ":98765", ":51234", ":51237", "never-opened.parquet"})
+        EXPECT_EQ(records[0].find(fragment), std::string::npos);
+}
+
+TEST(FixedScan, TraceMissingFooterNdvAlongsideUsableCountsAndRange) {
+    ScanLog log;
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        ScanTraceScope trace(true);
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.statistics = TableStatistics{5, 100};
+        auto &key = table.statistics->columns[23];
+        key.type = table.schema.front().type;
+        key.null_count = 0;
+        key.minimum = 1;
+        key.maximum = 4;
+        key.null_evidence = key.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::None};
+        key.ndv_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::RequiresScan};
+        const auto scan = statistics_scan(table);
+        const auto stats = scan->compute_stats(c::StatisticsOptions{});
+        const auto counts = stats.attribute_stats.get(*scan->output().front());
+        ASSERT_TRUE(counts);
+        EXPECT_FALSE(counts->distinct_count);
+        EXPECT_EQ(counts->null_count, c::BigInt(0));
+        EXPECT_TRUE(counts->has_min_max_stats());
+        // A later invalid value must take precedence over the missing NDV.
+        auto &other = table.statistics->columns[71];
+        other.type = table.schema.back().type;
+        other.null_count = 6;
+        other.null_evidence = key.null_evidence;
+        EXPECT_EQ(statistics_scan(table)->compute_stats(c::StatisticsOptions{}).attribute_stats.size(), 1u);
+    });
+    const auto records = log.records();
+    ASSERT_EQ(records.size(), 2u);
+    for (const auto fragment : {R"("column_metric":"ndv")", R"("column_reason":"requires-scan")",
+            R"("null_count_columns":1)", R"("min_max_columns":1)", R"("ndv_columns":0)"})
+        EXPECT_NE(records[0].find(fragment), std::string::npos) << records[0];
+    EXPECT_NE(records[1].find(R"("column_metric":"null-count")"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("column_reason":"invalid-null-count")"), std::string::npos);
+}
+
+TEST(FixedScan, TraceDistinguishesZeroUnknownAndOverflow) {
+    ScanLog log;
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        ScanTraceScope trace(true);
+        auto table = synthetic_table();
+        c::StatisticsOptions options;
+        options.default_size_in_bytes = 321;
+        EXPECT_FALSE(statistics_scan(table)->compute_stats(options).row_count);
+        table.selected_file_rows = 0;
+        EXPECT_EQ(statistics_scan(table)->compute_stats(options).size_in_bytes, c::BigInt(0));
+        table.selected_file_rows = INT64_MAX;
+        const auto overflow = statistics_scan(table)->compute_stats(options);
+        EXPECT_EQ(overflow.row_count, c::BigInt(INT64_MAX));
+        EXPECT_EQ(overflow.size_in_bytes, c::BigInt(321));
+        table.selected_file_rows = UINT64_MAX;
+        EXPECT_FALSE(statistics_scan(table)->compute_stats(options).row_count);
+    });
+    const auto records = log.records();
+    ASSERT_EQ(records.size(), 4u);
+    EXPECT_NE(records[0].find(R"("rows_reason":"missing-file-rows")"), std::string::npos);
+    EXPECT_EQ(records[0].find(R"("rows":)"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("rows":0,)"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("logical_bytes":0,)"), std::string::npos);
+    EXPECT_NE(records[2].find(R"("bytes_reason":"size-overflow")"), std::string::npos);
+    EXPECT_EQ(records[2].find("logical_bytes"), std::string::npos);
+    EXPECT_NE(records[3].find(R"("rows_reason":"row-count-overflow")"), std::string::npos);
+}
+
 TEST(FixedScan, BindWholeTableCostsOnlyToMatchingInputs) {
     execution::PlanningHeapHost host;
     host.invoke([](c::PlanningOwnerAccess &) {
@@ -435,6 +606,84 @@ TEST(FixedScan, BindWholeTableCostsOnlyToMatchingInputs) {
         ASSERT_TRUE(facts);
         EXPECT_EQ(facts->distinct_count, c::BigInt(5));
         EXPECT_EQ(facts->null_count, c::BigInt(3));
+    });
+}
+
+TEST(FixedScan, ManifestCostsRetainReadWidthAndMergeOnlyCompatibleNdv) {
+    ScanLog log;
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        ScanTraceScope trace(true);
+        auto table = synthetic_table();
+        table.schema.front().type = {LogicalTypeId::BigInt};
+        table.schema.front().nullable = true;
+        table.selected_file_rows = 16;
+        auto costs = key_costs(table);
+        costs.manifest = {{23, {LogicalTypeId::BigInt}, 4, -3, 12}, {71, {LogicalTypeId::Varchar}, 0, {}, {}}};
+        c::StatisticsOptions options;
+        options.cbo_enabled = true;
+        const auto compute = [&] {
+            const auto scan = statistics_scan(table, {}, {{"orders", costs}});
+            return scan->compute_stats(options);
+        };
+        const auto scan = statistics_scan(table, {}, {{"orders", costs}});
+        const auto stats = scan->compute_stats(options);
+        EXPECT_EQ(stats.row_count, c::BigInt(16));
+        EXPECT_EQ(stats.size_in_bytes, c::BigInt(16 * c::EstimationUtils::get_size_per_row(scan->output())));
+        const auto key = stats.attribute_stats.get(*scan->output().front());
+        ASSERT_TRUE(key);
+        EXPECT_EQ(key->distinct_count, c::BigInt(9));
+        EXPECT_EQ(key->null_count, c::BigInt(4));
+        EXPECT_EQ(key->min, duckdb::Value::BIGINT(-3));
+        EXPECT_EQ(key->max, duckdb::Value::BIGINT(12));
+        const auto text = stats.attribute_stats.get(*scan->output().back());
+        ASSERT_TRUE(text);
+        EXPECT_EQ(text->null_count, c::BigInt(0));
+        EXPECT_FALSE(text->distinct_count);
+        costs.columns.at(23).nulls = 3;
+        const auto conflict = statistics_scan(table, {}, {{"orders", costs}});
+        const auto counts = conflict->compute_stats(options).attribute_stats.get(*conflict->output().front());
+        ASSERT_TRUE(counts);
+        EXPECT_FALSE(counts->distinct_count);
+        EXPECT_EQ(counts->null_count, c::BigInt(4));
+        costs.columns.clear();
+        EXPECT_EQ(compute().attribute_stats.size(), 2u);
+        costs.files.push_back(costs.files.front());
+        EXPECT_EQ(compute().attribute_stats.size(), 0u);
+    });
+    const auto records = log.records();
+    ASSERT_EQ(records.size(), 4u);
+    EXPECT_NE(records[0].find(R"("columns_source":"manifest-and-ndv")"), std::string::npos);
+    EXPECT_NE(records[1].find(R"("column_reason":"conflicting-null-counts")"), std::string::npos);
+    EXPECT_NE(records[2].find(R"("columns_source":"manifest")"), std::string::npos);
+    EXPECT_NE(records[3].find(R"("column_reason":"cost-input-mismatch")"), std::string::npos);
+}
+
+TEST(FixedScan, NullFilteredManifestStringsKeepUnknownNdvThroughFullOuterJoin) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        auto table = synthetic_table();
+        table.selected_file_rows = 5;
+        FixedColumnCosts input{*table.snapshot, 5, {"never-opened.parquet"}, {}};
+        input.manifest = {{71, {LogicalTypeId::Varchar}, 2, {}, {}}};
+        const auto filtered = [&] {
+            const auto scan = statistics_scan(table, {}, {{"orders", input}});
+            return make<c::Filter>(make<c::IsNull>(scan->output().back()), scan);
+        };
+        const auto left = filtered(), right = filtered();
+        c::StatisticsOptions options;
+        options.cbo_enabled = true;
+        const auto stats = left->stats(options);
+        ASSERT_EQ(stats.row_count, c::BigInt(2));
+        const auto key = stats.attribute_stats.get(*left->output().back());
+        ASSERT_TRUE(key);
+        EXPECT_FALSE(key->distinct_count);
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+        const auto condition = compiler.bind_equality(make<c::EqualTo>(left->output().back(), right->output().back()));
+        const auto join = make<c::Join>(left, right, make<c::FullOuter>(), condition, c::JoinHint::NONE);
+        EXPECT_EQ(join->stats(options).row_count, c::BigInt(4));
     });
 }
 
@@ -918,8 +1167,17 @@ TEST(FixedScan, PrunedReadDomain) {
 }
 
 TEST(FixedScan, BigIntRuntimePruning) {
+    ScanLog log;
     execution::PlanningHeapHost host;
-    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(LogicalTypeId::BigInt); });
+    host.invoke([](c::PlanningOwnerAccess &) {
+        ScanTraceScope trace(true);
+        fixed_runtime_pruning(LogicalTypeId::BigInt);
+    });
+    const auto records = log.records();
+    ASSERT_FALSE(records.empty());
+    EXPECT_NE(records.front().find(R"("rows_reason":"runtime-pruned")"), std::string::npos);
+    EXPECT_EQ(records.front().find(R"("rows":)"), std::string::npos);
+    EXPECT_NE(records.front().find(R"("ndv_columns":0)"), std::string::npos);
 }
 
 TEST(FixedScan, IntegerRuntimePruning) {

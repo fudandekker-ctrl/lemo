@@ -23,7 +23,8 @@ MetadataCatalogDescription from_wire(const wire::MetadataCatalogDescription &val
 wire::MetadataTableDescription to_wire(const MetadataTableDescription &value);
 MetadataTableDescription from_wire(const wire::MetadataTableDescription &value);
 wire::MetadataRead to_wire(const MetadataRead &value);
-wire::MetadataRead begin_read_reply(const MetadataRead &value);
+wire::MetadataRead begin_read_reply(const MetadataRead &value, size_t *column_bytes = nullptr);
+MetadataRead read_acquisition(const wire::MetadataRead &value);
 MetadataRead from_wire(const wire::MetadataRead &value);
 wire::MetadataFile to_wire(const MetadataFile &value);
 MetadataFile from_wire(const wire::MetadataFile &value);

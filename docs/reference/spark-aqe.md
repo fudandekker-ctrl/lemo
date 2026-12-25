@@ -919,7 +919,7 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 <a id="bound-native-result"></a>
 #### 单阶段只读定义的重新绑定
 
-[ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 每次先鉴权、固定源和读取版本，再以主体、完整绑定查询编码、分区数、SQLConf 和固定表定义精确匹配。表定义包括快照、列与物理读映射、按原顺序保留重复项的文件和统计值。编译选项随 compiler 固定。变更后的键不会使用旧定义。PG 会话计划命中不能代替这些检查。[Master 进程开关](configuration.md)关闭时跳过查找和登记。
+[ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 每次先鉴权、固定源和读取版本，再以主体、完整绑定查询编码、分区数、SQLConf 和固定表定义精确匹配。表定义包括快照、列与物理读映射、按原顺序保留重复项的文件和统计值。[清单列汇总](metadata-service.md#manifest-column-costs)按固定表顺序逐项比较并计入预算，带独立缓存 NDV 估计的查询跳过复用和登记。编译选项随 compiler 固定。变更后的键不会使用旧定义。PG 会话计划命中不能代替这些检查。[Master 进程开关](configuration.md)关闭时跳过查找和登记。
 
 [Result factory](../../modules/query/integration/src/native_result_stage.cpp) 只从实际 lowering 的确定性终端、原 Job 和同一份已校验定义签发不可变值。限无父 Stage、无 Exchange、无额外物化和请求指标绑定的固定源 Result。写入、共享规划域、动态裁剪、子查询、采样、窗口、外部回调、复杂列统计和未覆盖表达式等继续正常编译。每个 compiler 最多 16 项，先进先出。查询编码上限 64 KiB，设置和固定表合计权重 128 KiB，谱系名称和父索引 32 KiB。两份任务定义各按 256 KiB 限制，逐文件计入展开的读列。共享校验计算树另计 1 MiB，逐层按编码长度八倍加对象和子节点引用计费。这些是准入权重，实际内存另受容器、分配器和在途引用影响。超限只放弃登记。
 

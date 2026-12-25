@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/iceberg_day.hpp"
+#include "lemo/common/statistics.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/floating_point.hpp"
@@ -297,19 +298,96 @@ inline std::shared_ptr<ice::Schema> ice_schema(const LogicalSchema &schema, bool
     }
     return std::make_shared<ice::Schema>(std::move(fields), 0);
 }
-// All Iceberg-created objects pass through this gate. Automatic deletion is
-// denied; explicit reclaim below requires a durable abort and matching receipt.
+// Only summarize complete, flat columns of the selected file bag. Iceberg
+// bounds are inclusive cost hints, never proofs of exact extrema or NDV.
+class ManifestColumns {
+    struct Slot {
+        MetadataColumnSummary summary;
+        bool range;
+    };
+    const LogicalSchema &schema_;
+    std::vector<Slot> slots_;
+    size_t remaining_ = 65536;
+
+    static std::optional<int64_t> endpoint(const std::map<int32_t, std::vector<uint8_t>> &bounds,
+                                           const LogicalField &field) {
+        const auto it = bounds.find(field.id);
+        if (it == bounds.end()) return {};
+        const auto storage = managed_storage_type(field.type);
+        const bool wide = storage.kind == StorageTypeId::BigInt;
+        if (it->second.size() != (wide ? 8 : 4)) return {};
+        auto value = ice::Literal::Deserialize(it->second, ice_storage_type(storage));
+        if (!value) return {};
+        if (wide) return std::get<int64_t>(value->value());
+        return std::get<int32_t>(value->value());
+    }
+public:
+    explicit ManifestColumns(const LogicalSchema &schema) : schema_(schema) {
+        if (schema.size() > max_manifest_columns) return;
+        slots_.reserve(schema.size());
+        for (const auto &field : schema)
+            slots_.push_back({{field.id, 0}, statistics_range_type(field.type)});
+    }
+    bool enabled() const { return !slots_.empty(); }
+    void add(const ice::DataFile &file) {
+        if (file.record_count < 0 || remaining_ < slots_.size()) {
+            slots_.clear();
+            return;
+        }
+        remaining_ -= slots_.size();
+        if (!file.record_count) return;
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            auto &[column, range] = slots_[i];
+            const auto &field = schema_[i];
+            const auto values = file.value_counts.find(field.id);
+            const auto nulls = file.null_value_counts.find(field.id);
+            if (values == file.value_counts.end() || values->second != file.record_count ||
+                    (nulls != file.null_value_counts.end() &&
+                     (nulls->second < 0 || nulls->second > file.record_count || (!field.nullable && nulls->second)))) {
+                column.null_count.reset();
+                range = false;
+                continue;
+            }
+            if (nulls == file.null_value_counts.end()) column.null_count.reset();
+            else {
+                // The caller stops on overflow of the enclosing row count.
+                if (column.null_count) *column.null_count += uint64_t(nulls->second);
+                if (nulls->second == file.record_count) continue;
+            }
+            if (!range) continue;
+            const auto low = endpoint(file.lower_bounds, field);
+            const auto high = endpoint(file.upper_bounds, field);
+            if (!low || !high || !statistics_valid_range(field.type, *low, *high)) {
+                range = false;
+                continue;
+            }
+            if (!column.minimum || *low < *column.minimum) column.minimum = low;
+            if (!column.maximum || *high > *column.maximum) column.maximum = high;
+        }
+    }
+    std::vector<MetadataColumnSummary> finish() const {
+        std::vector<MetadataColumnSummary> result;
+        for (auto [column, range] : slots_) {
+            if (!range) { column.minimum.reset(); column.maximum.reset(); }
+            if (column.null_count || column.minimum) result.push_back(column);
+        }
+        return result;
+    }
+};
+
 class MetadataPhase {
 public:
     MetadataPhase(const char *phase,const std::string &operation = {})
         : phase_(phase),operation_(operation),started_(std::chrono::steady_clock::now()) {}
     void set_checked_uri(const std::string &uri) { object_uri_ = uri; }
     void mark_reused() noexcept { reused_ = true; }
+    void cache_columns(size_t bytes) noexcept { cache_bytes_ = bytes; }
     ~MetadataPhase() {
         if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
         try {
             LogRecord record("metadata","iceberg","INFO","metadata_phase");
             if (reused_) record.field("reused", uint64_t(1));
+            if (cache_bytes_) record.field("manifest_column_cache_bytes", *cache_bytes_);
             record.field("phase",phase_).field("operation_id",operation_).field("object_uri",object_uri_).field("duration_ns",static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started_).count()));
             emit_log(std::cout,std::move(record));
@@ -318,6 +396,7 @@ public:
 private:
     const char *phase_;std::string operation_,object_uri_;std::chrono::steady_clock::time_point started_;
     bool reused_ = false;
+    std::optional<uint64_t> cache_bytes_;
 };
 inline int manifest_rewrite_threshold() {
     const auto *setting = lemo::get_environment("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT");
@@ -431,6 +510,8 @@ class RewriteManifests final : public ice::SnapshotUpdate {
     ManifestRewritePlan plan_;
 };
 
+// All Iceberg-created objects pass through this gate. Automatic deletion is
+// denied; explicit reclaim below requires a durable abort and matching receipt.
 class OwnedIO final : public ice::FileIO {
   public:
     OwnedIO(fs::path root, std::shared_ptr<Warehouse> warehouse, std::shared_ptr<SqliteStore> store, std::optional<CommitContext> ctx = {})
