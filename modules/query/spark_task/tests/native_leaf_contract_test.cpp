@@ -6,6 +6,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/scalar_selection.hpp"
 #include "lemo/native_planning/udf_selection.hpp"
@@ -14,6 +15,8 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include <duckdb/planner/operator/logical_empty_result.hpp>
+#include <cmath>
+#include <tuple>
 
 namespace {
 namespace d = duckdb;
@@ -162,6 +165,119 @@ TEST(NativeLeafContract, ScalarUdfRestoresTheSelectedRemainderPolicy) {
         EXPECT_THROW(evaluate(strict, on_error, 0), d::Exception);
     });
 }
+
+using Kernel = lemo::NativeScalarKernel;
+struct DivisionPolicy {
+    const char *name;
+    bool ieee;
+    bool strict;
+    Kernel floating;
+    Kernel integral;
+    Kernel decimal;
+    Kernel floating_div;
+};
+
+class NativeDivisionMatrix : public testing::TestWithParam<std::tuple<bool, DivisionPolicy>> {};
+
+TEST_P(NativeDivisionMatrix, RestoreAndExecute) {
+    const bool spark = std::get<0>(GetParam());
+    const auto &policy = std::get<1>(GetParam());
+    d::DuckDB database(nullptr);
+    d::Connection origin(database), recovered(database), other(database);
+    auto &spark_connection = spark ? origin : other;
+    ASSERT_FALSE(spark_connection.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    for (auto *connection : {&origin, &other}) {
+        ASSERT_FALSE(connection->Query(policy.ieee ? "SET SESSION ieee_floating_point_ops=true"
+                                                   : "SET SESSION ieee_floating_point_ops=false")->HasError());
+        ASSERT_FALSE(connection->Query(policy.strict ? "SET SESSION error_on_division_by_zero=true"
+                                                     : "SET SESSION error_on_division_by_zero=false")->HasError());
+    }
+    lemo::adopt_native_binding_environment(recovered, lemo::capture_native_binding_environment(origin));
+    e::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        using V = d::Value;
+        const auto verify = [&](const char *name, const char *logical, Kernel kernel,
+                                V left, V right, V expected, V zero) {
+            const auto type = left.type();
+            SCOPED_TRACE(std::string(name) + " " + type.ToString());
+            const auto function = lemo::bind_native_scalar_function(origin, "main", name,
+                {c::AnnotatedType(type), c::AnnotatedType(type)});
+            const auto selected = lemo::native_scalar_selection(*function);
+            ASSERT_TRUE(selected);
+            EXPECT_EQ(selected->logical_name, logical);
+            EXPECT_EQ(selected->native_name, std::string("main.") + name);
+            EXPECT_EQ(selected->kernel, kernel);
+            EXPECT_THROW(lemo::restore_native_scalar_function(other, *function), std::invalid_argument);
+            ASSERT_EQ(function->result_type().native_type, expected.type());
+            auto expression = lemo::restore_native_scalar_function(recovered, *function);
+            const auto evaluate = [&](const V &a, const V &b) {
+                d::DataChunk input;
+                input.Initialize(d::Allocator::DefaultAllocator(), {type, type});
+                input.SetChildCardinality(1);
+                input.data[0].SetValue(0, a);
+                input.data[1].SetValue(0, b);
+                d::Vector output(type);
+                recovered.context->RunFunctionInTransaction([&] {
+                    d::ExpressionExecutor executor(*recovered.context, *expression);
+                    executor.ExecuteExpression(input, output);
+                });
+                return output.GetValue(0);
+            };
+            EXPECT_EQ(evaluate(left, right), expected);
+            EXPECT_TRUE(evaluate(left, V(type)).IsNull());
+            EXPECT_TRUE(evaluate(V(type), zero).IsNull());
+            switch (kernel) {
+            case Kernel::FloatingIEEE: {
+                const auto value = evaluate(left, zero).GetValue<double>();
+                if (std::string(name) == "/") {
+                    EXPECT_TRUE(std::isinf(value) && value > 0);
+                } else {
+                    EXPECT_TRUE(std::isnan(value));
+                }
+                break;
+            }
+            case Kernel::IntegralNull:
+            case Kernel::DecimalNull:
+            case Kernel::FloatingNull:
+                EXPECT_TRUE(evaluate(left, zero).IsNull());
+                break;
+            case Kernel::IntegralError:
+            case Kernel::DecimalError:
+            case Kernel::FloatingError:
+                try {
+                    evaluate(left, zero);
+                    FAIL() << "expected division by zero";
+                } catch (const d::Exception &error) {
+                    EXPECT_NE(std::string(error.what()).find("Division by zero"), std::string::npos) << error.what();
+                }
+                EXPECT_EQ(evaluate(left, right), expected);
+                break;
+            default:
+                FAIL() << "unexpected division policy";
+            }
+        };
+        verify("/", "DIVIDE", policy.floating, V::DOUBLE(7.5), V::DOUBLE(2), V::DOUBLE(3.75), V::DOUBLE(0));
+        verify("/", "DIVIDE", policy.floating, V::FLOAT(7.5), V::FLOAT(2), V::FLOAT(3.75), V::FLOAT(0));
+        verify("%", "REMAINDER", policy.floating, V::FLOAT(7.5), V::FLOAT(2), V::FLOAT(1.5), V::FLOAT(0));
+        verify("%", "REMAINDER", policy.floating, V::DOUBLE(7.5), V::DOUBLE(2), V::DOUBLE(1.5), V::DOUBLE(0));
+        verify("//", "INTEGRAL_DIVIDE", policy.floating_div, V::DOUBLE(7.5), V::DOUBLE(2), V::DOUBLE(3.75), V::DOUBLE(0));
+        verify("//", "INTEGRAL_DIVIDE", policy.integral, V::BIGINT(7), V::BIGINT(2), V::BIGINT(3), V::BIGINT(0));
+        for (auto name : {"%", "mod"})
+            verify(name, "REMAINDER", policy.integral, V::BIGINT(7), V::BIGINT(2), V::BIGINT(1), V::BIGINT(0));
+        const auto decimal = [](int64_t raw) { return V::DECIMAL(raw, 12, 2); };
+        verify("%", "REMAINDER", policy.decimal, decimal(750), decimal(200), decimal(150), decimal(0));
+    });
+}
+
+// DuckDB 2.0.0 applies IEEE to floating / and %, but never to //.
+INSTANTIATE_TEST_SUITE_P(Dialects, NativeDivisionMatrix, testing::Combine(testing::Bool(), testing::Values(
+    DivisionPolicy{"Nullable", false, false, Kernel::FloatingNull, Kernel::IntegralNull, Kernel::DecimalNull, Kernel::FloatingNull},
+    DivisionPolicy{"Strict", false, true, Kernel::FloatingError, Kernel::IntegralError, Kernel::DecimalError, Kernel::FloatingError},
+    DivisionPolicy{"IeeeNullable", true, false, Kernel::FloatingIEEE, Kernel::IntegralNull, Kernel::DecimalNull, Kernel::FloatingNull},
+    DivisionPolicy{"IeeeStrict", true, true, Kernel::FloatingIEEE, Kernel::IntegralError, Kernel::DecimalError, Kernel::FloatingError})),
+    [](const auto &info) {
+        return std::string(std::get<0>(info.param) ? "Spark" : "Default") + std::get<1>(info.param).name;
+    });
 
 TEST(NativeLeafContract, EmptyProviderCannotSatisfyCoverage) {
     namespace u = lemo::udf;

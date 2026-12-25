@@ -20,6 +20,7 @@
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace lemo::test::scalar_cases {
 namespace c = catalyst;
@@ -37,7 +38,7 @@ struct Sample {
 // Use the actual Catalyst node and its frozen definition. Looking up the
 // expected name in a second registry would miss a misrouted ingress call.
 template<class Node>
-Inspect bound(const char *logical, const char *native) {
+Inspect bound(const char *logical, const char *native, std::optional<NativeScalarKernel> kernel = std::nullopt) {
     return [=](const c::Expression &value) {
         const auto *node = dynamic_cast<const Node *>(&value);
         ASSERT_NE(node, nullptr) << value.node_name();
@@ -47,6 +48,7 @@ Inspect bound(const char *logical, const char *native) {
         ASSERT_TRUE(selected) << function->debug_name();
         EXPECT_EQ(selected->logical_name, logical);
         EXPECT_EQ(selected->native_name, native);
+        if (kernel) EXPECT_EQ(selected->kernel, *kernel);
     };
 }
 template<class Node>

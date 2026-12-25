@@ -35,7 +35,9 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
 
-新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表，`scalar_registry_<名称>` 逐个经过查询编解码、分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。这一组用例覆盖每个入口的代表性输入。方言差异、其他重载、错误条件及跨 Worker 恢复仍在各自的专项用例验收。
+新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。`scalar_registry_<名称>` 和 `spark_scalar_registry_<名称>` 分别使用未标记查询和 `Spark401V1` 查询。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
+
+`spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 交叉检查两种方言、IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。跨 Worker 重试和独立 Spark 引擎对照仍需各自的验证。
 
 例如，`LENGTH` 对 BLOB 绑定 `octet_length`，普通文本绑定 `length`。两条候选都可供默认和 Spark 模式使用。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 

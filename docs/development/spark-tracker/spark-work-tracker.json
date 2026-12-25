@@ -1711,7 +1711,7 @@
       "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
       "published": false,
       "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。工作区增加公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
+      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1811,7 +1811,7 @@
       "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
       "published": false,
       "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。工作区补充两种方言的逐名入口、精度、长度、日期及除法与取余的本地跨连接恢复验证。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6762,7 +6762,7 @@
         "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
         "published": false,
         "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。工作区增加公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
+        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6874,7 +6874,7 @@
         "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
         "published": false,
         "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。工作区补充两种方言的逐名入口、精度、长度、日期及除法与取余的本地跨连接恢复验证。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"

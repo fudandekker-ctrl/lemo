@@ -2,6 +2,12 @@
 #include "scalar_contract_cases.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/semantic.hpp"
+#include "lemo/native_planning/query.hpp"
+#include <duckdb/common/enums/dialect_compatibility_mode.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -9053,30 +9059,88 @@ void run_on_owner(IngressFixture &fixture) {
     fixture.host.invoke([&](Access &) { Scenario(fixture.connection); });
 }
 
+template<class Verify>
+void register_scalar_query(const std::string &name, NativeQuery query, Verify verify) {
+    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1}) {
+        query.dialect = dialect;
+        const auto case_name = dialect == NativeQueryDialect::Unspecified ? name : "spark_" + name;
+        register_ingress(case_name.c_str(), [query, verify](IngressFixture &fixture) {
+            fixture.host.invoke([&](Access &) {
+                const auto decoded = decode_native_query(encode_native_query(query));
+                ASSERT_EQ(decoded.dialect, query.dialect);
+                d::Connection connection(fixture.database);
+                configure_native_query_dialect(connection, decoded.dialect);
+                freeze_native_binding_environment(connection);
+                using Mode = d::DialectCompatibilityMode;
+                ASSERT_EQ(static_cast<Mode>(native_expression_dialect(connection)),
+                    query.dialect == NativeQueryDialect::Unspecified ? Mode::NONE : Mode::SPARK);
+                const auto plan = admitted_scalar_query(connection, decoded);
+                const auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                verify(connection, *project, alias->child());
+            });
+        });
+    }
+}
+
+NativeQuery scalar_constant_query(const Expression &value) {
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.native_blocks.emplace_back();
+    test::query_outputs(query, {{"v", value}});
+    return query;
+}
+
 void register_scalar_sample(const std::string &name, test::scalar_cases::Sample sample) {
-    namespace cases = lemo::test::scalar_cases;
-    register_ingress(name.c_str(), [sample = std::move(sample)](IngressFixture &fixture) {
-        fixture.host.invoke([&](Access &) {
-            const auto value = cases::call(sample.name, sample.arguments, encode_duckdb_type(sample.expected.type()));
-            NativeQuery query;
-            query.native_root = 1;
-            query.relational = LogicalPlan{};
-            query.native_blocks.emplace_back();
-            test::query_outputs(query, {{"v", value}});
-            auto plan = admitted_scalar_query(fixture.connection, decode_native_query(encode_native_query(query)));
-            const auto project = planning_cast<const c::Project>(plan);
-            ASSERT_TRUE(project && project->project_list().size() == 1);
-            const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
-            ASSERT_TRUE(alias);
-            const auto expression = alias->child();
+    const auto value = test::scalar_cases::call(sample.name, sample.arguments, encode_duckdb_type(sample.expected.type()));
+    register_scalar_query(name, scalar_constant_query(value),
+        [sample = std::move(sample)](d::Connection &connection, const c::Project &, const c::Expression::Ptr &expression) {
             sample.inspect(*expression);
-            CatalystExpressionCompiler compiler(fixture.connection, c::AttributeSeq({}));
-            auto actual = compiler.evaluate_constant(expression);
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+            const auto actual = compiler.evaluate_constant(expression);
             EXPECT_EQ(actual.type(), sample.expected.type());
             EXPECT_TRUE(d::Value::NotDistinctFrom(actual, sample.expected))
                 << "expected " << sample.expected.ToString() << ", got " << actual.ToString();
         });
-    });
+}
+
+void register_runtime_precision(const char *name, const char *logical, const char *native,
+                                double positive, double negative) {
+    namespace cases = lemo::test::scalar_cases;
+    const LogicalType dbl{LogicalTypeId::Double}, integer{LogicalTypeId::Integer};
+    auto query = test::scan_query_fixture("precision_source",
+        TableDefinition({}, {{1, "x", dbl, true}, {2, "p", integer, true}}));
+    const auto value = cases::call(name, {test::query_column(query, 1, "x"), test::query_column(query, 1, "p")}, dbl);
+    test::query_outputs(query, {{"v", value}});
+    register_scalar_query(std::string("scalar_runtime_precision_") + name, query,
+        [=](d::Connection &connection, const c::Project &project, const c::Expression::Ptr &expression) {
+            cases::bound<c::ApplyFunctionExpression>(logical, native, NativeScalarKernel::RuntimePrecision)(*expression);
+            ASSERT_EQ(expression->data_type(), d::LogicalType::DOUBLE);
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(project.child()->output()));
+            auto compiled = compiler.compile(expression);
+            d::DataChunk input;
+            input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::DOUBLE, d::LogicalType::INTEGER});
+            input.SetChildCardinality(4);
+            using V = d::Value;
+            const V numbers[] = {V::DOUBLE(125.75), V::DOUBLE(-125.75), V(d::LogicalType::DOUBLE), V::DOUBLE(125.75)};
+            const V scales[] = {V::INTEGER(0), V::INTEGER(-1), V::INTEGER(1), V(d::LogicalType::INTEGER)};
+            for (size_t i = 0; i < input.size(); ++i) {
+                input.data[0].SetValue(i, numbers[i]);
+                input.data[1].SetValue(i, scales[i]);
+            }
+            d::Vector output(d::LogicalType::DOUBLE);
+            connection.context->RunFunctionInTransaction([&] {
+                d::ExpressionExecutor executor(*connection.context, *compiled);
+                executor.ExecuteExpression(input, output);
+            });
+            EXPECT_EQ(output.GetValue(0), d::Value::DOUBLE(positive));
+            EXPECT_EQ(output.GetValue(1), d::Value::DOUBLE(negative));
+            EXPECT_TRUE(output.GetValue(2).IsNull());
+            EXPECT_TRUE(output.GetValue(3).IsNull());
+        });
 }
 
 void register_scalar_contract_cases() {
@@ -9092,6 +9156,38 @@ void register_scalar_contract_cases() {
     register_scalar_sample("scalar_registry_fixed_rejects_exponent", {"is_fixed_point_text", cases::Scope::NativeOnly,
         {cases::text("2e3")}, d::Value::BOOLEAN(false),
         cases::bound<c::ApplyFunctionExpression>("REGEXP_FULL_MATCH", "main.regexp_full_match")});
+
+    using K = NativeScalarKernel;
+    using V = d::Value;
+    using Apply = c::ApplyFunctionExpression;
+    register_runtime_precision("round", "ROUND", "main.round", 126, -130);
+    register_runtime_precision("trunc", "TRUNC", "main.trunc", 125, -120);
+    const auto decimal = decimal_expression("123.59");
+    register_scalar_sample("scalar_round_decimal", {"round", cases::Scope::Common,
+        {decimal, integer_control(1)}, V::DECIMAL(int32_t(1236), 5, 1),
+        cases::bound<c::Round>("ROUND", "main.round", K::FrozenPrecision)});
+    register_scalar_sample("scalar_trunc_decimal", {"trunc", cases::Scope::Common,
+        {decimal, integer_control(1)}, V::DECIMAL(int32_t(1235), 5, 1),
+        cases::bound<Apply>("TRUNC", "main.trunc", K::FrozenPrecision)});
+    const auto blob = cases::call("encode_utf8", {cases::text("花")}, {LogicalTypeId::Blob});
+    register_scalar_sample("scalar_length_blob", {"length", cases::Scope::Common, {blob}, V::INTEGER(3),
+        cases::wrapped<c::Cast>(cases::bound<c::Length>("LENGTH", "main.octet_length"))});
+    register_scalar_sample("scalar_length_null", {"length", cases::Scope::Common,
+        {null_expression({LogicalTypeId::Varchar})}, V(d::LogicalType::INTEGER),
+        cases::wrapped<c::Cast>(cases::bound<c::Length>("LENGTH", "main.length"))});
+    register_scalar_sample("scalar_last_day_non_leap", {"last_day", cases::Scope::NativeOnly,
+        {cast_expression(cases::text("2023-02-01"), {LogicalTypeId::Date})}, V::DATE(2023, 2, 28), cases::shape<c::LastDay>});
+    register_scalar_sample("scalar_make_date_null", {"make_date", cases::Scope::NativeOnly,
+        {integer_expression(2024), null_expression({LogicalTypeId::BigInt}), integer_expression(29)},
+        V(d::LogicalType::DATE), cases::bound<Apply>("MAKE_DATE", "main.make_date")});
+    const auto invalid = cases::call("make_date",
+        {integer_expression(2023), integer_expression(2), integer_expression(29)}, {LogicalTypeId::Date});
+    register_scalar_query("scalar_make_date_invalid", scalar_constant_query(invalid),
+        [](d::Connection &connection, const c::Project &, const c::Expression::Ptr &expression) {
+            cases::bound<Apply>("MAKE_DATE", "main.make_date")(*expression);
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+            rejects([&] { compiler.evaluate_constant(expression); }, "Date out of range");
+        });
 }
 
 void register_ingress_cases() {
