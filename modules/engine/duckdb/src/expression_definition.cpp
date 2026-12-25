@@ -23,6 +23,7 @@ bool same_properties(const NativeExpressionProperties &a, const NativeExpression
 NativeExpressionSnapshot snapshot_native_expression(d::Connection &connection, const d::Expression &expression) {
     NativeExpressionSnapshot result;
     result.build = native_engine_build_id;
+    result.sql_dialect = binding_dialect(connection);
     result.dialect_compatibility_mode = native_expression_dialect(connection);
     result.properties = native_expression_properties(expression);
     const auto environment = capture_native_binding_environment(connection);
@@ -48,7 +49,8 @@ d::unique_ptr<d::Expression> restore_native_expression(d::Connection &connection
     const NativeExpressionSnapshot &snapshot) {
     require(snapshot.version == 3, "native semantic expression version mismatch");
     require(snapshot.build == native_engine_build_id, "native semantic expression build mismatch");
-    require(snapshot.dialect_compatibility_mode == native_expression_dialect(connection), "native semantic expression dialect mismatch");
+    require(snapshot.sql_dialect == binding_dialect(connection) &&
+        snapshot.dialect_compatibility_mode == native_expression_dialect(connection), "native semantic expression dialect mismatch");
     require(!snapshot.payload.empty() && snapshot.payload.size() <= maximum_expression_bytes,
         "native semantic expression size limit");
     d::unique_ptr<d::Expression> result;

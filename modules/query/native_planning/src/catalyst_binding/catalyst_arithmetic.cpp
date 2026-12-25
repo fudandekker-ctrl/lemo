@@ -55,14 +55,14 @@ class Definition final : public c::NativeUnaryArithmeticDefinition {
         c::AnnotatedType result{snapshot.properties.type,
             snapshot.properties.type.EqualsIncludingCollation(argument.native_type) ? argument.annotations : nullptr};
         auto debug_name = std::string(udf::select(udf::lookup(unary_logical, kind), 1,
-            {binding_detail::udf_dialect(snapshot.dialect_compatibility_mode)}, unary_physical));
+            {snapshot.sql_dialect}, unary_physical));
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(argument)), c::qualify_native(std::move(result)),
             c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name)));
         return {GCArgs(std::move(fields))};
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().sql_dialect,
             unary_logical, unary_physical);
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -178,7 +178,6 @@ NativeScalarKernel numeric_kernel(d::Connection &connection, c::BinaryArithmetic
     using K = NativeScalarKernel;
     using Op = c::BinaryArithmeticKind;
     using D = udf::Domain;
-    using M = udf::Dialect;
     using R = udf::Requirement;
     static constexpr udf::LogicalUdf<Op> operations[] = {
         {Op::Remainder, "REMAINDER", 2, 2, udf::domains(D::Integral, D::Decimal, D::Floating)},
@@ -186,20 +185,20 @@ NativeScalarKernel numeric_kernel(d::Connection &connection, c::BinaryArithmetic
         {Op::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2, udf::domains(D::Integral, D::Floating)},
     };
     static constexpr udf::PhysicalUdf<Op, K> kernels[] = {
-        {Op::Remainder, K::IntegralError, {D::Integral, M::Shared, R::Either, R::On}},
-        {Op::Remainder, K::IntegralNull, {D::Integral, M::Shared, R::Either, R::Off}},
-        {Op::Remainder, K::DecimalError, {D::Decimal, M::Shared, R::Either, R::On}},
-        {Op::Remainder, K::DecimalNull, {D::Decimal, M::Shared, R::Either, R::Off}},
-        {Op::Remainder, K::FloatingIEEE, {D::Floating, M::Shared, R::On}},
-        {Op::Remainder, K::FloatingError, {D::Floating, M::Shared, R::Off, R::On}},
-        {Op::Remainder, K::FloatingNull, {D::Floating, M::Shared, R::Off, R::Off}},
-        {Op::Divide, K::FloatingIEEE, {D::Floating, M::Shared, R::On}},
-        {Op::Divide, K::FloatingError, {D::Floating, M::Shared, R::Off, R::On}},
-        {Op::Divide, K::FloatingNull, {D::Floating, M::Shared, R::Off, R::Off}},
-        {Op::IntegralDivide, K::IntegralError, {D::Integral, M::Shared, R::Either, R::On}},
-        {Op::IntegralDivide, K::IntegralNull, {D::Integral, M::Shared, R::Either, R::Off}},
-        {Op::IntegralDivide, K::FloatingError, {D::Floating, M::Shared, R::Either, R::On}},
-        {Op::IntegralDivide, K::FloatingNull, {D::Floating, M::Shared, R::Either, R::Off}},
+        {Op::Remainder, K::IntegralError, {D::Integral, {}, R::Either, R::On}},
+        {Op::Remainder, K::IntegralNull, {D::Integral, {}, R::Either, R::Off}},
+        {Op::Remainder, K::DecimalError, {D::Decimal, {}, R::Either, R::On}},
+        {Op::Remainder, K::DecimalNull, {D::Decimal, {}, R::Either, R::Off}},
+        {Op::Remainder, K::FloatingIEEE, {D::Floating, {}, R::On}},
+        {Op::Remainder, K::FloatingError, {D::Floating, {}, R::Off, R::On}},
+        {Op::Remainder, K::FloatingNull, {D::Floating, {}, R::Off, R::Off}},
+        {Op::Divide, K::FloatingIEEE, {D::Floating, {}, R::On}},
+        {Op::Divide, K::FloatingError, {D::Floating, {}, R::Off, R::On}},
+        {Op::Divide, K::FloatingNull, {D::Floating, {}, R::Off, R::Off}},
+        {Op::IntegralDivide, K::IntegralError, {D::Integral, {}, R::Either, R::On}},
+        {Op::IntegralDivide, K::IntegralNull, {D::Integral, {}, R::Either, R::Off}},
+        {Op::IntegralDivide, K::FloatingError, {D::Floating, {}, R::Either, R::On}},
+        {Op::IntegralDivide, K::FloatingNull, {D::Floating, {}, R::Either, R::Off}},
     };
     static_assert(udf::complete(operations, kernels), "incomplete division or remainder policy");
     for (const auto &op : operations) {
@@ -320,7 +319,7 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
         std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant, c::EvalMode mode, bool ieee, bool zero_error, NativeScalarKernel kernel) {
         c::AnnotatedType result(snapshot.properties.type);
         auto debug_name = udf::select(udf::lookup(binary_ops, kind), arguments.size(),
-            {binding_detail::udf_dialect(snapshot.dialect_compatibility_mode)}, binary_providers).name;
+            {snapshot.sql_dialect}, binary_providers).name;
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(arguments)), c::qualify_native(std::move(original_types)),
             c::qualify_native(std::move(literals)), c::qualify_native(std::move(probes)), c::qualify_native(std::move(result)),
             c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name), mode, ieee, zero_error, kernel));

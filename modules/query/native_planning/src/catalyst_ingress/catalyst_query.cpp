@@ -5,8 +5,7 @@
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/connection.hpp>
-#include <duckdb/main/settings.hpp>
-#include <duckdb/common/enums/dialect_compatibility_mode.hpp>
+#include "lemo/duckdb/binding_environment.hpp"
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
@@ -132,10 +131,10 @@ execution::PlanningBorrow<const NativeQueryTable> native_scan_source(c::Table::P
 }
 namespace {
 void check_query_dialect(d::Connection &connection, NativeQueryDialect dialect) {
-    if (dialect == NativeQueryDialect::Unspecified) return;
-    require(dialect == NativeQueryDialect::Spark401V1 &&
-        d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context) == d::DialectCompatibilityMode::SPARK,
+    require(query_dialect_profile(dialect).id == binding_dialect(connection),
         "Catalyst query dialect does not match the binding connection");
+    // A plan without function snapshots still has to honor the session mapping.
+    check_native_binding_environment(connection);
 }
 }
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,

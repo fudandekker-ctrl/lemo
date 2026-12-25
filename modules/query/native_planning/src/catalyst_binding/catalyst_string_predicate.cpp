@@ -48,12 +48,12 @@ class Definition final:public c::NativeStringPredicateDefinition{
         auto value_5 = nullable;
         auto value_6 = null_intolerant;
         auto value_7 = std::string(udf::select(udf::lookup(predicate_logical, kind), 2,
-            {binding_detail::udf_dialect(value_3.get().dialect_compatibility_mode)}, predicate_physical));
+            {value_3.get().sql_dialect}, predicate_physical));
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().sql_dialect,
             predicate_logical, predicate_physical);
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringPredicateDefinition(access), fields_(std::move(args.fields)) {}

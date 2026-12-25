@@ -187,7 +187,7 @@ class MathDefinition final : public Interface {
     }
 public:
     NativeScalarSelection selection() const {
-        const auto dialect = stored_snapshot().dialect_compatibility_mode;
+        const auto dialect = stored_snapshot().sql_dialect;
         if constexpr (std::is_same_v<Kind, c::LeafMathKind>) {
             return binding_detail::describe_catalog(kind(), 0, dialect, leaf_logical, leaf_physical);
         } else {
@@ -285,7 +285,7 @@ class RoundDefinition final : public c::NativeRoundDefinition {
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(kind(), 2, stored_snapshot().sql_dialect,
             round_logical, round_physical, udf::Domain::FrozenPrecision, NativeScalarKernel::FrozenPrecision);
     }
     RoundDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeRoundDefinition(access), fields_(std::move(args.fields)) {}
@@ -370,7 +370,7 @@ class EncodingDefinition final : public c::NativeBinHexDefinition {
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().sql_dialect,
             encoding_logical, encoding_physical);
     }
     EncodingDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeBinHexDefinition(access), fields_(std::move(args.fields)) {}
@@ -432,7 +432,7 @@ class FactorialDefinition final : public c::NativeScalarFunction {
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(FactorialOp::Factorial, 1, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(FactorialOp::Factorial, 1, stored_snapshot().sql_dialect,
             factorial_ops, factorial_providers);
     }
     FactorialDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
@@ -480,7 +480,7 @@ class Definition final : public c::NativeUnaryMathDefinition {
     }
 public:
     NativeScalarSelection selection() const {
-        auto result = binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+        auto result = binding_detail::describe_catalog(kind(), 1, stored_snapshot().sql_dialect,
             unary_math_logical, unary_math_physical);
         if (kind() == c::UnaryMathKind::Sec || kind() == c::UnaryMathKind::Csc) {
             result.native_name = "1 / " + result.native_name;

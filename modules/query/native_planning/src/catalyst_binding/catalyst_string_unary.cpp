@@ -22,7 +22,8 @@ constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
     {c::StringUnaryKind::Chr, "CHR", 1, 1},
 };
 constexpr udf::PhysicalUdf<c::StringUnaryKind, const char *> string_physical[] = {
-    {c::StringUnaryKind::Length, "length"},
+    {c::StringUnaryKind::Length, "length", {udf::Domain::Standard, {SqlDialect::Default, SqlDialect::Spark}}},
+    {c::StringUnaryKind::Length, "char_length", {udf::Domain::Standard, SqlDialect::Postgres}},
     {c::StringUnaryKind::Length, "octet_length", {udf::Domain::Binary}},
     {c::StringUnaryKind::OctetLength, "octet_length"},
     {c::StringUnaryKind::OctetLength, "strlen", {udf::Domain::Text}},
@@ -66,7 +67,7 @@ class Definition final:public c::NativeStringUnaryDefinition{
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(kind(), 1, stored_snapshot().sql_dialect,
             string_logical, string_physical, string_domain(kind(), stored_arguments()[0].native_type));
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringUnaryDefinition(access), fields_(std::move(args.fields)) {}

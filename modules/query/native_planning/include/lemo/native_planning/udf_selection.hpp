@@ -1,19 +1,40 @@
 #pragma once
 
+#include "lemo/common/sql_dialect.hpp"
 #include <cstddef>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 
 namespace lemo::udf {
-// Profiles are the two modes supported by the pinned engine. Unmarked
-// frontends keep the connection's actual mode. Shared is a candidate mask.
-enum class Dialect { Default, Spark, Shared };
+using Dialect = SqlDialect;
+
+// Unrestricted candidates cover future profiles. An explicit set only
+// covers its listed profiles, so new omissions fail the completeness check.
+class DialectSet {
+public:
+    constexpr DialectSet() = default;
+    constexpr DialectSet(Dialect id) : bits_(bit(id)) {}
+    constexpr DialectSet(std::initializer_list<Dialect> ids) : bits_(0) {
+        for (auto id : ids) {
+            if (id >= Dialect::Count) { bits_ = 0; return; }
+            bits_ |= bit(id);
+        }
+    }
+    constexpr bool contains(Dialect id) const { return (bits_ & bit(id)) != 0; }
+private:
+    static_assert(static_cast<unsigned>(Dialect::Count) < 32);
+    static constexpr unsigned bit(Dialect id) {
+        return id < Dialect::Count ? 1u << static_cast<unsigned>(id) : 0;
+    }
+    unsigned bits_ = (1u << static_cast<unsigned>(Dialect::Count)) - 1;
+};
 enum class Requirement { Either, On, Off };
 enum class Domain {
     Standard, Integral, Decimal, Floating, Text, Binary, Int64, RuntimePrecision, FrozenPrecision,
-    NullOnUndefined, NativeOnUndefined, NaturalLog, Chunked, Count
+    NullOnUndefined, NativeOnUndefined, NaturalLog, Chunked, ZeroBasedIndex, Count
 };
 constexpr unsigned domains(Domain domain) {
     return static_cast<unsigned>(domain) < static_cast<unsigned>(Domain::Count)
@@ -31,7 +52,7 @@ struct Facts {
 };
 struct Conditions {
     Domain domain = Domain::Standard;
-    Dialect dialect = Dialect::Shared;
+    DialectSet dialects = {};
     Requirement ieee = Requirement::Either;
     Requirement error_on_zero = Requirement::Either;
 
@@ -39,7 +60,7 @@ struct Conditions {
         return requirement == Requirement::Either || requirement == (value ? Requirement::On : Requirement::Off);
     }
     constexpr bool matches(Facts facts) const {
-        return domain == facts.domain && (dialect == Dialect::Shared || dialect == facts.dialect) &&
+        return domain == facts.domain && dialects.contains(facts.dialect) &&
             accepts(ieee, facts.ieee) && accepts(error_on_zero, facts.error_on_zero);
     }
 };
@@ -75,7 +96,7 @@ constexpr const Provider &select(const LogicalUdf<Id> &logical, size_t arity, Fa
                                 const PhysicalUdf<Id, Provider> (&candidates)[N]) {
     if (arity < logical.min_args || arity > logical.max_args)
         throw std::invalid_argument(std::string(logical.name) + " invalid UDF argument count");
-    if (facts.dialect != Dialect::Default && facts.dialect != Dialect::Spark)
+    if (facts.dialect >= Dialect::Count)
         throw std::invalid_argument("unknown UDF execution dialect");
     if (!(logical.inputs & domains(facts.domain)))
         throw std::invalid_argument(std::string(logical.name) + " unsupported physical UDF input");
@@ -91,7 +112,7 @@ constexpr const Provider &select(const LogicalUdf<Id> &logical, size_t arity, Fa
 }
 
 // Check both directions. Each declared input domain must be covered exactly
-// once across the two modes and the four setting combinations.
+// once across all profiles and the four setting combinations.
 template<class Id, class Provider, size_t N, size_t M>
 constexpr bool complete(const LogicalUdf<Id> (&logical)[N], const PhysicalUdf<Id, Provider> (&physical)[M]) {
     for (const auto &entry : logical) {
@@ -106,9 +127,8 @@ constexpr bool complete(const LogicalUdf<Id> (&logical)[N], const PhysicalUdf<Id
             if (!candidate.has_provider() || !domains(candidate.when.domain)) return false;
             bool reachable = false;
             covered |= domains(candidate.when.domain);
-            for (unsigned bits = 0; bits < 8; ++bits) {
-                const Facts facts{bits & 1 ? Dialect::Spark : Dialect::Default, candidate.when.domain,
-                    bool(bits & 2), bool(bits & 4)};
+            for (auto profile : dialect_profiles) for (unsigned bits = 0; bits < 4; ++bits) {
+                const Facts facts{profile.id, candidate.when.domain, bool(bits & 1), bool(bits & 2)};
                 reachable |= candidate.when.matches(facts);
                 size_t matches = 0;
                 for (const auto &other : physical)

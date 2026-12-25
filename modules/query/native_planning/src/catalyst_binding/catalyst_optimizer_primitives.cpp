@@ -282,7 +282,7 @@ public:
             schema().native_type.ToString() == writer->schema().native_type.ToString() &&
             result_type() == writer->input_types()[0] && input_types()[0] == writer->result_type() &&
             snapshot().build == writer->snapshot().build && snapshot().version == writer->snapshot().version &&
-            snapshot().dialect_compatibility_mode == writer->snapshot().dialect_compatibility_mode;
+            snapshot().same_dialect(writer->snapshot());
     }
     bool equals(const c::NativeScalarFunction &function) const override {
         const auto *other = dynamic_cast<const FormatDefinition *>(&function);

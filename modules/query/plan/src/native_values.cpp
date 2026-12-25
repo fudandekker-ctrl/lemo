@@ -289,8 +289,7 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     return visit(generator.start,0) || visit(generator.end,0) || visit(generator.step,0);
 }
 void validate_native_composition(const NativeQuery &p) {
-    require(p.dialect == NativeQueryDialect::Unspecified || p.dialect == NativeQueryDialect::Spark401V1,
-        "unsupported native query dialect");
+    (void)query_dialect_profile(p.dialect);
     require(bool(p.relational),"native composition envelope");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require(p.relational->relations.size()<=128,"native global source dimensions");
@@ -641,7 +640,8 @@ void validate_native_composition(const NativeQuery &p) {
 }
 std::string encode_native_composition(const NativeQuery &p) {
     validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION\n";
-    if (p.dialect == NativeQueryDialect::Spark401V1) out << "dialect spark_4_0_1_v1\n";
+    const auto profile = query_dialect_profile(p.dialect);
+    if (!profile.marker.empty()) out << "dialect " << profile.marker << '\n';
     out<<"relations "<<p.relational->relations.size()<<'\n';
     for(const auto &r:p.relational->relations){out<<"relation "<<r.id<<' '<<std::quoted(r.table)<<' '<<std::quoted(r.alias)<<"\nsnapshot "<<bool(r.definition.snapshot);if(r.definition.snapshot){const auto &s=*r.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}out<<'\n';schema(out,r.definition.schema);}
     out<<"blocks "<<p.native_blocks.size()<<' '<<p.native_root<<'\n';
@@ -689,8 +689,10 @@ NativeQuery decode_native_composition(const std::string &wire,bool analysis_only
     r.tag("LEMO_NATIVE_COMPOSITION");
     const auto first = r.token();
     if (first == "dialect") {
-        require(r.token() == "spark_4_0_1_v1", "unsupported native query dialect");
-        p.dialect = NativeQueryDialect::Spark401V1;
+        const auto marker = r.token();
+        for (auto profile : dialect_profiles)
+            if (marker == profile.marker) p.dialect = static_cast<NativeQueryDialect>(profile.id);
+        require(p.dialect != NativeQueryDialect::Unspecified, "unsupported native query dialect");
         r.tag("relations");
     } else require(first == "relations", "unexpected field");
     auto count=r.number(128);

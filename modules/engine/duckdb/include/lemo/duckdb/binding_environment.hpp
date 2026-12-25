@@ -1,10 +1,15 @@
 #pragma once
 
+#include "lemo/common/sql_dialect.hpp"
 #include <string>
 
 namespace duckdb { class Connection; class ClientContext; }
 
 namespace lemo {
+// Select once on a fresh connection, before freezing the full environment.
+void configure_binding_dialect(duckdb::Connection &, SqlDialect);
+SqlDialect binding_dialect(duckdb::Connection &);
+
 // Versioned compiler metadata, never row data. The caller exclusively owns an
 // idle connection (or its active native transaction). No global SET is used.
 std::string capture_native_binding_environment(duckdb::Connection &);

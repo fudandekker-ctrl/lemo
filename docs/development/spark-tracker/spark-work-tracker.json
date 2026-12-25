@@ -1647,7 +1647,7 @@
       "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
       "published": false,
       "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "Spark 入口发送版本化请求，旧查询与 PG 保留基准。环境 v2 增补零除及标量子查询设置，结果计划复用比对本次冻结值。",
+      "note": "工作区将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1711,7 +1711,7 @@
       "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
       "published": false,
       "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
+      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。工作区加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。未开放通用 UDF 部署。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1811,7 +1811,7 @@
       "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
       "published": false,
       "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。工作区补充两种方言的逐名入口、精度、长度、日期及除法与取余的本地跨连接恢复验证。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。工作区增加 PG 逐名入口与同为 NONE 的环境隔离用例。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6690,7 +6690,7 @@
         "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
         "published": false,
         "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "Spark 入口发送版本化请求，旧查询与 PG 保留基准。环境 v2 增补零除及标量子查询设置，结果计划复用比对本次冻结值。",
+        "note": "工作区将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6762,7 +6762,7 @@
         "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
         "published": false,
         "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按方言选择减一或直接转换。未开放通用 UDF 部署。",
+        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。工作区加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。未开放通用 UDF 部署。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6874,7 +6874,7 @@
         "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
         "published": false,
         "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。工作区补充两种方言的逐名入口、精度、长度、日期及除法与取余的本地跨连接恢复验证。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。工作区增加 PG 逐名入口与同为 NONE 的环境隔离用例。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"

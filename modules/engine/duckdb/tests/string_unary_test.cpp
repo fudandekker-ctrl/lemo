@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/scalar_selection.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
@@ -335,6 +337,31 @@ TEST(CatalystStringUnary, LengthSelectsByInputInBothDialects) {
                 EXPECT_EQ(f.compiler.evaluate_constant(bytes), d::Value::BIGINT(3));
             }
         }
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, PostgresLengthRestoresTheSelectedEntryOnAnIndependentConnection) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        d::DuckDB database(nullptr);
+        d::Connection pg(database), recovered(database), plain(database);
+        lemo::configure_binding_dialect(pg, lemo::SqlDialect::Postgres);
+        lemo::freeze_native_binding_environment(pg);
+        lemo::adopt_native_binding_environment(recovered, lemo::capture_native_binding_environment(pg));
+        const auto source = planning_node<c::Length>(literal(d::Value("花")));
+        const auto length = lemo::bind_native_string_unary(pg, source);
+        const auto selected = lemo::native_scalar_selection(*length->function());
+        ASSERT_TRUE(selected);
+        EXPECT_EQ(selected->native_name, "main.char_length");
+        auto restored = lemo::restore_native_string_unary(recovered, *length);
+        const auto *call = dynamic_cast<const d::BoundFunctionExpression *>(restored.get());
+        ASSERT_NE(call, nullptr);
+        EXPECT_EQ(call->Function().GetName().GetIdentifierName(), "char_length");
+        EXPECT_THROW(lemo::restore_native_string_unary(plain, *length), std::invalid_argument);
+        const auto ordinary = lemo::bind_native_string_unary(plain, source);
+        EXPECT_FALSE(ordinary->function()->equals(*length->function()));
+        EXPECT_THROW(lemo::restore_native_string_unary(pg, *ordinary), std::invalid_argument);
     });
     host.close();
 }

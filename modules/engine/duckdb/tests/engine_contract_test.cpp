@@ -143,6 +143,70 @@ TEST(EngineTypes, StorageNestedShapeAndSchemaMetadataStayExact) {
     for (int n=0;n<34;++n) deep=d::LogicalType::LIST(deep);
     EXPECT_THROW(encode_duckdb_storage_type(deep),UnsupportedTypeEncoding);
 }
+TEST_F(EngineContract, PostgresAndUnmarkedPlansRemainDistinctWithTheSameBackendMode) {
+    d::Connection plain(database), worker(database);
+    const auto legacy = capture_native_binding_environment(plain);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    freeze_native_binding_environment(connection);
+    ASSERT_EQ(native_expression_dialect(plain), native_expression_dialect(connection));
+    EXPECT_EQ(binding_dialect(plain), SqlDialect::Default);
+    EXPECT_EQ(binding_dialect(connection), SqlDialect::Postgres);
+    const auto pg = capture_native_binding_environment(connection);
+    EXPECT_EQ(legacy.find("LEMO_BINDING_ENVIRONMENT 2 "), 0U);
+    EXPECT_EQ(pg.find("LEMO_BINDING_ENVIRONMENT 3 \"postgres_17_4_v1\" "), 0U);
+    const auto snapshot = snapshot_native_expression(connection, *value(d::Value::INTEGER(7)));
+    EXPECT_EQ(snapshot.sql_dialect, SqlDialect::Postgres);
+    EXPECT_THROW(restore_native_expression(plain, snapshot), std::invalid_argument);
+    EXPECT_THROW(validate_native_binding_environment(plain, pg), std::invalid_argument);
+    adopt_native_binding_environment(worker, pg);
+    ASSERT_EQ(binding_dialect(worker), SqlDialect::Postgres);
+    EXPECT_EQ(capture_native_binding_environment(worker), pg);
+    EXPECT_EQ(evaluate_native_constant(worker, *restore_native_expression(worker, snapshot)), d::Value::INTEGER(7));
+    EXPECT_THROW(adopt_native_binding_environment(worker, legacy), std::invalid_argument);
+    EXPECT_THROW(configure_binding_dialect(worker, SqlDialect::Spark), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(worker), pg);
+    freeze_native_binding_environment(plain);
+    EXPECT_THROW(adopt_native_binding_environment(plain, pg), std::invalid_argument);
+}
+
+TEST_F(EngineContract, InvalidDialectEnvelopeCannotChangeTheTargetSession) {
+    d::Connection worker(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    const auto original = capture_native_binding_environment(worker);
+    const auto pg = capture_native_binding_environment(connection);
+    auto bad = pg;
+    const std::string marker = "postgres_17_4_v1";
+    const auto pos = bad.find(marker);
+    ASSERT_NE(pos, std::string::npos);
+    bad.replace(pos, marker.size(), "postgres_17_4_v2");
+    EXPECT_THROW(adopt_native_binding_environment(worker, bad), std::invalid_argument);
+    bad = pg;
+    const auto mode = bad.find("\"NONE\"");
+    ASSERT_NE(mode, std::string::npos);
+    bad.replace(mode, 6, "\"SPARK\"");
+    EXPECT_THROW(adopt_native_binding_environment(worker, bad), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(worker), original);
+    EXPECT_EQ(binding_dialect(worker), SqlDialect::Default);
+    sql("SET SESSION dialect_compatibility_mode='SPARK'");
+    EXPECT_THROW(freeze_native_binding_environment(connection), std::invalid_argument);
+}
+
+TEST_F(EngineContract, BackendSettingAloneDoesNotAssignAFrontendProfile) {
+    sql("SET SESSION dialect_compatibility_mode='SPARK'");
+    const auto unmarked = capture_native_binding_environment(connection);
+    EXPECT_EQ(binding_dialect(connection), SqlDialect::Default);
+    d::Connection spark(database), pg(database);
+    configure_binding_dialect(spark, SqlDialect::Spark);
+    ASSERT_EQ(native_expression_dialect(spark), native_expression_dialect(connection));
+    EXPECT_NE(capture_native_binding_environment(spark), unmarked);
+    EXPECT_THROW(adopt_native_binding_environment(spark, unmarked), std::invalid_argument);
+    sql("SET GLOBAL dialect_compatibility_mode='SPARK'");
+    configure_binding_dialect(pg, SqlDialect::Postgres);
+    EXPECT_NE(native_expression_dialect(pg), native_expression_dialect(spark));
+    EXPECT_EQ(binding_dialect(pg), SqlDialect::Postgres);
+    sql("RESET GLOBAL dialect_compatibility_mode");
+}
+
 TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
     sql("SET default_order='DESC'"); sql("SET integer_division=true");
     const auto env = capture_native_binding_environment(connection);

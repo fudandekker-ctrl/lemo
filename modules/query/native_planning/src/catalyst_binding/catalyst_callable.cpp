@@ -969,7 +969,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Remainder, "REMAINDER", 2, 2},
     {Id::Divide, "DIVIDE", 2, 2},
     {Id::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2},
-    {Id::LambdaIndex, "LAMBDA_INDEX", 1, 1, udf::domains(Domain::Int64)},
+    {Id::LambdaIndex, "LAMBDA_INDEX", 1, 1, udf::domains(Domain::Int64, Domain::ZeroBasedIndex)},
     {Id::EncodeUtf8, "ENCODE_UTF8", 1, 1, udf::domains(Domain::Text)},
     {Id::DecodeUtf8, "DECODE_UTF8", 1, 1, udf::domains(Domain::Binary)},
     {Id::Hex, "HEX", 1, 1, udf::domains(Domain::Text, Domain::Binary, Domain::Int64)},
@@ -1000,9 +1000,9 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Remainder, {"%", catalyst::BinaryArithmeticKind::Remainder}},
     {Id::Divide, {"/", catalyst::BinaryArithmeticKind::Divide}},
     {Id::IntegralDivide, {"//", catalyst::BinaryArithmeticKind::IntegralDivide}},
-    {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::Direct, K::LambdaIndexDirect}, {Domain::Int64, udf::Dialect::Spark}},
+    {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::Direct, K::LambdaIndexDirect}, {Domain::ZeroBasedIndex}},
     {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::SubtractOne, K::LambdaIndexSubtractOne},
-        {Domain::Int64, udf::Dialect::Default}},
+        {Domain::Int64}},
     {Id::EncodeUtf8, {"encode", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
     {Id::DecodeUtf8, {"decode", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
     {Id::Hex, {"hex", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Text}},
@@ -1060,12 +1060,19 @@ struct BoundScalar {
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
     const auto &logical = logical_udf(id);
+    auto domain = scalar_domain(id, arguments);
+    // The index supplied by DuckDB is a backend capability, independent
+    // of the SQL profile (including unmarked sessions with explicit SET).
+    std::optional<NativeLambdaIndex> index;
+    if (id == Id::LambdaIndex && domain == Domain::Int64) {
+        index = resolve_native_zero_based_lambda_index(connection, 0);
+        if (index->adapter == LambdaIndexAdapter::Direct) domain = Domain::ZeroBasedIndex;
+    }
     const auto &provider = udf::select(logical, arguments.size(),
-        {binding_detail::udf_dialect(connection), scalar_domain(id, arguments)}, physical_udfs);
+        {binding_detail::udf_dialect(connection), domain}, physical_udfs);
     if (auto *adapter = std::get_if<LambdaIndexAdapter>(&provider.binder)) {
-        auto index = resolve_native_zero_based_lambda_index(connection, 0);
-        if (index.adapter != *adapter) throw std::invalid_argument("native lambda adapter changed during binding");
-        return {std::move(index.expression), provider.kernel, provider.name};
+        if (!index || index->adapter != *adapter) throw std::invalid_argument("native lambda adapter changed during binding");
+        return {std::move(index->expression), provider.kernel, provider.name};
     }
     if (auto *bind = std::get_if<ExpressionBinder>(&provider.binder))
         return {(*bind)(connection), provider.kernel, provider.name};
@@ -1157,7 +1164,7 @@ class TruncDefinition final : public catalyst::NativeScalarFunction {
     }
 public:
     NativeScalarKernel kernel() const {
-        return trunc_kernel(binding_detail::udf_dialect(snapshot().dialect_compatibility_mode),
+        return trunc_kernel(snapshot().sql_dialect,
             fields_.get<0>().get().size(), bool(precision()));
     }
     TruncDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
@@ -1204,7 +1211,7 @@ class ExtractDefinition final : public catalyst::NativeScalarFunction {
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(ExtractOp::DatePart, 2, snapshot().dialect_compatibility_mode,
+        return binding_detail::describe_catalog(ExtractOp::DatePart, 2, snapshot().sql_dialect,
             extract_ops, extract_providers, udf::Domain::Standard, NativeScalarKernel::Template);
     }
     ExtractDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
@@ -1252,7 +1259,7 @@ public:
     bool equals(const catalyst::NativeScalarCallable &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionCallable *>(&other);
         return native && fields_.get<0>() == native->fields_.get<0>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
-            fields_.get<5>() == native->fields_.get<5>() && fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode && fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
+            fields_.get<5>() == native->fields_.get<5>() && fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().same_dialect(native->fields_.get<4>().get()) && fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
     size_t hash_code() const override { return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(fields_.get<4>().get().payload); }
     const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
@@ -2030,7 +2037,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
             throw std::invalid_argument("Native grouping binding environment changed; rebind the planned key");
         const auto snapshot = snapshot_native_expression(connection,*current.key);
         if (snapshot.payload != native->snapshot().payload || snapshot.build != native->snapshot().build ||
-            snapshot.dialect_compatibility_mode != native->snapshot().dialect_compatibility_mode)
+            !snapshot.same_dialect(native->snapshot()))
             throw std::invalid_argument("Native grouping binding environment changed; rebind the planned key");
     }
     return restore_native_expression(connection,native->snapshot());

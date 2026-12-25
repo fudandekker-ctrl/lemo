@@ -20,34 +20,42 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 #### 查询语义环境的固定与执行交接
 
-`lemo_duckdb_types` 的 binding_environment 与 NativePlanningConnection 维护连接侧固定环境；语义快照、原生片段和 RDD 编译服务消费同一机制。环境 v2 固定引擎版本/构建，以及 `dialect_compatibility_mode`、`default_collation`、`default_order`、`default_null_order`、`integer_division`、`ieee_floating_point_ops`、`old_implicit_casting`、`error_on_division_by_zero`、`scalar_subquery_error_on_multiple_rows`、`TimeZone` 和 `Calendar`。后两项按原生扩展实际可见性记录；来源与目标可见性不符时拒绝，不自动安装扩展。PG 已完成的绑定与显式转换保持原样；这里捕获现有原生会话配置，不新增 PG SET 到后端配置的兼容映射，也不从 Spark 规划器名称推断 Spark 方言。
+`lemo_duckdb_types` 的 binding_environment 与 NativePlanningConnection 维护连接侧固定环境；语义快照、原生片段和 RDD 编译服务消费同一机制。环境 v2 和 v3 都固定引擎版本/构建，以及 `dialect_compatibility_mode`、`default_collation`、`default_order`、`default_null_order`、`integer_division`、`ieee_floating_point_ops`、`old_implicit_casting`、`error_on_division_by_zero`、`scalar_subquery_error_on_multiple_rows`、`TimeZone` 和 `Calendar`。后两项按原生扩展实际可见性记录；来源与目标可见性不符时拒绝，不自动安装扩展。PG 已完成的绑定与显式转换保持原样；这里捕获现有原生会话配置，不新增 PG SET 到后端配置的兼容映射，也不从 Spark 规划器名称推断 Spark 方言。
 
-[查询描述](protocols/bound-plan.md#查询编码)携带 Spark 兼容标记时，分析和执行在各自新连接上设置 DuckDB 的 SESSION `dialect_compatibility_mode=SPARK`。未标记时保留原生配置。这里只选择固定 DuckDB 已有的兼容行为，未开放任意 SET 透传，未承诺 Spark 全部函数或错误语义。
+[查询描述](protocols/bound-plan.md#查询编码)使用 [Lemo 方言表](../../modules/foundation/common/include/lemo/common/sql_dialect.hpp)。[绑定环境](../../modules/engine/duckdb/src/binding_environment.cpp)在分析和执行的新连接上应用映射，仅设置当前会话。旧查询使用 v2，带标记的查询使用 v3，在原有字段前增加版本化方言名。未知版本、非预期的引擎模式、已冻结连接的环境变化及跨方言恢复均拒绝。
+
+| 查询来源 | Lemo 身份 | DuckDB 兼容模式 | 文本 LENGTH 入口 |
+|---|---|---|---|
+| 未标记 | Default | 保留会话原值 | `main.length` |
+| Spark SQL | Spark | SPARK | `main.length` |
+| PostgreSQL | Postgres | NONE | `main.char_length` |
+
+PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB 2.0.0 的 `length` 别名，提供独立的目录入口选择，计算内核仍共享。PG 17.4 的 `exec_parse_message`、`exec_bind_message` 和 `prepare.sql` 为分析与绑定分离的参考。这里保持 PG 已确定的类型和权限，不承诺 PostgreSQL 计算语义等价。
 
 [标量绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)在优化前根据逻辑操作、输入和查询连接选择实现。[定义模板](../../modules/query/native_planning/include/lemo/native_planning/udf_selection.hpp)供不同函数族复用。新增内置函数时按下表填写，在所属模块保留类型、NULL、异常、求值和恢复检查。
 
 | 定义 | 需要声明或验证的内容 |
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
-| `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `Shared` 只表示两个现有模式共用候选。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
-| `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、两种模式和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
+| `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。显式集合只覆盖列出的方言，例如 `{SqlDialect::Default, SqlDialect::Spark}`。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
+| `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
 查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
 
-新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。`scalar_registry_<名称>` 和 `spark_scalar_registry_<名称>` 分别使用未标记查询和 `Spark401V1` 查询。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
+新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。`scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>` 分别覆盖未标记、Spark 与 PG 请求。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 
-`spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 交叉检查两种方言、IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。
+`spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 对未标记、Spark、PG 三种身份以及未标记但手动设置 DuckDB SPARK 模式的会话，交叉检查 IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言身份或引擎模式不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。
 
-[跨 Worker 用例](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) `native_udf_retry` 从 `bind_native_scalar_function` 核对逻辑名、物理入口及内核，经 `compile_native_scalar_eval` 生成原生片段。规划连接销毁后，测试驱动只改变 Attempt 编号，将相同片段发给另一 Worker 进程。用例覆盖 Spark 模式 BIGINT 取余的 NULL 与报错、默认模式 DOUBLE 除法的 IEEE 与 NULL、启动前取消及原进程完成后未下载即退出。一个区域内混用方言或除零策略时，两个 Worker 都必须拒绝恢复且不发布结果。这些用例检查 Worker 的可观察行为，未覆盖调度器自动重派或独立 Spark 引擎对照。
+[跨 Worker 用例](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) `native_udf_retry` 从 `bind_native_scalar_function` 核对逻辑名、物理入口及内核，经 `compile_native_scalar_eval` 生成原生片段。规划连接销毁后，测试驱动只改变 Attempt 编号，将相同片段发给另一 Worker 进程。用例覆盖 Spark 模式 BIGINT 取余的 NULL 与报错、默认模式 DOUBLE 除法的 IEEE 与 NULL、启动前取消及原进程完成后未下载即退出。PG 取余重试还核对了与默认模式同为 NONE 的环境隔离。一个区域内混用方言或除零策略时，两个 Worker 都必须拒绝恢复且不发布结果。这些用例检查 Worker 的可观察行为，未覆盖调度器自动重派或独立 Spark 引擎对照。
 
-例如，`LENGTH` 对 BLOB 绑定 `octet_length`，普通文本绑定 `length`。两条候选都可供默认和 Spark 模式使用。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
+例如，`LENGTH` 对 BLOB 在三个方言下都绑定 `octet_length`，普通文本按上表选择。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 
 [数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仍要求严格除零。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
 
 规划阶段可用 `native_scalar_selection`（`scalar_selection.hpp`）读取逻辑名、原生入口和实现类别。它只用于观察，不能取代完整定义做缓存键或执行资格证明。ROUND、TRUNC 区分运行时精度和已冻结精度，精度表达式和值仍由原专用定义持有。未识别的普通函数没有专用选择结果。
 
-局部参数也可使用同一选择器。带索引的 [Lambda](catalyst-expressions.md#arraytransform-的局部原生编译与恢复) 通过 `bind_native_lambda_index` 同时取得原生表达式和 `NativeScalarSelection`。逻辑名为 `LAMBDA_INDEX`，两个实现的最后一步都是 CAST。对同一个原始 BIGINT 值 1，默认模式的 `LambdaIndexSubtractOne` 输出 0，Spark 模式的 `LambdaIndexDirect` 输出 1。真实列表的首元素在两种模式下都映射为 0。这个局部参数不开放按 SQL 名字查找，完整表达式负责保存和恢复。
+局部参数也可使用同一选择器。带索引的 [Lambda](catalyst-expressions.md#arraytransform-的局部原生编译与恢复) 通过 `bind_native_lambda_index` 同时取得原生表达式和 `NativeScalarSelection`。逻辑名为 `LAMBDA_INDEX`，两个实现的最后一步都是 CAST。对同一个原始 BIGINT 值 1，DuckDB NONE 模式的 `LambdaIndexSubtractOne` 输出 0，DuckDB SPARK 模式的 `LambdaIndexDirect` 输出 1。真实列表的首元素在两种模式下都映射为 0。这个局部参数不开放按 SQL 名字查找，完整表达式负责保存和恢复。
 
 - 原生 `BindBinaryFloatingPoint` 对浮点除法和浮点取余优先应用 IEEE 行为。关闭 IEEE 时按除零配置报错或返回 NULL。
 - `BindDivisionByZero` 对整数取余和整除按除零配置绑定。`DecimalModuloResolveTypes` 将 DECIMAL 放宽到 DOUBLE 时仍沿用原重载的除零策略。只能根据原始重载识别实现，恢复时在同一进程内单独核对原生计算和选择回调，计算内核不一致时拒绝。

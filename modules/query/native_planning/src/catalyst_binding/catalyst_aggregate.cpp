@@ -400,7 +400,7 @@ public:
             fields_.get<8>() == native->fields_.get<8>() && fields_.get<1>().get() == native->fields_.get<1>().get() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>() == native->fields_.get<3>() &&
             bool(default_result()) == bool(native->default_result()) && (!default_result() || default_result()->fast_equals(*native->default_result())) && same_facts(fields_.get<5>().get(), native->fields_.get<5>().get()) &&
             fields_.get<0>() == native->fields_.get<0>() && fields_.get<6>().get().build == native->fields_.get<6>().get().build && fields_.get<6>().get().version == native->fields_.get<6>().get().version &&
-            fields_.get<6>().get().dialect_compatibility_mode == native->fields_.get<6>().get().dialect_compatibility_mode && fields_.get<6>().get().payload == native->fields_.get<6>().get().payload &&
+            fields_.get<6>().get().same_dialect(native->fields_.get<6>().get()) && fields_.get<6>().get().payload == native->fields_.get<6>().get().payload &&
             fields_.get<7>().get().payload == native->fields_.get<7>().get().payload;
     }
     size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<6>().get().payload) ^ std::hash<std::string>{}(fields_.get<7>().get().payload) ^ std::hash<int>{}(static_cast<int>(fields_.get<8>())); }
@@ -416,7 +416,7 @@ public:
         const auto rebound_facts = native_aggregate_properties(*rebound);
         const auto current = snapshot_native_expression(connection, *rebound);
         if (!same_facts(fields_.get<5>().get(), rebound_facts) || current.payload != fields_.get<6>().get().payload ||
-            current.build != fields_.get<6>().get().build || current.dialect_compatibility_mode != fields_.get<6>().get().dialect_compatibility_mode)
+            current.build != fields_.get<6>().get().build || !current.same_dialect(fields_.get<6>().get()))
             throw std::invalid_argument("Native aggregate binding environment changed; rebind the planned aggregate");
         if (raw_sum_type()) {
             // Recreate from the same pinned intrinsic, including the physical
@@ -427,7 +427,7 @@ public:
             const auto current_snapshot = snapshot_native_expression(connection, *expression);
             const auto &expected_snapshot = state ? fields_.get<7>().get() : fields_.get<6>().get();
             if (current_snapshot.payload != expected_snapshot.payload || current_snapshot.build != expected_snapshot.build ||
-                current_snapshot.dialect_compatibility_mode != expected_snapshot.dialect_compatibility_mode)
+                !current_snapshot.same_dialect(expected_snapshot))
                 throw std::invalid_argument("Native raw Sum state definition changed; rebind");
             return expression;
         }

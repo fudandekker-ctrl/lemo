@@ -95,7 +95,7 @@ public:
     NativeScalarSelection selection() const {
         const auto &op = udf::lookup(concat_ops, kind());
         const auto factory = udf::select(op, stored_arguments().size(),
-            {binding_detail::udf_dialect(stored_snapshot().dialect_compatibility_mode)}, concat_providers);
+            {stored_snapshot().sql_dialect}, concat_providers);
         return {op.name, factory == d::ConcatFun::GetFunction ? "main.concat" : "main.||", NativeScalarKernel::Template};
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeConcatDefinition(access), fields_(std::move(args.fields)) {}

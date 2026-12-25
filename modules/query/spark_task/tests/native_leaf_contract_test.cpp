@@ -177,15 +177,24 @@ struct DivisionPolicy {
     Kernel floating_div;
 };
 
-class NativeDivisionMatrix : public testing::TestWithParam<std::tuple<bool, DivisionPolicy>> {};
+struct DivisionProfile {
+    const char *name;
+    lemo::SqlDialect dialect;
+    bool raw_spark = false;
+};
+class NativeDivisionMatrix : public testing::TestWithParam<std::tuple<DivisionProfile, DivisionPolicy>> {};
 
 TEST_P(NativeDivisionMatrix, RestoreAndExecute) {
-    const bool spark = std::get<0>(GetParam());
+    const auto &profile = std::get<0>(GetParam());
     const auto &policy = std::get<1>(GetParam());
     d::DuckDB database(nullptr);
     d::Connection origin(database), recovered(database), other(database);
-    auto &spark_connection = spark ? origin : other;
-    ASSERT_FALSE(spark_connection.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    if (profile.dialect == lemo::SqlDialect::Default) {
+        auto &spark_connection = profile.raw_spark ? origin : other;
+        ASSERT_FALSE(spark_connection.Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError());
+    } else {
+        lemo::configure_binding_dialect(origin, profile.dialect);
+    }
     for (auto *connection : {&origin, &other}) {
         ASSERT_FALSE(connection->Query(policy.ieee ? "SET SESSION ieee_floating_point_ops=true"
                                                    : "SET SESSION ieee_floating_point_ops=false")->HasError());
@@ -193,6 +202,7 @@ TEST_P(NativeDivisionMatrix, RestoreAndExecute) {
                                                      : "SET SESSION error_on_division_by_zero=false")->HasError());
     }
     lemo::adopt_native_binding_environment(recovered, lemo::capture_native_binding_environment(origin));
+    ASSERT_EQ(lemo::binding_dialect(recovered), profile.dialect);
     e::PlanningHeapHost heap;
     heap.invoke([&](c::PlanningOwnerAccess &) {
         using V = d::Value;
@@ -270,13 +280,17 @@ TEST_P(NativeDivisionMatrix, RestoreAndExecute) {
 }
 
 // DuckDB 2.0.0 applies IEEE to floating / and %, but never to //.
-INSTANTIATE_TEST_SUITE_P(Dialects, NativeDivisionMatrix, testing::Combine(testing::Bool(), testing::Values(
+INSTANTIATE_TEST_SUITE_P(Dialects, NativeDivisionMatrix, testing::Combine(testing::Values(
+    DivisionProfile{"Default", lemo::SqlDialect::Default},
+    DivisionProfile{"RawSpark", lemo::SqlDialect::Default, true},
+    DivisionProfile{"Spark", lemo::SqlDialect::Spark},
+    DivisionProfile{"Postgres", lemo::SqlDialect::Postgres}), testing::Values(
     DivisionPolicy{"Nullable", false, false, Kernel::FloatingNull, Kernel::IntegralNull, Kernel::DecimalNull, Kernel::FloatingNull},
     DivisionPolicy{"Strict", false, true, Kernel::FloatingError, Kernel::IntegralError, Kernel::DecimalError, Kernel::FloatingError},
     DivisionPolicy{"IeeeNullable", true, false, Kernel::FloatingIEEE, Kernel::IntegralNull, Kernel::DecimalNull, Kernel::FloatingNull},
     DivisionPolicy{"IeeeStrict", true, true, Kernel::FloatingIEEE, Kernel::IntegralError, Kernel::DecimalError, Kernel::FloatingError})),
     [](const auto &info) {
-        return std::string(std::get<0>(info.param) ? "Spark" : "Default") + std::get<1>(info.param).name;
+        return std::string(std::get<0>(info.param).name) + std::get<1>(info.param).name;
     });
 
 TEST(NativeLeafContract, EmptyProviderCannotSatisfyCoverage) {
@@ -308,11 +322,16 @@ TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
     constexpr u::LogicalUdf<Op> ops[] = {{Op::Sample, "sample", 1, 1, u::domains(u::Domain::Text, u::Domain::Binary)}};
     using Candidate = u::PhysicalUdf<Op, int>;
     constexpr Candidate distinct[] = {
-        {Op::Sample, 1, {u::Domain::Text, u::Dialect::Default}},
+        {Op::Sample, 1, {u::Domain::Text, {u::Dialect::Default, u::Dialect::Postgres}}},
         {Op::Sample, 2, {u::Domain::Text, u::Dialect::Spark}},
         {Op::Sample, 3, {u::Domain::Binary}}
     };
     static_assert(u::complete(ops, distinct));
+    constexpr Candidate missing_pg[] = {
+        {Op::Sample, 1, {u::Domain::Text, u::Dialect::Default}}, distinct[1], distinct[2]};
+    static_assert(!u::complete(ops, missing_pg));
+    EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Postgres, u::Domain::Text}, missing_pg), std::invalid_argument);
+    EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Postgres, u::Domain::Text}, distinct), 1);
     constexpr Candidate ambiguous[] = {
         {Op::Sample, 1, {u::Domain::Text}}, {Op::Sample, 2, {u::Domain::Text}}, {Op::Sample, 3, {u::Domain::Binary}}
     };
@@ -326,7 +345,7 @@ TEST(NativeLeafContract, CandidateSelectionRequiresOneEligibleProvider) {
     EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, distinct), 1);
     EXPECT_EQ(u::select(ops[0], 1, {u::Dialect::Spark, u::Domain::Text}, distinct), 2);
     EXPECT_THROW(u::select(ops[0], 1, {u::Dialect::Default, u::Domain::Text}, gap), std::invalid_argument);
-    for (auto dialect : {u::Dialect::Default, u::Dialect::Spark}) {
+    for (auto dialect : {u::Dialect::Default, u::Dialect::Spark, u::Dialect::Postgres}) {
         EXPECT_EQ(u::select(ops[0], 1, {dialect, u::Domain::Binary}, distinct), 3);
         EXPECT_THROW(u::select(ops[0], 2, {dialect, u::Domain::Text}, distinct), std::invalid_argument);
         EXPECT_THROW(u::select(ops[0], 1, {dialect}, distinct), std::invalid_argument);

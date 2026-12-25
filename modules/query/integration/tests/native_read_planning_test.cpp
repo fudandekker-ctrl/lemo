@@ -294,8 +294,8 @@ void independent_query_planning_owners() {
     check(bool(retained->query.result_action_factory), "default query retains its actual Result factory");
 
     // Inspect the actual serialized Task, not just the frontend descriptor.
-    // Both compilations share an application and must keep separate settings.
-    const auto check_dialect = [&](const NativeReadCompilationResult &planned, const std::string &expected) {
+    // All compilations share an application, including two profiles using NONE.
+    const auto check_dialect = [&](const NativeReadCompilationResult &planned, SqlDialect profile, const std::string &expected) {
         duckdb::Connection target(runtime->database());
         size_t checked = 0;
         std::function<void(const NativeTaskFragment &)> inspect = [&](const NativeTaskFragment &fragment) {
@@ -304,6 +304,7 @@ void independent_query_planning_owners() {
                 return;
             }
             (void)native_fragment_layout(target, fragment.payload);
+            check(binding_dialect(target) == profile, "Task lost its SQL profile");
             ++checked;
         };
         for (const auto &stage : planned.query.stages) {
@@ -315,9 +316,11 @@ void independent_query_planning_owners() {
             "frontend dialect did not survive native Task compilation");
     };
     query.dialect = NativeQueryDialect::Spark401V1;
-    check_dialect(compile(configuration, [] {}, true), "SPARK");
+    check_dialect(compile(configuration, [] {}, true), SqlDialect::Spark, "SPARK");
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    check_dialect(compile(configuration, [] {}, true), SqlDialect::Postgres, "NONE");
     query.dialect = NativeQueryDialect::Unspecified;
-    check_dialect(compile(configuration, [] {}, true), "NONE");
+    check_dialect(compile(configuration, [] {}, true), SqlDialect::Default, "NONE");
 
     CancellationSource cancellation;
     std::promise<std::thread::id> entered;

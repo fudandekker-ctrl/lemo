@@ -11,7 +11,7 @@ namespace d = duckdb;
 
 bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
     return a.version == b.version && a.build == b.build && a.payload == b.payload &&
-           a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
+           a.same_dialect(b) &&
            a.properties.type.EqualsIncludingCollation(b.properties.type) &&
            a.properties.foldable == b.properties.foldable && a.properties.consistent == b.properties.consistent &&
            a.properties.volatile_expression == b.properties.volatile_expression &&

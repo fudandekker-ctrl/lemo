@@ -192,7 +192,9 @@ struct Adapter {
     NativeQuery composition_build() {
         require(q.native_binder_values<=1 && q.native_binder_types<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
-        NativeQuery result;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
+        NativeQuery result;
+        result.dialect = NativeQueryDialect::Postgres174V1;
+        result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.recursive<=1,"native recursive UNION ABI");out.recursive=b.recursive;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
@@ -351,6 +353,7 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
     lemo::require(bound && cached && !static_cast<const lemo::PlanHandle *>(bound)->plan.native_analysis_only,"missing native signature or analysis template");
     const auto expected=lemo::decode_native_query(cached);
     const auto &actual=static_cast<const lemo::PlanHandle *>(bound)->plan;
+    lemo::require(expected.dialect == actual.dialect, "parameter binding changed native query dialect");
     lemo::require(expected.relational && actual.relational &&
         expected.relational->relations.size()==actual.relational->relations.size(),
         "parameter binding changed native query/source signature");

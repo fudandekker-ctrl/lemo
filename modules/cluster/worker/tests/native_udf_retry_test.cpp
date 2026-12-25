@@ -272,6 +272,19 @@ TEST_F(NativeUdfRetry, RejectMixedRegionDialectsThenAcceptConsistentRegion) {
     verify_remainder(*second, request(2, region(spark, udf)));
 }
 
+TEST_F(NativeUdfRetry, PostgresRetriesAndRejectsUnmarkedInputWithTheSameBackendMode) {
+    const Policy pg{NativeQueryDialect::Postgres174V1, false, false};
+    const auto udf = compile_fragment(pg, K::IntegralNull);
+    auto valid = request(1, region(pg, udf));
+    auto mixed = request(2, region(baseline, udf));
+    verify_remainder(*first, valid);
+    verify_failure(*second, mixed, "mixed execution environments", false);
+    valid.spec.identity.attempt_id = 1;
+    mixed.spec.identity.attempt_id = 1;
+    verify_remainder(*second, valid);
+    verify_failure(*first, mixed, "mixed execution environments", false);
+}
+
 TEST_F(NativeUdfRetry, RejectMixedRegionDivisionPolicies) {
     const auto udf = compile_fragment(spark, K::IntegralNull);
     auto mixed = request(1, region({spark.dialect, false, true}, udf));

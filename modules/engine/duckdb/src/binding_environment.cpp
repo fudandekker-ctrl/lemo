@@ -14,7 +14,8 @@
 namespace lemo {
 namespace d = duckdb;
 namespace {
-constexpr const char *state_key = "lemo_binding_environment_v2";
+constexpr const char *state_key = "lemo_binding_environment_v3";
+constexpr std::string_view marked_prefix = "LEMO_BINDING_ENVIRONMENT 3 ";
 constexpr const char *environment_prefix = "LEMO_BINDING_ENVIRONMENT 2 ";
 constexpr std::array<const char *, 11> setting_names{{
     "dialect_compatibility_mode", "default_collation", "default_order", "default_null_order",
@@ -29,10 +30,24 @@ void require(bool condition, std::string_view message, std::string_view name = {
     if (!condition) throw std::invalid_argument(std::string("native binding environment: ").append(message).append(name));
 }
 struct EnvironmentState : d::ClientContextState {
-    explicit EnvironmentState(Settings value, bool ready_p) : settings(std::move(value)), ready(ready_p) {}
-    const Settings settings;
-    bool ready;
+    explicit EnvironmentState(SqlDialect id) : dialect(id) {}
+    const SqlDialect dialect;
+    // A marked planning connection can still receive session settings until
+    // freeze. Once installation starts, a failure permanently fences it.
+    std::optional<Settings> frozen;
+    bool ready = false;
 };
+const char *backend_mode(SqlDialect dialect) {
+    switch (dialect) {
+    case SqlDialect::Spark: return "SPARK";
+    case SqlDialect::Postgres: return "NONE";
+    default: throw std::invalid_argument("unsupported marked SQL dialect");
+    }
+}
+void check_mode(SqlDialect dialect, const Settings &settings) {
+    if (dialect != SqlDialect::Default)
+        require(settings[0] == backend_mode(dialect), "incompatible dialect setting");
+}
 std::string canonical(size_t index, std::string value) {
     // Native SET normalizes these enums; their initial defaults may use aliases.
     if (index == 0 || index == 2 || index == 3) {
@@ -112,10 +127,16 @@ void append_quoted(std::string &out, std::string_view value) {
     }
     out.push_back('"');
 }
-std::string encode(const Settings &settings) {
+std::string encode(SqlDialect dialect, const Settings &settings) {
     std::string out;
     out.reserve(512);
-    out.append(environment_prefix);
+    if (dialect == SqlDialect::Default) {
+        out.append(environment_prefix);
+    } else {
+        out.append(marked_prefix);
+        append_quoted(out, dialect_profiles[static_cast<size_t>(dialect)].marker);
+        out.push_back(' ');
+    }
     append_quoted(out, d::DuckDB::LibraryVersion());
     out.push_back(' ');
     append_quoted(out, native_engine_build_id);
@@ -151,10 +172,22 @@ std::string read_quoted(std::string_view &input) {
     }
     throw std::invalid_argument("native binding environment: unterminated quoted field");
 }
-Settings decode(const std::string &bytes) {
+struct Environment {
+    SqlDialect dialect;
+    Settings settings;
+};
+Environment decode(const std::string &bytes) {
     require(!bytes.empty() && bytes.size() <= 65536, "size limit");
     std::string_view input(bytes);
-    require(consume(input, environment_prefix), "version mismatch or noncanonical or trailing metadata");
+    SqlDialect dialect = SqlDialect::Default;
+    if (consume(input, marked_prefix)) {
+        const auto marker = read_quoted(input);
+        for (auto profile : dialect_profiles)
+            if (profile.marker == marker) dialect = profile.id;
+        require(dialect != SqlDialect::Default && consume(input, " "), "unknown SQL dialect");
+    } else {
+        require(consume(input, environment_prefix), "version mismatch or noncanonical or trailing metadata");
+    }
     require(read_quoted(input) == d::DuckDB::LibraryVersion() && consume(input, " ") &&
         read_quoted(input) == native_engine_build_id, "engine/build mismatch");
     Settings settings;
@@ -169,7 +202,8 @@ Settings decode(const std::string &bytes) {
         if (present) settings[i] = std::move(value);
     }
     require(input.empty(), "noncanonical or trailing metadata");
-    return settings;
+    check_mode(dialect, settings);
+    return {dialect, std::move(settings)};
 }
 d::Value setting_input(d::ClientContext &context, const SettingKey &key, const std::string &text) {
     // Reverse setting_text for built-in booleans. Preserve DuckDB's original
@@ -180,25 +214,37 @@ d::Value setting_input(d::ClientContext &context, const SettingKey &key, const s
         return d::Value::BOOLEAN(text == "true");
     return d::Value(text);
 }
-void check_state(d::ClientContext &context, const Settings &actual) {
+SqlDialect check_state(d::ClientContext &context, const Settings &actual) {
     const auto state = context.registered_state->Get<EnvironmentState>(state_key);
-    if (state) require(state->ready && state->settings == actual, "frozen connection changed or installation failed");
-}
-void check_expected(d::ClientContext &context, const Settings &expected) {
-    const auto actual = read_settings(context);
-    check_state(context, actual);
-    require(actual == expected, "connection settings mismatch");
+    if (!state) return SqlDialect::Default;
+    if (state->frozen)
+        require(state->ready && *state->frozen == actual, "frozen connection changed or installation failed");
+    check_mode(state->dialect, actual);
+    return state->dialect;
 }
 bool matches_installed(const EnvironmentState &state, const std::string &environment) {
-    // Installation decoded this exact canonical record. Only reuse the
-    // expected settings, never a previous check of the live connection.
-    return state.ready && encode(state.settings) == environment;
+    return state.ready && encode(state.dialect, *state.frozen) == environment;
 }
 } // namespace
+void configure_binding_dialect(d::Connection &connection, SqlDialect dialect) {
+    auto &context = *connection.context;
+    const auto mode = backend_mode(dialect);
+    require(!context.registered_state->Get<EnvironmentState>(state_key), "connection already configured");
+    context.RunFunctionInTransaction([&] {
+        d::PhysicalSet::SetVariable(context, d::Identifier("dialect_compatibility_mode"),
+            d::SetScope::SESSION, d::Value(mode));
+    });
+    context.registered_state->GetOrCreate<EnvironmentState>(state_key, dialect);
+}
+SqlDialect binding_dialect(d::Connection &connection) {
+    const auto state = connection.context->registered_state->Get<EnvironmentState>(state_key);
+    if (!state) return SqlDialect::Default;
+    require(!state->frozen || state->ready, "frozen connection changed or installation failed");
+    return state->dialect;
+}
 std::string capture_native_binding_environment(d::Connection &connection) {
     const auto settings = read_settings(*connection.context);
-    check_state(*connection.context, settings);
-    return encode(settings);
+    return encode(check_state(*connection.context, settings), settings);
 }
 void check_native_binding_environment(d::Connection &connection) {
     check_state(*connection.context, read_settings(*connection.context));
@@ -211,29 +257,40 @@ void validate_native_binding_environment(d::Connection &connection, const std::s
     auto &context = *connection.context;
     const auto state = context.registered_state->Get<EnvironmentState>(state_key);
     if (state && matches_installed(*state, environment)) {
-        check_expected(context, state->settings);
+        check_state(context, read_settings(context));
         return;
     }
-    check_expected(context, decode(environment));
+    // Decode untrusted metadata first, even if the live settings have drifted.
+    const auto expected = decode(environment);
+    const auto actual = read_settings(context);
+    const auto dialect = check_state(context, actual);
+    require(dialect == expected.dialect && actual == expected.settings, "connection settings mismatch");
 }
 void adopt_native_binding_environment(d::Connection &connection, const std::string &environment) {
     adopt_native_binding_environment(*connection.context, environment);
 }
 void adopt_native_binding_environment(d::ClientContext &context, const std::string &environment) {
     const auto previous = context.registered_state->Get<EnvironmentState>(state_key);
-    if (previous) {
+    if (previous && previous->frozen) {
         if (!matches_installed(*previous, environment)) {
-            const auto settings = decode(environment);
-            require(previous->ready && previous->settings == settings, "mixed execution environments");
+            const auto expected = decode(environment);
+            require(previous->ready && previous->dialect == expected.dialect &&
+                *previous->frozen == expected.settings, "mixed execution environments");
         }
-        check_expected(context, previous->settings);
+        check_state(context, read_settings(context));
         return;
     }
-    const auto settings = decode(environment);
+    auto expected = decode(environment);
+    const auto &settings = expected.settings;
     const auto available = read_settings(context);
+    if (previous) {
+        require(previous->dialect == expected.dialect, "mixed execution environments");
+        check_mode(previous->dialect, available);
+    }
     for (size_t i = 0; i < settings.size(); ++i)
         require(bool(settings[i]) == bool(available[i]), "setting capability mismatch: ", setting_names[i]);
-    auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, settings, false);
+    auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, expected.dialect);
+    state->frozen = settings;
     const auto apply = [&] {
         // Pin even equal values locally: otherwise a later global SET would
         // change an apparently frozen connection through inherited defaults.

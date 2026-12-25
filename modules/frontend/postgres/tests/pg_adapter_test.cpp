@@ -9,7 +9,8 @@
 using namespace lemo;
 bool current_layout_roundtrips(const NativeQuery &query) {
     const auto wire=encode_native_composition(query);
-    return wire.rfind("LEMO_NATIVE_COMPOSITION\nrelations ",0)==0 &&
+    return query.dialect == NativeQueryDialect::Postgres174V1 &&
+        wire.rfind("LEMO_NATIVE_COMPOSITION\ndialect postgres_17_4_v1\nrelations ",0)==0 &&
         encode_native_composition(decode_native_composition(wire,query.native_analysis_only))==wire;
 }
 void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
@@ -99,6 +100,11 @@ static int run_contract(AdapterCase scenario) {
             std::unique_ptr<void,decltype(&lemo_pg_plan_free)> handle(lemo_pg_adapt_native_query(&zero,&error),lemo_pg_plan_free);
             check(bool(handle),error.message);
             const auto adapted=decode_native_query(lemo_pg_plan_wire(handle.get()));
+            check(current_layout_roundtrips(adapted), "PG execution lost the versioned dialect");
+            auto other = adapted;
+            other.dialect = NativeQueryDialect::Unspecified;
+            check(!lemo_pg_native_signature(encode_native_query(other).c_str(), handle.get(), &error) &&
+                std::strstr(error.message, "dialect"), "PG Portal accepted an unmarked cached plan");
             check(adapted.native_blocks.at(0).output_schema.empty() && adapted.native_blocks.at(0).projections.empty(),"zero-column ABI must not synthesize a public target");
             return 0;
         }

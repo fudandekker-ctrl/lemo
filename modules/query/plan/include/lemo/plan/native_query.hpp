@@ -1,5 +1,6 @@
 #pragma once
 #include <stdexcept>
+#include "lemo/common/sql_dialect.hpp"
 #include "lemo/plan/logical.hpp"
 #include "lemo/common/calendar_offset.hpp"
 namespace lemo {
@@ -126,8 +127,17 @@ struct NativeQueryBlock {
 };
 // Owned query semantics handed to the fixed Binder.
 // Version the frontend's semantic request independently of the query layout.
-// Unspecified preserves the original native session, including PG bindings.
-enum class NativeQueryDialect : uint8_t { Unspecified, Spark401V1 };
+// Unspecified preserves the original native session for unmarked queries.
+enum class NativeQueryDialect : uint8_t {
+    Unspecified = uint8_t(SqlDialect::Default),
+    Spark401V1 = uint8_t(SqlDialect::Spark),
+    Postgres174V1 = uint8_t(SqlDialect::Postgres)
+};
+inline DialectProfile query_dialect_profile(NativeQueryDialect dialect) {
+    for (auto profile : dialect_profiles)
+        if (profile.id == static_cast<SqlDialect>(dialect)) return profile;
+    throw std::invalid_argument("unsupported native query dialect");
+}
 struct NativeQuery {
     std::optional<LogicalPlan> relational;
     // Query blocks are the sole executable query representation.

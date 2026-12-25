@@ -319,6 +319,24 @@ void values_lp_ingress(d::Connection &connection) {
         check(cell && planning_cast<const c::ScalarSubquery>(cell->child()),"VALUES subquery remains inside its row expression");
     }
 }
+void dialect_admission(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    query.native_blocks.emplace_back();
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    rejects([&] { build_catalyst_query(connection, query); }, "query dialect does not match");
+    configure_native_query_dialect(connection, query.dialect);
+    check(build_catalyst_query(connection, query)->resolved(), "PG accepts an empty projection");
+    auto legacy = query;
+    legacy.dialect = NativeQueryDialect::Unspecified;
+    rejects([&] { build_catalyst_query(connection, legacy); }, "query dialect does not match");
+    auto result = connection.Query("SET SESSION dialect_compatibility_mode='SPARK'");
+    check(!result->HasError(), "change the backend mode after PG configuration");
+    rejects([&] { build_catalyst_query(connection, query); }, "incompatible dialect setting");
+    check(build_catalyst_query(owner, legacy)->resolved(), "a sibling session retains its original profile");
+}
 void zero_column_project(d::Connection &connection) {
     NativeQuery query;query.relational=LogicalPlan{};
     query.native_root=1;query.native_blocks.emplace_back();
@@ -9061,9 +9079,10 @@ void run_on_owner(IngressFixture &fixture) {
 
 template<class Verify>
 void register_scalar_query(const std::string &name, NativeQuery query, Verify verify) {
-    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1}) {
+    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1, NativeQueryDialect::Postgres174V1}) {
         query.dialect = dialect;
-        const auto case_name = dialect == NativeQueryDialect::Unspecified ? name : "spark_" + name;
+        const auto case_name = dialect == NativeQueryDialect::Unspecified ? name :
+            (dialect == NativeQueryDialect::Spark401V1 ? "spark_" : "pg_") + name;
         register_ingress(case_name.c_str(), [query, verify](IngressFixture &fixture) {
             fixture.host.invoke([&](Access &) {
                 const auto decoded = decode_native_query(encode_native_query(query));
@@ -9073,7 +9092,10 @@ void register_scalar_query(const std::string &name, NativeQuery query, Verify ve
                 freeze_native_binding_environment(connection);
                 using Mode = d::DialectCompatibilityMode;
                 ASSERT_EQ(static_cast<Mode>(native_expression_dialect(connection)),
-                    query.dialect == NativeQueryDialect::Unspecified ? Mode::NONE : Mode::SPARK);
+                    query.dialect == NativeQueryDialect::Spark401V1 ? Mode::SPARK : Mode::NONE);
+                ASSERT_EQ(binding_dialect(connection), query.dialect == NativeQueryDialect::Postgres174V1 ?
+                    SqlDialect::Postgres : query.dialect == NativeQueryDialect::Spark401V1 ?
+                    SqlDialect::Spark : SqlDialect::Default);
                 const auto plan = admitted_scalar_query(connection, decoded);
                 const auto project = planning_cast<const c::Project>(plan);
                 ASSERT_TRUE(project && project->project_list().size() == 1);
@@ -9098,7 +9120,14 @@ void register_scalar_sample(const std::string &name, test::scalar_cases::Sample 
     const auto value = test::scalar_cases::call(sample.name, sample.arguments, encode_duckdb_type(sample.expected.type()));
     register_scalar_query(name, scalar_constant_query(value),
         [sample = std::move(sample)](d::Connection &connection, const c::Project &, const c::Expression::Ptr &expression) {
-            sample.inspect(*expression);
+            if (binding_dialect(connection) == SqlDialect::Postgres &&
+                (std::string_view(sample.name) == "length" || std::string_view(sample.name) == "char_length") &&
+                sample.arguments.at(0)->type.kind == LogicalTypeId::Varchar) {
+                namespace cases = lemo::test::scalar_cases;
+                cases::wrapped<c::Cast>(cases::bound<c::Length>("LENGTH", "main.char_length"))(*expression);
+            } else {
+                sample.inspect(*expression);
+            }
             CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
             const auto actual = compiler.evaluate_constant(expression);
             EXPECT_EQ(actual.type(), sample.expected.type());
@@ -9258,6 +9287,7 @@ void register_ingress_cases() {
     register_ingress("parallel_ordinal_input_lp_ingress", run_on_owner<parallel_ordinal_input_lp_ingress>);
     register_ingress("grouping_lp_ingress", run_on_owner<grouping_lp_ingress>);
     register_ingress("values_lp_ingress", run_on_owner<values_lp_ingress>);
+    register_ingress("dialect_admission", run_on_owner<dialect_admission>);
     register_ingress("zero_column_project", run_on_owner<zero_column_project>);
     register_ingress("prepared_fixed_projection_closure", run_on_owner<prepared_fixed_projection_closure>);
     register_ingress("scan_filter_project", run_on_owner<scan_filter_project>);

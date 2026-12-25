@@ -66,6 +66,23 @@ TEST(NativeQueryDialectContract, SharedAnalysisAndExecutionMarkerPreservesUnmark
     EXPECT_THROW(encode_native_composition(query), std::invalid_argument);
 }
 
+TEST(NativeQueryDialectContract, PostgresMarkerRoundTripsAndRejectsUnknownVersions) {
+    auto query = test::layered_project_set_query_fixture(false, LogicalType{LogicalTypeId::Integer});
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    const auto wire = encode_native_query(query);
+    EXPECT_EQ(decode_native_query(wire).dialect, NativeQueryDialect::Postgres174V1);
+    query.native_analysis_only = true;
+    EXPECT_EQ(decode_native_analysis(encode_native_analysis({query})).query.dialect, NativeQueryDialect::Postgres174V1);
+    auto composition = encode_native_composition(query);
+    const std::string marker = "dialect postgres_17_4_v1";
+    const auto at = composition.find(marker);
+    ASSERT_NE(at, std::string::npos);
+    EXPECT_THROW(decode_native_composition(std::string(composition).insert(at, "dialect spark_4_0_1_v1\n"), true),
+        std::invalid_argument);
+    EXPECT_THROW(decode_native_composition(composition.replace(at, marker.size(), "dialect postgres_17_4_v2"), true),
+        std::invalid_argument);
+}
+
 static int run_contract() {
     try {
         for(bool parallel:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){
