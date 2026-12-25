@@ -465,6 +465,12 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
 static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression &value) {
     using Id = binding_detail::ScalarId;
     if (value->kind != ExpressionKind::Scalar) return {};
+    if (value->name == "left") return Id::Left;
+    if (value->name == "right") return Id::Right;
+    if (value->name == "reverse") return Id::Reverse;
+    if (value->name == "replace") return Id::Replace;
+    if (value->name == "lpad") return Id::Lpad;
+    if (value->name == "rpad") return Id::Rpad;
     if (value->name == "repeat") return Id::Repeat;
     if (value->name == "strpos") return Id::Instr;
     if (value->name == "hex") return Id::Hex;
@@ -839,21 +845,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="left") {
-        require(value->children.size()==2,"Catalyst ingress LEFT arity");
-        auto str=scalar(value->children[0],visible),len=scalar(value->children[1],visible);
-        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
-            "Catalyst ingress LEFT requires plain VARCHAR input");
-        require(can_implicitly_cast_native_operand(connection_,len,d::LogicalType::BIGINT),
-            "Catalyst ingress LEFT length has no native implicit BIGINT binding");
-        if(!len->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
-            consume_entries(1);len=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,len,d::LogicalType::BIGINT));
-        }
-        auto definition=bind_native_left_function(connection_,{{str->data_type(),str->type_annotations()},{len->data_type(),len->type_annotations()}});
-        consume_entries(1);
-        return c::NodeFactory<c::Left>::make(access,str,len,std::move(definition));
-    }
     if(value->kind==ExpressionKind::Scalar && value->name=="date_extract") {
         require(value->children.size()==2,"Catalyst ingress DATE EXTRACT arity");
         const auto &descriptor=value->children[0];
@@ -910,67 +901,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, bind_native_codepoint_reverse(connection_),
             c::Expression::Children{child});
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="reverse") {
-        require(value->children.size()==1,"Catalyst ingress REVERSE arity");
-        auto str=scalar(value->children[0],visible);
-        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
-            "Catalyst ingress REVERSE requires plain VARCHAR input");
-        auto definition=bind_native_reverse_function(connection_,{{str->data_type(),str->type_annotations()}});
-        return c::NodeFactory<c::Reverse>::make(access,str,std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="right") {
-        require(value->children.size()==2,"Catalyst ingress RIGHT arity");
-        auto str=scalar(value->children[0],visible),len=scalar(value->children[1],visible);
-        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
-            "Catalyst ingress RIGHT requires plain VARCHAR input");
-        require(can_implicitly_cast_native_operand(connection_,len,d::LogicalType::BIGINT),
-            "Catalyst ingress RIGHT length has no native implicit BIGINT binding");
-        if(!len->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
-            consume_entries(1);len=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,len,d::LogicalType::BIGINT));
-        }
-        auto definition=bind_native_right_function(connection_,{{str->data_type(),str->type_annotations()},{len->data_type(),len->type_annotations()}});
-        consume_entries(1);
-        return c::NodeFactory<c::Right>::make(access,str,len,std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="lpad") {
-        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress LPAD arity");
-        c::Expression::Children children;
-        for(const auto &descriptor:value->children)children.push_back(scalar(descriptor,visible));
-        if(children.size()==2) {consume_entries(1);children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value(" ")));}
-        for(size_t i:{size_t{0},size_t{2}})
-            require(children[i]->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !children[i]->type_annotations(),
-                "Catalyst ingress LPAD requires plain VARCHAR source and padding");
-        require(can_implicitly_cast_native_operand(connection_,children[1],d::LogicalType::INTEGER),
-            "Catalyst ingress LPAD length has no native implicit INTEGER binding");
-        if(!children[1]->data_type().EqualsIncludingCollation(d::LogicalType::INTEGER)) {
-            consume_entries(1);children[1]=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,children[1],d::LogicalType::INTEGER));
-        }
-        auto definition=bind_native_lpad_function(connection_,{
-            {children[0]->data_type(),children[0]->type_annotations()},{children[1]->data_type(),children[1]->type_annotations()},
-            {children[2]->data_type(),children[2]->type_annotations()}});
-        return c::NodeFactory<c::StringLPad>::make(access,children[0],children[1],children[2],std::move(definition));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="rpad") {
-        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress RPAD arity");
-        c::Expression::Children children;
-        for(const auto &descriptor:value->children)children.push_back(scalar(descriptor,visible));
-        if(children.size()==2) {consume_entries(1);children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value(" ")));}
-        for(size_t i:{size_t{0},size_t{2}})
-            require(children[i]->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !children[i]->type_annotations(),
-                "Catalyst ingress RPAD requires plain VARCHAR source and padding");
-        require(can_implicitly_cast_native_operand(connection_,children[1],d::LogicalType::INTEGER),
-            "Catalyst ingress RPAD length has no native implicit INTEGER binding");
-        if(!children[1]->data_type().EqualsIncludingCollation(d::LogicalType::INTEGER)) {
-            consume_entries(1);children[1]=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,children[1],d::LogicalType::INTEGER));
-        }
-        auto definition=bind_native_rpad_function(connection_,{
-            {children[0]->data_type(),children[0]->type_annotations()},{children[1]->data_type(),children[1]->type_annotations()},
-            {children[2]->data_type(),children[2]->type_annotations()}});
-        return c::NodeFactory<c::StringRPad>::make(access,children[0],children[1],children[2],std::move(definition));
-    }
     if (const auto id = mapped_scalar_id(value)) {
         using Id = binding_detail::ScalarId;
         c::Expression::Children children;
@@ -980,7 +910,16 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             types.emplace_back(child->data_type(), child->type_annotations());
             children.push_back(std::move(child));
         }
-        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types);
+        // PAD has three logical children even when the SQL call omits its fill string.
+        if ((*id == Id::Lpad || *id == Id::Rpad) && children.size() == 2) {
+            consume_entries(1);
+            children.push_back(c::NodeFactory<c::Literal>::make(access, d::Value(" ")));
+            types.emplace_back(d::LogicalType::VARCHAR, nullptr);
+        }
+        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
+            [&](size_t slot, const d::LogicalType &target) {
+                return can_implicitly_cast_native_operand(connection_, children[slot], target);
+            });
         const auto adapt = [&](c::Expression::Ptr input, const d::LogicalType &target) -> c::Expression::Ptr {
             if (input->data_type().EqualsIncludingCollation(target)) return input;
             consume_entries(1);
@@ -1005,6 +944,26 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
                 return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
             }
+            case Id::Left:
+                consume_entries(1); // RuntimeReplaceable body
+                return c::NodeFactory<c::Left>::make(access, children[0], children[1],
+                    bind_native_left_function(connection_, std::move(types)));
+            case Id::Right:
+                consume_entries(1); // RuntimeReplaceable body
+                return c::NodeFactory<c::Right>::make(access, children[0], children[1],
+                    bind_native_right_function(connection_, std::move(types)));
+            case Id::Reverse:
+                return c::NodeFactory<c::Reverse>::make(access, children[0],
+                    bind_native_reverse_function(connection_, std::move(types)));
+            case Id::Replace:
+                return c::NodeFactory<c::StringReplace>::make(access, children[0], children[1], children[2],
+                    bind_native_replace_function(connection_, std::move(types)));
+            case Id::Lpad:
+                return c::NodeFactory<c::StringLPad>::make(access, children[0], children[1], children[2],
+                    bind_native_lpad_function(connection_, std::move(types)));
+            case Id::Rpad:
+                return c::NodeFactory<c::StringRPad>::make(access, children[0], children[1], children[2],
+                    bind_native_rpad_function(connection_, std::move(types)));
             case Id::Repeat:
                 return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1],
                     bind_native_repeat_function(connection_, std::move(types)));
@@ -1026,19 +985,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(result->data_type().EqualsIncludingCollation(signature.native_result()),
             "Catalyst ingress mapped scalar native result changed");
         return adapt(result, signature.exposed_result());
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="replace") {
-        require(value->children.size()==3,"Catalyst ingress REPLACE arity");
-        c::Expression::Children children;
-        std::vector<c::AnnotatedType> types;
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-                "Catalyst ingress REPLACE requires plain VARCHAR inputs");
-            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(std::move(child));
-        }
-        auto definition=bind_native_replace_function(connection_,std::move(types));
-        return c::NodeFactory<c::StringReplace>::make(access,children[0],children[1],children[2],std::move(definition));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="substring") {
         require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress SUBSTRING arity");

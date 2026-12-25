@@ -3,6 +3,7 @@
 #include <duckdb/common/types.hpp>
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include <array>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -24,22 +25,39 @@ enum class ScalarId {
 
 // Parameter rules are indexed by logical slot, before any physical
 // permutation or literal insertion. Casts stay visible to Catalyst.
-enum class ScalarParameter { Absent, PlainText, PlainBlob, PlainInteger, PlainBigInt, IntegralAsBigInt };
+enum class ScalarParameter {
+    Absent, PlainText, PlainBlob, PlainInteger, PlainBigInt, IntegralAsBigInt,
+    ImplicitInteger, ImplicitBigInt
+};
+// A literal and a column of the same type can have different native cast
+// eligibility. The probe is local to selection, never stored in a definition.
+using ScalarCastProbe = std::function<bool(size_t, const duckdb::LogicalType &)>;
 enum class ScalarMatch { AllowDeclaredCasts, Exact };
 enum class ScalarResult { PlainText, BigIntAsInteger };
 struct ScalarSignature {
-    std::array<ScalarParameter, 2> parameters;
+    static constexpr size_t max_arity = 3;
+    std::array<ScalarParameter, max_arity> parameters;
     ScalarResult result;
 
     constexpr size_t arity() const {
-        return parameters[1] == ScalarParameter::Absent ? 1 : 2;
+        size_t count = 0;
+        while (count < max_arity && parameters[count] != ScalarParameter::Absent) ++count;
+        return count;
+    }
+    constexpr bool valid() const {
+        const auto count = arity();
+        for (size_t i = count; i < max_arity; ++i)
+            if (parameters[i] != ScalarParameter::Absent) return false;
+        return count > 0;
     }
     constexpr duckdb::LogicalTypeId input_id(size_t slot) const {
         using Type = duckdb::LogicalTypeId;
         switch (parameters.at(slot)) {
         case ScalarParameter::PlainText: return Type::VARCHAR;
         case ScalarParameter::PlainBlob: return Type::BLOB;
-        case ScalarParameter::PlainInteger: return Type::INTEGER;
+        case ScalarParameter::PlainInteger:
+        case ScalarParameter::ImplicitInteger: return Type::INTEGER;
+        case ScalarParameter::ImplicitBigInt:
         case ScalarParameter::PlainBigInt:
         case ScalarParameter::IntegralAsBigInt: return Type::BIGINT;
         case ScalarParameter::Absent: break;
@@ -56,18 +74,27 @@ struct ScalarSignature {
         return true;
     }
 
+    constexpr bool requires_probe(size_t slot) const {
+        return parameters.at(slot) == ScalarParameter::ImplicitInteger ||
+            parameters.at(slot) == ScalarParameter::ImplicitBigInt;
+    }
+
     // Only ingress can insert an approved Cast. Each such conversion has
-    // unit cost. No implicit widening or coercion is inferred here.
-    std::optional<size_t> cost(const std::vector<catalyst::AnnotatedType> &inputs, ScalarMatch mode) const {
+    // unit cost. Native implicit rules must qualify the actual expression.
+    std::optional<size_t> cost(const std::vector<catalyst::AnnotatedType> &inputs, ScalarMatch mode,
+            const ScalarCastProbe &probe = {}) const {
         if (inputs.size() != arity()) return {};
         size_t casts = 0;
         for (size_t i = 0; i < arity(); ++i) {
             const auto &type = inputs[i].native_type;
             if (inputs[i].annotations || type.HasAlias() || type.HasExtensionInfo()) return {};
-            if (type.EqualsIncludingCollation(input_type(i))) continue;
-            if (mode == ScalarMatch::Exact || parameters[i] != ScalarParameter::IntegralAsBigInt ||
-                    !type.IsIntegral()) return {};
-            ++casts;
+            const auto target = input_type(i);
+            const bool exact = type.EqualsIncludingCollation(target);
+            if (mode == ScalarMatch::AllowDeclaredCasts && requires_probe(i)) {
+                if (!probe || !probe(i, target)) return {};
+            } else if (!exact && (mode == ScalarMatch::Exact ||
+                    parameters[i] != ScalarParameter::IntegralAsBigInt || !type.IsIntegral())) return {};
+            if (!exact) ++casts;
         }
         return casts;
     }
@@ -78,6 +105,8 @@ struct ScalarSignature {
             if (i) text += ", ";
             if (parameters[i] == ScalarParameter::IntegralAsBigInt && mode == ScalarMatch::AllowDeclaredCasts)
                 text += "integral count as BIGINT";
+            else if (mode == ScalarMatch::AllowDeclaredCasts && requires_probe(i))
+                text += "native implicit " + input_type(i).ToString() + " binding";
             else
                 text += "plain " + input_type(i).ToString();
         }
@@ -108,7 +137,7 @@ public:
     constexpr bool distinct_targets() const {
         for (size_t i = 0; i < count_; ++i) {
             const auto &signature = entries_[i].signature;
-            if (signature.parameters[0] == ScalarParameter::Absent) return false;
+            if (!signature.valid()) return false;
             for (size_t j = 0; j < i; ++j)
                 if (signature.same_targets(entries_[j].signature)) return false;
         }
@@ -116,32 +145,35 @@ public:
     }
 
     const Candidate &select(const char *logical, const std::vector<catalyst::AnnotatedType> &inputs,
-            ScalarMatch mode) const {
+            ScalarMatch mode, const ScalarCastProbe &probe = {}) const {
         const Candidate *best = nullptr;
         size_t lowest = 0;
-        bool tie = false;
+        // Preserve the first pass's native eligibility decisions for diagnostics.
+        std::vector<const Candidate *> tied;
         for (const auto &entry : *this) {
-            const auto cost = entry.signature.cost(inputs, mode);
+            const auto cost = entry.signature.cost(inputs, mode, probe);
             if (!cost) continue;
             if (!best || *cost < lowest) {
                 best = &entry;
                 lowest = *cost;
-                tie = false;
+                tied.clear();
             } else if (*cost == lowest) {
-                tie = true;
+                tied.push_back(&entry);
             }
         }
-        if (best && !tie) return *best;
+        if (best && tied.empty()) return *best;
         std::string message = std::string(logical) +
-            (tie ? " ambiguous physical UDF for (" : " no compatible physical UDF for (");
+            (best ? " ambiguous physical UDF for (" : " no compatible physical UDF for (");
         for (size_t i = 0; i < inputs.size(); ++i) {
             if (i) message += ", ";
             message += inputs[i].native_type.ToString();
         }
         message += "), candidates";
-        for (const auto &entry : *this) {
-            if (tie && entry.signature.cost(inputs, mode) != lowest) continue;
-            message += " " + entry.signature.describe(mode);
+        if (best) {
+            message += " " + best->signature.describe(mode);
+            for (const auto *entry : tied) message += " " + entry->signature.describe(mode);
+        } else {
+            for (const auto &entry : *this) message += " " + entry.signature.describe(mode);
         }
         throw std::invalid_argument(message);
     }
@@ -152,5 +184,5 @@ private:
 };
 
 const ScalarSignature &mapped_scalar_signature(duckdb::Connection &, ScalarId,
-    const std::vector<catalyst::AnnotatedType> &inputs);
+    const std::vector<catalyst::AnnotatedType> &inputs, const ScalarCastProbe &probe);
 } // namespace lemo::binding_detail

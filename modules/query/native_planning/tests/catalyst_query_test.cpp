@@ -9455,6 +9455,98 @@ void register_scalar_contract_cases() {
             "no compatible physical UDF");
         rejects([&] { (void)candidates.select("probe", {integer}, mode); }, "no compatible physical UDF");
     });
+    register_ingress("scalar_native_length_selection", [](IngressFixture &) {
+        using namespace lemo::binding_detail;
+        using P = ScalarParameter;
+        struct Choice { ScalarSignature signature; };
+        constexpr auto text = ScalarResult::PlainText;
+        static constexpr Choice entries[] = {
+            {{{P::PlainText, P::ImplicitInteger, P::PlainText}, text}},
+            {{{P::PlainText, P::ImplicitBigInt, P::PlainText}, text}}};
+        static constexpr Choice gap[] = {{{{P::PlainText, P::Absent, P::PlainText}, text}}};
+        static_assert(!ScalarOverloads<Choice>{gap}.distinct_targets());
+        constexpr ScalarOverloads<Choice> choices{entries};
+        static_assert(choices.distinct_targets());
+        const c::AnnotatedType str{d::LogicalType::VARCHAR}, wide{d::LogicalType::BIGINT};
+        const auto mode = ScalarMatch::AllowDeclaredCasts;
+        size_t probes = 0;
+        const auto accepts = [&](size_t slot, const d::LogicalType &) {
+            ++probes;
+            return slot == 1;
+        };
+        const auto narrow = [](size_t slot, const d::LogicalType &target) {
+            return slot == 1 && target == d::LogicalType::INTEGER;
+        };
+        const std::vector<c::AnnotatedType> literal{str, str, str};
+        rejects([&] { (void)choices.select("pad", literal, mode); }, "no compatible physical UDF");
+        rejects([&] { (void)choices.select("pad", literal, mode, accepts); },
+            "ambiguous physical UDF for (VARCHAR, VARCHAR, VARCHAR), candidates "
+            "(plain VARCHAR, native implicit INTEGER binding, plain VARCHAR) "
+            "(plain VARCHAR, native implicit BIGINT binding, plain VARCHAR)");
+        EXPECT_EQ(probes, 2u);
+        EXPECT_EQ(choices.select("pad", literal, mode, narrow).signature.input_type(1), d::LogicalType::INTEGER);
+        EXPECT_EQ(choices.select("pad", {str, wide, str}, mode, accepts).signature.input_type(1), d::LogicalType::BIGINT);
+        rejects([&] { (void)choices.select("pad", literal, ScalarMatch::Exact, accepts); },
+            "no compatible physical UDF");
+    });
+    register_ingress("scalar_text_family_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto width = cast_expression(integer_expression(2), {LogicalTypeId::Integer});
+            const auto left = cases::call("left", {cases::text("ABCD"), width}, text);
+            const auto right = cases::call("right", {cases::text("ABCD"), width}, text);
+            const auto lpad = cases::call("lpad", {left, integer_expression(4)}, text);
+            const auto rpad = cases::call("rpad", {right, integer_expression(4), cases::text("x")}, text);
+            const auto reverse = cases::call("reverse", {lpad}, text);
+            const auto replace = cases::call("replace", {reverse, cases::text("  "), rpad}, text);
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                auto query = scalar_constant_query(replace);
+                query.dialect = dialect;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                auto project = planning_cast<const c::Project>(plan);
+                auto root = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                auto change = planning_cast<const c::StringReplace>(root);
+                ASSERT_TRUE(change && change->foldable() && change->null_intolerant() && change->throwable());
+                auto flip = planning_cast<const c::Reverse>(change->first());
+                auto suffix = planning_cast<const c::StringRPad>(change->third());
+                ASSERT_TRUE(flip && suffix);
+                auto prefix = planning_cast<const c::StringLPad>(flip->child());
+                ASSERT_TRUE(prefix);
+                auto head = planning_cast<const c::Left>(prefix->first());
+                auto tail = planning_cast<const c::Right>(suffix->first());
+                ASSERT_TRUE(head && tail);
+                EXPECT_TRUE(planning_cast<const c::Cast>(head->right()));
+                EXPECT_TRUE(planning_cast<const c::Cast>(prefix->second()));
+                auto fill = planning_cast<const c::Literal>(prefix->third());
+                ASSERT_TRUE(fill);
+                EXPECT_EQ(fill->value(), d::Value(" "));
+                const auto verify = [&](const auto &node, bool fallible) {
+                    auto definition = node->function();
+                    EXPECT_TRUE(definition->deterministic() && definition->allows_constant_folding());
+                    EXPECT_TRUE(definition->propagates_null_arguments() && node->null_intolerant());
+                    EXPECT_EQ(definition->throwable(), fallible);
+                    auto native = restore_native_scalar_function(recovered, *definition);
+                    const auto &slots = native->template Cast<d::BoundFunctionExpression>().GetChildren();
+                    ASSERT_EQ(slots.size(), node->children().size());
+                    for (size_t i = 0; i < slots.size(); ++i)
+                        EXPECT_EQ(slots[i]->GetReturnType(), node->children()[i]->data_type());
+                };
+                verify(head, true);
+                verify(tail, true);
+                verify(prefix, true);
+                verify(suffix, true);
+                verify(flip, false);
+                verify(change, false);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                EXPECT_EQ(compiler.evaluate_constant(root), d::Value("BACDxx"));
+            }
+        });
+    });
     register_ingress("scalar_hex_overload_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             d::Connection origin(fixture.database), recovered(fixture.database);
@@ -9535,6 +9627,19 @@ void register_scalar_contract_cases() {
                 {{d::LogicalType::VARCHAR}, {d::LogicalType::INTEGER}}); }, "plain BIGINT");
             rejects([&] { (void)bind_native_instr_function(connection,
                 {{d::LogicalType::VARCHAR}, {d::LogicalType::BLOB}}); }, "plain VARCHAR");
+            rejects([&] { (void)bind_native_left_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::INTEGER}}); }, "plain BIGINT");
+            rejects([&] { (void)bind_native_lpad_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::BIGINT}, {d::LogicalType::VARCHAR}}); },
+                "plain INTEGER");
+            auto pad = bind_native_rpad_function(connection,
+                {{d::LogicalType::VARCHAR}, {d::LogicalType::INTEGER}, {d::LogicalType::VARCHAR}});
+            std::vector<d::unique_ptr<d::Expression>> args;
+            args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
+            args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(3)));
+            args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));
+            rejects([&] { (void)compile_native_rpad_function(connection, *pad, std::move(args)); },
+                "argument type changed");
             auto repeat = bind_native_repeat_function(connection,
                 {{d::LogicalType::VARCHAR}, {d::LogicalType::BIGINT}});
             std::vector<d::unique_ptr<d::Expression>> inputs;

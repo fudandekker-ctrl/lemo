@@ -613,9 +613,14 @@ public:
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool nullable() const override { return child()->nullable(); }
-    bool null_intolerant() const override { return true; }
+    bool null_intolerant() const override {
+        return !function() || (binding_matches_input() && function()->propagates_null_arguments());
+    }
     bool deterministic() const override { return (!function() || (binding_matches_input() && function()->deterministic())) && Expression::deterministic(); }
-    bool foldable() const override { return deterministic() && child()->foldable(); }
+    bool foldable() const override {
+        return deterministic() && (!function() || function()->allows_constant_folding()) &&
+            child()->foldable();
+    }
     bool throwable() const override { return function() ? (!binding_matches_input() || function()->throwable() || Expression::throwable()) : true; }
     std::string node_name() const override { return "Reverse"; }
     std::string pretty_name() const override { return "reverse"; }

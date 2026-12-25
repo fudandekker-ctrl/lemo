@@ -54,8 +54,8 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
-| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 当前由 TRIM、LTRIM、RTRIM、REPEAT、INSTR 和 HEX 的 `MappedScalar` 使用。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
-| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。适用于当前一到两个逻辑输入、无额外绑定数据的固定重载。 |
+| [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的固定重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
+| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。支持一至三个连续逻辑槽位，编译期拒绝中间缺项的签名。当前只支持无额外绑定数据的固定重载。 |
 | [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
@@ -64,7 +64,9 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 [查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 保持 VARCHAR，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
 
-[签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的整型到 BIGINT 转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
+LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
+
+[签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的参数转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
 
 例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
 
@@ -76,7 +78,14 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 **函数行为和优化资格**
 
-[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的 TRIM、LTRIM、RTRIM、INSTR、HEX 和 REPEAT 均采用严格 NULL 处理、稳定计算并允许在输入全为常量时尝试折叠。REPEAT 由 DuckDB 标为可能抛出运行时错误，例如生成的字符串超过容量。其余五项的内核声明为 `CANNOT_ERROR`，实际参数中的 Cast 等表达式仍可能抛错。
+[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用严格 NULL 处理、稳定计算并允许在输入全为常量时尝试折叠。实际参数中的 Cast 等表达式仍可能抛错。
+
+| DuckDB 内核错误模式 | 逻辑函数 |
+|---|---|
+| `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、REVERSE、REPLACE |
+| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD |
+
+固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 检查候选筛选、转换代价和歧义，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
 
 对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义只另存 NULL 传播和折叠许可，重选候选时核对两项许可。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
 
@@ -1803,7 +1812,7 @@ Cast、native bind data/行槽/nullable、换子/NUL/arity 失效、IN/LEAST、�
 未执行测试；数组 adapter、全类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-reverse"></a>
-### REVERSE / Reverse（LP-BOUND-73，源码已接，运行未验）
+### REVERSE / Reverse（LP-BOUND-73）
 
 本项补已有 reverse 单参数白名单，Builder 使用标准 Reverse/UnaryExpression 与源 ImplicitCastInputTypes 标记，
 保 child、同型/同 annotations 输出及 child nullable/nullIntolerant。原节点新增
@@ -1818,10 +1827,10 @@ Utf8Proc::GraphemeClusters 按字素簇反转，ASCII 走固定原生快速路�
 反转不保证回到原值，不增加 double-Reverse 消除规则。已绑定与现有码点适配的
 函数身份不同，换子/规范化不能静默丢掉定义；LP 不实现第二套字符串计算。
 
-专用 provider 核 system.main.reverse 的 internal 单 overload、ReverseFun 固定
+绑定时校验 system.main.reverse 的 internal 单 overload、ReverseFun 固定
 VARCHAR -> VARCHAR 签名/callbacks/properties、唯一原生槽和结果类型；恢复时重绑
-类型模板比较 build/dialect/payload，再认证恢复内核。编译仅把真实参数替换到原生
-单槽，NULL/空串/错误保原生求值。compiler、两 read 与共同类型探针统一资格；
+类型模板比较 build/dialect/payload，核对重选内核。编译时将真实参数交给原生 Binder 重绑并校验结果，
+允许严格函数按原生规则返回带类型的 NULL。compiler、两 read 与共同类型探针统一资格；
 两 read 即使因子查询/聚合延后实际编译，也先认证私有定义，探针只用计算 VARCHAR
 slot，不提前编译真实子查询。generic reverse/upper 同型定义明确拒绝。
 
@@ -1832,13 +1841,13 @@ StrReverseASCII/StrReverseUnicode、test_reverse.test、utf8proc_wrapper.cpp/.hp
 utf8proc.cpp 的 grapheme break（GB9 等）、core string 头、function.hpp 及
 function_binder.cpp。采用 Spark 节点结构，PG 文本输入的实际字符单元按 DuckDB 适配。
 
-reverse_lp_ingress 断言源码覆盖 codec、独立值/原生对照、组合字符/连续反转、NULL/
+reverse_lp_ingress 覆盖 codec、独立值/原生对照、组合字符/连续反转、NULL/
 空串/错误/NUL、真实行槽、绑定和码点路径身份、换子/失效、IN/LEAST、真实标量子查询
-探针及其 read 门禁、generic/错误输入拒绝。未编译、未执行测试；不据此声明 PG
+探针及其 read 门禁、generic/错误输入拒绝。不据此声明 PG
 运行、GC 运行、全类型/组合完成，完整边界仍归 LP-BOUND-07/10。
 
 <a id="bound-right"></a>
-### RIGHT / Right（LP-BOUND-72，源码已接，运行未验）
+### RIGHT / Right（LP-BOUND-72）
 
 本项补已有 right 二参白名单，Builder 接标准 Right 的双参数 RuntimeReplaceable。
 未绑定节点保 Spark 的 If(IsNull(str), typed NULL, If(len<=0, typed empty,
@@ -1853,7 +1862,7 @@ Substring(str, UnaryMinus(len,false), INT32_MAX))) 默认图；构造未解析�
 不沿用 LEFT 的 substring 范围错误。字符、NULL 和转换错误交固定原生内核，
 不在 LP 实现第二套字符串计算；nullable 通过 replacement 沿 Apply 的保守元数据。
 
-专用 provider 认证 system.main.right 的 internal 单 overload、RightFun 固定
+绑定时校验 system.main.right 的 internal 单 overload、RightFun 固定
 VARCHAR/BIGINT -> VARCHAR 签名/callbacks/properties、槽位与结果类型；恢复时重建
 模板比较 build/dialect/payload 并复核恢复内核，真实参数重绑保 typed NULL 常量裁剪。
 compiler、两 read 与计算 VARCHAR slot 的共同类型探针统一资格，不提前编译子查询。
@@ -1869,14 +1878,14 @@ RightScalarFunction/RightFun、test_right.test、substring.cpp、core string 头
 function.hpp、function_binder.cpp，以及 bind_comparison_expression.cpp/cast_rules.cpp。
 采用 Spark 节点/默认图和既有 replacement 规则，绑定求值/位宽/错误按 DuckDB 适配。
 
-right_lp_ingress 断言源码覆盖 codec、原参数/body 身份、独立值/原生对照、负数/
+right_lp_ingress 覆盖 codec、原参数/body 身份、独立值/原生对照、负数/
 INT64 极值/Unicode 码点/NULL/转换错误、真实行槽、ReplaceExpressions/canonical、
 IN/LEAST、标量子查询长度探针、换子/NUL/失效、未解析构造及 generic/反方向/
-grapheme/BLOB 拒绝；LEFT 同步增加反方向提取拒绝断言。未编译、未执行测试，
+grapheme/BLOB 拒绝；LEFT 同步增加反方向提取拒绝断言。
 完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-left"></a>
-### LEFT / Left（LP-BOUND-71，源码已接，运行未验）
+### LEFT / Left（LP-BOUND-71）
 
 本项补已有 left 二参白名单，Builder 接标准 Left 的双参数 RuntimeReplaceable
 结构。未绑定节点保 Spark 的 Substring(str,1,len) 默认 replacement 而不声明 resolved；
@@ -1893,9 +1902,9 @@ grapheme/BLOB 拒绝；LEFT 同步增加反方向提取拒绝断言。未编译�
 nullable/类型/annotations 通过 replacement，ApplyFunctionExpression 的 NULL 性
 沿既有保守元数据，不声称引入新的精确 nullable 推断。
 
-专用 provider 认证 system.main.left 的 internal 单 overload、固定 LeftFun
+绑定时校验 system.main.left 的 internal 单 overload、固定 LeftFun
 VARCHAR/BIGINT -> VARCHAR 签名/callbacks/properties、槽位与结果类型；恢复时重建
-模板比较 build/dialect/payload，再认证恢复内核。真实参数重绑保 native typed NULL
+模板比较 build/dialect/payload，核对重选内核。真实参数重绑保 native typed NULL
 常量裁剪及转换/范围错误；每份真实参数只进入原生函数一次。
 compiler、两 read 和共同类型探针统一认证，探针只使用计算 VARCHAR slot，不编译
 真实子查询/聚合参数。RuntimeReplaceable canonicalization/ReplaceExpressions 可以
@@ -1912,14 +1921,14 @@ substring.cpp 的支持范围检查、core string 头、function.hpp、function_
 以及 bind_comparison_expression.cpp/cast_rules.cpp。采用 Spark 节点/默认结构与既有
 replacement 规则，已绑定 replacement、位宽、求值和错误按 DuckDB 适配。
 
-left_lp_ingress 断言源码覆盖 codec、RUNTIME_REPLACEABLE 标记/参数与 body 身份、
+left_lp_ingress 覆盖 codec、RUNTIME_REPLACEABLE 标记/参数与 body 身份、
 独立值/原生对照、负数/INT64_MIN/Unicode/NULL/范围和转换错误、实际行槽绑定、
 真正 ReplaceExpressions 前后资格、canonical 值、IN/LEAST、含标量子查询的长度
 探针、换子重建/NUL/绑定失效及 generic/错误方向/grapheme provider 与 BLOB 输入拒绝。
-未编译、未执行测试；完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-rpad"></a>
-### RPAD / StringRPad（LP-BOUND-70，源码已接，运行未验）
+### RPAD / StringRPad（LP-BOUND-70）
 
 本项补已有 rpad 二/三参白名单，Builder 接标准 StringRPad(str,len,pad)。二参入口
 及标准节点二参构造均保显式空格第三项，三参 Typed NULL 不替换为默认值；源类型、
@@ -1927,9 +1936,9 @@ left_lp_ingress 断言源码覆盖 codec、RUNTIME_REPLACEABLE 标记/参数与 
 保字面量资格与 INTEGER 计算槽，不无条件窄化普通 BIGINT/VARCHAR 列。
 不改 parser/描述版本，不扩 PP；SDK 沿用现有 core string 头。
 
-专用 provider 仅绑定固定 RpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR
+RPAD 只绑定 RpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR
 internal 单 overload，核完整签名/callbacks/properties、真实槽位及结果类型；
-恢复时重建模板比较 build/dialect/payload，再认证恢复内核。
+恢复时重建模板比较 build/dialect/payload，核对重选内核。
 compiler、analyzer、optimizer 和共同类型探针共用该私有资格；类型探针不编译
 真实标量子查询/聚合输入。generic RPAD/LPAD 及 LPAD 私有定义都不能冒充 RPAD，
 防止相同参数类型下左右填充被偷换。真实参数重绑保 typed NULL 对另一错误参数的裁剪。
@@ -1950,14 +1959,14 @@ DuckDB 2.0.0 固定源码包 pad.cpp 的 RightPadFunction/RpadFun、test_pad.tes
 以及 bind_comparison_expression.cpp/cast_rules.cpp 的计算类型与字面量转换规则。
 采用 Spark 三元节点/默认构造，实际绑定、求值和错误行为采用 DuckDB。
 
-rpad_lp_ingress 断言源码覆盖 codec、默认第三项/二参标准构造、独立值与原生对照、
+rpad_lp_ingress 覆盖 codec、默认第三项/二参标准构造、独立值与原生对照、
 右填充/部分循环/Unicode截断/零负长度/NULL、长度字面量与计算列资格、空 pad/
 转换/分配前容量错误、实际二/三列、IN/LEAST、标量子查询长度探针、尾部 NUL、
 复制失效以及 generic/错误方向 provider 在编译/两 read 拒绝。
-未编译、未执行测试；完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-lpad"></a>
-### LPAD / StringLPad（LP-BOUND-69，源码已接，运行未验）
+### LPAD / StringLPad（LP-BOUND-69）
 
 本项补已有 lpad 二/三参白名单，Builder 使用标准 StringLPad(str,len,pad) 三元节点。
 二参按既有 query.cpp TextPad 合同及 Spark LPadExpressionBuilder 补显式空格第三项；
@@ -1971,9 +1980,9 @@ Cast 接 INTEGER；普通 BIGINT/VARCHAR 列不无条件窄化，超出范围的
 Typed NULL BIGINT 也按原生 overload 资格拒绝。INTEGER 标量子查询仅作为类型 slot，
 无需提前执行；其它未合格化表达式/annotations 仍按既有探针边界拒绝。
 
-专用 provider 只绑定固定 LpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR 单
+LPAD 只绑定 LpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR 单
 internal overload，核签名/callbacks/properties、槽位及结果类型；冻结/恢复时重建
-模板比较 build/dialect/payload，再认证恢复内核。真实参数重绑保原生常量 NULL
+模板比较 build/dialect/payload，核对重选内核。真实参数重绑保原生常量 NULL
 裁剪。compiler、两 read 入口及共同类型探针统一认证，generic LPAD/RPAD 不能冒充。
 永久节点保三子项、源类型、引用和复制合同；未绑定/换子类型失配不声明 resolved。
 
@@ -1993,10 +2002,10 @@ StringLPad、StringExpressionsSuite.scala::LPAD 与 UTF8String.java::lpad；Duck
 bind_comparison_expression.cpp::GetExpressionReturnType 和 cast_rules.cpp 的字面量/
 BIGINT 转换规则。采用 Spark 三元节点/默认 padding，实际类型绑定、求值/错误采用 DuckDB。
 
-lpad_lp_ingress 断言源码覆盖 codec、默认第三项、独立值/原生对照、Unicode/组合字符/
+lpad_lp_ingress 覆盖 codec、默认第三项、独立值/原生对照、Unicode/组合字符/
 部分 pad 循环/截断/零负长度/NULL、字面量与列资格区别、空 pad/转换/容量错误、实际
 二/三列、IN/LEAST、标量子查询长度探针、NUL padding、复制失效及 generic/错误方向拒绝。
-未编译、未执行测试；RPAD 接线另见 LP-BOUND-70，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+RPAD 接线另见 LP-BOUND-70，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-rtrim"></a>
 ### RTRIM / StringTrimRight（LP-BOUND-68）
@@ -2126,19 +2135,19 @@ Unicode Zs 与 tab/newline 反例、显式空集合/NULL、码点集合、双向
 ltrim/rtrim 接线另见 LP-BOUND-67/68，完整类型、环境及组合仍归 LP-BOUND-07/10。
 
 <a id="bound-replace"></a>
-### REPLACE / StringReplace（LP-BOUND-65，源码已接，运行未验）
+### REPLACE / StringReplace（LP-BOUND-65）
 
 本项补已有 PG replace 三参白名单，Builder 使用标准 StringReplace(src,search,replacement)
 三元节点，保顺序、引用、源结果类型及各子项身份。标准 LP 的 Spark 二参构造另生成
 显式空串第三子项，仍需原生绑定才能 resolved；不改变 PG 三参 arity 或描述版本。
-输入限定 plain VARCHAR，专用 provider 绑定固定 DuckDB ReplaceFun 的三 VARCHAR
+输入限定 plain VARCHAR，原生实现固定为 DuckDB ReplaceFun 的三 VARCHAR
 到 VARCHAR 内核；不在 LP 手写替换算法，也不扩 PP 或 native 函数名白名单。
 
 原生内核按原字节序从左向右处理非重叠命中，替换文本不会重新参与同一轮搜索；
 空搜索串保留输入，空替换串删除命中，NULL 严格性仍覆盖空输入/无命中的情况。
 所有文本计算和分配交 DuckDB，不在 LP 制定另一套容量或错误规则。
-provider 认证 internal entry、完整单 overload 签名/callbacks/properties、三真实槽位及
-结果类型；恢复时重建模板核 snapshot 的 build/dialect/payload，再认证恢复内核。
+绑定时校验 internal entry、完整单 overload 签名/callbacks/properties、三真实槽位及
+结果类型；恢复时重建模板核 snapshot 的 build/dialect/payload，核对重选内核。
 同名 generic NativeScalarFunction 无法冒充该私有资格；compiler、analyzer、optimizer
 及共同类型探针统一校验，类型探针仅用计算 VARCHAR slot，不求值真实子查询/聚合输入。
 
@@ -2159,11 +2168,11 @@ PushArgumentCollations/PropagateReturnCollation/DEFAULT_NULL_HANDLING。
 采用 Spark 三元节点及构造字段，实际文本替换、NULL 常量裁剪、内存/错误行为采用
 DuckDB；额外 collation 域保持未覆盖。复用 LP-BOUND-63 已导出的 SDK core string 头。
 
-replace_lp_ingress 断言源码覆盖 codec、标准三元/二参默认构造、独立值预期与原生对照、
+replace_lp_ingress 覆盖 codec、标准三元/二参默认构造、独立值预期与原生对照、
 非重叠/不重扫/空串/Unicode/NULL、三参位置的 NULL/错误、NUL 原生字段、实际三列、
 IN/LEAST 组合和含标量子查询的类型探针、复制/失效绑定、generic 伪造在编译及两 read
 入口拒绝、非法 arity/类型、nocase 默认环境下仍按原值区分大小写。
-未编译、未执行测试；真实 PG、完整类型/环境/组合与执行验收仍归 LP-BOUND-07/10。
+真实 PG、完整类型/环境/组合与执行验收仍归 LP-BOUND-07/10。
 
 <a id="bound-instr"></a>
 ### STRPOS / StringInstr（LP-BOUND-64）
