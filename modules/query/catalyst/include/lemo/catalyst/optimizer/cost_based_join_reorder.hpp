@@ -141,8 +141,7 @@ public:
     static LogicalPlan::Ptr search(const CostBasedJoinReorderOptions &, const std::vector<LogicalPlan::Ptr> &,
         const ExpressionSet &, const LogicalPlan::Attributes &);
 private:
-    static std::optional<JoinPlan> build_join(const JoinPlan &, const JoinPlan &, const CostBasedJoinReorderOptions &,
-        const ExpressionSet &, const AttributeSet &, const std::optional<JoinGraphInfo> &);
+    class JoinPlanMap;
 };
 class CostBasedJoinReorder final : public Rule<LogicalPlan>, public PredicateHelper {
 public:

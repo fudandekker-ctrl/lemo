@@ -127,11 +127,20 @@ struct ItemIdsHash {
         return hash;
     }
 };
+bool better_cost(const Cost &candidate, const Cost &existing, const CostBasedJoinReorderOptions &options) {
+    if (existing.card == 0 || existing.size == 0) return false;
+    const auto rows = EstimationUtils::decimal_ratio_to_double(candidate.card, existing.card);
+    const auto size = EstimationUtils::decimal_ratio_to_double(candidate.size, existing.size);
+    return std::pow(rows, options.cardinality_weight) * std::pow(size, 1 - options.cardinality_weight) < 1;
+}
+struct PlanHash { size_t operator()(const LogicalPlan::Ptr &plan) const { return plan->hash_code(); } };
+struct PlanEquals { bool operator()(const LogicalPlan::Ptr &a, const LogicalPlan::Ptr &b) const { return a->fast_equals(*b); } };
+}
+
 // C++ spelling of source mutable.LinkedHashMap[Set[Int], JoinPlan]: hash
 // lookup plus stable insertion order; replacing a value never moves its slot.
-class JoinPlanMap {
+class JoinReorderDP::JoinPlanMap {
 public:
-    using JoinPlan = JoinReorderDP::JoinPlan;
     JoinPlanMap() = default;
     JoinPlanMap(const JoinPlanMap &) = delete;
     JoinPlanMap &operator=(const JoinPlanMap &) = delete;
@@ -139,6 +148,10 @@ public:
     JoinPlanMap &operator=(JoinPlanMap &&) = default;
     const std::list<JoinPlan> &values() const { return ordered_; }
     size_t size() const { return ordered_.size(); }
+    size_t candidates() const { return candidates_; }
+    size_t built() const { return built_; }
+    void consider(const JoinPlan &, const JoinPlan &, const CostBasedJoinReorderOptions &,
+        const ExpressionSet &, const AttributeSet &, const std::optional<JoinGraphInfo> &);
     const JoinPlan *get(const JoinItemIds &ids) const {
         const auto found = index_.find(ids); return found == index_.end() ? nullptr : &*found->second;
     }
@@ -150,12 +163,10 @@ public:
         index_.emplace(position->item_ids, position);
     }
 private:
+    size_t candidates_ = 0, built_ = 0;
     std::list<JoinPlan> ordered_;
     std::unordered_map<JoinItemIds, std::list<JoinPlan>::iterator, ItemIdsHash> index_;
 };
-struct PlanHash { size_t operator()(const LogicalPlan::Ptr &plan) const { return plan->hash_code(); } };
-struct PlanEquals { bool operator()(const LogicalPlan::Ptr &a, const LogicalPlan::Ptr &b) const { return a->fast_equals(*b); } };
-}
 void CostBasedJoinReorderOptions::validate() const {
     if (dp_threshold <= 0) throw std::invalid_argument("The maximum number must be a positive integer.");
     if (!(cardinality_weight >= 0 && cardinality_weight <= 1)) throw std::invalid_argument("The weight value must be in [0, 1].");
@@ -208,10 +219,7 @@ Cost JoinReorderDP::JoinPlan::root_cost(const CostBasedJoinReorderOptions &optio
     return {stats.row_count.value(), stats.size_in_bytes};
 }
 bool JoinReorderDP::JoinPlan::better_than(const JoinPlan &other, const CostBasedJoinReorderOptions &options) const {
-    if (other.plan_cost.card == 0 || other.plan_cost.size == 0) return false;
-    const auto rows = EstimationUtils::decimal_ratio_to_double(plan_cost.card, other.plan_cost.card);
-    const auto size = EstimationUtils::decimal_ratio_to_double(plan_cost.size, other.plan_cost.size);
-    return std::pow(rows, options.cardinality_weight) * std::pow(size, 1 - options.cardinality_weight) < 1;
+    return better_cost(plan_cost, other.plan_cost, options);
 }
 std::optional<JoinGraphInfo> JoinReorderDPFilters::build_join_graph_info(const CostBasedJoinReorderOptions &options,
     const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions, const ItemIndex &item_index) {
@@ -234,16 +242,27 @@ bool JoinReorderDPFilters::star_join_filter(const JoinItemIds &one, const JoinIt
     return !overlaps(one, other) && (filters.star_joins.empty() || filters.non_star_joins.empty() ||
         subset(join, filters.star_joins) || subset(filters.star_joins, join) || subset(join, filters.non_star_joins));
 }
-std::optional<JoinReorderDP::JoinPlan> JoinReorderDP::build_join(const JoinPlan &one, const JoinPlan &other,
+void JoinReorderDP::JoinPlanMap::consider(const JoinPlan &one, const JoinPlan &other,
     const CostBasedJoinReorderOptions &options, const ExpressionSet &conditions, const AttributeSet &top_output,
     const std::optional<JoinGraphInfo> &filters) {
-    if (overlaps(one.item_ids, other.item_ids)) return {};
-    if (filters && !JoinReorderDPFilters::star_join_filter(one.item_ids, other.item_ids, *filters)) return {};
+    if (overlaps(one.item_ids, other.item_ids)) return;
+    if (filters && !JoinReorderDPFilters::star_join_filter(one.item_ids, other.item_ids, *filters)) return;
     const auto &one_plan = one.plan; const auto &other_plan = other.plan;
     const auto join_conditions = conditions.filter_not([&](const auto &e) { return can_evaluate(e, *one_plan); })
         .filter_not([&](const auto &e) { return can_evaluate(e, *other_plan); })
         .filter([&](const auto &e) { return e->references().subset_of(one_plan->output_set().united(other_plan->output_set())); });
-    if (join_conditions.empty()) return {};
+    if (join_conditions.empty()) return;
+    // Spark charges the two child roots, never the proposed parent. Compare
+    // only after establishing a legal edge, before allocating Join/Project.
+    ++candidates_;
+    auto cost = one.plan_cost + one.root_cost(options);
+    cost = cost + other.plan_cost;
+    cost = cost + other.root_cost(options);
+    auto ids = united(one.item_ids, other.item_ids);
+    const auto *existing = get(ids);
+    if (existing && !better_cost(cost, existing->plan_cost, options)) return;
+
+    ++built_;
     const auto left = one.item_ids.size() >= other.item_ids.size() ? one_plan : other_plan;
     const auto right = one.item_ids.size() >= other.item_ids.size() ? other_plan : one_plan;
     const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }(), conjunction(join_conditions), JoinHint::NONE); }();
@@ -259,10 +278,7 @@ std::optional<JoinReorderDP::JoinPlan> JoinReorderDP::build_join(const JoinPlan 
     LogicalPlan::Ptr plan = joined;
     if (!joined->output_set().difference(attribute_set(selected)).empty())
         plan = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(selected.begin(), selected.end()), joined); }();
-    auto cost = one.plan_cost + one.root_cost(options);
-    cost = cost + other.plan_cost;
-    cost = cost + other.root_cost(options);
-    return JoinPlan{united(one.item_ids, other.item_ids), plan, collected, std::move(cost)};
+    update({std::move(ids), plan, collected, std::move(cost)});
 }
 LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &options,
     const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions, const LogicalPlan::Attributes &output) {
@@ -287,10 +303,7 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
                 const auto &other_side = found[level - k].values();
                 auto other = k == level - k ? one : other_side.begin();
                 for (; other != other_side.end(); ++other) {
-                    auto plan = build_join(*one, *other, options, conditions, top_output, filters);
-                    if (!plan) continue;
-                    const auto *existing = next.get(plan->item_ids);
-                    if (!existing || plan->better_than(*existing, options)) next.update(std::move(*plan));
+                    next.consider(*one, *other, options, conditions, top_output, filters);
                 }
             }
         }
@@ -298,8 +311,14 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
     }
     if (options.debug_log) {
         const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-        size_t count = 0; for (const auto &level : found) count += level.size();
-        options.debug_log("Join reordering finished. Duration: " + std::to_string(duration) + " ms, number of items: " +
+        size_t count = 0, candidates = 0, built = 0;
+        for (const auto &level : found) {
+            count += level.size();
+            candidates += level.candidates();
+            built += level.built();
+        }
+        options.debug_log("Join reordering finished. Duration: " + std::to_string(duration) + " ms, eligible pairs: " +
+            std::to_string(candidates) + ", joins built: " + std::to_string(built) + ", number of items: " +
             std::to_string(items.size()) + ", number of plans in memo: " + std::to_string(count));
     }
     if (found.size() != items.size() || found.back().size() != 1) throw std::logic_error("JoinReorderDP final level must contain exactly one plan");
@@ -360,7 +379,7 @@ LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPla
         ++record.known_row_counts;
         if (trace.observer) trace.observe_columns(stats);
     }
-    // build_join only consumes predicates that span both children. A local
+    // DP only consumes predicates that span both children. A local
     // ON conjunct (including a constant) has no such edge. Preserve its
     // original evaluation site, even if the output includes all its columns.
     for (const auto &condition : extracted.second.iterator()) {

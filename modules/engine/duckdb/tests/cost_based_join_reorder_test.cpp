@@ -291,6 +291,8 @@ void graph_filters_and_star_search(Fixture &f) {
     const auto *tie_root=top_join(tie);const auto *tie_pair=top_join(tie_root->left());
     check(tie_pair && tie_pair->left()==t2 && tie_pair->right()==t3 && tie_root->right()==t1,
         "equal memo costs retain first complete candidate under insertion-order enumeration");
+    check(logs.back().find("eligible pairs: 6, joins built: 4,") != std::string::npos,
+        "triangle builds three pairs and only the first of three tied full joins");
     // Source StarJoinCostBasedReorderSuite Test1: a five-table graph with
     // three star members and two nullable non-star join keys.
     auto fk1=attr("f1_fk1"),fk2=attr("f1_fk2"),fk3=attr("f1_fk3"),fc1=attr("f1_c1"),fc2=attr("f1_c2"),
@@ -327,6 +329,40 @@ void graph_filters_and_star_search(Fixture &f) {
         overwritten->star_joins==Ids({9,3,4}), "structurally equal last key replaces earlier item index instead of pointer-key or first-key behavior");
 }
 
+}
+
+TEST(CatalystCostBasedJoinReorder, BuildOnlyImprovingCandidates) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto a = attr("a"), b = attr("b"), c_key = attr("c");
+        const auto small = source(1, 12, {{a, column(1)}});
+        const auto middle = source(10, 120, {{b, column(1)}});
+        const auto large = source(100, 1200, {{c_key, column(1)}});
+        const c::Expression::Children edges{f.eq(a, b), f.eq(b, c_key)};
+        const c::LogicalPlan::Attributes output{c_key};
+        auto options = enabled();
+        auto access = c::CurrentAccess::get();
+        auto log = planning_node<LogState>();
+        options.debug_log = decltype(options.debug_log)::make(access, log,
+            [](c::PlanningOwnerAccess &, const c::PlanningBorrow<const LogState> &state,
+               const std::string &line) { state->values().push_back(line); });
+        // All keys equal 1. AB has 10 rows and BC has 1000. DP tries the
+        // singleton at index zero against the complementary pair first.
+        for (bool expensive_first : {true, false}) {
+            const auto items = expensive_first ? std::vector<Plan>{small, middle, large}
+                                               : std::vector<Plan>{large, middle, small};
+            const auto result = c::JoinReorderDP::search(options, items, c::ExpressionSet(edges), output);
+            assert_closed(result, edges, output);
+            const auto *root = top_join(result);
+            check(root && root->right() == large && root->left()->output().size() == 1 &&
+                  root->left()->output().front()->fast_equals(*b),
+                  "cheapest AB join must retain only the remaining key under its projection");
+            check(intermediate_cost(result, options).card == 10, "wrong intermediate cardinality");
+            check(!log->values().empty() && log->values().back().find(expensive_first
+                ? "eligible pairs: 4, joins built: 4," : "eligible pairs: 4, joins built: 3,") != std::string::npos,
+                "only a strictly cheaper full join should replace the first candidate");
+        }
+    });
 }
 
 TEST(CatalystCostBasedJoinReorder, ConnectedSubsetBudget) {
