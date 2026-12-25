@@ -1473,12 +1473,14 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             from unittest.mock import patch
             options=command+['--join-strategy',strategy]
             if strategy=='shuffle':
-                options.extend(['--auto-broadcast','off','--auto-broadcast-threshold-bytes','4096',
+                options.extend(['--query-cbo-enabled','off','--auto-broadcast','off','--auto-broadcast-threshold-bytes','4096',
                                 '--non-equi-broadcast-max-rows','18446744073709551615'])
             with patch.dict(os.environ,LEMO_QUERY_TRACE_ENABLED='1'):
                 output=execute_native(job,options)
             cbo = planning_events(root, output, 'cbo_policy')
-            assert all(event['cbo_enabled'] == event['cbo_join_reorder_enabled'] == 'off' for event in cbo), cbo
+            expected_cbo = 'off' if strategy == 'shuffle' else 'on'
+            assert all(event['cbo_enabled'] == expected_cbo and event['cbo_join_reorder_enabled'] == 'off'
+                       for event in cbo), cbo
             policies = planning_events(root, output, 'physical_policy')
             expected_policy=('off','4096','-1',2**64-1) if strategy=='shuffle' else ('on','10485760','10485760',10000)
             assert policies and all(event['query_join_strategy']==strategy and

@@ -808,7 +808,7 @@ TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
     const auto address = master.launch(log, "coordinator=", {
         master_binary, "master", "127.0.0.1:0", (directory.path / "master").string(),
         "--master-metadata-endpoint", endpoint.str(), "--master-internal-table", "data=local.default.ndv",
-        "--master-auto-rewrite-enabled", "off", "--query-cbo-enabled", "on",
+        "--master-auto-rewrite-enabled", "off",
         "--query-cbo-join-reorder-enabled", "on"});
     ClusterClient frontend(address, 5000);
     RegisteredPair workers(directory.path, address);

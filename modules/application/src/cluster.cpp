@@ -128,6 +128,8 @@ bool run_cluster_cli(int argc,char **argv) {
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
+        // Only Master opts in by default. Standalone sessions keep the SQLConf default.
+        native_optimizer.cbo_enabled = true;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         const lemo::NativePlanningOptions defaults;

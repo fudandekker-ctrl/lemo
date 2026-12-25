@@ -541,7 +541,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
 
-本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`，默认 `off`。观测报告分别记录 `cbo` 和 `cbo_join_reorder`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
+本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`。未指定的开关沿用 Master 默认值（基础估算开、成本重排关）。观测报告的 `cbo` 和 `cbo_join_reorder` 分别记录显式值或 `master_default`，实际生效值可查 `cbo_policy`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
 
 比较列统计预热时，设置 `LEMO_TPCDS_NDV_WARMUP=control` 或 `collect`。默认 `off` 保持原流程。两组在导入后分别对每张表发起一次仅投影 BIGINT 列的单行读取，检查首次统计查询均未命中。`collect` 使用真实后台任务，按表 ID 和字段 ID 等待整表 NDV 全部发布，未完成则失败。准备期关闭文件整理，两个单槽 Worker 预留 50% 维护额度，使用 1 秒计费窗口和 100 毫秒重试间隔，行数和文件数上限不变。两组保留 Metadata 和 PG，重新启动关闭采集的 Master 与双 Worker。测量前通过 `cluster-members` 核实两个新 Worker 的端点均匹配、状态为 `alive`、各有一个槽位且无预留或占用。就绪等待记在 `measurement_ready`，不计入 SQL 请求。若未在 60 秒内就绪，夹具报错并停止测量。
 

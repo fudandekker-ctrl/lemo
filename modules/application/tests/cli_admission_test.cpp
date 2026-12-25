@@ -107,6 +107,7 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"RetiredPairs", "--query-aqe-non-equi-target-pairs", "1", "unknown Coordinator option"},
     MasterCase{"RetiredShortPairs", "--aqe-non-equi-target-pairs", "1", "unknown Coordinator option"},
     MasterCase{"CboOn", "--query-cbo-enabled", "on", "missing registered sources"},
+    MasterCase{"CboOff", "--query-cbo-enabled", "off", "missing registered sources"},
     MasterCase{"CboMalformed", "--query-cbo-enabled", "maybe", "--query-cbo-enabled requires on|off"},
     MasterCase{"CboReorderTrue", "--query-cbo-join-reorder-enabled", "true", "missing registered sources"},
     MasterCase{"CboReorderMalformed", "--query-cbo-join-reorder-enabled", "auto", "--query-cbo-join-reorder-enabled requires on|off"},

@@ -231,8 +231,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
-    parser.add_argument('--cbo', choices=('on', 'off'), default='off')
-    parser.add_argument('--cbo-join-reorder', choices=('on', 'off'), default='off')
+    parser.add_argument('--cbo', choices=('on', 'off'))
+    parser.add_argument('--cbo-join-reorder', choices=('on', 'off'))
     parser.add_argument('--ndv-warmup', choices=('off', 'control', 'collect'), default='off',
                         help='read all BIGINT fields before measurement, with or without automatic NDV')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
@@ -280,8 +280,8 @@ def main():
     report['baseline_statement_timeout_seconds'] = DEFAULT_TIMEOUT_SECONDS
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
-    report['cbo'] = args.cbo
-    report['cbo_join_reorder'] = args.cbo_join_reorder
+    report['cbo'] = args.cbo or 'master_default'
+    report['cbo_join_reorder'] = args.cbo_join_reorder or 'master_default'
     warmup = args.ndv_warmup != 'off'
     if warmup:
         report['ndv_warmup'] = {'mode': args.ndv_warmup, 'tables': []}
@@ -339,8 +339,11 @@ def main():
         suffix = '-warmup' if preparing else ''
         command = [binary, 'master', '127.0.0.1:0', output / ('master' + suffix),
                    '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe,
-                   '--query-cbo-enabled', args.cbo, '--query-cbo-join-reorder-enabled', args.cbo_join_reorder,
                    '--master-metadata-endpoint',catalog,'--master-managed-namespace','business=local.baseline']
+        if args.cbo is not None:
+            command += ['--query-cbo-enabled', args.cbo]
+        if args.cbo_join_reorder is not None:
+            command += ['--query-cbo-join-reorder-enabled', args.cbo_join_reorder]
         for rule in args.native_optimizer_rule:
             command += ['--query-optimizer-rule', rule]
         command += ['--task-execution-timeout-ms', str(args.coordinator_timeout_ms), '--task-admission-timeout-ms', str(args.coordinator_timeout_ms)]
